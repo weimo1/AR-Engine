@@ -512,5 +512,58 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(self._check("14.51.36231", "14.x.1")["status"], "mismatch")
 
 
+class BuildChecksParallelismTests(unittest.TestCase):
+    def test_default_parallelism_caps_build_and_gpu_tests(self):
+        import build_checks
+
+        self.assertEqual(build_checks.default_parallelism(no_gpu=False, cpu_count=32), (8, 4))
+        self.assertEqual(build_checks.default_parallelism(no_gpu=True, cpu_count=32), (8, 8))
+        self.assertEqual(build_checks.default_parallelism(no_gpu=False, cpu_count=2), (2, 2))
+
+    def test_apply_parallelism_updates_build_and_ctest_commands(self):
+        import build_checks
+
+        table = {
+            "commands": [
+                {
+                    "id": "clcmd-Debug",
+                    "parser_id": "msbuild-cl",
+                    "argv": ["cmake", "--build", "b", "--config", "Debug", "--parallel", "2", "--", "/v:n"],
+                },
+                {
+                    "id": "build-no-flag",
+                    "parser_id": "msbuild-log",
+                    "argv": ["cmake", "--build", "b", "--", "/v:m"],
+                },
+                {
+                    "id": "ctest-Debug",
+                    "parser_id": "ctest-junit",
+                    "argv": ["ctest", "--test-dir", "b", "--output-junit", "x.xml"],
+                },
+            ]
+        }
+        build_checks.apply_parallelism(table, build_jobs=8, test_jobs=4)
+        self.assertEqual(
+            table["commands"][0]["argv"],
+            ["cmake", "--build", "b", "--config", "Debug", "--parallel", "8", "--", "/v:n"],
+        )
+        self.assertEqual(
+            table["commands"][1]["argv"],
+            ["cmake", "--build", "b", "--parallel", "8", "--", "/v:m"],
+        )
+        self.assertEqual(
+            table["commands"][2]["argv"],
+            ["ctest", "--test-dir", "b", "--output-junit", "x.xml", "-j", "4"],
+        )
+
+    def test_apply_parallelism_rejects_non_positive_jobs(self):
+        import build_checks
+
+        with self.assertRaises(ValueError):
+            build_checks.apply_parallelism({"commands": []}, build_jobs=0, test_jobs=4)
+        with self.assertRaises(ValueError):
+            build_checks.apply_parallelism({"commands": []}, build_jobs=4, test_jobs=0)
+
+
 if __name__ == "__main__":
     unittest.main()

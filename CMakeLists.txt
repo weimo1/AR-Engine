@@ -41,6 +41,7 @@ target_compile_options(ar_cxx_flags INTERFACE
     "$<$<COMPILE_LANGUAGE:CXX>:/W4>"
     "$<$<COMPILE_LANGUAGE:CXX>:/permissive->"
     "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>"
+    "$<$<COMPILE_LANGUAGE:CXX>:/MP>"
 )
 
 # Every target links the shared CRT: /MD for Release-like configurations, /MDd for Debug.
