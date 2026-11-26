@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -10,6 +11,7 @@
 #include <volk.h>
 
 #include "OverlayDraw.h"
+#include "ViewportResources.h"
 #include "core/Error.h"
 #include "resources/StaticSceneDraw.h"
 #include "rhi/FrameTimings.h"
@@ -31,7 +33,8 @@ enum class PresentMode;
 
 namespace ar::rhi::detail {
 
-// Owns the swapchain and its frame resources. The parent closes it before releasing the device.
+// Owns the swapchain, independent viewport generations, and frame resources. The parent closes it
+// before releasing the device.
 class DescriptorHeapTable;
 class DeviceResources;
 class Presentation {
@@ -78,7 +81,16 @@ public:
     [[nodiscard]] DebugViewMode debugView() const noexcept {
         return m_debugView;
     }
+    std::expected<void, core::Error> setSceneOutputMode(SceneOutputMode mode);
+    [[nodiscard]] SceneOutputMode sceneOutputMode() const noexcept {
+        return m_outputMode;
+    }
+    std::expected<ViewportSnapshot, core::Error> configureViewport(ViewportRequest request);
+    [[nodiscard]] ViewportSnapshot viewportSnapshot() const noexcept;
     std::expected<void, core::Error> uploadOverlayFont(const OverlayFontAtlas& atlas);
+    std::expected<OverlayTextureId, core::Error>
+    registerOverlayTexture(const OverlayTextureDesc& desc);
+    std::expected<void, core::Error> unregisterOverlayTexture(OverlayTextureId id);
     std::expected<void, core::Error>
     publishEnvironment(const EnvironmentUpload& upload, bool verifyRollback);
     std::expected<PresentStatus, core::Error> presentFrame(
@@ -116,6 +128,7 @@ public:
 
 private:
     static constexpr std::uint32_t kTimestampCount = 14u;
+    static constexpr std::size_t kMaxRetiredViewports = 2u;
     enum class TimestampSlot : std::uint32_t {
         FrameBegin = 0u,
         ShadowBegin = 1u,
@@ -152,6 +165,7 @@ private:
         VkDeviceMemory memory = VK_NULL_HANDLE;
         bool coherent = false;
         bool captured = false;
+        VkExtent2D probeExtent{};
     };
 
     struct SwapchainResources {
@@ -159,17 +173,8 @@ private:
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkPipeline directPipeline = VK_NULL_HANDLE;
         VkPipeline displayPipeline = VK_NULL_HANDLE;
-        VkDescriptorPool lightingPool = VK_NULL_HANDLE;
+        VkPipeline viewportDisplayPipeline = VK_NULL_HANDLE;
         std::array<Readback, 2> readbacks{};
-        struct SlotAttachments {
-            StaticSceneDraw::Attachment depth;
-            std::array<StaticSceneDraw::Attachment, 3> gbuffer;
-            StaticSceneDraw::Attachment hdr;
-            PresentationStates graphStates{};
-            VkDescriptorSet directSet = VK_NULL_HANDLE;
-            VkDescriptorSet displaySet = VK_NULL_HANDLE;
-        };
-        std::array<SlotAttachments, 2> attachments{};
         VkFormat format = VK_FORMAT_UNDEFINED;
         VkExtent2D extent{};
         std::vector<Image> images;
@@ -211,11 +216,21 @@ private:
         std::uint64_t timestampFrame = 0u;
         std::uint32_t timestampPassMask = 0u;
         Fence presented;
+        std::shared_ptr<ViewportResources> boundViewport;
     };
+
+    [[nodiscard]] static bool isSrgbFormat(VkFormat format) noexcept {
+        return format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB;
+    }
 
     std::expected<void, core::Error> createFrame(Frame& frame, std::uint32_t graphicsFamily);
     std::expected<bool, core::Error> createSwapchain(VkExtent2D framebuffer);
     void destroySwapchain() noexcept;
+    [[nodiscard]] VkFormat selectViewportColorFormat(VkFormat swapchainFormat) const noexcept;
+    [[nodiscard]] std::expected<std::shared_ptr<ViewportResources>, core::Error>
+    createViewportResources(VkExtent2D extent, bool createViewportColor);
+    void retireCompletedViewports() noexcept;
+    void enforceRetiredViewportBudget() noexcept;
     std::expected<void, core::Error> createGraphicsPipeline(
         VkFormat format,
         const std::vector<std::uint32_t>& vertexCode,
@@ -229,16 +244,16 @@ private:
         const std::vector<std::uint32_t>& vertexCode,
         VkPipelineLayout layout,
         VkPipeline& output);
-    std::expected<void, core::Error> createLightingResources(VkImageUsageFlags usage);
-    std::expected<void, core::Error> writeAttachmentHeapDescriptors();
+    std::expected<void, core::Error>
+    writeAttachmentHeapDescriptorsForSlot(std::size_t frameIndex, const ViewportResources& vp);
     void resetAttachmentHeapDescriptors() noexcept;
     std::expected<void, core::Error>
     writeEnvironmentHeapDescriptors(const StaticSceneDraw::Environment& environment);
     void resetEnvironmentHeapDescriptors() noexcept;
     std::expected<void, core::Error> writeShadowHeapDescriptors();
     void resetShadowHeapDescriptors() noexcept;
-    void writeEnvironmentDescriptors() const;
-    std::expected<void, core::Error> writeLightingFrame(std::size_t frameIndex, bool activeShadows);
+    std::expected<void, core::Error>
+    writeLightingFrame(std::size_t frameIndex, VkExtent2D sceneExtent, bool activeShadows);
     void writeTimestamp(
         VkCommandBuffer commands,
         VkQueryPool pool,
@@ -249,21 +264,27 @@ private:
         VkCommandBuffer commands,
         VkQueryPool queryPool,
         const Image& output,
+        const ViewportResources* viewport,
         const PresentationGraphPlan& plan) const;
     void recordLighting(
         VkCommandBuffer commands,
         VkQueryPool queryPool,
         const Image& output,
+        const ViewportResources& viewport,
+        bool editorViewport,
         const PresentationGraphPlan& plan,
         DebugViewMode effectiveView) const;
     std::expected<void, core::Error> createReadback(VkPhysicalDevice physical, Readback& readback);
     std::expected<void, core::Error> readScreenshot(Frame& frame, FrameScreenshot& screenshot);
-    void copyRawProbes(VkCommandBuffer commands, VkBuffer destination) const;
+    void copyRawProbes(
+        VkCommandBuffer commands, const ViewportResources& viewport, VkBuffer destination) const;
     std::expected<DrawStatus, core::Error>
     draw(Frame& frame, bool capture, const OverlayDrawList* overlay);
     std::expected<void, core::Error> record(
         Frame& frame,
         const Image& image,
+        const ViewportResources* viewport,
+        bool editorViewport,
         VkBuffer capture,
         const PresentationGraphPlan* plan,
         const OverlayDrawList* overlay,
@@ -271,9 +292,14 @@ private:
     void recordGraphBarriers(
         VkCommandBuffer commands,
         const Image& output,
+        const ViewportResources* viewport,
         const PresentationGraphPlan& plan,
         PresentationPass pass) const;
-    bool validGraphPlan(const PresentationGraphPlan& plan, bool capture) const;
+    bool validGraphPlan(
+        const PresentationGraphPlan& plan,
+        const ViewportResources* viewport,
+        bool sceneActive,
+        bool capture) const;
     VkResult drain(Frame& frame, std::uint64_t timeout);
     std::optional<core::Error> drainFrames();
 
@@ -313,6 +339,14 @@ private:
     bool m_environmentReady = false;
     VkExtent2D m_requestedExtent{};
     SwapchainResources m_swapchain;
+    VkFormat m_viewportColorFormat = VK_FORMAT_UNDEFINED;
+    SceneOutputMode m_outputMode = SceneOutputMode::Direct;
+    std::uint64_t m_viewportGenCounter = 0u;
+    std::shared_ptr<ViewportResources> m_directViewport;
+    std::shared_ptr<ViewportResources> m_editorViewport;
+    std::vector<std::shared_ptr<ViewportResources>> m_retiredViewports;
+    std::array<std::uint64_t, 2> m_slotBoundAttachmentGen{};
+    std::array<std::uint64_t, 2> m_slotBoundOverlayViewportGen{};
     VkDescriptorSet m_bindingSet = VK_NULL_HANDLE;
     DescriptorHeapTable* m_heapBinding = nullptr;
     StaticSceneDraw* m_staticScene = nullptr;

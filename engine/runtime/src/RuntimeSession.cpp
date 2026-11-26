@@ -373,8 +373,10 @@ std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
         screenshot,
         overlay);
     if (!presented) {
-        m_impl->frameError = std::move(presented.error());
-        return std::unexpected(*m_impl->frameError);
+        if (presented.error().stage != core::ErrorStage::Validation) {
+            m_impl->frameError = presented.error();
+        }
+        return std::unexpected(presented.error());
     }
     if (*presented == rhi::PresentStatus::Retry) {
         window.waitEvents(kWindowEventWaitSeconds);
@@ -510,7 +512,8 @@ std::expected<FrameInputSnapshot, core::Error> RuntimeSession::pollFrameInput() 
     snapshot.uiEvents = window.takeUiEvents();
     snapshot.minimized = window.isMinimized();
     snapshot.closeRequested = window.shouldClose();
-    snapshot.focused = true;
+    snapshot.visible = window.isVisible();
+    snapshot.focused = window.isFocused();
     for (const auto& event : snapshot.uiEvents) {
         if (event.kind == platform::UiInputEvent::Kind::Focus) {
             snapshot.focused = event.pressed;
@@ -756,6 +759,41 @@ RuntimeSession::captureObservationSettings(std::string name, std::string sceneRe
     return settings;
 }
 
+std::expected<void, core::Error> RuntimeSession::setSceneOutputMode(rhi::SceneOutputMode mode) {
+    if (m_impl->closed || !m_impl->rhi) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render session"));
+    }
+    return m_impl->rhi->setSceneOutputMode(mode);
+}
+
+rhi::SceneOutputMode RuntimeSession::sceneOutputMode() const noexcept {
+    if (m_impl->closed || !m_impl->rhi) {
+        return rhi::SceneOutputMode::Direct;
+    }
+    return m_impl->rhi->sceneOutputMode();
+}
+
+std::expected<rhi::ViewportSnapshot, core::Error>
+RuntimeSession::configureViewport(rhi::ViewportRequest request) {
+    if (m_impl->closed || !m_impl->rhi) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render session"));
+    }
+    return m_impl->rhi->configureViewport(request);
+}
+
+rhi::ViewportSnapshot RuntimeSession::viewportSnapshot() const noexcept {
+    if (m_impl->closed || !m_impl->rhi) {
+        return rhi::ViewportSnapshot{};
+    }
+    return m_impl->rhi->viewportSnapshot();
+}
+
 std::expected<void, core::Error>
 RuntimeSession::uploadOverlayFont(const rhi::OverlayFontAtlas& atlas) {
     if (m_impl->closed || !m_impl->rhi) {
@@ -765,6 +803,28 @@ RuntimeSession::uploadOverlayFont(const rhi::OverlayFontAtlas& atlas) {
             "no active render session"));
     }
     return m_impl->rhi->uploadOverlayFont(atlas);
+}
+
+std::expected<rhi::OverlayTextureId, core::Error>
+RuntimeSession::registerOverlayTexture(const rhi::OverlayTextureDesc& desc) {
+    if (m_impl->closed || !m_impl->rhi) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render session"));
+    }
+    return m_impl->rhi->registerOverlayTexture(desc);
+}
+
+std::expected<void, core::Error>
+RuntimeSession::unregisterOverlayTexture(rhi::OverlayTextureId id) {
+    if (m_impl->closed || !m_impl->rhi) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render session"));
+    }
+    return m_impl->rhi->unregisterOverlayTexture(id);
 }
 
 rhi::PresentMode RuntimeSession::activePresentMode() const noexcept {
@@ -814,6 +874,46 @@ std::uint32_t RuntimeSession::activeInstanceCount() const noexcept {
 
 std::uint64_t RuntimeSession::staticSceneUploadCount() const noexcept {
     return m_impl->rhi ? m_impl->rhi->staticSceneUploadCount() : m_impl->staticSceneUploadCount;
+}
+
+const SceneOutline& RuntimeSession::sceneOutline() const noexcept {
+    static const SceneOutline kEmptyOutline{};
+    if (m_impl->closed || !m_impl->staticScene) {
+        return kEmptyOutline;
+    }
+    return m_impl->staticScene->sceneOutline();
+}
+
+std::uint64_t RuntimeSession::sceneOutlineBuildCount() const noexcept {
+    if (m_impl->closed || !m_impl->staticScene) {
+        return 0u;
+    }
+    return m_impl->staticScene->sceneOutlineBuildCount();
+}
+
+std::optional<SceneNodeDetails> RuntimeSession::findSceneNode(std::uint64_t id) const {
+    if (m_impl->closed || !m_impl->staticScene) {
+        return std::nullopt;
+    }
+    return m_impl->staticScene->findSceneNode(id);
+}
+
+core::LogRingSnapshot RuntimeSession::recentDiagnostics(
+    std::optional<core::LogLevel> minLevel, std::size_t maxEntries) const {
+    if (!m_impl->diagnostics) {
+        return core::LogRingSnapshot{};
+    }
+    return m_impl->diagnostics->recentEntries(minLevel, maxEntries);
+}
+
+std::expected<void, core::Error> RuntimeSession::emitDiagnostic(const core::Event& event) {
+    if (m_impl->closed || !m_impl->diagnostics) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Output,
+            "diagnostic session is not active"));
+    }
+    return m_impl->diagnostics->emit(event);
 }
 
 std::expected<void, core::Error>

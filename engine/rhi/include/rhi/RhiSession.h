@@ -234,7 +234,15 @@ public:
     setDirectionalLighting(const DirectionalLightingState& state);
     [[nodiscard]] std::expected<void, core::Error> setExposureEV(float exposureEV);
     [[nodiscard]] std::expected<void, core::Error> setDebugView(DebugViewMode mode);
+    [[nodiscard]] std::expected<void, core::Error> setSceneOutputMode(SceneOutputMode mode);
+    [[nodiscard]] SceneOutputMode sceneOutputMode() const noexcept;
+    [[nodiscard]] std::expected<ViewportSnapshot, core::Error>
+    configureViewport(ViewportRequest request);
+    [[nodiscard]] ViewportSnapshot viewportSnapshot() const noexcept;
     [[nodiscard]] std::expected<void, core::Error> uploadOverlayFont(const OverlayFontAtlas& atlas);
+    [[nodiscard]] std::expected<OverlayTextureId, core::Error>
+    registerOverlayTexture(const OverlayTextureDesc& desc);
+    [[nodiscard]] std::expected<void, core::Error> unregisterOverlayTexture(OverlayTextureId id);
     [[nodiscard]] PresentMode activePresentMode() const noexcept;
     [[nodiscard]] CpuFrameTimings lastCpuTimings() const noexcept;
     [[nodiscard]] GpuFrameTimings latestGpuTimings() const noexcept;

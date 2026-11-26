@@ -1,8 +1,9 @@
 #include "AppPaths.h"
 #include "BenchmarkRun.h"
-#include "DebugPanel.h"
 #include "core/BuildInfo.h"
+#include "core/Diagnostics.h"
 #include "core/Profile.h"
+#include "editor/EditorShell.h"
 #include "render/DirectionalShadow.h"
 #include "render/EnvironmentLighting.h"
 #include "render/FreeCameraController.h"
@@ -259,7 +260,8 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
 
-    const bool interactive = options->visible;
+    const ar::app::StartupDisplayMode startupMode = ar::app::resolveStartupDisplayMode(*options);
+    const bool interactive = (startupMode != ar::app::StartupDisplayMode::DirectAutomated);
     auto gbufferVert = readShader(*shaderDir / "gbuffer.vert.spv");
     auto gbufferFrag = readShader(*shaderDir / "gbuffer_bindless.frag.spv");
     auto indirectVert = readShader(*shaderDir / "static_indirect.vert.spv");
@@ -352,9 +354,13 @@ int wmain(int argc, wchar_t** argv) {
     const std::string sceneRef = sceneReferenceFor(*sceneFile, paths->content);
     const std::filesystem::path presetDir = *writableOutput / "presets";
     const ar::core::BuildInfo& build = ar::core::buildInfo();
+    const char* uiModeLabel =
+        startupMode == ar::app::StartupDisplayMode::EditorWorkbench ? "editor-workbench"
+        : startupMode == ar::app::StartupDisplayMode::PureViewport  ? "pure-viewport"
+                                                                    : "direct-automated";
     std::printf(
         "build_id=%s\nbuild_config=%s\nscene=%s\nasset_root=%s\noutput_dir=%s\nbinding=%s\n"
-        "shadows=on\nshadow_resolution=%u\nfree_camera=%s\n",
+        "shadows=on\nshadow_resolution=%u\nfree_camera=%s\nui_mode=%s\n",
         build.buildId.c_str(),
         build.configuration.c_str(),
         pathToUtf8(*sceneFile).c_str(),
@@ -362,12 +368,13 @@ int wmain(int argc, wchar_t** argv) {
         pathToUtf8(*writableOutput).c_str(),
         options->descriptorHeap ? "descriptor-heap" : "set",
         kDefaultShadowResolution,
-        interactive ? "on" : "off");
+        interactive ? "on" : "off",
+        uiModeLabel);
     std::fflush(stdout);
 
     std::optional<ar::render::FreeCameraController> freeCamera;
     std::optional<ar::render::StaticCamera> initialSceneCamera;
-    std::unique_ptr<ar::app::DebugPanel> debugPanel;
+    std::unique_ptr<ar::app::EditorShell> editorShell;
     ar::platform::CursorMode cursorMode = ar::platform::CursorMode::Normal;
     auto lastFrameTime = std::chrono::steady_clock::now();
     double lastCpuFrameMs = 0.0;
@@ -386,10 +393,36 @@ int wmain(int argc, wchar_t** argv) {
             return 1;
         }
         freeCamera = std::move(*controller);
-        debugPanel = std::make_unique<ar::app::DebugPanel>();
-        const auto fontAtlas = debugPanel->buildFontAtlas();
-        if (auto uploaded = (*session)->uploadOverlayFont(fontAtlas); !uploaded) {
+
+        ar::app::EditorShellConfig shellConfig{};
+        shellConfig.storageDirectory = *writableOutput / "editor";
+        shellConfig.initialPureViewport =
+            (startupMode == ar::app::StartupDisplayMode::PureViewport);
+        editorShell = std::make_unique<ar::app::EditorShell>(std::move(shellConfig));
+
+        const auto fontBuilt = editorShell->buildFontAtlas();
+        if (auto uploaded = (*session)->uploadOverlayFont(fontBuilt.atlas); !uploaded) {
             printError(uploaded.error());
+            closeAndReport(**session);
+            return 1;
+        }
+        ar::core::Event fontEvent{};
+        fontEvent.level = fontBuilt.info.fallbackToBuiltin ? ar::core::LogLevel::Warning
+                                                           : ar::core::LogLevel::Info;
+        fontEvent.module = "editor";
+        fontEvent.eventId = "editor.font.loaded";
+        fontEvent.message =
+            "font=" + fontBuilt.info.fontName +
+            " atlas=" + std::to_string(fontBuilt.info.atlasWidth) + "x" +
+            std::to_string(fontBuilt.info.atlasHeight) +
+            (fontBuilt.info.fallbackToBuiltin ? (" fallback=" + fontBuilt.info.reason) : "");
+        static_cast<void>((*session)->emitDiagnostic(fontEvent));
+
+        const auto initialOutputMode = editorShell->pureViewportMode()
+                                           ? ar::rhi::SceneOutputMode::Direct
+                                           : ar::rhi::SceneOutputMode::EditorViewport;
+        if (auto modeSet = (*session)->setSceneOutputMode(initialOutputMode); !modeSet) {
+            printError(modeSet.error());
             closeAndReport(**session);
             return 1;
         }
@@ -405,9 +438,10 @@ int wmain(int argc, wchar_t** argv) {
         const bool capture = (options->screenshot || options->gbufferProbes) && options->frames &&
                              presented + 1 == *options->frames;
         std::optional<ar::rhi::OverlayDrawList> overlayDraw;
+        std::optional<ar::rhi::ViewportRequest> nextViewportRequest;
         bool polledThisFrame = false;
 
-        if (interactive && freeCamera && debugPanel) {
+        if (interactive && freeCamera && editorShell) {
             const auto frameInput = (*session)->pollFrameInput();
             if (!frameInput) {
                 printError(frameInput.error());
@@ -420,24 +454,39 @@ int wmain(int argc, wchar_t** argv) {
             }
             if (!frameInput->minimized && frameInput->framebufferSize.width > 0 &&
                 frameInput->framebufferSize.height > 0) {
-                ar::app::PanelSnapshot snap{};
-                snap.sceneRef = sceneRef;
-                snap.bindingPath = options->descriptorHeap ? "Vulkan 1.4 Descriptor Heap"
-                                                           : "Vulkan 1.3 Descriptor Set";
-                snap.deviceName = (*session)->report().deviceName;
-                snap.instanceCount = (*session)->activeInstanceCount();
-                snap.cpuFrameMs = lastCpuFrameMs;
-                snap.gpuTimings = (*session)->latestGpuTimings();
-                snap.activeCamera = (*session)->activeCamera().value_or(freeCamera->camera());
-                snap.activeExposureEV = (*session)->activeExposureEV();
-                snap.activeLight = (*session)->activeDirectionalLight().value_or(
+                ar::app::EditorFrameInput editorInput{};
+                editorInput.deltaSeconds = deltaSeconds;
+                editorInput.windowInput = *frameInput;
+                editorInput.viewport = (*session)->viewportSnapshot();
+                editorInput.outline = &(*session)->sceneOutline();
+                const auto currentSel = editorShell->selection();
+                if (currentSel.valid() &&
+                    currentSel.sceneGeneration == editorInput.outline->sceneGeneration) {
+                    editorInput.selectedNodeDetails =
+                        (*session)->findSceneNode(currentSel.objectId);
+                }
+                editorInput.diagnosticsSnapshot = (*session)->recentDiagnostics();
+                editorInput.sceneRef = sceneRef;
+                editorInput.bindingPath = options->descriptorHeap ? "Vulkan 1.4 Descriptor Heap"
+                                                                  : "Vulkan 1.3 Descriptor Set";
+                editorInput.deviceName = (*session)->report().deviceName;
+                editorInput.instanceCount = (*session)->activeInstanceCount();
+                editorInput.cpuTimings = (*session)->lastCpuTimings();
+                editorInput.appFrameMs = lastCpuFrameMs;
+                editorInput.gpuTimings = (*session)->latestGpuTimings();
+                editorInput.activeCamera =
+                    (*session)->activeCamera().value_or(freeCamera->camera());
+                editorInput.activeExposureEV = (*session)->activeExposureEV();
+                editorInput.activeLight = (*session)->activeDirectionalLight().value_or(
                     ar::render::defaultDirectionalLight());
-                snap.shadowsSupported = true;
-                snap.activeViewMode = (*session)->activeDebugView();
-                snap.cameraLooking = (cursorMode == ar::platform::CursorMode::Disabled);
-                snap.presetDirectory = presetDir;
+                editorInput.shadowsSupported = true;
+                editorInput.activeViewMode = (*session)->activeDebugView();
+                editorInput.presetDirectory = presetDir;
 
-                auto actions = debugPanel->tick(deltaSeconds, *frameInput, snap);
+                auto actions = editorShell->tick(editorInput);
+                if (actions.requestExit) {
+                    break;
+                }
                 if (auto cap = (*session)->setUiCapture(
                         actions.wantCaptureKeyboard, actions.wantCaptureMouse);
                     !cap) {
@@ -445,29 +494,37 @@ int wmain(int argc, wchar_t** argv) {
                     closeAndReport(**session);
                     return 1;
                 }
+                if (actions.modeChanged) {
+                    const auto nextMode = actions.pureViewportMode
+                                              ? ar::rhi::SceneOutputMode::Direct
+                                              : ar::rhi::SceneOutputMode::EditorViewport;
+                    if (auto ok = (*session)->setSceneOutputMode(nextMode); !ok) {
+                        editorShell->setStatus(false, ok.error().message);
+                    }
+                }
 
                 if (actions.requestedExposureEV) {
                     if (auto ok = (*session)->setExposureEV(*actions.requestedExposureEV); !ok) {
-                        debugPanel->setStatus(false, ok.error().message);
+                        editorShell->setStatus(false, ok.error().message);
                     }
                 }
                 if (actions.requestedLight) {
                     if (auto ok = (*session)->setDirectionalLight(*actions.requestedLight); !ok) {
-                        debugPanel->setStatus(false, ok.error().message);
+                        editorShell->setStatus(false, ok.error().message);
                     }
                 }
                 if (actions.requestedViewMode) {
                     if (auto ok = (*session)->setDebugView(*actions.requestedViewMode); !ok) {
-                        debugPanel->setStatus(false, ok.error().message);
+                        editorShell->setStatus(false, ok.error().message);
                     }
                 }
                 if (actions.requestResetCamera && initialSceneCamera) {
                     if (auto reset = freeCamera->reset(*initialSceneCamera); !reset) {
-                        debugPanel->setStatus(false, reset.error().message);
+                        editorShell->setStatus(false, reset.error().message);
                     } else if (auto ok = (*session)->setCamera(freeCamera->camera()); !ok) {
-                        debugPanel->setStatus(false, ok.error().message);
+                        editorShell->setStatus(false, ok.error().message);
                     } else {
-                        debugPanel->setStatus(true, "Camera reset");
+                        editorShell->setStatus(true, "Camera reset");
                     }
                 }
                 if (actions.requestSavePreset) {
@@ -476,13 +533,13 @@ int wmain(int argc, wchar_t** argv) {
                         actions.requestSavePreset->parent_path(), dirErr);
                     auto captured = (*session)->captureObservationSettings("interactive", sceneRef);
                     if (!captured) {
-                        debugPanel->setStatus(false, captured.error().message);
+                        editorShell->setStatus(false, captured.error().message);
                     } else if (auto saved = ar::runtime::saveObservationSettings(
                                    *actions.requestSavePreset, *captured);
                                !saved) {
-                        debugPanel->setStatus(false, saved.error().message);
+                        editorShell->setStatus(false, saved.error().message);
                     } else {
-                        debugPanel->setStatus(
+                        editorShell->setStatus(
                             true, "Saved: " + pathToUtf8(actions.requestSavePreset->filename()));
                     }
                 }
@@ -499,13 +556,14 @@ int wmain(int argc, wchar_t** argv) {
                     }
                     auto loaded = ar::runtime::loadObservationSettings(loadTarget, sceneRef);
                     if (!loaded) {
-                        debugPanel->setStatus(false, loaded.error().message);
+                        editorShell->setStatus(false, loaded.error().message);
                     } else if (auto applied = (*session)->applyObservationSettings(*loaded);
                                !applied) {
-                        debugPanel->setStatus(false, applied.error().message);
+                        editorShell->setStatus(false, applied.error().message);
                     } else {
                         static_cast<void>(freeCamera->reset(loaded->camera));
-                        debugPanel->setStatus(true, "Loaded: " + pathToUtf8(loadTarget.filename()));
+                        editorShell->setStatus(
+                            true, "Loaded: " + pathToUtf8(loadTarget.filename()));
                     }
                 }
 
@@ -518,16 +576,14 @@ int wmain(int argc, wchar_t** argv) {
                 if (input->escapePressed) {
                     break;
                 }
-                const auto desiredCursor = (input->focused && input->lookHeld)
-                                               ? ar::platform::CursorMode::Disabled
-                                               : ar::platform::CursorMode::Normal;
-                if (desiredCursor != cursorMode) {
-                    if (auto changed = (*session)->setCursorMode(desiredCursor); !changed) {
+                if (actions.desiredCursorMode != cursorMode) {
+                    if (auto changed = (*session)->setCursorMode(actions.desiredCursorMode);
+                        !changed) {
                         printError(changed.error());
                         closeAndReport(**session);
                         return 1;
                     }
-                    cursorMode = desiredCursor;
+                    cursorMode = actions.desiredCursorMode;
                 }
                 const ar::render::FreeCameraInput cameraInput{
                     input->moveForward,
@@ -537,9 +593,9 @@ int wmain(int argc, wchar_t** argv) {
                     input->moveUp,
                     input->moveDown,
                     input->sprint,
-                    input->focused && input->lookHeld,
-                    static_cast<float>(input->cursorDeltaX),
-                    static_cast<float>(input->cursorDeltaY),
+                    actions.cameraRoamActive,
+                    actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaX),
+                    actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaY),
                     static_cast<float>(input->scrollDeltaY)};
                 const auto nextCamera = freeCamera->update(cameraInput, deltaSeconds);
                 if (auto updated = (*session)->setCamera(nextCamera); !updated) {
@@ -548,7 +604,10 @@ int wmain(int argc, wchar_t** argv) {
                     return 1;
                 }
 
-                if (!capture && actions.panelVisible && !actions.drawList.commands.empty()) {
+                if (!actions.pureViewportMode) {
+                    nextViewportRequest = actions.requestedViewport;
+                }
+                if (!capture && !actions.pureViewportMode && !actions.drawList.commands.empty()) {
                     overlayDraw.emplace(std::move(actions.drawList));
                 }
             }
@@ -575,10 +634,31 @@ int wmain(int argc, wchar_t** argv) {
                 AR_PROFILE_FRAME();
             }
         }
+
+        // Apply panel-driven viewport resize AFTER presentFrame so the current frame's Overlay
+        // draw commands always reference the viewport generation that was active during tick().
+        if (nextViewportRequest) {
+            const auto currentVp = (*session)->viewportSnapshot();
+            const bool wantActive =
+                nextViewportRequest->width > 0u && nextViewportRequest->height > 0u;
+            const bool needsConfigure =
+                (wantActive != currentVp.available) ||
+                (wantActive && (currentVp.width != nextViewportRequest->width ||
+                                currentVp.height != nextViewportRequest->height));
+            if (needsConfigure) {
+                if (auto configured = (*session)->configureViewport(*nextViewportRequest);
+                    !configured && editorShell) {
+                    editorShell->setStatus(false, configured.error().message);
+                }
+            }
+        }
     }
 
     if (cursorMode != ar::platform::CursorMode::Normal) {
         (void)(*session)->setCursorMode(ar::platform::CursorMode::Normal);
+    }
+    if (editorShell) {
+        editorShell->saveStateNow();
     }
     const ar::core::EndResult result = (*session)->close();
     std::printf("presented_frames=%llu\n", presented);

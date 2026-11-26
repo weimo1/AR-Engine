@@ -77,10 +77,18 @@ endforeach()
 add_custom_target(ar_engine_content DEPENDS ${triangle_showroom_outputs})
 set_target_properties(ar_engine_content PROPERTIES FOLDER "App")
 
-add_executable(ar_engine main.cpp AppPaths.cpp BenchmarkRun.cpp DebugPanel.cpp)
+add_executable(ar_engine
+    main.cpp
+    AppPaths.cpp
+    BenchmarkRun.cpp
+    editor/EditorTypes.cpp
+    editor/EditorPreferences.cpp
+    editor/EditorShell.cpp
+)
 find_package(Stb REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+target_include_directories(ar_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(ar_engine SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
 add_dependencies(ar_engine ar_triangle_shaders ar_engine_content)
 target_link_libraries(ar_engine PRIVATE ar_runtime ar_render imgui::imgui nlohmann_json::nlohmann_json)

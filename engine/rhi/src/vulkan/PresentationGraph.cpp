@@ -58,9 +58,11 @@ Scope scope(GraphUsageMask mask) {
 void Presentation::recordGraphBarriers(
     VkCommandBuffer commands,
     const Image& output,
+    const ViewportResources* viewport,
     const PresentationGraphPlan& plan,
     PresentationPass pass) const {
-    const auto& slot = m_swapchain.attachments[m_frameIndex];
+    const ViewportResources::Slot emptySlot{};
+    const auto& slot = viewport ? viewport->slots[m_frameIndex] : emptySlot;
     const std::array images{
         output.handle,
         slot.gbuffer[0].image,
@@ -68,7 +70,8 @@ void Presentation::recordGraphBarriers(
         slot.gbuffer[2].image,
         slot.depth.image,
         slot.hdr.image,
-        m_shadowDepth[m_frameIndex].image};
+        m_shadowDepth[m_frameIndex].image,
+        slot.viewportColor.image};
     static_assert(images.size() == std::to_underlying(PresentationImage::Count));
     std::array<VkImageMemoryBarrier2, images.size()> barriers{};
     std::uint32_t count = 0;
@@ -111,8 +114,13 @@ void Presentation::recordGraphBarriers(
     }
 }
 
-bool Presentation::validGraphPlan(const PresentationGraphPlan& plan, bool capture) const {
-    const auto& slot = m_swapchain.attachments[m_frameIndex];
+bool Presentation::validGraphPlan(
+    const PresentationGraphPlan& plan,
+    const ViewportResources* viewport,
+    bool sceneActive,
+    bool capture) const {
+    const ViewportResources::Slot emptySlot{};
+    const auto& slot = viewport ? viewport->slots[m_frameIndex] : emptySlot;
     const std::array bound{
         true,
         slot.gbuffer[0].image != VK_NULL_HANDLE,
@@ -120,7 +128,8 @@ bool Presentation::validGraphPlan(const PresentationGraphPlan& plan, bool captur
         slot.gbuffer[2].image != VK_NULL_HANDLE,
         slot.depth.image != VK_NULL_HANDLE,
         slot.hdr.image != VK_NULL_HANDLE,
-        m_shadowDepth[m_frameIndex].image != VK_NULL_HANDLE};
+        m_shadowDepth[m_frameIndex].image != VK_NULL_HANDLE,
+        slot.viewportColor.image != VK_NULL_HANDLE};
     static_assert(bound.size() == std::to_underlying(PresentationImage::Count));
     for (const auto& pass : plan.barriers) {
         std::array<bool, bound.size()> seen{};
@@ -132,7 +141,7 @@ bool Presentation::validGraphPlan(const PresentationGraphPlan& plan, bool captur
             seen[image] = true;
         }
     }
-    const bool gpuIndirect = m_staticScene && m_staticScene->gpuCullEnabled();
+    const bool gpuIndirect = sceneActive && m_staticScene && m_staticScene->gpuCullEnabled();
     const bool readCounts = m_staticScene && m_staticScene->readIndirectCountsEnabled();
     using Use = IndirectUse;
     constexpr std::array destinations{Use::ComputeReadWrite, Use::DrawRead, Use::HostRead};

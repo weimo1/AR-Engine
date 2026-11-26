@@ -19,6 +19,7 @@
 #include "rhi/RhiSession.h"
 #include "runtime/ObservationSettings.h"
 #include "runtime/RuntimeConfig.h"
+#include "runtime/SceneOutline.h"
 
 namespace ar::runtime {
 
@@ -29,6 +30,7 @@ struct FrameInputSnapshot {
     platform::FramebufferSize framebufferSize{};
     std::vector<platform::UiInputEvent> uiEvents;
     bool focused = true;
+    bool visible = true;
     bool minimized = false;
     bool closeRequested = false;
 };
@@ -86,8 +88,17 @@ public:
     applyObservationSettings(const ObservationSettings& settings);
     [[nodiscard]] std::expected<ObservationSettings, core::Error>
     captureObservationSettings(std::string name, std::string sceneRef) const;
+    [[nodiscard]] std::expected<void, core::Error> setSceneOutputMode(rhi::SceneOutputMode mode);
+    [[nodiscard]] rhi::SceneOutputMode sceneOutputMode() const noexcept;
+    [[nodiscard]] std::expected<rhi::ViewportSnapshot, core::Error>
+    configureViewport(rhi::ViewportRequest request);
+    [[nodiscard]] rhi::ViewportSnapshot viewportSnapshot() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
     uploadOverlayFont(const rhi::OverlayFontAtlas& atlas);
+    [[nodiscard]] std::expected<rhi::OverlayTextureId, core::Error>
+    registerOverlayTexture(const rhi::OverlayTextureDesc& desc);
+    [[nodiscard]] std::expected<void, core::Error>
+    unregisterOverlayTexture(rhi::OverlayTextureId id);
     [[nodiscard]] rhi::PresentMode activePresentMode() const noexcept;
     [[nodiscard]] rhi::CpuFrameTimings lastCpuTimings() const noexcept;
     [[nodiscard]] rhi::GpuFrameTimings latestGpuTimings() const noexcept;
@@ -104,6 +115,12 @@ public:
     [[nodiscard]] std::expected<void, core::Error> setCursorMode(platform::CursorMode mode);
     [[nodiscard]] std::optional<platform::CursorMode> cursorMode() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
+    [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
+    [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
+    [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const;
+    [[nodiscard]] core::LogRingSnapshot recentDiagnostics(
+        std::optional<core::LogLevel> minLevel = std::nullopt, std::size_t maxEntries = 0u) const;
+    std::expected<void, core::Error> emitDiagnostic(const core::Event& event);
     [[nodiscard]] std::expected<void, core::Error>
     saveStaticScene(const std::filesystem::path& destination) const;
 

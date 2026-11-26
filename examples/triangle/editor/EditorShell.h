@@ -1,0 +1,120 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "core/Diagnostics.h"
+#include "editor/EditorTypes.h"
+#include "platform/WindowInput.h"
+#include "render/StaticRenderInput.h"
+#include "rhi/FrameTimings.h"
+#include "rhi/Overlay.h"
+#include "rhi/PresentationSpec.h"
+#include "runtime/RuntimeSession.h"
+
+namespace ar::app {
+
+struct EditorShellConfig {
+    std::filesystem::path storageDirectory;
+    bool initialPureViewport = false;
+    // Empty uses defaultWindowsFontCandidates().
+    std::vector<std::filesystem::path> fontCandidates;
+    std::uint32_t maxAtlasExtent = 4096u;
+};
+
+struct EditorFontInfo {
+    std::string fontName;
+    std::filesystem::path fontPath;
+    float fontSizePx = 16.F;
+    std::uint32_t atlasWidth = 0u;
+    std::uint32_t atlasHeight = 0u;
+    bool fallbackToBuiltin = false;
+    std::string reason;
+};
+
+struct EditorFontBuildResult {
+    rhi::OverlayFontAtlas atlas;
+    EditorFontInfo info;
+};
+
+struct EditorFrameInput {
+    float deltaSeconds = 1.0F / 60.F;
+    runtime::FrameInputSnapshot windowInput{};
+    rhi::ViewportSnapshot viewport{};
+    const runtime::SceneOutline* outline = nullptr;
+    std::optional<runtime::SceneNodeDetails> selectedNodeDetails;
+    std::optional<core::LogRingSnapshot> diagnosticsSnapshot;
+    std::string sceneRef;
+    std::string bindingPath;
+    std::string deviceName;
+    std::uint32_t instanceCount = 0u;
+    rhi::CpuFrameTimings cpuTimings{};
+    double appFrameMs = 0.0;
+    rhi::GpuFrameTimings gpuTimings{};
+    render::StaticCamera activeCamera{};
+    float activeExposureEV = 0.F;
+    render::DirectionalLight activeLight{};
+    bool shadowsSupported = false;
+    rhi::DebugViewMode activeViewMode = rhi::DebugViewMode::Final;
+    std::filesystem::path presetDirectory;
+};
+
+struct EditorFrameActions {
+    bool pureViewportMode = false;
+    bool modeChanged = false;
+    bool requestExit = false;
+    bool wantCaptureKeyboard = false;
+    bool wantCaptureMouse = false;
+    bool cameraRoamActive = false;
+    bool discardFirstCursorDelta = false;
+    platform::CursorMode desiredCursorMode = platform::CursorMode::Normal;
+    rhi::ViewportRequest requestedViewport{};
+    rhi::ViewportRect sceneViewRect{};
+    bool sceneViewHovered = false;
+    EditorSelection selection{};
+    std::optional<float> requestedExposureEV;
+    std::optional<render::DirectionalLight> requestedLight;
+    std::optional<rhi::DebugViewMode> requestedViewMode;
+    bool requestResetCamera = false;
+    std::optional<std::filesystem::path> requestSavePreset;
+    std::optional<std::filesystem::path> requestLoadPreset;
+    rhi::OverlayDrawList drawList;
+};
+
+// Application-owned single-window dockable editor workbench. Dear ImGui types stay private inside
+// EditorShell.cpp; draw commands are exported as RHI OverlayDrawList referencing logical texture
+// IDs (font + offscreen Scene View).
+class EditorShell {
+public:
+    explicit EditorShell(EditorShellConfig config = {});
+    ~EditorShell();
+
+    EditorShell(const EditorShell&) = delete;
+    EditorShell& operator=(const EditorShell&) = delete;
+
+    [[nodiscard]] EditorFontBuildResult buildFontAtlas();
+    [[nodiscard]] EditorFrameActions tick(const EditorFrameInput& input);
+
+    void setPureViewportMode(bool pure);
+    [[nodiscard]] bool pureViewportMode() const noexcept;
+
+    void setSelection(EditorSelection selection) noexcept;
+    [[nodiscard]] EditorSelection selection() const noexcept;
+
+    void setPanelVisibility(EditorPanelVisibility visibility) noexcept;
+    [[nodiscard]] EditorPanelVisibility panelVisibility() const noexcept;
+
+    void requestResetLayout() noexcept;
+    void setStatus(bool ok, std::string message);
+    void saveStateNow();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+};
+
+} // namespace ar::app

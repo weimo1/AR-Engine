@@ -20,10 +20,17 @@ inline constexpr std::uint32_t kHeapEnvironmentImageCount = 3;
 inline constexpr std::uint32_t kHeapShadowImageBase =
     kHeapEnvironmentImageBase + kHeapEnvironmentImageCount;
 inline constexpr std::uint32_t kHeapShadowImageCount = kHeapFrameSlotCount;
-inline constexpr std::uint32_t kHeapOverlayFontImage = kHeapShadowImageBase + kHeapShadowImageCount;
-inline constexpr std::uint32_t kHeapOverlayImageCount = 1;
+inline constexpr std::uint32_t kHeapOverlayImageBase = kHeapShadowImageBase + kHeapShadowImageCount;
+inline constexpr std::uint32_t kHeapOverlayFontImage = kHeapOverlayImageBase;
+inline constexpr std::uint32_t kHeapOverlayViewportImageBase = kHeapOverlayFontImage + 1u;
+inline constexpr std::uint32_t kHeapOverlayViewportImageCount = kHeapFrameSlotCount;
+inline constexpr std::uint32_t kHeapOverlayUserImageBase =
+    kHeapOverlayViewportImageBase + kHeapOverlayViewportImageCount;
+inline constexpr std::uint32_t kHeapOverlayUserImageCount = 62u;
+inline constexpr std::uint32_t kHeapOverlayImageCount =
+    1u + kHeapOverlayViewportImageCount + kHeapOverlayUserImageCount;
 inline constexpr std::uint32_t kHeapTotalSceneImages =
-    kHeapOverlayFontImage + kHeapOverlayImageCount;
+    kHeapOverlayImageBase + kHeapOverlayImageCount;
 inline constexpr std::uint32_t kHeapIndirectBufferCount = 8;
 inline constexpr std::uint32_t kHeapLightingBufferBase = kHeapIndirectBufferCount;
 inline constexpr std::uint32_t kHeapLightingBufferCount = kHeapFrameSlotCount;

@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "assets/StaticAssetCache.h"
+#include "core/Profile.h"
 #include "scene/StaticScene.h"
 
 namespace ar::runtime {
@@ -48,6 +49,10 @@ struct StaticSceneSession::State {
 
     assets::StaticAssetCache assets;
     std::unique_ptr<Active> active;
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t revision = 0u;
+    mutable SceneOutline cachedOutline{};
+    mutable std::uint64_t outlineBuildCount = 0u;
 
     std::expected<std::shared_ptr<const render::StaticRenderInput>, StaticSceneError>
     extractFromActive(const scene::StaticScene& targetScene, const std::filesystem::path& source) {
@@ -168,6 +173,8 @@ StaticSceneSession::open(const std::filesystem::path& source, const PrepareRende
         }
     }
     m_state->active = std::move(ready);
+    ++m_state->sceneGeneration;
+    m_state->revision = 1u;
     return {};
 }
 
@@ -190,6 +197,76 @@ std::shared_ptr<const render::StaticRenderInput> StaticSceneSession::input() con
 
 const scene::StaticScene* StaticSceneSession::scene() const noexcept {
     return m_state->active ? &m_state->active->scene : nullptr;
+}
+
+std::uint64_t StaticSceneSession::sceneGeneration() const noexcept {
+    return m_state->sceneGeneration;
+}
+
+std::uint64_t StaticSceneSession::revision() const noexcept {
+    return m_state->revision;
+}
+
+const SceneOutline& StaticSceneSession::sceneOutline() const noexcept {
+    if (!m_state->active) {
+        if (m_state->cachedOutline.sceneGeneration != 0u || m_state->cachedOutline.revision != 0u ||
+            !m_state->cachedOutline.nodes.empty()) {
+            m_state->cachedOutline = SceneOutline{};
+        }
+        return m_state->cachedOutline;
+    }
+    if (m_state->cachedOutline.sceneGeneration == m_state->sceneGeneration &&
+        m_state->cachedOutline.revision == m_state->revision) {
+        return m_state->cachedOutline;
+    }
+    AR_PROFILE_SCOPE_N("Editor.SceneOutline");
+    SceneOutline rebuilt{};
+    rebuilt.sceneGeneration = m_state->sceneGeneration;
+    rebuilt.revision = m_state->revision;
+    const auto allNodes = m_state->active->scene.nodes();
+    rebuilt.nodes.reserve(allNodes.size());
+    for (const auto& node : allNodes) {
+        rebuilt.nodes.push_back(
+            SceneOutlineNode{
+                node.id,
+                node.parentId,
+                node.name,
+                node.mesh.has_value(),
+                node.mesh ? node.mesh->visible : true,
+                node.mesh ? node.mesh->castShadows : false});
+    }
+    m_state->cachedOutline = std::move(rebuilt);
+    ++m_state->outlineBuildCount;
+    return m_state->cachedOutline;
+}
+
+std::uint64_t StaticSceneSession::sceneOutlineBuildCount() const noexcept {
+    return m_state->outlineBuildCount;
+}
+
+std::optional<SceneNodeDetails> StaticSceneSession::findSceneNode(std::uint64_t id) const {
+    if (!m_state->active) {
+        return std::nullopt;
+    }
+    const auto found = m_state->active->scene.findNode(id);
+    if (!found) {
+        return std::nullopt;
+    }
+    SceneNodeDetails details{};
+    details.id = found->id;
+    details.parentId = found->parentId;
+    details.name = found->name;
+    details.position = found->localTransform.position;
+    details.rotation = found->localTransform.rotation;
+    details.scale = found->localTransform.scale;
+    if (found->mesh) {
+        details.hasMesh = true;
+        const auto utf8Asset = found->mesh->asset.generic_u8string();
+        details.meshAsset.assign(utf8Asset.begin(), utf8Asset.end());
+        details.visible = found->mesh->visible;
+        details.castShadows = found->mesh->castShadows;
+    }
+    return details;
 }
 
 std::expected<void, StaticSceneError> StaticSceneSession::setNodeTransform(
@@ -220,6 +297,7 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeTransform(
         }
     }
     m_state->active->input = std::move(*extracted);
+    ++m_state->revision;
     return {};
 }
 
@@ -258,6 +336,7 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
         }
     }
     m_state->active->input = std::move(*extracted);
+    ++m_state->revision;
     return {};
 }
 
@@ -293,6 +372,7 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeVisibility(
         }
     }
     m_state->active->input = std::move(*extracted);
+    ++m_state->revision;
     return {};
 }
 

@@ -282,6 +282,7 @@
         "rhi-set-binding-limits",
         "rhi-descriptor-heap-layout",
         "rhi-descriptor-heap-scene-layout",
+        "rhi-overlay-texture-registry",
         "rhi-set-binding-retirement",
         "sample-clear-frames",
         "sample-triangle-frames",
@@ -336,6 +337,7 @@
         "sample-free-camera-shadows",
         "sample-debug-views-and-overlay",
         "sample-four-config-benchmark-parity",
+        "sample-offscreen-viewport-parity",
         "runtime-system-inspect",
         "platform-window-create",
         "platform-window-vulkan-extensions",
@@ -343,6 +345,9 @@
         "platform-window-input",
         "app-paths-and-showroom-cli",
         "app-benchmark-run",
+        "editor-input-routing",
+        "editor-layout-and-selection",
+        "sample-editor-workbench",
         "sample-showroom-launch",
         "sample-four-config-benchmark-export",
         "sample-installed-package"
@@ -384,6 +389,8 @@
         "sample-free-camera-shadows",
         "sample-debug-views-and-overlay",
         "sample-four-config-benchmark-parity",
+        "sample-offscreen-viewport-parity",
+        "sample-editor-workbench",
         "runtime-system-inspect"
       ]
     },
@@ -639,6 +646,7 @@
         "rhi-set-binding-limits",
         "rhi-descriptor-heap-layout",
         "rhi-descriptor-heap-scene-layout",
+        "rhi-overlay-texture-registry",
         "rhi-set-binding-retirement",
         "sample-clear-frames",
         "sample-triangle-frames",
@@ -693,6 +701,7 @@
         "sample-free-camera-shadows",
         "sample-debug-views-and-overlay",
         "sample-four-config-benchmark-parity",
+        "sample-offscreen-viewport-parity",
         "runtime-system-inspect",
         "platform-window-create",
         "platform-window-vulkan-extensions",
@@ -700,6 +709,9 @@
         "platform-window-input",
         "app-paths-and-showroom-cli",
         "app-benchmark-run",
+        "editor-input-routing",
+        "editor-layout-and-selection",
+        "sample-editor-workbench",
         "sample-showroom-launch",
         "sample-four-config-benchmark-export",
         "sample-installed-package"
@@ -741,6 +753,8 @@
         "sample-free-camera-shadows",
         "sample-debug-views-and-overlay",
         "sample-four-config-benchmark-parity",
+        "sample-offscreen-viewport-parity",
+        "sample-editor-workbench",
         "runtime-system-inspect"
       ]
     },

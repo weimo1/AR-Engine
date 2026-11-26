@@ -122,11 +122,12 @@ Presentation::readScreenshot(Frame& frame, FrameScreenshot& screenshot) {
     }
     if (result == VK_SUCCESS) {
         std::memcpy(captured.rgba.data(), mapped, captured.rgba.size());
-        if (m_enableGBuffer && !m_spec.probes.normalizedCoords.empty()) {
+        if (m_enableGBuffer && !m_spec.probes.normalizedCoords.empty() &&
+            readback.probeExtent.width > 0u && readback.probeExtent.height > 0u) {
             auto& raw = captured.rawProbes.emplace();
             raw.sampleStrideBytes = m_spec.probes.sampleStrideBytes;
             raw.attachmentByteOffsets = m_spec.probes.attachmentByteOffsets;
-            raw.pixels = resolveProbePixels(m_swapchain.extent, m_spec.probes.normalizedCoords);
+            raw.pixels = resolveProbePixels(readback.probeExtent, m_spec.probes.normalizedCoords);
             raw.includesHdr = m_lighting != nullptr;
             const std::size_t totalProbeBytes =
                 static_cast<std::size_t>(raw.sampleStrideBytes) * raw.pixels.size();
@@ -156,11 +157,13 @@ Presentation::readScreenshot(Frame& frame, FrameScreenshot& screenshot) {
     return {};
 }
 
-void Presentation::copyRawProbes(VkCommandBuffer commands, VkBuffer destination) const {
-    if (m_spec.probes.normalizedCoords.empty()) {
+void Presentation::copyRawProbes(
+    VkCommandBuffer commands, const ViewportResources& viewport, VkBuffer destination) const {
+    if (m_spec.probes.normalizedCoords.empty() || viewport.extent.width == 0u ||
+        viewport.extent.height == 0u) {
         return;
     }
-    const auto& slot = m_swapchain.attachments[m_frameIndex];
+    const auto& slot = viewport.slots[m_frameIndex];
     const std::array images{
         slot.gbuffer[0].image,
         slot.gbuffer[1].image,
@@ -168,7 +171,7 @@ void Presentation::copyRawProbes(VkCommandBuffer commands, VkBuffer destination)
         slot.depth.image,
         slot.hdr.image};
     const std::uint32_t count = m_lighting ? 5u : 4u;
-    const auto pixels = resolveProbePixels(m_swapchain.extent, m_spec.probes.normalizedCoords);
+    const auto pixels = resolveProbePixels(viewport.extent, m_spec.probes.normalizedCoords);
     std::vector<VkBufferImageCopy> copies(pixels.size());
     const VkDeviceSize baseOffset = probeStart(m_swapchain.readbackBytes);
     for (std::uint32_t i = 0; i < count; ++i) {

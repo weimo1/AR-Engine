@@ -1,0 +1,6 @@
+# E2 实施顺序
+
+- [x] 1.1 **E2a-1 公开句柄、三尺寸映射、Graph 扩展与 Heap 336 槽布局**：更新 `rhi/Overlay.h`、`rhi/PresentationGraph.h`、`render/PresentationGraph.cpp`、`DescriptorHeapLayout.h`、`shaders/overlay.vert/.frag` 与 `rhi-descriptor-heap-scene-layout`，新增并跑通纯 CPU 用例 `rhi-overlay-texture-registry`。
+- [x] 1.2 **E2a-2 独立 `ViewportResources`、多纹理 `OverlayDraw` 与在途安全退役**：拆分 `ViewportResources.h/.cpp`、升级 `OverlayDraw`（64 逻辑纹理 / 65 物理槽 Set & Heap）、将场景管线改为动态 `Viewport`/`Scissor` 并在 `Presentation` 与 `RuntimeSession` 接入 `setSceneOutputMode`、`configureViewport`、`registerOverlayTexture`/`unregisterOverlayTexture`；新增并跑通真机 GPU 用例 `sample-offscreen-viewport-parity`（Set/Heap 全绿 + 既有回归全绿）。
+- [x] 1.3 **E2b-1 `SceneOutline`、`EditorShell`、ImGui Docking、中文回退字体与五大面板**：在 `RuntimeSession` 新增带 `sceneGeneration`/`revision` 的 `sceneOutline()` 与 `recentDiagnostics()`；在 `examples/triangle/editor/` 落地 `EditorShell`、`EditorPreferences` 与五大面板（`Scene View`、`Hierarchy`、`Inspector`、`Renderer Info`、`Console`），支持 `--pure-viewport` 与 `F11` 纯画面切换；新增并跑通 `editor-input-routing`、`editor-layout-and-selection` 与真机 GPU 用例 `sample-editor-workbench`。
+- [x] 1.4 **E2 阶段收口**：更新 `workflow/p0-checks.json`，在统一根 `build/` 跑通 Debug + RelWithDebInfo 完整双配置门禁（119/119 零警告），经 DSH 独立评审 `PASS` 后更新 `TASK.md` 并提交。

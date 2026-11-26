@@ -7,7 +7,8 @@ layout(location = 2) in vec4 inColor;
 layout(push_constant) uniform OverlayPush {
     vec2 scale;
     vec2 translate;
-    uint decodeSrgb;
+    uint flags;
+    uint textureSlot;
 } pc;
 
 layout(location = 0) out vec2 outUv;

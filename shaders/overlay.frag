@@ -1,11 +1,12 @@
 #version 460
 
-layout(set = 0, binding = 0) uniform sampler2D fontTexture;
+layout(set = 0, binding = 0) uniform sampler2D overlayTexture;
 
 layout(push_constant) uniform OverlayPush {
     vec2 scale;
     vec2 translate;
-    uint decodeSrgb;
+    uint flags;
+    uint textureSlot;
 } pc;
 
 layout(location = 0) in vec2 inUv;
@@ -20,10 +21,13 @@ vec3 srgbToLinear(vec3 c) {
 }
 
 void main() {
-    vec4 texel = texture(fontTexture, inUv);
-    vec4 color = inColor * texel;
-    if (pc.decodeSrgb != 0u) {
+    vec4 texel = texture(overlayTexture, inUv);
+    vec4 color = inColor;
+    if ((pc.flags & 1u) != 0u) {
         color.rgb = srgbToLinear(clamp(color.rgb, 0.0, 1.0));
     }
-    outColor = color;
+    if ((pc.flags & 2u) != 0u) {
+        texel.rgb = srgbToLinear(clamp(texel.rgb, 0.0, 1.0));
+    }
+    outColor = color * texel;
 }

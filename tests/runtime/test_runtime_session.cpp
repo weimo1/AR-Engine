@@ -35,6 +35,7 @@
 #include "rhi/RhiSession.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/RuntimeSession.h"
+#include "vulkan/OverlayTextureRegistry.h"
 #include "vulkan/binding/DescriptorHeapLayout.h"
 #include "vulkan/resources/ShadowIndirectBatching.h"
 
@@ -1194,8 +1195,9 @@ TEST_CASE(
     using namespace rhi::detail;
 
     // Scene Heap slot partitions match design.md:
-    // 256 scene + 10 per-frame attachments + 3 IBL + 2 shadow depth + 1 overlay font = 272 images,
-    // 8 indirect + 2 LightingFrame UBO = 10 buffers, 4 samplers.
+    // 256 scene + 10 per-frame attachments + 3 IBL + 2 shadow depth + 65 overlay (1 font + 2
+    // per-frame viewport + 62 user textures) = 336 images, 8 indirect + 2 LightingFrame UBO = 10
+    // buffers, 4 samplers.
     STATIC_REQUIRE(kHeapSceneImageLimit == 256u);
     STATIC_REQUIRE(kHeapExternalImageBase == 256u);
     STATIC_REQUIRE(kHeapAttachmentSlotsPerFrame == 5u);
@@ -1204,8 +1206,14 @@ TEST_CASE(
     STATIC_REQUIRE(kHeapEnvironmentImageCount == 3u);
     STATIC_REQUIRE(kHeapShadowImageBase == 269u);
     STATIC_REQUIRE(kHeapShadowImageCount == 2u);
+    STATIC_REQUIRE(kHeapOverlayImageBase == 271u);
     STATIC_REQUIRE(kHeapOverlayFontImage == 271u);
-    STATIC_REQUIRE(kHeapTotalSceneImages == 272u);
+    STATIC_REQUIRE(kHeapOverlayViewportImageBase == 272u);
+    STATIC_REQUIRE(kHeapOverlayViewportImageCount == 2u);
+    STATIC_REQUIRE(kHeapOverlayUserImageBase == 274u);
+    STATIC_REQUIRE(kHeapOverlayUserImageCount == 62u);
+    STATIC_REQUIRE(kHeapOverlayImageCount == 65u);
+    STATIC_REQUIRE(kHeapTotalSceneImages == 336u);
     STATIC_REQUIRE(kHeapIndirectBufferCount == 8u);
     STATIC_REQUIRE(kHeapLightingBufferBase == 8u);
     STATIC_REQUIRE(kHeapLightingBufferCount == 2u);
@@ -1243,7 +1251,7 @@ TEST_CASE(
     const auto plan = planDescriptorHeaps(limits, sceneCapacity);
     REQUIRE(plan.has_value());
     CHECK(plan->imageStride == 64u);
-    CHECK(plan->imageRegionSize == 272u * 64u);
+    CHECK(plan->imageRegionSize == 336u * 64u);
     CHECK(plan->bufferStride == 32u);
     CHECK(plan->bufferBaseOffset >= plan->imageRegionSize);
     CHECK((plan->bufferBaseOffset % limits.bufferDescriptorAlignment) == 0u);
@@ -3877,5 +3885,465 @@ TEST_CASE(
         CHECK(heapGpu.fullView.rgba == setGpu.fullView.rgba);
         CHECK(heapGpu.partialView.rgba == setGpu.partialView.rgba);
         CHECK(heapGpu.zeroView.rgba == setGpu.zeroView.rgba);
+    }
+}
+
+TEST_CASE(
+    "Overlay texture registry handles capacity, generations, 3-size mapping, and ViewportColor "
+    "PresentationGraph",
+    "[rhi-overlay-texture-registry]") {
+    using namespace rhi;
+    using rhi::detail::OverlayTextureRegistry;
+
+    // 1. Symmetric 64-bit OverlayTextureId packing/unpacking.
+    constexpr OverlayTextureId sampleId{42u, 0x12345678u};
+    STATIC_REQUIRE(sampleId.valid());
+    STATIC_REQUIRE(unpackOverlayTextureId(packOverlayTextureId(sampleId)) == sampleId);
+    STATIC_REQUIRE(!OverlayTextureId{}.valid());
+
+    // 2. Registry capacity (64 logical: 0=font, 1=viewport x2 slots, 2..63=62 user textures).
+    OverlayTextureRegistry registry{};
+    CHECK_FALSE(registry.resolve(kFontOverlayTextureId, 0u).has_value());
+    registry.setFontReady(true);
+    const auto fontResolved = registry.resolve(kFontOverlayTextureId, 0u);
+    REQUIRE(fontResolved.has_value());
+    CHECK(fontResolved->physicalSlot == OverlayTextureRegistry::kPhysicalFontSlot);
+    CHECK(fontResolved->decodeTexelSrgb);
+    CHECK_FALSE(registry.resolve(OverlayTextureId{0u, 2u}, 0u).has_value());
+
+    // Viewport generation & frame-slot physical mapping + sRGB hardware decode flag.
+    CHECK_FALSE(registry.viewportTextureId().valid());
+    registry.setViewportState(7u, true, true);
+    const OverlayTextureId vpId = registry.viewportTextureId();
+    REQUIRE(vpId == OverlayTextureId{kOverlayViewportTextureIndex, 7u});
+    const auto vpSlot0 = registry.resolve(vpId, 0u);
+    const auto vpSlot1 = registry.resolve(vpId, 1u);
+    REQUIRE(vpSlot0.has_value());
+    REQUIRE(vpSlot1.has_value());
+    CHECK(vpSlot0->physicalSlot == OverlayTextureRegistry::kPhysicalViewportSlotBase);
+    CHECK(vpSlot1->physicalSlot == OverlayTextureRegistry::kPhysicalViewportSlotBase + 1u);
+    CHECK_FALSE(vpSlot0->decodeTexelSrgb); // Hardware sRGB attachment already decodes on sample.
+    CHECK_FALSE(
+        registry.resolve(OverlayTextureId{kOverlayViewportTextureIndex, 6u}, 0u).has_value());
+    registry.setViewportState(8u, true, false); // UNORM fallback needs shader sRGB decode.
+    const auto vpUnorm = registry.resolve(registry.viewportTextureId(), 0u);
+    REQUIRE(vpUnorm.has_value());
+    CHECK(vpUnorm->decodeTexelSrgb);
+    CHECK_FALSE(registry.resolve(vpId, 0u).has_value()); // Previous generation now stale.
+
+    // Fill all 62 user slots, verify 63rd rejects cleanly, release & reallocate bumps generation.
+    std::vector<OverlayTextureId> allocated;
+    allocated.reserve(kOverlayUserTextureCapacity);
+    for (std::uint32_t i = 0u; i < kOverlayUserTextureCapacity; ++i) {
+        auto id = registry.allocateUser((i % 2u) == 0u);
+        REQUIRE(id.has_value());
+        allocated.push_back(*id);
+    }
+    CHECK(registry.activeUserCount() == kOverlayUserTextureCapacity);
+    const auto overCap = registry.allocateUser(true);
+    REQUIRE_FALSE(overCap.has_value());
+    CHECK(overCap.error().category == core::ErrorCategory::InvalidState);
+
+    const OverlayTextureId oldFirst = allocated[0];
+    REQUIRE(registry.releaseUser(oldFirst).has_value());
+    CHECK_FALSE(registry.resolve(oldFirst, 0u).has_value());
+    CHECK_FALSE(registry.releaseUser(oldFirst).has_value());
+
+    const auto reused = registry.allocateUser(false);
+    REQUIRE(reused.has_value());
+    CHECK(reused->index == oldFirst.index);
+    CHECK(reused->generation == oldFirst.generation + 1u);
+    const auto reusedResolved = registry.resolve(*reused, 0u);
+    REQUIRE(reusedResolved.has_value());
+    CHECK_FALSE(reusedResolved->decodeTexelSrgb);
+    CHECK_FALSE(registry.resolve(oldFirst, 0u).has_value());
+
+    // 3. Three-size viewport coordinate mapping (logical panel -> pixel render extent -> pick).
+    const ViewportRect panel{120.F, 40.F, 640.F, 360.F};
+    const ViewportRequest extent150 = computeViewportRenderExtent(panel, 1.5F, 1.5F);
+    CHECK(extent150 == ViewportRequest{960u, 540u});
+    CHECK(computeViewportRenderExtent({0.F, 0.F, 0.F, 360.F}, 1.F, 1.F) == ViewportRequest{0u, 0u});
+    CHECK(
+        computeViewportRenderExtent({0.F, 0.F, -10.F, 100.F}, 1.F, 1.F) == ViewportRequest{0u, 0u});
+    CHECK(
+        computeViewportRenderExtent({0.F, 0.F, 10000.F, 5000.F}, 2.F, 2.F, 4096u) ==
+        ViewportRequest{4096u, 4096u});
+
+    const auto centerPx = mapPanelPointToViewportPixel(440.F, 220.F, panel, extent150);
+    REQUIRE(centerPx.has_value());
+    CHECK((*centerPx)[0] == Catch::Approx(480.F));
+    CHECK((*centerPx)[1] == Catch::Approx(270.F));
+    CHECK_FALSE(mapPanelPointToViewportPixel(119.F, 220.F, panel, extent150).has_value());
+    CHECK_FALSE(mapPanelPointToViewportPixel(760.F, 220.F, panel, extent150).has_value());
+    CHECK_FALSE(mapPanelPointToViewportPixel(440.F, 220.F, panel, {0u, 0u}).has_value());
+
+    // 4. PresentationGraph EditorViewport active, collapsed (0x0), and !lighting validation.
+    PresentationGraphInput invalidEditor{};
+    invalidEditor.lighting = false;
+    invalidEditor.editorViewport = true;
+    invalidEditor.viewportActive = true;
+    CHECK_FALSE(ar::render::planPresentationGraph(invalidEditor).has_value());
+
+    PresentationGraphInput editorActive{};
+    editorActive.lighting = true;
+    editorActive.shadows = true;
+    editorActive.overlay = true;
+    editorActive.editorViewport = true;
+    editorActive.viewportActive = true;
+    editorActive.indirectProducer = IndirectProducer::GpuCompute;
+    const auto activePlan = ar::render::planPresentationGraph(editorActive);
+    REQUIRE(activePlan.has_value());
+    const auto& overlayBarriers =
+        activePlan->barriers[static_cast<std::size_t>(PresentationPass::Overlay)];
+    const bool transitionsViewportColor = std::ranges::any_of(overlayBarriers, [](const auto& b) {
+        return b.image == PresentationImage::ViewportColor &&
+               b.before == GraphLayout::ColorAttachment && b.after == GraphLayout::ShaderRead;
+    });
+    const bool clearsSwapchainOutput = std::ranges::any_of(overlayBarriers, [](const auto& b) {
+        return b.image == PresentationImage::Output && b.after == GraphLayout::ColorAttachment &&
+               b.discard;
+    });
+    CHECK(transitionsViewportColor);
+    CHECK(clearsSwapchainOutput);
+    CHECK_FALSE(
+        activePlan->indirectBarriers[static_cast<std::size_t>(IndirectPhase::Cull)].empty());
+
+    PresentationGraphInput editorCollapsed = editorActive;
+    editorCollapsed.viewportActive = false;
+    editorCollapsed.capture = true;
+    const auto collapsedPlan = ar::render::planPresentationGraph(editorCollapsed);
+    REQUIRE(collapsedPlan.has_value());
+    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Shadow)].empty());
+    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Geometry)].empty());
+    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Lighting)].empty());
+    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Display)].empty());
+    CHECK(collapsedPlan->indirectBarriers[static_cast<std::size_t>(IndirectPhase::Cull)].empty());
+    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Copy)].size() == 1u);
+}
+
+TEST_CASE(
+    "Offscreen ViewportResources, multi-texture OverlayDraw, and in-flight retirement match across "
+    "Set and Heap",
+    "[sample-offscreen-viewport-parity]") {
+    const auto shader = [](const char* name) {
+        std::ifstream input(
+            std::filesystem::path(AR_TEST_SHADER_DIR) / name, std::ios::binary | std::ios::ate);
+        const auto size = static_cast<std::streamoff>(input.tellg());
+        REQUIRE(size > 0);
+        REQUIRE(size % 4 == 0);
+        std::vector<std::uint32_t> words(static_cast<std::size_t>(size / 4));
+        REQUIRE(input.seekg(0).read(reinterpret_cast<char*>(words.data()), size));
+        return words;
+    };
+
+    const std::string baseRunId = "sample-offscreen-viewport-parity";
+    const std::filesystem::path runRoot = freshRunDirectory(baseRunId);
+    const std::filesystem::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const std::filesystem::path scenePath = showroomDir / "scene.json";
+    const std::filesystem::path assetRoot = showroomDir / "assets";
+
+    bool supportsHeap = false;
+    {
+        runtime::RuntimeConfig probe;
+        probe.mode = runtime::QueryMode::Inspect;
+        probe.query.loader = rhi::SystemLoader{};
+        probe.query.requestedApi = rhi::makeApiVersion(1, 3);
+        probe.query.device = rhi::ExplicitDeviceIndex{0};
+        probe.diagnostics.outputRoot = runRoot;
+        probe.diagnostics.runId = "probe";
+        auto probed = runtime::RuntimeSession::start(probe);
+        INFO(describeStart(probed));
+        REQUIRE(probed.has_value());
+        const auto& report = (*probed)->report();
+        supportsHeap = report.loaderApi >= rhi::kApiVersion1_4 &&
+                       report.deviceApi >= rhi::kApiVersion1_4 &&
+                       report.descriptorHeap == rhi::DescriptorHeapStatus::Supported;
+        REQUIRE((*probed)->close().resourcesReleased);
+    }
+
+    const auto directionalPacked = ar::render::packEnvironmentLighting(
+        ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
+    const rhi::EnvironmentUpload env{
+        directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
+    const rhi::TriangleShaders directShaders{
+        shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
+    const rhi::StaticIndirectShaders indirectShaders{
+        {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
+        shader("static_indirect.comp.spv"),
+        UINT32_MAX};
+    const rhi::ShadowMapConfig shadowCfg{
+        shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
+    const rhi::DeferredLighting lighting{
+        shader("fullscreen.vert.spv"),
+        shader("deferred_ibl_shadow.frag.spv"),
+        shader("display_sdr.frag.spv"),
+        0.F,
+        true,
+        shadowCfg};
+    const rhi::OverlayShaders overlayShaders{
+        shader("overlay.vert.spv"), shader("overlay.frag.spv")};
+
+    rhi::OverlayFontAtlas fontAtlas{};
+    fontAtlas.width = 4u;
+    fontAtlas.height = 4u;
+    fontAtlas.rgba.assign(4u * 4u * 4u, 255u);
+
+    const auto makeSolidTex = [](std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+        rhi::OverlayTextureDesc desc{};
+        desc.width = 4u;
+        desc.height = 4u;
+        desc.srgb = true;
+        desc.rgba.resize(4u * 4u * 4u);
+        for (std::size_t i = 0u; i < desc.rgba.size(); i += 4u) {
+            desc.rgba[i] = r;
+            desc.rgba[i + 1u] = g;
+            desc.rgba[i + 2u] = b;
+            desc.rgba[i + 3u] = 255u;
+        }
+        return desc;
+    };
+
+    const auto addQuad = [](rhi::OverlayDrawList& list,
+                            float x0,
+                            float y0,
+                            float x1,
+                            float y1,
+                            std::uint32_t abgr,
+                            rhi::OverlayTextureId tex) {
+        const auto baseV = static_cast<std::int32_t>(list.vertices.size());
+        const auto baseI = static_cast<std::uint32_t>(list.indices.size());
+        list.vertices.push_back({x0, y0, 0.F, 0.F, abgr});
+        list.vertices.push_back({x1, y0, 1.F, 0.F, abgr});
+        list.vertices.push_back({x1, y1, 1.F, 1.F, abgr});
+        list.vertices.push_back({x0, y1, 0.F, 1.F, abgr});
+        list.indices.push_back(0u);
+        list.indices.push_back(1u);
+        list.indices.push_back(2u);
+        list.indices.push_back(0u);
+        list.indices.push_back(2u);
+        list.indices.push_back(3u);
+        rhi::OverlayDrawCommand cmd{};
+        cmd.indexOffset = baseI;
+        cmd.indexCount = 6u;
+        cmd.vertexOffset = baseV;
+        cmd.clipX = static_cast<std::int32_t>(x0);
+        cmd.clipY = static_cast<std::int32_t>(y0);
+        cmd.clipWidth = static_cast<std::uint32_t>(x1 - x0);
+        cmd.clipHeight = static_cast<std::uint32_t>(y1 - y0);
+        cmd.texture = tex;
+        list.commands.push_back(cmd);
+    };
+
+    const auto pixelAt = [](const rhi::FrameScreenshot& frame, std::uint32_t x, std::uint32_t y) {
+        const std::size_t idx = (static_cast<std::size_t>(y) * frame.width + x) * 4u;
+        return std::array<int, 3>{
+            static_cast<int>(frame.rgba[idx]),
+            static_cast<int>(frame.rgba[idx + 1u]),
+            static_cast<int>(frame.rgba[idx + 2u])};
+    };
+
+    struct OffscreenRun {
+        rhi::FrameScreenshot directBase;
+        rhi::FrameScreenshot offscreenSameSize;
+        rhi::FrameScreenshot multiTexFrame;
+        rhi::FrameScreenshot collapsedFrame;
+        rhi::FrameScreenshot restoredFrame;
+        rhi::FrameScreenshot f11Direct;
+    };
+
+    const auto runPath = [&](bool heapMode, const std::string& runId) -> OffscreenRun {
+        runtime::RuntimeConfig config;
+        config.mode =
+            heapMode ? runtime::QueryMode::RequireProduct : runtime::QueryMode::Development;
+        config.query.loader = rhi::SystemLoader{};
+        config.query.device = rhi::ExplicitDeviceIndex{0};
+        config.query.requestedApi = heapMode ? rhi::kApiVersion1_4 : rhi::makeApiVersion(1, 3);
+        config.query.createGraphicsDevice = true;
+        config.query.enableScreenshot = true;
+        config.query.enableSetBinding = !heapMode;
+        config.query.enableDescriptorHeap = heapMode;
+        config.query.enableGBuffer = true;
+        config.staticAssetRoot = assetRoot;
+        config.query.triangleShaders = directShaders;
+        config.query.staticIndirect = indirectShaders;
+        config.query.deferredLighting = lighting;
+        config.query.overlayShaders = overlayShaders;
+        config.window.emplace();
+        config.window->width = 320;
+        config.window->height = 180;
+        config.window->visible = false;
+        config.window->title =
+            "AR offscreen viewport " + runId + " " + std::to_string(GetCurrentProcessId());
+        config.diagnostics.runId = runId;
+        config.diagnostics.outputRoot = runRoot;
+
+        auto session = runtime::RuntimeSession::start(config);
+        INFO(describeStart(session));
+        REQUIRE(session.has_value());
+        REQUIRE((*session)->openStaticScene(scenePath));
+        REQUIRE((*session)->replaceEnvironment(env, false));
+        REQUIRE((*session)->uploadOverlayFont(fontAtlas));
+
+        const auto presentCap = [&](rhi::FrameScreenshot& dst,
+                                    const rhi::OverlayDrawList* overlay = nullptr) {
+            auto st = (*session)->presentFrame(&dst, overlay);
+            INFO((st ? "" : st.error().message));
+            REQUIRE(st.has_value());
+            REQUIRE(*st == runtime::FrameStatus::Presented);
+        };
+        const auto presentNoWait = [&](const rhi::OverlayDrawList* overlay = nullptr) {
+            auto st = (*session)->presentFrame(nullptr, overlay);
+            INFO((st ? "" : st.error().message));
+            REQUIRE(st.has_value());
+            REQUIRE(*st == runtime::FrameStatus::Presented);
+        };
+
+        OffscreenRun out{};
+        // 1. Direct mode baseline at 320x180.
+        presentCap(out.directBase);
+
+        // 2. Switch to EditorViewport at identical 320x180: full-screen Scene View quad must match
+        //    Direct baseline within <= 1/255 per channel (proving zero double gamma / tone map).
+        REQUIRE((*session)->setSceneOutputMode(rhi::SceneOutputMode::EditorViewport));
+        auto vpSnap = (*session)->configureViewport({320u, 180u});
+        REQUIRE(vpSnap.has_value());
+        REQUIRE(vpSnap->available);
+        REQUIRE(vpSnap->texture.valid());
+
+        rhi::OverlayDrawList fullViewportQuad{320.F, 180.F, {}, {}, {}};
+        addQuad(fullViewportQuad, 0.F, 0.F, 320.F, 180.F, 0xFFFFFFFFu, vpSnap->texture);
+        presentCap(out.offscreenSameSize, &fullViewportQuad);
+
+        REQUIRE(out.offscreenSameSize.rgba.size() == out.directBase.rgba.size());
+        int maxColorDiff = 0;
+        for (std::size_t i = 0u; i < out.directBase.rgba.size(); ++i) {
+            const int d = std::abs(
+                static_cast<int>(out.offscreenSameSize.rgba[i]) -
+                static_cast<int>(out.directBase.rgba[i]));
+            maxColorDiff = (std::max)(maxColorDiff, d);
+        }
+        CHECK(maxColorDiff <= 1);
+        REQUIRE(out.offscreenSameSize.gbuffer.size() == out.directBase.gbuffer.size());
+
+        // 3. Multi-texture OverlayDraw: register red + green user textures, draw alongside viewport
+        //    and font quad; verify distinct sampled colors, stale ID rejection, and capacity cap.
+        auto redTex = (*session)->registerOverlayTexture(makeSolidTex(230u, 30u, 20u));
+        auto greenTex = (*session)->registerOverlayTexture(makeSolidTex(25u, 220u, 45u));
+        REQUIRE(redTex.has_value());
+        REQUIRE(greenTex.has_value());
+
+        rhi::OverlayDrawList multiList{320.F, 180.F, {}, {}, {}};
+        addQuad(multiList, 0.F, 0.F, 320.F, 180.F, 0xFFFFFFFFu, vpSnap->texture);
+        addQuad(multiList, 8.F, 8.F, 56.F, 56.F, 0xFFFFFFFFu, *redTex);
+        addQuad(multiList, 64.F, 8.F, 112.F, 56.F, 0xFFFFFFFFu, *greenTex);
+        addQuad(multiList, 120.F, 8.F, 168.F, 56.F, 0xFFE0A020u, rhi::kFontOverlayTextureId);
+        presentCap(out.multiTexFrame, &multiList);
+
+        const auto redPx = pixelAt(out.multiTexFrame, 32u, 32u);
+        const auto greenPx = pixelAt(out.multiTexFrame, 88u, 32u);
+        const auto blueFontPx = pixelAt(out.multiTexFrame, 144u, 32u);
+        CHECK(redPx[0] > 210);
+        CHECK(redPx[1] < 50);
+        CHECK(greenPx[1] > 200);
+        CHECK(greenPx[0] < 45);
+        CHECK(blueFontPx[2] > 200);
+
+        // Unregister redTex -> drawing with stale redTex ID is cleanly rejected without failing
+        // subsequent valid frames.
+        REQUIRE((*session)->unregisterOverlayTexture(*redTex));
+        rhi::OverlayDrawList staleList{320.F, 180.F, {}, {}, {}};
+        addQuad(staleList, 8.F, 8.F, 56.F, 56.F, 0xFFFFFFFFu, *redTex);
+        const auto staleStatus = (*session)->presentFrame(nullptr, &staleList);
+        REQUIRE_FALSE(staleStatus.has_value());
+        CHECK(staleStatus.error().category == core::ErrorCategory::InvalidArguments);
+
+        // Fill remaining user texture capacity and verify over-capacity registration fails cleanly.
+        std::vector<rhi::OverlayTextureId> filler;
+        for (std::uint32_t i = 0u; i < rhi::kOverlayUserTextureCapacity - 1u; ++i) {
+            auto id = (*session)->registerOverlayTexture(makeSolidTex(100u, 100u, 100u));
+            REQUIRE(id.has_value());
+            filler.push_back(*id);
+        }
+        const auto overCap = (*session)->registerOverlayTexture(makeSolidTex(100u, 100u, 100u));
+        REQUIRE_FALSE(overCap.has_value());
+        for (const auto id : filler) {
+            REQUIRE((*session)->unregisterOverlayTexture(id));
+        }
+        REQUIRE((*session)->unregisterOverlayTexture(*greenTex));
+
+        // 4. In-flight continuous drag-resize (no screenshot stall between frames!), collapse to
+        //    0x0, restore, F11 Direct toggle, back to EditorViewport, and window resize.
+        presentNoWait(&fullViewportQuad); // Frame slot A in-flight with 320x180
+        for (const auto [w, h] : std::array<std::pair<std::uint32_t, std::uint32_t>, 3>{
+                 {{448u, 252u}, {256u, 144u}, {384u, 216u}}}) {
+            auto nextSnap = (*session)->configureViewport({w, h});
+            REQUIRE(nextSnap.has_value());
+            REQUIRE(nextSnap->available);
+            CHECK(nextSnap->generation > vpSnap->generation);
+            vpSnap = nextSnap;
+            rhi::OverlayDrawList dragQuad{320.F, 180.F, {}, {}, {}};
+            addQuad(dragQuad, 16.F, 16.F, 304.F, 164.F, 0xFFFFFFFFu, vpSnap->texture);
+            presentNoWait(&dragQuad);
+        }
+
+        // Collapse to 0x0 while previous viewport frame is still in-flight!
+        auto collapsedSnap = (*session)->configureViewport({0u, 0u});
+        REQUIRE(collapsedSnap.has_value());
+        CHECK_FALSE(collapsedSnap->available);
+        CHECK_FALSE(collapsedSnap->texture.valid());
+        rhi::OverlayDrawList fontOnlyList{320.F, 180.F, {}, {}, {}};
+        addQuad(fontOnlyList, 20.F, 20.F, 80.F, 60.F, 0xFF30D040u, rhi::kFontOverlayTextureId);
+        presentCap(out.collapsedFrame, &fontOnlyList);
+        const auto collapsedQuadPx = pixelAt(out.collapsedFrame, 50u, 40u);
+        CHECK(collapsedQuadPx[1] > 180);
+
+        // Restore to 320x180 and draw Scene View again.
+        auto restoredSnap = (*session)->configureViewport({320u, 180u});
+        REQUIRE(restoredSnap.has_value());
+        REQUIRE(restoredSnap->available);
+        rhi::OverlayDrawList restoredQuad{320.F, 180.F, {}, {}, {}};
+        addQuad(restoredQuad, 0.F, 0.F, 320.F, 180.F, 0xFFFFFFFFu, restoredSnap->texture);
+        presentCap(out.restoredFrame, &restoredQuad);
+        CHECK(out.restoredFrame.rgba == out.offscreenSameSize.rgba);
+
+        // F11 toggle to Direct while previous EditorViewport frame is in-flight, then back.
+        presentNoWait(&restoredQuad);
+        REQUIRE((*session)->setSceneOutputMode(rhi::SceneOutputMode::Direct));
+        presentCap(out.f11Direct);
+        CHECK(out.f11Direct.rgba == out.directBase.rgba);
+
+        // Toggle back to EditorViewport and resize the outer swapchain window.
+        REQUIRE((*session)->setSceneOutputMode(rhi::SceneOutputMode::EditorViewport));
+        const std::wstring title(config.window->title.begin(), config.window->title.end());
+        const HWND window = FindWindowW(nullptr, title.c_str());
+        REQUIRE(window != nullptr);
+        REQUIRE(SetWindowPos(
+            window, nullptr, 0, 0, 440, 260, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+        rhi::OverlayDrawList resizedUi{440.F, 260.F, {}, {}, {}};
+        addQuad(resizedUi, 10.F, 10.F, 330.F, 190.F, 0xFFFFFFFFu, restoredSnap->texture);
+        presentNoWait(&resizedUi);
+
+        const auto closed = (*session)->close();
+        REQUIRE(closed.result == core::ResultKind::Success);
+        REQUIRE(closed.resourcesReleased);
+
+        std::ifstream events(runRoot / runId / "events.jsonl");
+        REQUIRE(events);
+        for (std::string line; std::getline(events, line);) {
+            const auto id = Json::parse(line).at("event_id").get<std::string>();
+            CHECK(id != "rhi.validation.error");
+        }
+        return out;
+    };
+
+    const OffscreenRun setRun = runPath(false, "set");
+    if (supportsHeap) {
+        const OffscreenRun heapRun = runPath(true, "heap");
+        CHECK(heapRun.directBase.rgba == setRun.directBase.rgba);
+        CHECK(heapRun.offscreenSameSize.rgba == setRun.offscreenSameSize.rgba);
+        CHECK(heapRun.multiTexFrame.rgba == setRun.multiTexFrame.rgba);
+        CHECK(heapRun.collapsedFrame.rgba == setRun.collapsedFrame.rgba);
+        CHECK(heapRun.restoredFrame.rgba == setRun.restoredFrame.rgba);
+        CHECK(heapRun.f11Direct.rgba == setRun.f11Direct.rgba);
     }
 }

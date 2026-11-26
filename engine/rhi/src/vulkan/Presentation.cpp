@@ -10,6 +10,7 @@
 #include "PresentationUtil.h"
 #include "binding/DescriptorHeapTable.h"
 #include "core/Diagnostics.h"
+#include "core/Profile.h"
 #include "resources/DeviceResources.h"
 #include "rhi/RhiSession.h"
 
@@ -362,36 +363,31 @@ std::expected<bool, core::Error> Presentation::createSwapchain(VkExtent2D frameb
             }
         }
     }
-    if (m_staticScene) {
-        const VkFormat depthFormat = toVkFormat(m_spec.depthFormat);
-        for (auto& slot : m_swapchain.attachments) {
-            const VkImageUsageFlags readUsage =
-                VK_IMAGE_USAGE_SAMPLED_BIT |
-                (m_enableScreenshot
-                     ? static_cast<VkImageUsageFlags>(VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
-                     : 0);
-            auto created = m_staticScene->createAttachment(
-                m_swapchain.extent,
-                depthFormat,
-                VK_IMAGE_ASPECT_DEPTH_BIT,
-                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (m_enableGBuffer ? readUsage : 0));
-            if (!created) {
-                return std::unexpected(created.error());
-            }
-            slot.depth = *created;
-            if (m_enableGBuffer) {
-                for (std::size_t index = 0; index < m_spec.gbufferFormats.size(); ++index) {
-                    auto attachment = m_staticScene->createAttachment(
-                        m_swapchain.extent,
-                        toVkFormat(m_spec.gbufferFormats[index]),
-                        VK_IMAGE_ASPECT_COLOR_BIT,
-                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | readUsage);
-                    if (!attachment) {
-                        return std::unexpected(attachment.error());
-                    }
-                    slot.gbuffer[index] = *attachment;
-                }
-            }
+    m_viewportColorFormat = selectViewportColorFormat(*format);
+    if (m_staticScene || m_lighting) {
+        auto directViewport = createViewportResources(m_swapchain.extent, false);
+        if (!directViewport) {
+            return std::unexpected(std::move(directViewport.error()));
+        }
+        m_directViewport = std::move(*directViewport);
+    }
+    if (m_editorViewport && m_editorViewport->viewportColorFormat != m_viewportColorFormat) {
+        const VkExtent2D prevExtent = m_editorViewport->extent;
+        auto recreated = createViewportResources(prevExtent, true);
+        if (!recreated) {
+            return std::unexpected(std::move(recreated.error()));
+        }
+        m_editorViewport = std::move(*recreated);
+        if (m_overlay) {
+            m_overlay->setViewportState(
+                static_cast<std::uint32_t>(m_editorViewport->generation),
+                true,
+                isSrgbFormat(m_editorViewport->viewportColorFormat));
+        }
+    }
+    if (m_lighting && m_heapBinding && m_environmentReady) {
+        if (auto written = writeEnvironmentHeapDescriptors(m_environment); !written) {
+            return std::unexpected(std::move(written.error()));
         }
     }
     if (m_shaders) {
@@ -410,13 +406,6 @@ std::expected<bool, core::Error> Presentation::createSwapchain(VkExtent2D frameb
         }
     }
     if (m_lighting) {
-        VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        if (m_enableScreenshot) {
-            usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        }
-        if (auto created = createLightingResources(usage); !created) {
-            return std::unexpected(created.error());
-        }
         if (auto created = createGraphicsPipeline(
                 toVkFormat(m_spec.hdrFormat),
                 m_lighting->vertex,
@@ -424,7 +413,7 @@ std::expected<bool, core::Error> Presentation::createSwapchain(VkExtent2D frameb
                 m_swapchain.directPipeline,
                 PipelineKind::DeferredLighting);
             !created) {
-            return std::unexpected(created.error());
+            return std::unexpected(std::move(created.error()));
         }
         if (auto created = createGraphicsPipeline(
                 *format,
@@ -433,7 +422,18 @@ std::expected<bool, core::Error> Presentation::createSwapchain(VkExtent2D frameb
                 m_swapchain.displayPipeline,
                 PipelineKind::Display);
             !created) {
-            return std::unexpected(created.error());
+            return std::unexpected(std::move(created.error()));
+        }
+        if (m_viewportColorFormat != VK_FORMAT_UNDEFINED && m_viewportColorFormat != *format) {
+            if (auto created = createGraphicsPipeline(
+                    m_viewportColorFormat,
+                    m_lighting->vertex,
+                    m_lighting->displayFragment,
+                    m_swapchain.viewportDisplayPipeline,
+                    PipelineKind::Display);
+                !created) {
+                return std::unexpected(std::move(created.error()));
+            }
         }
     }
     if (m_overlay) {
@@ -443,6 +443,218 @@ std::expected<bool, core::Error> Presentation::createSwapchain(VkExtent2D frameb
     }
     m_requestedExtent = framebuffer;
     return true;
+}
+
+VkFormat Presentation::selectViewportColorFormat(VkFormat swapchainFormat) const noexcept {
+    constexpr VkFormatFeatureFlags required =
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    const auto supported = [&](VkFormat candidate) {
+        if (candidate == VK_FORMAT_UNDEFINED) {
+            return false;
+        }
+        VkFormatProperties props{};
+        vkGetPhysicalDeviceFormatProperties(m_physical, candidate, &props);
+        return (props.optimalTilingFeatures & required) == required;
+    };
+    if (isSrgbFormat(swapchainFormat)) {
+        for (const VkFormat candidate :
+             {swapchainFormat,
+              VK_FORMAT_R8G8B8A8_SRGB,
+              VK_FORMAT_B8G8R8A8_SRGB,
+              VK_FORMAT_R8G8B8A8_UNORM,
+              VK_FORMAT_B8G8R8A8_UNORM}) {
+            if (supported(candidate)) {
+                return candidate;
+            }
+        }
+    } else {
+        for (const VkFormat candidate :
+             {swapchainFormat, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM}) {
+            if (supported(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return swapchainFormat;
+}
+
+std::expected<std::shared_ptr<ViewportResources>, core::Error>
+Presentation::createViewportResources(VkExtent2D extent, bool createViewportColor) {
+    ViewportResources::CreateParams params{};
+    params.device = m_device;
+    params.staticScene = m_staticScene;
+    params.extent = extent;
+    params.spec = &m_spec;
+    params.enableGBuffer = m_enableGBuffer;
+    params.enableLighting = m_lighting != nullptr;
+    params.enableEnvironment = m_lighting != nullptr && m_lighting->environmentLighting;
+    params.enableShadow = m_lighting != nullptr && m_lighting->shadow.has_value();
+    params.enableScreenshot = m_enableScreenshot;
+    params.heapMode = m_heapBinding != nullptr;
+    params.createViewportColor = createViewportColor;
+    params.viewportColorFormat = m_viewportColorFormat;
+    params.lightingSetLayout = m_lightingSetLayout;
+    params.displaySetLayout = m_displaySetLayout;
+    params.shadowDepth = &m_shadowDepth;
+    params.lightingFrames = &m_lightingFrames;
+    params.environment = &m_environment;
+    params.environmentReady = m_environmentReady;
+    std::uint64_t nextGen = ++m_viewportGenCounter;
+    if ((nextGen & 0xffffffffu) == 0u) {
+        nextGen = ++m_viewportGenCounter;
+    }
+    params.generation = nextGen;
+    return ViewportResources::create(params);
+}
+
+void Presentation::retireCompletedViewports() noexcept {
+    AR_PROFILE_SCOPE_N("Viewport.Retire");
+    for (Frame& frame : m_frames) {
+        if (!frame.boundViewport) {
+            continue;
+        }
+        if (!frame.submitted.pending) {
+            frame.boundViewport.reset();
+            continue;
+        }
+        if (vkGetFenceStatus(m_device, frame.submitted.handle) == VK_SUCCESS) {
+            frame.submitted.pending = false;
+            frame.boundViewport.reset();
+        }
+    }
+    std::erase_if(m_retiredViewports, [](const std::shared_ptr<ViewportResources>& vp) {
+        return !vp || vp.use_count() == 1;
+    });
+}
+
+void Presentation::enforceRetiredViewportBudget() noexcept {
+    retireCompletedViewports();
+    while (m_retiredViewports.size() >= kMaxRetiredViewports) {
+        Frame* oldest = nullptr;
+        for (Frame& frame : m_frames) {
+            if (!frame.boundViewport || !frame.submitted.pending) {
+                continue;
+            }
+            const bool holdsRetired =
+                std::ranges::any_of(m_retiredViewports, [&](const auto& retired) {
+                    return retired.get() == frame.boundViewport.get();
+                });
+            if (holdsRetired && (oldest == nullptr || frame.submission < oldest->submission)) {
+                oldest = &frame;
+            }
+        }
+        if (oldest == nullptr) {
+            break;
+        }
+        const VkResult waited =
+            vkWaitForFences(m_device, 1u, &oldest->submitted.handle, VK_TRUE, kFrameTimeout);
+        if (waited != VK_SUCCESS && waited != VK_ERROR_DEVICE_LOST) {
+            break;
+        }
+        oldest->submitted.pending = false;
+        oldest->boundViewport.reset();
+        retireCompletedViewports();
+    }
+}
+
+std::expected<void, core::Error> Presentation::setSceneOutputMode(SceneOutputMode mode) {
+    if (mode == SceneOutputMode::EditorViewport &&
+        (!m_lighting || !m_enableGBuffer || !m_staticScene || !m_overlay)) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "editor offscreen viewport requires deferred lighting, GBuffer, static scene, and "
+                "overlay rendering",
+                std::nullopt});
+    }
+    m_outputMode = mode;
+    return {};
+}
+
+std::expected<ViewportSnapshot, core::Error>
+Presentation::configureViewport(ViewportRequest request) {
+    if (!m_lighting || !m_enableGBuffer || !m_staticScene || !m_overlay) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "offscreen viewport requires deferred lighting, GBuffer, static scene, and "
+                "overlay rendering",
+                std::nullopt});
+    }
+    constexpr std::uint32_t kMaxViewportExtent = 16384u;
+    if (request.width > kMaxViewportExtent || request.height > kMaxViewportExtent) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "offscreen viewport dimensions exceed maximum supported extent",
+                std::nullopt});
+    }
+    if (request.width == 0u || request.height == 0u) {
+        if (m_editorViewport) {
+            m_retiredViewports.push_back(std::move(m_editorViewport));
+            retireCompletedViewports();
+        }
+        m_overlay->setViewportState(0u, false, false);
+        return ViewportSnapshot{};
+    }
+    if (m_editorViewport && m_editorViewport->extent.width == request.width &&
+        m_editorViewport->extent.height == request.height &&
+        m_editorViewport->viewportColorFormat == m_viewportColorFormat) {
+        return viewportSnapshot();
+    }
+    enforceRetiredViewportBudget();
+    auto candidate = createViewportResources({request.width, request.height}, true);
+    if (!candidate) {
+        return std::unexpected(std::move(candidate.error()));
+    }
+    {
+        AR_PROFILE_SCOPE_N("Viewport.Publish");
+        if (m_editorViewport) {
+            m_retiredViewports.push_back(std::move(m_editorViewport));
+        }
+        m_editorViewport = std::move(*candidate);
+        m_overlay->setViewportState(
+            static_cast<std::uint32_t>(m_editorViewport->generation),
+            true,
+            isSrgbFormat(m_editorViewport->viewportColorFormat));
+        retireCompletedViewports();
+    }
+    return viewportSnapshot();
+}
+
+ViewportSnapshot Presentation::viewportSnapshot() const noexcept {
+    if (!m_editorViewport || m_editorViewport->extent.width == 0u ||
+        m_editorViewport->extent.height == 0u) {
+        return ViewportSnapshot{};
+    }
+    return ViewportSnapshot{
+        OverlayTextureId{
+            kOverlayViewportTextureIndex, static_cast<std::uint32_t>(m_editorViewport->generation)},
+        m_editorViewport->generation,
+        m_editorViewport->extent.width,
+        m_editorViewport->extent.height,
+        true};
+}
+
+std::expected<OverlayTextureId, core::Error>
+Presentation::registerOverlayTexture(const OverlayTextureDesc& desc) {
+    if (!m_overlay) {
+        return std::unexpected(unavailable("overlay rendering is not enabled"));
+    }
+    return m_overlay->registerTexture(desc);
+}
+
+std::expected<void, core::Error> Presentation::unregisterOverlayTexture(OverlayTextureId id) {
+    if (!m_overlay) {
+        return std::unexpected(unavailable("overlay rendering is not enabled"));
+    }
+    if (auto error = drainFrames()) {
+        return std::unexpected(std::move(*error));
+    }
+    return m_overlay->unregisterTexture(id);
 }
 
 std::expected<void, core::Error>
@@ -626,26 +838,30 @@ std::expected<std::vector<GpuFrameTimings>, core::Error> Presentation::drainComp
 std::expected<void, core::Error> Presentation::record(
     Frame& frame,
     const Image& image,
+    const ViewportResources* viewport,
+    bool editorViewport,
     VkBuffer capture,
     const PresentationGraphPlan* plan,
     const OverlayDrawList* overlay,
     bool overlayActive) {
     VkCommandBuffer commands = frame.commands;
-    const float inverseAspect = static_cast<float>(m_swapchain.extent.height) /
-                                static_cast<float>(m_swapchain.extent.width);
-    const bool activeShadows = activeShadowPass();
+    const bool sceneActive = !editorViewport || (viewport != nullptr);
+    const VkExtent2D sceneExtent = viewport ? viewport->extent : m_swapchain.extent;
+    const float inverseAspect =
+        static_cast<float>(sceneExtent.height) / static_cast<float>(sceneExtent.width);
+    const bool activeShadows = sceneActive && activeShadowPass();
     const DebugViewMode effectiveView =
         (m_debugView == DebugViewMode::ShadowDepth && !activeShadows) ? DebugViewMode::Final
                                                                       : m_debugView;
-    frame.timestampPassMask = kPassGeometry;
-    if (m_staticScene) {
+    frame.timestampPassMask = sceneActive ? kPassGeometry : 0u;
+    if (sceneActive && m_staticScene) {
         if (auto updated = m_staticScene->updateFrameView(m_frameIndex, m_frameView, inverseAspect);
             !updated) {
             return updated;
         }
     }
-    if (m_lighting) {
-        if (auto updated = writeLightingFrame(m_frameIndex, activeShadows); !updated) {
+    if (sceneActive && m_lighting) {
+        if (auto updated = writeLightingFrame(m_frameIndex, sceneExtent, activeShadows); !updated) {
             return updated;
         }
     }
@@ -672,7 +888,7 @@ std::expected<void, core::Error> Presentation::record(
     }
     if (plan && activeShadows) {
         frame.timestampPassMask |= kPassShadow;
-        recordShadow(commands, frame.queryPool, image, *plan);
+        recordShadow(commands, frame.queryPool, image, viewport, *plan);
     }
 
     VkImageMemoryBarrier2 barrier{};
@@ -691,158 +907,179 @@ std::expected<void, core::Error> Presentation::record(
     dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
     dependency.imageMemoryBarrierCount = 1;
     dependency.pImageMemoryBarriers = &barrier;
-    if (plan) {
-        recordGraphBarriers(commands, image, *plan, PresentationPass::Geometry);
-        dependency.imageMemoryBarrierCount = 0;
-        dependency.pImageMemoryBarriers = nullptr;
-    } else {
-        vkCmdPipelineBarrier2(commands, &dependency);
-    }
+    if (sceneActive) {
+        if (plan) {
+            recordGraphBarriers(commands, image, viewport, *plan, PresentationPass::Geometry);
+            dependency.imageMemoryBarrierCount = 0;
+            dependency.pImageMemoryBarriers = nullptr;
+        } else {
+            vkCmdPipelineBarrier2(commands, &dependency);
+        }
 
-    VkRenderingAttachmentInfo color{};
-    color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    color.imageView = image.view;
-    color.imageLayout = barrier.newLayout;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    color.clearValue.color = {
-        {m_spec.clearColor[0], m_spec.clearColor[1], m_spec.clearColor[2], m_spec.clearColor[3]}};
-    VkRenderingInfo rendering{};
-    rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    rendering.renderArea.extent = m_swapchain.extent;
-    rendering.layerCount = 1;
-    rendering.colorAttachmentCount = 1;
-    std::array<VkRenderingAttachmentInfo, 4> colors{};
-    colors[0] = color;
-    if (m_lighting) {
-        colors[0].imageView = VK_NULL_HANDLE;
-    }
-    rendering.pColorAttachments = colors.data();
-    if (m_enableGBuffer) {
-        const auto& attachments = m_swapchain.attachments[m_frameIndex].gbuffer;
-        for (std::size_t index = 0; index < attachments.size(); ++index) {
-            auto& target = colors[index + 1];
-            target = color;
-            target.imageView = attachments[index].view;
-            target.clearValue = {};
+        VkRenderingAttachmentInfo color{};
+        color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        color.imageView = image.view;
+        color.imageLayout = barrier.newLayout;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        color.clearValue.color = {
+            {m_spec.clearColor[0],
+             m_spec.clearColor[1],
+             m_spec.clearColor[2],
+             m_spec.clearColor[3]}};
+        VkRenderingInfo rendering{};
+        rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        rendering.renderArea.extent = sceneExtent;
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = 1;
+        std::array<VkRenderingAttachmentInfo, 4> colors{};
+        colors[0] = color;
+        if (m_lighting) {
+            colors[0].imageView = VK_NULL_HANDLE;
         }
-        rendering.colorAttachmentCount = static_cast<std::uint32_t>(colors.size());
-    }
-    VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    if (m_staticScene) {
-        const auto& depth = m_swapchain.attachments[m_frameIndex].depth;
-        if (!plan) {
-            VkImageMemoryBarrier2 transition{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-            transition.srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-                                      VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-            transition.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            transition.dstStageMask = transition.srcStageMask;
-            transition.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            transition.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            transition.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-            transition.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            transition.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            transition.image = depth.image;
-            transition.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-            VkDependencyInfo depthDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-            depthDependency.imageMemoryBarrierCount = 1;
-            depthDependency.pImageMemoryBarriers = &transition;
-            vkCmdPipelineBarrier2(commands, &depthDependency);
+        rendering.pColorAttachments = colors.data();
+        if (m_enableGBuffer && viewport) {
+            const auto& attachments = viewport->slots[m_frameIndex].gbuffer;
+            for (std::size_t index = 0; index < attachments.size(); ++index) {
+                auto& target = colors[index + 1];
+                target = color;
+                target.imageView = attachments[index].view;
+                target.clearValue = {};
+            }
+            rendering.colorAttachmentCount = static_cast<std::uint32_t>(colors.size());
         }
-        depthAttachment.imageView = depth.view;
-        depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depthAttachment.storeOp =
-            m_enableGBuffer ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        depthAttachment.clearValue.depthStencil = {m_spec.depthClear, 0};
-        rendering.pDepthAttachment = &depthAttachment;
-    }
-    const auto* cull = m_cullFrames[m_frameIndex];
-    const bool gpuCullActive =
-        (cull != nullptr) || (m_staticScene && plan && m_staticScene->gpuCullEnabled());
-    if (gpuCullActive) {
-        frame.timestampPassMask |= kPassCull;
-        writeTimestamp(
-            commands,
-            frame.queryPool,
-            TimestampSlot::CullBegin,
-            VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
-    }
-    if (cull) {
-        cull->recordCull(commands, m_cullObjects, true);
-    }
-    if (m_staticScene && plan && m_staticScene->gpuCullEnabled()) {
-        m_staticScene->cull(commands, m_frameIndex, *plan);
-    }
-    if (gpuCullActive) {
-        writeTimestamp(
-            commands,
-            frame.queryPool,
-            TimestampSlot::CullEnd,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-    }
-    writeTimestamp(
-        commands,
-        frame.queryPool,
-        TimestampSlot::GeometryBegin,
-        VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
-    vkCmdBeginRendering(commands, &rendering);
-    if (m_swapchain.pipeline) {
-        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_swapchain.pipeline);
-        if (m_bindingSet) {
-            vkCmdBindDescriptorSets(
+        VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        if (m_staticScene && viewport) {
+            const auto& depth = viewport->slots[m_frameIndex].depth;
+            if (!plan) {
+                VkImageMemoryBarrier2 transition{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                transition.srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                                          VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+                transition.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                transition.dstStageMask = transition.srcStageMask;
+                transition.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                           VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                transition.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                transition.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                transition.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                transition.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                transition.image = depth.image;
+                transition.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+                VkDependencyInfo depthDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                depthDependency.imageMemoryBarrierCount = 1;
+                depthDependency.pImageMemoryBarriers = &transition;
+                vkCmdPipelineBarrier2(commands, &depthDependency);
+            }
+            depthAttachment.imageView = depth.view;
+            depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depthAttachment.storeOp =
+                m_enableGBuffer ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            depthAttachment.clearValue.depthStencil = {m_spec.depthClear, 0};
+            rendering.pDepthAttachment = &depthAttachment;
+        }
+        const auto* cull = m_cullFrames[m_frameIndex];
+        const bool gpuCullActive =
+            (cull != nullptr) || (m_staticScene && plan && m_staticScene->gpuCullEnabled());
+        if (gpuCullActive) {
+            frame.timestampPassMask |= kPassCull;
+            writeTimestamp(
                 commands,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                m_pipelineLayout,
-                0,
-                1,
-                &m_bindingSet,
-                0,
-                nullptr);
+                frame.queryPool,
+                TimestampSlot::CullBegin,
+                VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
         }
         if (cull) {
-            cull->drawCull(commands);
-        } else if (m_staticScene) {
-            m_staticScene->record(
-                commands, m_pipelineLayout, m_frameView, inverseAspect, m_frameIndex);
-        } else {
-            vkCmdDraw(commands, 3, 1, 0, 0);
+            cull->recordCull(commands, m_cullObjects, true);
         }
-    }
-    vkCmdEndRendering(commands);
-    writeTimestamp(
-        commands,
-        frame.queryPool,
-        TimestampSlot::GeometryEnd,
-        VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
-    if (m_staticScene && plan && m_staticScene->gpuCullEnabled() &&
-        (capture || m_staticScene->readIndirectCountsEnabled())) {
-        m_staticScene->indirectReadback(commands, m_frameIndex, *plan);
-    }
-    if (m_lighting && plan) {
-        if (m_lighting->shadow && !activeShadows &&
-            m_shadowStates[m_frameIndex].layout != GraphLayout::ShaderRead) {
-            VkImageMemoryBarrier2 shadowInit{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-            shadowInit.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-            shadowInit.srcAccessMask = VK_ACCESS_2_NONE;
-            shadowInit.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            shadowInit.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-            shadowInit.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            shadowInit.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            shadowInit.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            shadowInit.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            shadowInit.image = m_shadowDepth[m_frameIndex].image;
-            shadowInit.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-            VkDependencyInfo shadowInitDep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-            shadowInitDep.imageMemoryBarrierCount = 1;
-            shadowInitDep.pImageMemoryBarriers = &shadowInit;
-            vkCmdPipelineBarrier2(commands, &shadowInitDep);
+        if (m_staticScene && plan && m_staticScene->gpuCullEnabled()) {
+            m_staticScene->cull(commands, m_frameIndex, *plan);
         }
-        frame.timestampPassMask |= kPassLighting | kPassDisplay;
-        recordLighting(commands, frame.queryPool, image, *plan, effectiveView);
+        if (gpuCullActive) {
+            writeTimestamp(
+                commands,
+                frame.queryPool,
+                TimestampSlot::CullEnd,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+        }
+        writeTimestamp(
+            commands,
+            frame.queryPool,
+            TimestampSlot::GeometryBegin,
+            VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+        vkCmdBeginRendering(commands, &rendering);
+        if (m_swapchain.pipeline) {
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_swapchain.pipeline);
+            const float h = static_cast<float>(sceneExtent.height);
+            const VkViewport vp{
+                0.F,
+                m_enableGBuffer ? h : 0.F,
+                static_cast<float>(sceneExtent.width),
+                m_enableGBuffer ? -h : h,
+                0.F,
+                1.F};
+            const VkRect2D scissor{{0, 0}, sceneExtent};
+            vkCmdSetViewport(commands, 0u, 1u, &vp);
+            vkCmdSetScissor(commands, 0u, 1u, &scissor);
+            if (m_bindingSet) {
+                vkCmdBindDescriptorSets(
+                    commands,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    m_pipelineLayout,
+                    0,
+                    1,
+                    &m_bindingSet,
+                    0,
+                    nullptr);
+            }
+            if (cull) {
+                cull->drawCull(commands);
+            } else if (m_staticScene) {
+                m_staticScene->record(
+                    commands, m_pipelineLayout, m_frameView, inverseAspect, m_frameIndex);
+            } else {
+                vkCmdDraw(commands, 3, 1, 0, 0);
+            }
+        }
+        vkCmdEndRendering(commands);
+        writeTimestamp(
+            commands,
+            frame.queryPool,
+            TimestampSlot::GeometryEnd,
+            VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
+        if (m_staticScene && plan && m_staticScene->gpuCullEnabled() &&
+            (capture || m_staticScene->readIndirectCountsEnabled())) {
+            m_staticScene->indirectReadback(commands, m_frameIndex, *plan);
+        }
+        if (m_lighting && plan && viewport) {
+            if (m_lighting->shadow && !activeShadows &&
+                m_shadowStates[m_frameIndex].layout != GraphLayout::ShaderRead) {
+                VkImageMemoryBarrier2 shadowInit{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                shadowInit.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                shadowInit.srcAccessMask = VK_ACCESS_2_NONE;
+                shadowInit.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                shadowInit.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                shadowInit.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                shadowInit.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                shadowInit.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                shadowInit.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                shadowInit.image = m_shadowDepth[m_frameIndex].image;
+                shadowInit.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+                VkDependencyInfo shadowInitDep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                shadowInitDep.imageMemoryBarrierCount = 1;
+                shadowInitDep.pImageMemoryBarriers = &shadowInit;
+                vkCmdPipelineBarrier2(commands, &shadowInitDep);
+            }
+            frame.timestampPassMask |= kPassLighting | kPassDisplay;
+            recordLighting(
+                commands, frame.queryPool, image, *viewport, editorViewport, *plan, effectiveView);
+        }
+    } else if (plan) {
+        dependency.imageMemoryBarrierCount = 0;
+        dependency.pImageMemoryBarriers = nullptr;
     }
-    if (overlayActive && m_overlay && overlay) {
+
+    if (overlayActive && m_overlay) {
         frame.timestampPassMask |= kPassOverlay;
         writeTimestamp(
             commands,
@@ -850,11 +1087,11 @@ std::expected<void, core::Error> Presentation::record(
             TimestampSlot::OverlayBegin,
             VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
         if (plan) {
-            recordGraphBarriers(commands, image, *plan, PresentationPass::Overlay);
+            recordGraphBarriers(commands, image, viewport, *plan, PresentationPass::Overlay);
         }
-        const bool srgb = m_swapchain.format == VK_FORMAT_B8G8R8A8_SRGB ||
-                          m_swapchain.format == VK_FORMAT_R8G8B8A8_SRGB;
-        m_overlay->record(commands, image.view, m_swapchain.extent, srgb, m_frameIndex, *overlay);
+        const bool srgb = isSrgbFormat(m_swapchain.format);
+        m_overlay->record(
+            commands, image.view, m_swapchain.extent, srgb, editorViewport, m_frameIndex, overlay);
         writeTimestamp(
             commands,
             frame.queryPool,
@@ -873,7 +1110,7 @@ std::expected<void, core::Error> Presentation::record(
         barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
         barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         if (plan) {
-            recordGraphBarriers(commands, image, *plan, PresentationPass::Copy);
+            recordGraphBarriers(commands, image, viewport, *plan, PresentationPass::Copy);
         } else {
             vkCmdPipelineBarrier2(commands, &dependency);
         }
@@ -881,8 +1118,8 @@ std::expected<void, core::Error> Presentation::record(
         region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.imageExtent = {m_swapchain.extent.width, m_swapchain.extent.height, 1};
         vkCmdCopyImageToBuffer(commands, image.handle, barrier.newLayout, capture, 1, &region);
-        if (m_enableGBuffer) {
-            copyRawProbes(commands, capture);
+        if (m_enableGBuffer && sceneActive && viewport) {
+            copyRawProbes(commands, *viewport, capture);
         }
 
         host.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
@@ -904,7 +1141,7 @@ std::expected<void, core::Error> Presentation::record(
         barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     }
     if (plan) {
-        recordGraphBarriers(commands, image, *plan, PresentationPass::Present);
+        recordGraphBarriers(commands, image, viewport, *plan, PresentationPass::Present);
     }
     if (!plan || capture) {
         vkCmdPipelineBarrier2(commands, &dependency);
@@ -947,6 +1184,48 @@ Presentation::draw(Frame& frame, bool capture, const OverlayDrawList* overlay) {
         return std::unexpected(failed("waiting for the frame fences", result));
     }
     harvestTimestamps(frame);
+    frame.boundViewport.reset();
+    retireCompletedViewports();
+
+    const bool editorViewport = (m_outputMode == SceneOutputMode::EditorViewport);
+    std::shared_ptr<ViewportResources> activeViewport =
+        editorViewport ? m_editorViewport : m_directViewport;
+    const bool sceneActive = !editorViewport || (activeViewport != nullptr);
+
+    // Validate overlay commands and stage dynamic UI buffers BEFORE acquiring a swapchain image so
+    // invalid/stale OverlayTextureIds fail cleanly without poisoning swapchain state.
+    bool overlayActive = false;
+    if (m_overlay && (overlay != nullptr || editorViewport)) {
+        auto prepared = m_overlay->prepareFrame(m_frameIndex, overlay, editorViewport);
+        if (!prepared) {
+            return std::unexpected(std::move(prepared.error()));
+        }
+        overlayActive = *prepared;
+    }
+
+    // Rebind ONLY the idle current frame slot's Heap/Overlay descriptors when the target viewport
+    // generation changed; sibling in-flight frame slots keep their descriptors & images intact.
+    if (activeViewport) {
+        if (m_heapBinding && m_lighting &&
+            m_slotBoundAttachmentGen[m_frameIndex] != activeViewport->generation) {
+            if (auto written = writeAttachmentHeapDescriptorsForSlot(m_frameIndex, *activeViewport);
+                !written) {
+                return std::unexpected(std::move(written.error()));
+            }
+            m_slotBoundAttachmentGen[m_frameIndex] = activeViewport->generation;
+        }
+        if (editorViewport && activeViewport->hasViewportColor && m_overlay &&
+            m_slotBoundOverlayViewportGen[m_frameIndex] != activeViewport->generation) {
+            const auto& vpColor = activeViewport->slots[m_frameIndex].viewportColor;
+            if (auto bound = m_overlay->bindViewportSlot(
+                    m_frameIndex, vpColor.image, vpColor.view, activeViewport->viewportColorFormat);
+                !bound) {
+                return std::unexpected(std::move(bound.error()));
+            }
+            m_slotBoundOverlayViewportGen[m_frameIndex] = activeViewport->generation;
+        }
+    }
+
     result = vkResetCommandPool(m_device, frame.pool, 0);
     if (result != VK_SUCCESS) {
         return std::unexpected(failed("vkResetCommandPool", result));
@@ -973,12 +1252,12 @@ Presentation::draw(Frame& frame, bool capture, const OverlayDrawList* overlay) {
     const bool suboptimalAcquire = result == VK_SUBOPTIMAL_KHR;
     frame.acquired.pending = true;
     auto& image = m_swapchain.images[imageIndex];
-    auto& slot = m_swapchain.attachments[m_frameIndex];
     const auto cpuStart = std::chrono::steady_clock::now();
     CpuFrameTimings cpuTimings{};
-    const float inverseAspect = static_cast<float>(m_swapchain.extent.height) /
-                                static_cast<float>(m_swapchain.extent.width);
-    if (m_staticScene && m_staticScene->cpuCullEnabled()) {
+    const VkExtent2D sceneExtent = activeViewport ? activeViewport->extent : m_swapchain.extent;
+    const float inverseAspect =
+        static_cast<float>(sceneExtent.height) / static_cast<float>(sceneExtent.width);
+    if (sceneActive && m_staticScene && m_staticScene->cpuCullEnabled()) {
         auto culled = m_staticScene->cullCpu(m_frameIndex, m_frameView, inverseAspect);
         if (!culled) {
             return std::unexpected(std::move(culled.error()));
@@ -990,20 +1269,13 @@ Presentation::draw(Frame& frame, bool capture, const OverlayDrawList* overlay) {
     }
     const auto recordStart = std::chrono::steady_clock::now();
     std::optional<PresentationGraphPlan> graph;
-    const bool activeShadows = activeShadowPass();
+    const bool activeShadows = sceneActive && activeShadowPass();
     const DebugViewMode effectiveView =
         (m_debugView == DebugViewMode::ShadowDepth && !activeShadows) ? DebugViewMode::Final
                                                                       : m_debugView;
-    bool overlayActive = false;
-    if (overlay && m_overlay) {
-        auto prepared = m_overlay->prepareFrame(m_frameIndex, *overlay);
-        if (!prepared) {
-            return std::unexpected(std::move(prepared.error()));
-        }
-        overlayActive = *prepared;
-    }
     if (m_planPresentation && m_enableGBuffer) {
-        auto states = slot.graphStates;
+        PresentationStates states =
+            activeViewport ? activeViewport->slots[m_frameIndex].graphStates : PresentationStates{};
         states[std::to_underlying(PresentationImage::Output)] = image.state;
         states[std::to_underlying(PresentationImage::ShadowDepth)] = m_shadowStates[m_frameIndex];
         auto planned = m_planPresentation(
@@ -1015,11 +1287,13 @@ Presentation::draw(Frame& frame, bool capture, const OverlayDrawList* overlay) {
              activeShadows,
              effectiveView,
              overlayActive,
-             m_staticScene && m_staticScene->readIndirectCountsEnabled()});
+             m_staticScene && m_staticScene->readIndirectCountsEnabled(),
+             editorViewport,
+             activeViewport != nullptr});
         if (!planned) {
             return std::unexpected(std::move(planned.error()));
         }
-        if (!validGraphPlan(*planned, capture)) {
+        if (!validGraphPlan(*planned, activeViewport.get(), sceneActive, capture)) {
             return std::unexpected(
                 unavailable("presentation graph contains an invalid resource binding or barrier"));
         }
@@ -1028,6 +1302,8 @@ Presentation::draw(Frame& frame, bool capture, const OverlayDrawList* overlay) {
     if (auto recorded = record(
             frame,
             image,
+            activeViewport.get(),
+            editorViewport,
             capture ? m_swapchain.readbacks[&frame - m_frames.data()].buffer : VK_NULL_HANDLE,
             graph ? &*graph : nullptr,
             overlay,
@@ -1059,6 +1335,7 @@ Presentation::draw(Frame& frame, bool capture, const OverlayDrawList* overlay) {
     const auto submitEnd = std::chrono::steady_clock::now();
     frame.submitted.pending = result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST;
     if (frame.submitted.pending) {
+        frame.boundViewport = activeViewport;
         frame.submission = ++m_submission;
         if (result == VK_SUCCESS) {
             frame.hasPendingTimestamps = true;
@@ -1075,21 +1352,28 @@ Presentation::draw(Frame& frame, bool capture, const OverlayDrawList* overlay) {
         return std::unexpected(failed("vkQueueSubmit2", result));
     }
 
+    m_swapchain.readbacks[m_frameIndex].probeExtent =
+        (sceneActive && activeViewport) ? activeViewport->extent : VkExtent2D{0u, 0u};
+
     if (graph) {
         constexpr auto output = std::to_underlying(PresentationImage::Output);
         constexpr auto shadowDepth = std::to_underlying(PresentationImage::ShadowDepth);
         image.state = graph->finalStates[output];
-        if (activeShadows) {
-            m_shadowStates[m_frameIndex] = graph->finalStates[shadowDepth];
-        } else if (
-            m_lighting && m_lighting->shadow &&
-            m_shadowStates[m_frameIndex].layout != GraphLayout::ShaderRead) {
-            m_shadowStates[m_frameIndex] = {
-                GraphLayout::ShaderRead, std::to_underlying(GraphUsage::FragmentSample)};
+        if (sceneActive) {
+            if (activeShadows) {
+                m_shadowStates[m_frameIndex] = graph->finalStates[shadowDepth];
+            } else if (
+                m_lighting && m_lighting->shadow &&
+                m_shadowStates[m_frameIndex].layout != GraphLayout::ShaderRead) {
+                m_shadowStates[m_frameIndex] = {
+                    GraphLayout::ShaderRead, std::to_underlying(GraphUsage::FragmentSample)};
+            }
         }
-        slot.graphStates = graph->finalStates;
-        slot.graphStates[output] = {};
-        slot.graphStates[shadowDepth] = {};
+        if (activeViewport) {
+            activeViewport->slots[m_frameIndex].graphStates = graph->finalStates;
+            activeViewport->slots[m_frameIndex].graphStates[output] = {};
+            activeViewport->slots[m_frameIndex].graphStates[shadowDepth] = {};
+        }
     }
 
     VkSwapchainPresentFenceInfoKHR presentFence{};
@@ -1152,7 +1436,9 @@ std::expected<PresentStatus, core::Error> Presentation::presentFrame(
     auto& frame = m_frames[m_frameIndex];
     auto result = draw(frame, screenshot != nullptr || m_deferCapture, overlay);
     if (!result) {
-        m_failed = true;
+        if (result.error().stage != core::ErrorStage::Validation) {
+            m_failed = true;
+        }
         return std::unexpected(std::move(result.error()));
     }
     m_rebuild = *result != DrawStatus::Presented;
@@ -1260,8 +1546,13 @@ Presentation::publishEnvironment(const EnvironmentUpload& upload, bool verifyRol
     }
     std::swap(m_environment, *candidate);
     m_environmentReady = true;
-    if (!m_heapBinding && m_swapchain.handle) {
-        writeEnvironmentDescriptors();
+    if (!m_heapBinding) {
+        if (m_directViewport) {
+            m_directViewport->writeEnvironmentDescriptors(m_environment);
+        }
+        if (m_editorViewport) {
+            m_editorViewport->writeEnvironmentDescriptors(m_environment);
+        }
     }
     m_staticScene->destroyEnvironment(*candidate);
     return {};
@@ -1273,6 +1564,7 @@ std::optional<core::Error> Presentation::close() {
         return error;
     }
     for (Frame& frame : m_frames) {
+        frame.boundViewport.reset();
         if (frame.queryPool) {
             vkDestroyQueryPool(m_device, frame.queryPool, nullptr);
         }
@@ -1296,6 +1588,11 @@ std::optional<core::Error> Presentation::close() {
         m_overlay.reset();
     }
     destroySwapchain();
+    m_retiredViewports.clear();
+    m_editorViewport.reset();
+    m_directViewport.reset();
+    m_slotBoundAttachmentGen = {};
+    m_slotBoundOverlayViewportGen = {};
     if (m_heapBinding) {
         resetEnvironmentHeapDescriptors();
         resetShadowHeapDescriptors();
@@ -1340,29 +1637,30 @@ std::optional<core::Error> Presentation::close() {
 }
 
 void Presentation::destroySwapchain() noexcept {
+    for (Frame& frame : m_frames) {
+        frame.boundViewport.reset();
+    }
+    retireCompletedViewports();
     if (m_overlay) {
         m_overlay->destroyPipeline();
+        for (std::size_t i = 0u; i < 2u; ++i) {
+            m_overlay->resetViewportSlot(i);
+        }
     }
     if (m_heapBinding) {
         resetAttachmentHeapDescriptors();
     }
-    if (m_swapchain.lightingPool) {
-        vkDestroyDescriptorPool(m_device, m_swapchain.lightingPool, nullptr);
-    }
-    for (VkPipeline pipeline : {m_swapchain.directPipeline, m_swapchain.displayPipeline}) {
+    m_slotBoundAttachmentGen = {};
+    m_slotBoundOverlayViewportGen = {};
+    for (VkPipeline pipeline :
+         {m_swapchain.directPipeline,
+          m_swapchain.displayPipeline,
+          m_swapchain.viewportDisplayPipeline}) {
         if (pipeline) {
             vkDestroyPipeline(m_device, pipeline, nullptr);
         }
     }
-    if (m_staticScene) {
-        for (auto& slot : m_swapchain.attachments) {
-            for (auto& attachment : slot.gbuffer) {
-                m_staticScene->destroyAttachment(attachment);
-            }
-            m_staticScene->destroyAttachment(slot.hdr);
-            m_staticScene->destroyAttachment(slot.depth);
-        }
-    }
+    m_directViewport.reset();
     for (const Image& image : m_swapchain.images) {
         if (image.view) {
             vkDestroyImageView(m_device, image.view, nullptr);

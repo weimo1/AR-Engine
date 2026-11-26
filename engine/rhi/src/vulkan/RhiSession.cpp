@@ -2557,6 +2557,41 @@ std::expected<void, core::Error> RhiSession::setDebugView(DebugViewMode mode) {
     return {};
 }
 
+std::expected<void, core::Error> RhiSession::setSceneOutputMode(SceneOutputMode mode) {
+    if (m_impl->closed || !m_impl->presenter) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active presentation session"));
+    }
+    return m_impl->presenter->setSceneOutputMode(mode);
+}
+
+SceneOutputMode RhiSession::sceneOutputMode() const noexcept {
+    if (m_impl->closed || !m_impl->presenter) {
+        return SceneOutputMode::Direct;
+    }
+    return m_impl->presenter->sceneOutputMode();
+}
+
+std::expected<ViewportSnapshot, core::Error>
+RhiSession::configureViewport(ViewportRequest request) {
+    if (m_impl->closed || !m_impl->presenter) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active presentation session"));
+    }
+    return m_impl->presenter->configureViewport(request);
+}
+
+ViewportSnapshot RhiSession::viewportSnapshot() const noexcept {
+    if (m_impl->closed || !m_impl->presenter) {
+        return ViewportSnapshot{};
+    }
+    return m_impl->presenter->viewportSnapshot();
+}
+
 std::expected<void, core::Error> RhiSession::uploadOverlayFont(const OverlayFontAtlas& atlas) {
     if (m_impl->closed || !m_impl->presenter || !m_impl->config.overlayShaders) {
         return std::unexpected(makeError(
@@ -2565,6 +2600,27 @@ std::expected<void, core::Error> RhiSession::uploadOverlayFont(const OverlayFont
             "overlay rendering is not enabled on this session"));
     }
     return m_impl->presenter->uploadOverlayFont(atlas);
+}
+
+std::expected<OverlayTextureId, core::Error>
+RhiSession::registerOverlayTexture(const OverlayTextureDesc& desc) {
+    if (m_impl->closed || !m_impl->presenter || !m_impl->config.overlayShaders) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "overlay rendering is not enabled on this session"));
+    }
+    return m_impl->presenter->registerOverlayTexture(desc);
+}
+
+std::expected<void, core::Error> RhiSession::unregisterOverlayTexture(OverlayTextureId id) {
+    if (m_impl->closed || !m_impl->presenter || !m_impl->config.overlayShaders) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "overlay rendering is not enabled on this session"));
+    }
+    return m_impl->presenter->unregisterOverlayTexture(id);
 }
 
 PresentMode RhiSession::activePresentMode() const noexcept {

@@ -156,6 +156,7 @@ set(AR_REQUIRED_RUNTIME_CASES
     runtime-destructor
     runtime-observation-settings
     rhi-descriptor-heap-scene-layout
+    rhi-overlay-texture-registry
     sample-resize
     sample-camera-view-update
     sample-static-scene-heap-gbuffer
@@ -164,6 +165,7 @@ set(AR_REQUIRED_RUNTIME_CASES
     sample-free-camera-shadows
     sample-debug-views-and-overlay
     sample-four-config-benchmark-parity
+    sample-offscreen-viewport-parity
 )
 
 add_executable(ar_runtime_tests
@@ -197,7 +199,7 @@ endforeach()
 # hosted CI runner) leave them out with `ctest -LE gpu`; keep it in step with gpu_cases in
 # workflow/p0-checks.json.
 set_tests_properties(runtime-system-inspect runtime-system-development PROPERTIES LABELS gpu)
-set_tests_properties(sample-resize sample-camera-view-update sample-static-scene-heap-gbuffer sample-static-scene-heap-gpu-driven sample-directional-shadow-parity sample-free-camera-shadows sample-debug-views-and-overlay sample-four-config-benchmark-parity PROPERTIES LABELS gpu TIMEOUT 90
+set_tests_properties(sample-resize sample-camera-view-update sample-static-scene-heap-gbuffer sample-static-scene-heap-gpu-driven sample-directional-shadow-parity sample-free-camera-shadows sample-debug-views-and-overlay sample-four-config-benchmark-parity sample-offscreen-viewport-parity PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_executable(ar_platform_tests platform/test_window.cpp platform/test_window_input.cpp)
@@ -444,14 +446,19 @@ target_compile_definitions(ar_rhi_tests PRIVATE
     AR_GPU_CULL_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/gpu_cull.comp.spv"
     AR_HEAP_PROBE_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/heap_probe.comp.spv")
 
+find_package(imgui CONFIG REQUIRED)
 add_executable(ar_app_tests
     triangle/test_app_paths.cpp
     triangle/test_benchmark_run.cpp
+    triangle/test_editor_workbench.cpp
     "${PROJECT_SOURCE_DIR}/examples/triangle/AppPaths.cpp"
     "${PROJECT_SOURCE_DIR}/examples/triangle/BenchmarkRun.cpp"
+    "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorTypes.cpp"
+    "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorPreferences.cpp"
+    "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorShell.cpp"
 )
 target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}/examples/triangle")
-target_link_libraries(ar_app_tests PRIVATE ar_assets ar_render ar_runtime nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
+target_link_libraries(ar_app_tests PRIVATE ar_assets ar_render ar_runtime imgui::imgui nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
 add_dependencies(ar_app_tests ar_triangle_shaders ar_engine_content)
 target_compile_definitions(ar_app_tests PRIVATE
     AR_SHOWROOM_SOURCE_DIR=u8"${PROJECT_SOURCE_DIR}/examples/triangle/content/showroom"
@@ -465,8 +472,15 @@ set_target_properties(ar_app_tests PROPERTIES
 )
 add_test(NAME app-paths-and-showroom-cli COMMAND ar_app_tests "[app-paths-and-showroom-cli]")
 add_test(NAME app-benchmark-run COMMAND ar_app_tests "[app-benchmark-run]")
-set_tests_properties(app-paths-and-showroom-cli app-benchmark-run PROPERTIES
+add_test(NAME editor-input-routing COMMAND ar_app_tests "[editor-input-routing]")
+add_test(NAME editor-layout-and-selection COMMAND ar_app_tests "[editor-layout-and-selection]")
+add_test(NAME sample-editor-workbench COMMAND ar_app_tests "[sample-editor-workbench]")
+set_tests_properties(app-paths-and-showroom-cli app-benchmark-run editor-input-routing editor-layout-and-selection PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
+)
+set_tests_properties(sample-editor-workbench PROPERTIES
+    LABELS "gpu" TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
 )
 
 add_test(NAME sample-showroom-launch

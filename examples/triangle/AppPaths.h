@@ -19,11 +19,19 @@ struct AppPaths {
     bool operator==(const AppPaths&) const = default;
 };
 
+enum class StartupDisplayMode : std::uint8_t {
+    EditorWorkbench = 0u,
+    PureViewport = 1u,
+    DirectAutomated = 2u,
+};
+
 // Minimal launch options for ar_engine. Interactive desktop startup requires zero arguments and
-// opens the built-in showroom with full deferred PBR, IBL, directional shadows, and free camera.
+// opens the built-in showroom in the dockable editor workbench (or pure viewport with
+// --pure-viewport).
 struct LaunchOptions {
     bool descriptorHeap = false;
     bool visible = true;
+    bool pureViewport = false;
     std::optional<std::uint32_t> frames;
     std::filesystem::path scene;
     std::filesystem::path assetRoot;
@@ -71,6 +79,8 @@ extractExplicitOutputArg(std::span<const std::wstring_view> args);
 
 [[nodiscard]] std::optional<LaunchOptions>
 parseLaunchOptions(std::span<const std::wstring_view> args, const AppPaths& paths);
+
+[[nodiscard]] StartupDisplayMode resolveStartupDisplayMode(const LaunchOptions& options) noexcept;
 
 [[nodiscard]] std::string_view launchUsageText() noexcept;
 

@@ -26,6 +26,14 @@ planPresentationGraph(const rhi::PresentationGraphInput& input) {
                 "debug display views require deferred lighting to be enabled",
                 {}});
     }
+    if (input.editorViewport && !input.lighting) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "editor offscreen viewport requires deferred lighting to be enabled",
+                {}});
+    }
     if (input.debugView == rhi::DebugViewMode::ShadowDepth && !input.shadows) {
         return std::unexpected(
             core::Error{
@@ -34,6 +42,9 @@ planPresentationGraph(const rhi::PresentationGraphInput& input) {
                 "shadow depth debug view requires directional shadows to be enabled",
                 {}});
     }
+    const bool sceneActive = !input.editorViewport || input.viewportActive;
+    const bool shadowsActive = input.shadows && sceneActive;
+    const bool lightingActive = input.lighting && sceneActive;
     using Image = rhi::PresentationImage;
     using Pass = rhi::PresentationPass;
     constexpr auto color = GraphUsage::ColorWrite;
@@ -50,6 +61,7 @@ planPresentationGraph(const rhi::PresentationGraphInput& input) {
         GraphImage{1, 1, GraphAspect::Depth},
         GraphImage{},
         GraphImage{1, 1, GraphAspect::Depth},
+        GraphImage{},
         GraphImage{1, 6},
         GraphImage{5, 6},
         GraphImage{},
@@ -82,7 +94,7 @@ planPresentationGraph(const rhi::PresentationGraphInput& input) {
     };
     std::array<GraphAccess, 37> environment{};
     std::size_t environmentCount = 0;
-    if (input.environment) {
+    if (input.environment && lightingActive) {
         for (std::uint32_t image = std::to_underlying(Image::Count); image < images.size();
              ++image) {
             for (std::uint32_t mip = 0; mip < images[image].mipCount; ++mip) {
@@ -96,7 +108,7 @@ planPresentationGraph(const rhi::PresentationGraphInput& input) {
     }
     std::array<GraphAccess, 7> display{};
     std::size_t displayCount = 0;
-    if (input.lighting) {
+    if (lightingActive) {
         // display_sdr.frag statically binds Hdr + GBuffer + Depth (and ShadowDepth when active) in
         // a single shader; keep all statically bound descriptors in ShaderRead across all 6 views
         // so Vulkan VUID-vkCmdDraw-imageLayout-00344 is satisfied on Descriptor Set and Heap alike.
@@ -105,12 +117,22 @@ planPresentationGraph(const rhi::PresentationGraphInput& input) {
         display[displayCount++] = access(Image::Normal, sample);
         display[displayCount++] = access(Image::Material, sample);
         display[displayCount++] = access(Image::Depth, sample);
-        if (input.shadows) {
+        if (shadowsActive) {
             display[displayCount++] = access(Image::ShadowDepth, sample);
         }
-        display[displayCount++] = access(Image::Output, color, true);
+        display[displayCount++] =
+            access(input.editorViewport ? Image::ViewportColor : Image::Output, color, true);
     }
-    const std::array overlay{access(Image::Output, color, false)};
+    std::array<GraphAccess, 2> overlay{};
+    std::size_t overlayCount = 0;
+    if (input.editorViewport) {
+        if (input.viewportActive) {
+            overlay[overlayCount++] = access(Image::ViewportColor, sample);
+        }
+        overlay[overlayCount++] = access(Image::Output, color, true);
+    } else if (input.overlay) {
+        overlay[overlayCount++] = access(Image::Output, color, false);
+    }
     const std::array readback{
         access(Image::Output, copy),
         access(Image::Albedo, copy),
@@ -119,20 +141,23 @@ planPresentationGraph(const rhi::PresentationGraphInput& input) {
         access(Image::Depth, copy),
         access(Image::Hdr, copy),
     };
+    const std::size_t readbackCount =
+        !input.capture ? 0u : (!sceneActive ? 1u : (input.lighting ? 6u : 5u));
     const std::array present{access(Image::Output, GraphUsage::Present)};
     const std::array passes{
         GraphPass{
-            input.shadows ? std::span<const GraphAccess>(shadow) : std::span<const GraphAccess>{}},
-        GraphPass{std::span(geometry).first(input.lighting ? 4 : 5)},
+            shadowsActive ? std::span<const GraphAccess>(shadow) : std::span<const GraphAccess>{}},
         GraphPass{
-            input.lighting ? std::span(lighting).first(input.shadows ? 6 : 5)
+            sceneActive ? std::span(geometry).first(input.lighting ? 4 : 5)
+                        : std::span<const GraphAccess>{}},
+        GraphPass{
+            lightingActive ? std::span(lighting).first(shadowsActive ? 6 : 5)
                            : std::span<const GraphAccess>{},
-            input.environment,
+            input.environment && lightingActive,
             std::span(environment).first(environmentCount)},
         GraphPass{std::span(display).first(displayCount)},
-        GraphPass{
-            input.overlay ? std::span<const GraphAccess>(overlay) : std::span<const GraphAccess>{}},
-        GraphPass{std::span(readback).first(input.capture ? (input.lighting ? 6 : 5) : 0)},
+        GraphPass{std::span(overlay).first(overlayCount)},
+        GraphPass{std::span(readback).first(readbackCount)},
         GraphPass{present},
     };
     const auto plan = planRenderGraph({images, passes, imports});
@@ -149,7 +174,7 @@ planPresentationGraph(const rhi::PresentationGraphInput& input) {
                 {}});
     }
     rhi::PresentationGraphPlan result{};
-    if (input.indirectProducer == rhi::IndirectProducer::GpuCompute) {
+    if (sceneActive && input.indirectProducer == rhi::IndirectProducer::GpuCompute) {
         using Buffer = rhi::IndirectBuffer;
         using Use = rhi::IndirectUse;
         using Phase = rhi::IndirectPhase;

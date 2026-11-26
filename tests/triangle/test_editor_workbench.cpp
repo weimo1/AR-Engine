@@ -1,0 +1,1050 @@
+#include "AppPaths.h"
+#include "core/Diagnostics.h"
+#include "editor/EditorPreferences.h"
+#include "editor/EditorShell.h"
+#include "editor/EditorTypes.h"
+#include "render/EnvironmentLighting.h"
+#include "runtime/RuntimeSession.h"
+#include "runtime/StaticSceneSession.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <nlohmann/json.hpp>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path testOutputRoot() {
+#ifdef _WIN32
+    wchar_t output[4096]{};
+    std::size_t length = 0;
+    REQUIRE(_wgetenv_s(&length, output, std::size(output), L"AR_TEST_OUTPUT_ROOT") == 0);
+    REQUIRE(length > 1);
+    return output;
+#else
+    const auto* output = std::getenv("AR_TEST_OUTPUT_ROOT");
+    REQUIRE(output != nullptr);
+    return output;
+#endif
+}
+
+struct TempDir {
+    fs::path path;
+
+    explicit TempDir(const fs::path& root, std::string_view prefix)
+        : path(
+              root /
+              (std::string(prefix) + "-" +
+               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
+        fs::create_directories(path);
+    }
+
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+std::optional<ar::app::LaunchOptions>
+parseArgs(std::initializer_list<std::wstring_view> args, const ar::app::AppPaths& paths) {
+    const std::vector<std::wstring_view> list(args);
+    return ar::app::parseLaunchOptions(std::span<const std::wstring_view>(list), paths);
+}
+
+std::vector<std::uint32_t> readSpvWords(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    const auto size = static_cast<std::streamoff>(input.tellg());
+    REQUIRE(size > 0);
+    REQUIRE(size % 4 == 0);
+    std::vector<std::uint32_t> words(static_cast<std::size_t>(size / 4));
+    REQUIRE(input.seekg(0).read(reinterpret_cast<char*>(words.data()), size));
+    return words;
+}
+
+bool isValidUtf8(std::string_view text) noexcept {
+    std::size_t i = 0u;
+    while (i < text.size()) {
+        const auto b0 = static_cast<unsigned char>(text[i]);
+        if (b0 < 0x80u) {
+            ++i;
+            continue;
+        }
+        if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1u >= text.size() ||
+                (static_cast<unsigned char>(text[i + 1u]) & 0xC0u) != 0x80u) {
+                return false;
+            }
+            i += 2u;
+            continue;
+        }
+        if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 2u >= text.size()) {
+                return false;
+            }
+            const auto b1 = static_cast<unsigned char>(text[i + 1u]);
+            const auto b2 = static_cast<unsigned char>(text[i + 2u]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b0 == 0xE0u && b1 < 0xA0u) ||
+                (b0 == 0xEDu && b1 >= 0xA0u)) {
+                return false;
+            }
+            i += 3u;
+            continue;
+        }
+        if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 3u >= text.size()) {
+                return false;
+            }
+            const auto b1 = static_cast<unsigned char>(text[i + 1u]);
+            const auto b2 = static_cast<unsigned char>(text[i + 2u]);
+            const auto b3 = static_cast<unsigned char>(text[i + 3u]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u ||
+                (b0 == 0xF0u && b1 < 0x90u) || (b0 == 0xF4u && b1 > 0x8Fu)) {
+                return false;
+            }
+            i += 4u;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+ar::runtime::FrameInputSnapshot makeSteadyWindowInput(int width = 1280, int height = 720) {
+    ar::runtime::FrameInputSnapshot snap{};
+    snap.windowSize = {width, height};
+    snap.framebufferSize = {width, height};
+    snap.focused = true;
+    snap.visible = true;
+    snap.minimized = false;
+    snap.closeRequested = false;
+    return snap;
+}
+
+} // namespace
+
+TEST_CASE(
+    "EditorInputRouter arbitrates Scene View RMB roam, focus loss, text/menu gates, F11, and CLI "
+    "modes",
+    "[editor-input-routing]") {
+    using ar::app::EditorInputFrame;
+    using ar::app::EditorInputRouter;
+    using ar::platform::CursorMode;
+
+    SECTION(
+        "RMB roam starts only inside Scene View, persists when dragging outside, and drops "
+        "first post-restore cursor delta") {
+        EditorInputRouter router(false);
+
+        // Clicking RMB outside Scene View (e.g., over Hierarchy) does not start camera roam.
+        EditorInputFrame outsidePress{};
+        outsidePress.sceneViewHovered = false;
+        outsidePress.sceneViewAvailable = true;
+        outsidePress.rmbDown = true;
+        outsidePress.rawCursorDeltaX = 12.0;
+        const auto d0 = router.step(outsidePress);
+        CHECK_FALSE(d0.cameraRoamActive);
+        CHECK(d0.desiredCursorMode == CursorMode::Normal);
+        CHECK(d0.captureMouseForUi);
+        CHECK(d0.captureKeyboardForUi);
+        CHECK(d0.cameraCursorDeltaX == 0.0);
+
+        // Release RMB outside first so next press is a clean rising edge inside Scene View.
+        EditorInputFrame releaseOutside{};
+        releaseOutside.sceneViewHovered = true;
+        releaseOutside.sceneViewAvailable = true;
+        releaseOutside.rmbDown = false;
+        static_cast<void>(router.step(releaseOutside));
+
+        // Pressing RMB inside Scene View enters roam and drops rising-edge delta.
+        EditorInputFrame startRoam{};
+        startRoam.sceneViewHovered = true;
+        startRoam.sceneViewAvailable = true;
+        startRoam.rmbDown = true;
+        startRoam.rawCursorDeltaX = 50.0;
+        startRoam.rawCursorDeltaY = -30.0;
+        const auto d1 = router.step(startRoam);
+        CHECK(d1.cameraRoamActive);
+        CHECK(d1.desiredCursorMode == CursorMode::Disabled);
+        CHECK_FALSE(d1.captureMouseForUi);
+        CHECK_FALSE(d1.captureKeyboardForUi);
+        CHECK(d1.allowCameraMovement);
+        CHECK(d1.discardFirstCursorDelta);
+        CHECK(d1.cameraCursorDeltaX == 0.0);
+        CHECK(d1.cameraCursorDeltaY == 0.0);
+
+        // Dragging cursor outside Scene View panel while holding RMB stays in roam with no jump.
+        EditorInputFrame dragOutside{};
+        dragOutside.sceneViewHovered = false;
+        dragOutside.sceneViewAvailable = true;
+        dragOutside.rmbDown = true;
+        dragOutside.rawCursorDeltaX = 18.5;
+        dragOutside.rawCursorDeltaY = -7.25;
+        dragOutside.rawScrollDeltaY = 1.0;
+        const auto d2 = router.step(dragOutside);
+        CHECK(d2.cameraRoamActive);
+        CHECK(d2.desiredCursorMode == CursorMode::Disabled);
+        CHECK_FALSE(d2.captureMouseForUi);
+        CHECK_FALSE(d2.captureKeyboardForUi);
+        CHECK_FALSE(d2.discardFirstCursorDelta);
+        CHECK(d2.cameraCursorDeltaX == Catch::Approx(18.5));
+        CHECK(d2.cameraCursorDeltaY == Catch::Approx(-7.25));
+        CHECK(d2.cameraScrollDeltaY == Catch::Approx(1.0));
+
+        // Releasing RMB exits roam, restores CursorMode::Normal, and discards deltas on exit frame.
+        EditorInputFrame releaseRmb{};
+        releaseRmb.sceneViewHovered = true;
+        releaseRmb.sceneViewAvailable = true;
+        releaseRmb.rmbDown = false;
+        releaseRmb.rawCursorDeltaX = 95.0;
+        releaseRmb.rawCursorDeltaY = 44.0;
+        const auto d3 = router.step(releaseRmb);
+        CHECK_FALSE(d3.cameraRoamActive);
+        CHECK(d3.desiredCursorMode == CursorMode::Normal);
+        CHECK(d3.discardFirstCursorDelta);
+        CHECK(d3.cameraCursorDeltaX == 0.0);
+        CHECK(d3.cameraCursorDeltaY == 0.0);
+
+        // First active frame after cursor restore also discards OS cursor-warp delta.
+        EditorInputFrame postRestore{};
+        postRestore.sceneViewHovered = true;
+        postRestore.sceneViewAvailable = true;
+        postRestore.rmbDown = false;
+        postRestore.rawCursorDeltaX = 410.0;
+        postRestore.rawCursorDeltaY = -220.0;
+        const auto d4 = router.step(postRestore);
+        CHECK_FALSE(d4.cameraRoamActive);
+        CHECK(d4.discardFirstCursorDelta);
+        CHECK(d4.cameraCursorDeltaX == 0.0);
+        CHECK(d4.cameraCursorDeltaY == 0.0);
+
+        // Subsequent normal frame has cleared the baseline-reset latch.
+        EditorInputFrame steady{};
+        steady.sceneViewHovered = true;
+        steady.sceneViewAvailable = true;
+        const auto d5 = router.step(steady);
+        CHECK_FALSE(d5.discardFirstCursorDelta);
+    }
+
+    SECTION("Alt-Tab focus loss and hidden window restore cursor and discard regain jump") {
+        EditorInputRouter router(false);
+
+        EditorInputFrame enter{};
+        enter.sceneViewHovered = true;
+        enter.sceneViewAvailable = true;
+        enter.rmbDown = true;
+        REQUIRE(router.step(enter).cameraRoamActive);
+
+        // Focus lost (Alt-Tab): immediately exit roam and restore cursor.
+        EditorInputFrame unfocused{};
+        unfocused.windowFocused = false;
+        unfocused.rmbDown = true;
+        unfocused.rawCursorDeltaX = 300.0;
+        const auto lost = router.step(unfocused);
+        CHECK_FALSE(lost.cameraRoamActive);
+        CHECK(lost.desiredCursorMode == CursorMode::Normal);
+        CHECK_FALSE(lost.allowCameraMovement);
+        CHECK(lost.discardFirstCursorDelta);
+        CHECK(lost.cameraCursorDeltaX == 0.0);
+
+        // Staying unfocused keeps the post-restore baseline discard latch armed.
+        const auto stillUnfocused = router.step(unfocused);
+        CHECK(stillUnfocused.discardFirstCursorDelta);
+
+        // Focus returns with a large OS jump: discarded on first active frame.
+        EditorInputFrame regained{};
+        regained.windowFocused = true;
+        regained.sceneViewHovered = true;
+        regained.sceneViewAvailable = true;
+        regained.rmbDown = false;
+        regained.rawCursorDeltaX = 640.0;
+        regained.rawCursorDeltaY = -360.0;
+        const auto back = router.step(regained);
+        CHECK(back.discardFirstCursorDelta);
+        CHECK(back.cameraCursorDeltaX == 0.0);
+        CHECK(back.cameraCursorDeltaY == 0.0);
+
+        // Re-enter roam then hide window -> exits roam and restores cursor.
+        REQUIRE(router.step(enter).cameraRoamActive);
+        EditorInputFrame hidden{};
+        hidden.windowVisible = false;
+        hidden.rmbDown = true;
+        const auto hid = router.step(hidden);
+        CHECK_FALSE(hid.cameraRoamActive);
+        CHECK(hid.desiredCursorMode == CursorMode::Normal);
+        CHECK(hid.discardFirstCursorDelta);
+    }
+
+    SECTION("text input, open menu, and gizmo block WASD/QE, roam, and F11 shortcuts") {
+        EditorInputRouter router(false);
+
+        EditorInputFrame textTyping{};
+        textTyping.sceneViewHovered = true;
+        textTyping.sceneViewAvailable = true;
+        textTyping.uiWantTextInput = true;
+        textTyping.rmbDown = true;
+        textTyping.f11Pressed = true;
+        const auto dText = router.step(textTyping);
+        CHECK_FALSE(dText.cameraRoamActive);
+        CHECK_FALSE(dText.allowCameraMovement);
+        CHECK_FALSE(dText.allowShortcuts);
+        CHECK(dText.captureKeyboardForUi);
+        CHECK_FALSE(dText.modeToggledThisFrame);
+        CHECK_FALSE(dText.pureViewportMode);
+
+        EditorInputFrame menuOpen{};
+        menuOpen.sceneViewHovered = true;
+        menuOpen.sceneViewAvailable = true;
+        menuOpen.menuOpen = true;
+        menuOpen.f11Pressed = true;
+        const auto dMenu = router.step(menuOpen);
+        CHECK_FALSE(dMenu.allowCameraMovement);
+        CHECK_FALSE(dMenu.allowShortcuts);
+        CHECK(dMenu.captureKeyboardForUi);
+        CHECK_FALSE(dMenu.modeToggledThisFrame);
+
+        EditorInputFrame gizmoDrag{};
+        gizmoDrag.sceneViewHovered = true;
+        gizmoDrag.sceneViewAvailable = true;
+        gizmoDrag.gizmoActive = true;
+        gizmoDrag.rmbDown = true;
+        const auto dGizmo = router.step(gizmoDrag);
+        CHECK_FALSE(dGizmo.cameraRoamActive);
+        CHECK(dGizmo.captureMouseForUi);
+    }
+
+    SECTION("F11 toggles pure viewport mode in router and preserves EditorShell layout") {
+        ar::app::EditorShellConfig cfg{};
+        cfg.initialPureViewport = false;
+        ar::app::EditorShell shell(cfg);
+        static_cast<void>(shell.buildFontAtlas());
+
+        ar::app::EditorFrameInput frame{};
+        frame.windowInput = makeSteadyWindowInput();
+        // Frame 1 initializes the DockBuilder split; frame 2 settles docked panel geometries.
+        static_cast<void>(shell.tick(frame));
+        const auto workbenchSteady = shell.tick(frame);
+        CHECK_FALSE(workbenchSteady.pureViewportMode);
+        CHECK_FALSE(workbenchSteady.drawList.commands.empty());
+        CHECK(workbenchSteady.requestedViewport.width > 100u);
+        CHECK(workbenchSteady.requestedViewport.width < 1280u);
+        CHECK(workbenchSteady.requestedViewport.height > 100u);
+        CHECK(workbenchSteady.requestedViewport.height < 720u);
+
+        // Press F11 -> enter Pure Viewport (no overlay draw commands).
+        frame.windowInput = makeSteadyWindowInput();
+        frame.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                ar::platform::UiInputEvent::Kind::Key,
+                ar::platform::KeyCode::F11,
+                ar::platform::MouseButton::Left,
+                true});
+        const auto pureFrame = shell.tick(frame);
+        CHECK(pureFrame.pureViewportMode);
+        CHECK(pureFrame.modeChanged);
+        CHECK(pureFrame.drawList.commands.empty());
+
+        // Press F11 again -> return to Workbench with layout preserved.
+        frame.windowInput = makeSteadyWindowInput();
+        frame.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                ar::platform::UiInputEvent::Kind::Key,
+                ar::platform::KeyCode::F11,
+                ar::platform::MouseButton::Left,
+                true});
+        const auto restored = shell.tick(frame);
+        CHECK_FALSE(restored.pureViewportMode);
+        CHECK(restored.modeChanged);
+        CHECK_FALSE(restored.drawList.commands.empty());
+        CHECK(restored.requestedViewport.width == workbenchSteady.requestedViewport.width);
+        CHECK(restored.requestedViewport.height == workbenchSteady.requestedViewport.height);
+    }
+
+    SECTION(
+        "CLI mode selection separates zero-arg workbench, --pure-viewport, and automated runs") {
+        const ar::app::AppPaths paths{
+            fs::path(u8"C:/ar-app/shaders"),
+            fs::path(u8"C:/ar-app/content"),
+            fs::path(u8"C:/ar-app/presets"),
+            fs::path(u8"C:/ar-app/output"),
+        };
+
+        const auto zeroArg = parseArgs({}, paths);
+        REQUIRE(zeroArg.has_value());
+        CHECK_FALSE(zeroArg->pureViewport);
+        CHECK(
+            ar::app::resolveStartupDisplayMode(*zeroArg) ==
+            ar::app::StartupDisplayMode::EditorWorkbench);
+
+        const auto pureArg = parseArgs({L"--pure-viewport"}, paths);
+        REQUIRE(pureArg.has_value());
+        CHECK(pureArg->pureViewport);
+        CHECK(
+            ar::app::resolveStartupDisplayMode(*pureArg) ==
+            ar::app::StartupDisplayMode::PureViewport);
+
+        const auto hiddenArg = parseArgs({L"--hidden", L"--frames", L"2"}, paths);
+        REQUIRE(hiddenArg.has_value());
+        CHECK(
+            ar::app::resolveStartupDisplayMode(*hiddenArg) ==
+            ar::app::StartupDisplayMode::DirectAutomated);
+
+        const auto shotArg = parseArgs({L"--screenshot", L"out.png", L"--frames", L"2"}, paths);
+        REQUIRE(shotArg.has_value());
+        CHECK(
+            ar::app::resolveStartupDisplayMode(*shotArg) ==
+            ar::app::StartupDisplayMode::DirectAutomated);
+
+        const auto benchArg = parseArgs({L"--benchmark", L"bench.json"}, paths);
+        REQUIRE(benchArg.has_value());
+        CHECK(
+            ar::app::resolveStartupDisplayMode(*benchArg) ==
+            ar::app::StartupDisplayMode::DirectAutomated);
+
+        CHECK_FALSE(parseArgs({L"--benchmark", L"bench.json", L"--pure-viewport"}, paths));
+        CHECK(ar::app::launchUsageText().find("--pure-viewport") != std::string_view::npos);
+    }
+}
+
+TEST_CASE(
+    "SceneOutline caching, duplicate-name selection, UTF-8 safety, preferences recovery, fonts, "
+    "and ConsoleBuffer behave deterministically",
+    "[editor-layout-and-selection]") {
+    const TempDir temp(testOutputRoot(), "editor-layout");
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const fs::path showroomAssets = showroomDir / "assets";
+
+    SECTION(
+        "SceneOutline rebuilds only on revision/generation change and distinguishes duplicate "
+        "Chinese names by stable ID") {
+        const fs::path sceneA = temp.path / "scene_a.json";
+        const fs::path sceneB = temp.path / "scene_b.json";
+        const std::string dupName = reinterpret_cast<const char*>(u8"重复球体");
+        const std::string rootName = reinterpret_cast<const char*>(u8"中文场景根节点");
+        const std::string altName = reinterpret_cast<const char*>(u8"新场景节点");
+
+        const nlohmann::json jsonA = {
+            {"version", 2},
+            {"camera",
+             {{"position", {0.0, 2.0, 6.0}},
+              {"orientation", {0.0, 0.0, 0.0, 1.0}},
+              {"fov_y", 0.7853982},
+              {"near", 0.1},
+              {"far", 100.0}}},
+            {"objects",
+             {
+                 {{"id", 1},
+                  {"name", rootName},
+                  {"position", {0.0, 0.0, 0.0}},
+                  {"rotation", {0.0, 0.0, 0.0, 1.0}},
+                  {"scale", {1.0, 1.0, 1.0}}},
+                 {{"id", 10},
+                  {"parent", 1},
+                  {"name", dupName},
+                  {"asset", "roughness_0.gltf"},
+                  {"visible", true},
+                  {"cast_shadows", true},
+                  {"position", {-1.5, 0.0, 0.0}},
+                  {"rotation", {0.0, 0.0, 0.0, 1.0}},
+                  {"scale", {1.0, 1.0, 1.0}}},
+                 {{"id", 20},
+                  {"parent", 1},
+                  {"name", dupName},
+                  {"asset", "metallic_4.gltf"},
+                  {"visible", true},
+                  {"cast_shadows", false},
+                  {"position", {1.5, 0.0, 0.0}},
+                  {"rotation", {0.0, 0.0, 0.0, 1.0}},
+                  {"scale", {1.0, 1.0, 1.0}}},
+             }},
+        };
+        const nlohmann::json jsonB = {
+            {"version", 2},
+            {"camera", jsonA["camera"]},
+            {"objects",
+             {
+                 {{"id", 10},
+                  {"name", altName},
+                  {"asset", "floor.gltf"},
+                  {"visible", true},
+                  {"cast_shadows", true},
+                  {"position", {0.0, 1.0, 0.0}},
+                  {"rotation", {0.0, 0.0, 0.0, 1.0}},
+                  {"scale", {1.0, 1.0, 1.0}}},
+             }},
+        };
+        {
+            std::ofstream outA(sceneA, std::ios::binary);
+            outA << jsonA.dump(2);
+            REQUIRE(outA.good());
+            std::ofstream outB(sceneB, std::ios::binary);
+            outB << jsonB.dump(2);
+            REQUIRE(outB.good());
+        }
+
+        ar::runtime::StaticSceneSession session(showroomAssets, true);
+        REQUIRE(session.open(sceneA).has_value());
+        CHECK(session.sceneGeneration() == 1u);
+        CHECK(session.revision() == 1u);
+
+        const auto& outline1 = session.sceneOutline();
+        CHECK(outline1.sceneGeneration == 1u);
+        CHECK(outline1.revision == 1u);
+        CHECK(outline1.nodes.size() == 3u);
+        CHECK(session.sceneOutlineBuildCount() == 1u);
+
+        // Steady frames must reuse the cached outline with zero rebuilds.
+        for (int i = 0; i < 5; ++i) {
+            CHECK(&session.sceneOutline() == &outline1);
+        }
+        CHECK(session.sceneOutlineBuildCount() == 1u);
+
+        // Duplicate-named nodes remain uniquely addressable by stable uint64_t ID.
+        const auto node10 = session.findSceneNode(10u);
+        const auto node20 = session.findSceneNode(20u);
+        REQUIRE(node10.has_value());
+        REQUIRE(node20.has_value());
+        CHECK(node10->name == dupName);
+        CHECK(node20->name == dupName);
+        CHECK(node10->position[0] == Catch::Approx(-1.5F));
+        CHECK(node20->position[0] == Catch::Approx(1.5F));
+        CHECK(node10->castShadows);
+        CHECK_FALSE(node20->castShadows);
+
+        ar::app::EditorSelection sel{outline1.sceneGeneration, 20u};
+        CHECK_FALSE(ar::app::reconcileSelection(sel, outline1));
+        CHECK(sel.objectId == 20u);
+
+        // Editing a node bumps revision and triggers exactly one outline rebuild.
+        REQUIRE(session.setNodeVisibility(20u, false, true).has_value());
+        CHECK(session.sceneGeneration() == 1u);
+        CHECK(session.revision() == 2u);
+        const auto& outline2 = session.sceneOutline();
+        CHECK(session.sceneOutlineBuildCount() == 2u);
+        CHECK(outline2.revision == 2u);
+        const auto it20 =
+            std::ranges::find_if(outline2.nodes, [](const auto& n) { return n.id == 20u; });
+        REQUIRE(it20 != outline2.nodes.end());
+        CHECK_FALSE(it20->visible);
+        CHECK(it20->castShadows);
+        // Same scene generation keeps selection valid.
+        CHECK_FALSE(ar::app::reconcileSelection(sel, outline2));
+
+        // Reopening a different scene increments sceneGeneration and invalidates stale selection,
+        // even if the new scene happens to contain an identical numeric ID (10).
+        ar::app::EditorSelection selId10{outline2.sceneGeneration, 10u};
+        REQUIRE(session.open(sceneB).has_value());
+        CHECK(session.sceneGeneration() == 2u);
+        CHECK(session.revision() == 1u);
+        const auto& outlineB = session.sceneOutline();
+        CHECK(session.sceneOutlineBuildCount() == 3u);
+        CHECK(outlineB.sceneGeneration == 2u);
+        CHECK(ar::app::reconcileSelection(selId10, outlineB));
+        CHECK_FALSE(selId10.valid());
+    }
+
+    SECTION(
+        "UTF-8 sanitization handles Chinese text, corrupt bytes, control chars, and truncation") {
+        const std::string chinese = reinterpret_cast<const char*>(u8"展示室/金属球_测试");
+        CHECK(ar::app::sanitizeDisplayUtf8(chinese, 64u) == chinese);
+
+        std::string broken = "abc";
+        broken.push_back(static_cast<char>(0xFF));
+        broken.push_back(static_cast<char>(0xFE));
+        broken.push_back('\n');
+        broken += "ok";
+        const std::string cleaned = ar::app::sanitizeDisplayUtf8(broken, 64u);
+        CHECK(isValidUtf8(cleaned));
+        CHECK(cleaned == "abc?? ok");
+
+        // Truncation of multi-byte UTF-8 must stay on valid codepoint boundaries.
+        const std::string longChinese =
+            reinterpret_cast<const char*>(u8"一二三四五六七八九十甲乙丙丁");
+        const std::string clipped = ar::app::sanitizeDisplayUtf8(longChinese, 14u);
+        CHECK(clipped.size() <= 14u);
+        CHECK(clipped.ends_with("..."));
+        CHECK(isValidUtf8(clipped));
+    }
+
+    SECTION("Preferences and layout ini recover safely from corruption and unwritable paths") {
+        const fs::path prefsFile = temp.path / "editor_prefs.json";
+        ar::app::EditorPreferences custom{};
+        custom.pureViewport = true;
+        custom.panels.console = false;
+        custom.panels.hierarchy = true;
+        custom.presetFilename = "custom_preset.json";
+        REQUIRE(ar::app::saveEditorPreferences(prefsFile, custom).has_value());
+
+        const auto reloaded = ar::app::loadEditorPreferences(prefsFile);
+        CHECK(reloaded.loadedFromFile);
+        CHECK(reloaded.warning.empty());
+        CHECK(reloaded.preferences == custom);
+
+        // Corrupt JSON falls back to factory defaults with warning.
+        {
+            std::ofstream out(prefsFile, std::ios::binary | std::ios::trunc);
+            out << "{corrupt_json";
+            REQUIRE(out.good());
+        }
+        const auto recovered = ar::app::loadEditorPreferences(prefsFile);
+        CHECK_FALSE(recovered.loadedFromFile);
+        CHECK_FALSE(recovered.warning.empty());
+        CHECK(recovered.preferences == ar::app::EditorPreferences{});
+
+        // Unwritable target (directory path) fails gracefully without throwing.
+        const fs::path dirAsTarget = temp.path / "unwritable_dir";
+        fs::create_directories(dirAsTarget);
+        CHECK_FALSE(ar::app::saveEditorPreferences(dirAsTarget, custom).has_value());
+
+        // Corrupted layout ini falls back cleanly.
+        const fs::path layoutFile = temp.path / "editor_layout.ini";
+        {
+            std::ofstream out(layoutFile, std::ios::binary | std::ios::trunc);
+            out << "garbage without sections";
+            REQUIRE(out.good());
+        }
+        const auto badIni = ar::app::loadLayoutIni(layoutFile);
+        CHECK_FALSE(badIni.iniText.has_value());
+        CHECK_FALSE(badIni.warning.empty());
+
+        const std::string validIni = "[Window][Scene View]\nPos=10,10\nSize=640,360\n";
+        REQUIRE(ar::app::saveLayoutIni(layoutFile, validIni).has_value());
+        const auto okIni = ar::app::loadLayoutIni(layoutFile);
+        REQUIRE(okIni.iniText.has_value());
+        CHECK(*okIni.iniText == validIni);
+    }
+
+    SECTION("Font fallback handles missing candidates and atlas extent budget without failing") {
+        // Default Windows font lookup succeeds (or cleanly falls back on headless images).
+        {
+            ar::app::EditorShell shell{};
+            const auto built = shell.buildFontAtlas();
+            CHECK(built.atlas.width > 0u);
+            CHECK(built.atlas.height > 0u);
+            CHECK(built.atlas.width <= 4096u);
+            CHECK(built.atlas.height <= 4096u);
+            CHECK(built.atlas.rgba.size() == built.atlas.width * built.atlas.height * 4u);
+        }
+        // Missing font paths fall back to built-in default font.
+        {
+            ar::app::EditorShellConfig cfg{};
+            cfg.fontCandidates = {temp.path / "missing_font_1.ttf", temp.path / "missing_2.ttc"};
+            ar::app::EditorShell shell(cfg);
+            const auto built = shell.buildFontAtlas();
+            CHECK(built.info.fallbackToBuiltin);
+            CHECK_FALSE(built.info.reason.empty());
+            CHECK(built.atlas.width > 0u);
+            CHECK(built.atlas.height > 0u);
+        }
+        // Tight atlas budget forces safe fallback to built-in default font.
+        {
+            ar::app::EditorShellConfig cfg{};
+            cfg.maxAtlasExtent = 64u;
+            ar::app::EditorShell shell(cfg);
+            const auto built = shell.buildFontAtlas();
+            CHECK(built.info.fallbackToBuiltin);
+            CHECK(built.atlas.width > 0u);
+            CHECK(built.atlas.height > 0u);
+        }
+    }
+
+    SECTION("ConsoleBuffer merges incrementally by sequence, filters copies, and tracks drops") {
+        ar::core::DiagnosticConfig diagCfg{};
+        diagCfg.outputRoot = temp.path / "diag";
+        diagCfg.runId = "console-ring-test";
+        diagCfg.minLevel = ar::core::LogLevel::Debug;
+        diagCfg.quota.memoryRingCapacity = 4u;
+        ar::core::RunSummaryIdentity id{};
+        id.buildId = "test-build";
+        id.inputHash = "test-hash";
+        id.configuration = "Debug";
+
+        auto diag = ar::core::DiagnosticSession::create(diagCfg, id);
+        REQUIRE(diag.has_value());
+
+        for (int i = 0; i < 6; ++i) {
+            ar::core::Event ev{};
+            ev.level = (i % 2 == 0) ? ar::core::LogLevel::Info : ar::core::LogLevel::Warning;
+            ev.module = "editor";
+            ev.eventId = "test.event." + std::to_string(i);
+            ev.message = (i == 5) ? "Validation warning spike" : ("Message #" + std::to_string(i));
+            REQUIRE((*diag)->emit(ev).has_value());
+        }
+
+        ar::app::ConsoleBuffer console;
+        const auto snap1 = (*diag)->recentEntries();
+        CHECK(snap1.entries.size() == 4u);
+        CHECK(snap1.droppedCount == 2u);
+        CHECK(snap1.totalRecorded == 6u);
+
+        console.merge(snap1);
+        CHECK(console.entries().size() == 4u);
+        CHECK(console.droppedCount() == 2u);
+        const auto seqAfterSnap1 = console.lastSequence();
+
+        // Re-merging identical snapshot must not duplicate entries.
+        console.merge(snap1);
+        CHECK(console.entries().size() == 4u);
+        CHECK(console.lastSequence() == seqAfterSnap1);
+
+        // Filter by level & text on lock-free local copy.
+        ar::app::ConsoleFilter filter{};
+        filter.showInfo = false;
+        filter.searchText = "validation";
+        const auto matches = console.filtered(filter);
+        REQUIRE(matches.size() == 1u);
+        CHECK(matches[0]->message == "Validation warning spike");
+
+        // Clear UI view keeps lastSequence so older entries do not reappear, while new ones append.
+        console.clearView();
+        CHECK(console.entries().empty());
+        console.merge(snap1);
+        CHECK(console.entries().empty());
+
+        ar::core::Event nextEv{};
+        nextEv.level = ar::core::LogLevel::Error;
+        nextEv.module = "rhi";
+        nextEv.eventId = "test.error";
+        nextEv.message = "Post-clear error";
+        REQUIRE((*diag)->emit(nextEv).has_value());
+        console.merge((*diag)->recentEntries());
+        REQUIRE(console.entries().size() == 1u);
+        CHECK(console.entries()[0].message == "Post-clear error");
+
+        ar::core::RunSummaryInput summary{};
+        summary.runId = diagCfg.runId;
+        summary.identity = id;
+        const auto ended = (*diag)->finish(summary);
+        CHECK(ended.diagnosticsComplete);
+    }
+}
+
+TEST_CASE(
+    "EditorShell full 5-panel workbench renders across Set and Heap and toggles cleanly via F11",
+    "[sample-editor-workbench]") {
+    const TempDir temp(testOutputRoot(), "editor-workbench");
+    const fs::path shaderDir(AR_TRIANGLE_DEPLOYED_SHADER_DIR);
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const fs::path scenePath = showroomDir / "scene.json";
+    const fs::path assetRoot = showroomDir / "assets";
+
+    bool supportsHeap = false;
+    {
+        ar::runtime::RuntimeConfig probe{};
+        probe.mode = ar::runtime::QueryMode::Inspect;
+        probe.query.loader = ar::rhi::SystemLoader{};
+        probe.query.requestedApi = ar::rhi::makeApiVersion(1, 3);
+        probe.query.device = ar::rhi::ExplicitDeviceIndex{0};
+        probe.diagnostics.outputRoot = temp.path / "probe";
+        probe.diagnostics.runId = "heap-probe";
+        auto probed = ar::runtime::RuntimeSession::start(probe);
+        REQUIRE(probed.has_value());
+        const auto& rep = (*probed)->report();
+        supportsHeap = rep.loaderApi >= ar::rhi::kApiVersion1_4 &&
+                       rep.deviceApi >= ar::rhi::kApiVersion1_4 &&
+                       rep.descriptorHeap == ar::rhi::DescriptorHeapStatus::Supported;
+        REQUIRE((*probed)->close().resourcesReleased);
+    }
+
+    const auto envPacked = ar::render::packEnvironmentLighting(
+        ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
+    const ar::rhi::EnvironmentUpload envUpload{
+        envPacked.diffuse, envPacked.specular, envPacked.brdf};
+    const ar::rhi::TriangleShaders directShaders{
+        readSpvWords(shaderDir / "gbuffer.vert.spv"),
+        readSpvWords(shaderDir / "gbuffer_bindless.frag.spv")};
+    const ar::rhi::StaticIndirectShaders indirectShaders{
+        {readSpvWords(shaderDir / "static_indirect.vert.spv"),
+         readSpvWords(shaderDir / "static_indirect.frag.spv")},
+        readSpvWords(shaderDir / "static_indirect.comp.spv"),
+        UINT32_MAX};
+    const ar::rhi::ShadowMapConfig shadowCfg{
+        readSpvWords(shaderDir / "shadow_direct.vert.spv"),
+        readSpvWords(shaderDir / "shadow_indirect.vert.spv"),
+        1024u};
+    const ar::rhi::DeferredLighting deferredLighting{
+        readSpvWords(shaderDir / "fullscreen.vert.spv"),
+        readSpvWords(shaderDir / "deferred_ibl_shadow.frag.spv"),
+        readSpvWords(shaderDir / "display_sdr.frag.spv"),
+        0.F,
+        true,
+        shadowCfg};
+    const ar::rhi::OverlayShaders overlayShaders{
+        readSpvWords(shaderDir / "overlay.vert.spv"), readSpvWords(shaderDir / "overlay.frag.spv")};
+
+    struct WorkbenchRunResult {
+        ar::rhi::FrameScreenshot directBaseline;
+        ar::rhi::FrameScreenshot workbenchShot;
+        ar::rhi::FrameScreenshot f11PureShot;
+        ar::rhi::ViewportRect sceneViewRect;
+    };
+
+    const auto runPath = [&](bool useHeap, const std::string& label) -> WorkbenchRunResult {
+        ar::runtime::RuntimeConfig config{};
+        config.mode =
+            useHeap ? ar::runtime::QueryMode::RequireProduct : ar::runtime::QueryMode::Development;
+        config.query.loader = ar::rhi::SystemLoader{};
+        config.query.requestedApi =
+            useHeap ? ar::rhi::kApiVersion1_4 : ar::rhi::makeApiVersion(1, 3);
+        config.query.device = ar::rhi::ExplicitDeviceIndex{0};
+        config.query.createGraphicsDevice = true;
+        config.query.enableDescriptorHeap = useHeap;
+        config.query.enableSetBinding = !useHeap;
+        config.query.enableGBuffer = true;
+        config.query.enableScreenshot = true;
+        config.query.triangleShaders = directShaders;
+        config.query.staticIndirect = indirectShaders;
+        config.query.deferredLighting = deferredLighting;
+        config.query.overlayShaders = overlayShaders;
+        config.staticAssetRoot = assetRoot;
+        config.window.emplace();
+        config.window->width = 960;
+        config.window->height = 540;
+        config.window->title = "AR Engine Workbench Test";
+        config.window->visible = false;
+        config.diagnostics.outputRoot = temp.path / ("diag-" + label);
+        config.diagnostics.runId = "workbench-" + label;
+
+        auto started = ar::runtime::RuntimeSession::start(config);
+        REQUIRE(started.has_value());
+        auto& session = **started;
+
+        REQUIRE(session.openStaticScene(scenePath).has_value());
+        REQUIRE(session.replaceEnvironment(envUpload, false).has_value());
+
+        // Verify RuntimeSession::sceneOutline() exposes all 14 showroom nodes and caches without
+        // rebuilding across consecutive reads.
+        const auto& outline = session.sceneOutline();
+        CHECK(outline.sceneGeneration == 1u);
+        CHECK(outline.revision == 1u);
+        CHECK(outline.nodes.size() == 14u);
+        CHECK(session.sceneOutlineBuildCount() == 1u);
+        CHECK(&session.sceneOutline() == &outline);
+        CHECK(session.sceneOutlineBuildCount() == 1u);
+
+        const auto node101 = session.findSceneNode(101u);
+        REQUIRE(node101.has_value());
+        CHECK(node101->hasMesh);
+
+        // 1. Pure Direct baseline capture (no overlay, SceneOutputMode::Direct).
+        WorkbenchRunResult out{};
+        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::Direct).has_value());
+        REQUIRE(session.presentFrame(nullptr, nullptr, true).has_value());
+        REQUIRE(session.presentFrame(&out.directBaseline, nullptr, true).has_value());
+        REQUIRE(out.directBaseline.width == 960u);
+        REQUIRE(out.directBaseline.height == 540u);
+
+        // 2. Construct real EditorShell, upload font atlas, emit a diagnostic log into Console.
+        ar::app::EditorShellConfig shellCfg{};
+        shellCfg.storageDirectory = temp.path / ("editor-state-" + label);
+        shellCfg.initialPureViewport = false;
+        ar::app::EditorShell shell(shellCfg);
+        const auto fontBuilt = shell.buildFontAtlas();
+        REQUIRE(fontBuilt.atlas.width > 0u);
+        REQUIRE(session.uploadOverlayFont(fontBuilt.atlas).has_value());
+
+        ar::core::Event diagEv{};
+        diagEv.level = ar::core::LogLevel::Info;
+        diagEv.module = "editor";
+        diagEv.eventId = "editor.test.start";
+        diagEv.message = reinterpret_cast<const char*>(u8"工作台验证启动: showroom");
+        REQUIRE(session.emitDiagnostic(diagEv).has_value());
+
+        shell.setSelection({outline.sceneGeneration, 101u});
+        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::EditorViewport).has_value());
+
+        const auto makeFrameInput = [&](bool pressF11) {
+            ar::app::EditorFrameInput fi{};
+            fi.deltaSeconds = 1.0F / 60.F;
+            fi.windowInput = makeSteadyWindowInput(960, 540);
+            if (pressF11) {
+                fi.windowInput.uiEvents.push_back(
+                    ar::platform::UiInputEvent{
+                        ar::platform::UiInputEvent::Kind::Key,
+                        ar::platform::KeyCode::F11,
+                        ar::platform::MouseButton::Left,
+                        true});
+            }
+            fi.viewport = session.viewportSnapshot();
+            fi.outline = &session.sceneOutline();
+            const auto sel = shell.selection();
+            if (sel.valid()) {
+                fi.selectedNodeDetails = session.findSceneNode(sel.objectId);
+            }
+            fi.diagnosticsSnapshot = session.recentDiagnostics();
+            fi.sceneRef = "showroom/scene.json";
+            fi.bindingPath = useHeap ? "Vulkan 1.4 Descriptor Heap" : "Vulkan 1.3 Descriptor Set";
+            fi.deviceName = session.report().deviceName;
+            fi.instanceCount = session.activeInstanceCount();
+            fi.cpuTimings = session.lastCpuTimings();
+            fi.appFrameMs = 16.6;
+            fi.gpuTimings = session.latestGpuTimings();
+            fi.activeCamera = *session.activeCamera();
+            fi.activeExposureEV = session.activeExposureEV();
+            fi.activeLight = *session.activeDirectionalLight();
+            fi.shadowsSupported = true;
+            fi.activeViewMode = session.activeDebugView();
+            fi.presetDirectory = temp.path / "presets";
+            return fi;
+        };
+
+        // Frame 1: initial layout computes Scene View size, presents UI chrome, then configures
+        // offscreen ViewportResources so Frame 2..4 render and sample live 3D Scene View.
+        auto actions1 = shell.tick(makeFrameInput(false));
+        REQUIRE_FALSE(actions1.pureViewportMode);
+        REQUIRE(actions1.requestedViewport.width > 120u);
+        REQUIRE(actions1.requestedViewport.height > 120u);
+        REQUIRE(session.presentFrame(nullptr, &actions1.drawList, true).has_value());
+        REQUIRE(session.configureViewport(actions1.requestedViewport).has_value());
+
+        // Frame 2 & 3: steady workbench frames sampling live ViewportColor + font atlas.
+        ar::app::EditorFrameActions steadyActions{};
+        for (int f = 0; f < 2; ++f) {
+            steadyActions = shell.tick(makeFrameInput(false));
+            bool sawFontTex = false;
+            bool sawViewportTex = false;
+            for (const auto& cmd : steadyActions.drawList.commands) {
+                if (cmd.texture == ar::rhi::kFontOverlayTextureId) {
+                    sawFontTex = true;
+                }
+                if (cmd.texture.index == ar::rhi::kOverlayViewportTextureIndex &&
+                    cmd.texture.valid()) {
+                    sawViewportTex = true;
+                }
+            }
+            CHECK(sawFontTex);
+            CHECK(sawViewportTex);
+            ar::rhi::FrameScreenshot* targetShot = (f == 1) ? &out.workbenchShot : nullptr;
+            REQUIRE(session.presentFrame(targetShot, &steadyActions.drawList, true).has_value());
+            const auto curVp = session.viewportSnapshot();
+            if (steadyActions.requestedViewport.width != curVp.width ||
+                steadyActions.requestedViewport.height != curVp.height) {
+                REQUIRE(session.configureViewport(steadyActions.requestedViewport).has_value());
+            }
+        }
+        out.sceneViewRect = steadyActions.sceneViewRect;
+        CHECK(session.sceneOutlineBuildCount() == 1u);
+
+        // Verify Scene View interior has non-flat rendered 3D colors.
+        REQUIRE(out.workbenchShot.width == 960u);
+        REQUIRE(out.workbenchShot.height == 540u);
+        std::set<std::uint32_t> sceneColors;
+        const int sx0 = std::max(0, static_cast<int>(out.sceneViewRect.x) + 8);
+        const int sy0 = std::max(0, static_cast<int>(out.sceneViewRect.y) + 8);
+        const int sx1 =
+            std::min(960, static_cast<int>(out.sceneViewRect.x + out.sceneViewRect.width) - 8);
+        const int sy1 =
+            std::min(540, static_cast<int>(out.sceneViewRect.y + out.sceneViewRect.height) - 8);
+        REQUIRE(sx1 > sx0 + 32);
+        REQUIRE(sy1 > sy0 + 32);
+        for (int y = sy0; y < sy1; y += 4) {
+            for (int x = sx0; x < sx1; x += 4) {
+                const std::size_t off =
+                    (static_cast<std::size_t>(y) * 960u + static_cast<std::size_t>(x)) * 4u;
+                const std::uint32_t packedRgb =
+                    (static_cast<std::uint32_t>(out.workbenchShot.rgba[off]) << 16) |
+                    (static_cast<std::uint32_t>(out.workbenchShot.rgba[off + 1u]) << 8) |
+                    static_cast<std::uint32_t>(out.workbenchShot.rgba[off + 2u]);
+                sceneColors.insert(packedRgb);
+            }
+        }
+        CHECK(sceneColors.size() >= 32u);
+
+        // 3. F11 -> switch to Pure Viewport (Direct) and verify exact parity with baseline!
+        const auto f11ToPure = shell.tick(makeFrameInput(true));
+        REQUIRE(f11ToPure.pureViewportMode);
+        REQUIRE(f11ToPure.modeChanged);
+        REQUIRE(f11ToPure.drawList.commands.empty());
+        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::Direct).has_value());
+        REQUIRE(session.presentFrame(nullptr, nullptr, true).has_value());
+        REQUIRE(session.presentFrame(&out.f11PureShot, nullptr, true).has_value());
+
+        int maxPureDiff = 0;
+        for (std::size_t i = 0u; i < out.directBaseline.rgba.size(); ++i) {
+            maxPureDiff = std::max(
+                maxPureDiff,
+                std::abs(
+                    static_cast<int>(out.directBaseline.rgba[i]) -
+                    static_cast<int>(out.f11PureShot.rgba[i])));
+        }
+        CHECK(maxPureDiff <= 1);
+
+        // 4. F11 again -> return cleanly to EditorViewport workbench and persist layout/prefs.
+        const auto f11Back = shell.tick(makeFrameInput(true));
+        REQUIRE_FALSE(f11Back.pureViewportMode);
+        REQUIRE(f11Back.modeChanged);
+        REQUIRE_FALSE(f11Back.drawList.commands.empty());
+        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::EditorViewport).has_value());
+        REQUIRE(session.presentFrame(nullptr, &f11Back.drawList, true).has_value());
+
+        shell.saveStateNow();
+        CHECK(fs::is_regular_file(shellCfg.storageDirectory / "editor_prefs.json"));
+        CHECK(fs::is_regular_file(shellCfg.storageDirectory / "editor_layout.ini"));
+
+        const auto ended = session.close();
+        CHECK(ended.resourcesReleased);
+        CHECK(ended.diagnosticsComplete);
+
+        // Ensure zero Vulkan validation errors across the full workbench lifecycle.
+        const fs::path eventsPath =
+            config.diagnostics.outputRoot / config.diagnostics.runId / "events.jsonl";
+        REQUIRE(fs::is_regular_file(eventsPath));
+        std::ifstream evStream(eventsPath);
+        std::string line;
+        while (std::getline(evStream, line)) {
+            if (line.empty()) {
+                continue;
+            }
+            const auto parsed = nlohmann::json::parse(line, nullptr, false);
+            REQUIRE_FALSE(parsed.is_discarded());
+            CHECK(parsed.value("event_id", std::string{}) != "rhi.validation.error");
+        }
+        return out;
+    };
+
+    const auto setResult = runPath(false, "set");
+    if (supportsHeap) {
+        const auto heapResult = runPath(true, "heap");
+        REQUIRE(setResult.workbenchShot.rgba.size() == heapResult.workbenchShot.rgba.size());
+        // Compare Scene View region + overall layout parity between Set and Heap.
+        int maxSceneDiff = 0;
+        std::size_t mismatchCount = 0u;
+        const int sx0 = std::max(0, static_cast<int>(setResult.sceneViewRect.x) + 4);
+        const int sy0 = std::max(0, static_cast<int>(setResult.sceneViewRect.y) + 4);
+        const int sx1 = std::min(
+            960, static_cast<int>(setResult.sceneViewRect.x + setResult.sceneViewRect.width) - 4);
+        const int sy1 = std::min(
+            540, static_cast<int>(setResult.sceneViewRect.y + setResult.sceneViewRect.height) - 4);
+        for (int y = sy0; y < sy1; ++y) {
+            for (int x = sx0; x < sx1; ++x) {
+                const std::size_t off =
+                    (static_cast<std::size_t>(y) * 960u + static_cast<std::size_t>(x)) * 4u;
+                for (std::size_t c = 0u; c < 3u; ++c) {
+                    const int diff = std::abs(
+                        static_cast<int>(setResult.workbenchShot.rgba[off + c]) -
+                        static_cast<int>(heapResult.workbenchShot.rgba[off + c]));
+                    maxSceneDiff = std::max(maxSceneDiff, diff);
+                    if (diff > 2) {
+                        ++mismatchCount;
+                    }
+                }
+            }
+        }
+        CHECK(maxSceneDiff <= 2);
+        CHECK(mismatchCount == 0u);
+    }
+}

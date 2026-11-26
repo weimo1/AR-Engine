@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-P0–P7 毕业交付基线已全部收口：零参数 `ar_engine` 展示室（Vulkan 1.3 Set / 1.4 Descriptor Heap 双路径等价、方向光阴影、自由相机、6 通道调试视图、ImGui 面板、四配置性能基准与独立便携运行包）完成双配置 111/111 验收并经 DSH 独立评审通过。各批方案与验收入口见[毕业交付的五项技术方案](docs/实施路线与阶段计划.md#毕业交付的五项技术方案)。
+P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视口与停靠式编辑器工作台）均已收口通过双配置门禁与 DSH 独立评审（119/119 零警告）。下一里程碑按第二阶段计划进入 E1（环境材质与渲染质量增强）。各批方案与验收入口见[毕业交付的五项技术方案](docs/实施路线与阶段计划.md#毕业交付的五项技术方案)及 [E2 技术方案](openspec/changes/e2-dockable-editor-shell/design.md)。
 
 ## 任务队列
 
@@ -213,6 +213,13 @@ P0–P7 毕业交付基线已全部收口：零参数 `ar_engine` 展示室（Vu
 - [x] T58 F0 第二阶段基础建设（F0-1 Shader 声明式构建 + F0-2 依赖/Tracy/线程池/环形日志 + F0-3 层级 `scene` 与实例级 `castShadows`）：新增 `shaders/shaders.json`（26 变体 / 13 产品）、`shaders/common/`、`scripts/compile_shader.py`（传递 `#include`、`logical_variant_id` vs `artifact_identity`、按 `$<CONFIG>` 隔离、事务式 `spirv-val` 后发布）与 `cmake/ArShaders.cmake` 并收口 T57 遗留三项 CLI/安装断言；`vcpkg.json` 接入 `tracy`/`imgui[docking-experimental]`/`imguizmo`，落地可选 `AR_ENABLE_TRACY`（OFF/ON 双验证 0 警告）、`core::JobSystem`（固定线程池/取消/有序关停/`workerCount==0` 同步模式）与线程安全 `DiagnosticSession` 内存环形缓冲；升级 `ar_scene` 为 EnTT 层级场景（保持不链接 `ar_assets`、`kMaxHierarchyDepth = 1024` 迭代求值、v1→v2 迁移与环/无效父拒绝），并端到端打通实例级 `MeshRenderer.castShadows`（Direct/Indirect × Set/Heap 全路径消费）；Debug 与 RelWithDebInfo 双配置全量门禁各 114/114（含 37 项 `gpu`）零警告通过，B1/B2/B3 修复后受影响双配置 7/7 及 `scene-hierarchy-and-migration` 连续 20/20 全绿，DSH 独立评审 `474963d8` PASS（独立复跑 Debug 20/20 通过）。
   - 验收：`shader-build-pipeline`、`shader-build`、`core-job-system-and-log-ring`、`scene-hierarchy-and-migration`、`sample-directional-shadow-parity`、`sample-installed-package` 与全量双配置 114/114 零警告通过，DSH 独立评审 `PASS`。
 
+### E2：离屏视口与停靠式编辑器工作台
+
+参见 [E2 技术方案](openspec/changes/e2-dockable-editor-shell/design.md)。先落地离屏 `ViewportResources`、64 逻辑/65 物理槽多纹理 `OverlayDraw`（Set/Heap 全等价、零重复 Gamma、在途安全退役），再落地单窗口 ImGui Docking 五大固定面板、`SceneOutline` 版本缓存、中文回退字体与 `F11` / `--pure-viewport` 纯画面模式。
+
+- [x] T59 E2 离屏视口与停靠式编辑器工作台（E2a + E2b）：拆分每代 `ViewportResources`（双帧槽深度/GBuffer/HDR/离屏 `ViewportColor` 与 Set 描述符池、`kMaxRetiredViewports = 2` 有界在途退役与 `Frame::boundViewport` 保活、场景管线动态 `Viewport`/`Scissor` 零重建），升级 `OverlayDraw` 与 `shaders/overlay.*` 至 64 逻辑 / 65 物理槽（Heap 271..335 槽、`kHeapTotalSceneImages = 336`、24B Push Constant 双位 sRGB 标志零重复 gamma、非法/过期 `OverlayTextureId` 在 acquire 前拒收不毒化会话），扩展 `PresentationGraph` 支持 `EditorViewport` 活跃与 `0×0` 折叠；在 `StaticSceneSession` / `RuntimeSession` 新增按 `(sceneGeneration, revision)` 缓存的 `sceneOutline()`、`findSceneNode()` 与无锁快照 `recentDiagnostics()`；在应用私有 `examples/triangle/editor/` 落地 `EditorShell`（单窗口 ImGui Docking、`msyh.ttc` 中文字体回退链、五大停靠面板、`EditorInputRouter` 右键漫游与首帧跳变抑制、原子写 `editor_prefs.json` / `editor_layout.ini`、`--pure-viewport` 与 `F11` 纯画面切换，移除旧 `DebugPanel`）；统一根 `build/` 双配置干净门禁 Debug 与 RelWithDebInfo 各 119/119（含 39 项 `gpu` + Sync Validation）零警告通过，DSH 独立评审 `1583633b` 一次 PASS（无阻断项，独立复跑 4 项代表用例全过）。
+  - 验收：`rhi-overlay-texture-registry`、`rhi-descriptor-heap-scene-layout`、`sample-offscreen-viewport-parity`（`gpu`）、`editor-input-routing`、`editor-layout-and-selection`、`sample-editor-workbench`（`gpu`）及既有展示室/安装包全量双配置 119/119 零警告通过，DSH 独立评审 `PASS`。
+
 ## 人工待办（不阻塞队列）
 
 - 云端 “Engine CPU build and test” 使用 `--no-gpu`，已配置自动触发与 vcpkg 二进制缓存。后续通过对应提交的 GitHub Actions 日志核对 Windows runner 与缓存命中。
@@ -220,6 +227,8 @@ P0–P7 毕业交付基线已全部收口：零参数 `ar_engine` 展示室（Vu
 - 首次使用自动循环前：修正 Codex CLI 的默认模型（见 [自动运行](docs/workflow/自动运行.md) 的注意事项），设置 `CLAUDE_CODE_GIT_BASH_PATH`，然后用 `--max-tasks 1` 试跑 T01。
 
 ## 待办池（建议级，不阻塞）
+
+- T59 评审观察：`EditorShell::buildFontAtlas` 当前先以 `TexMaxWidth/Height = 8192` 打包再按 `maxAtlasExtent`（默认 4096）裁决，后续可在 `maxAtlasExtent >= 512` 时直接设为 `maxAtlasExtent` 避免潜在误超限；多处重复的 `pathToUtf8` 小工具后续可统一收口；云端无 GPU CI（`--no-gpu`）与实机工作台帧耗时量化数据可按需补录（注：display set layout 6 个 combined sampler 对应 `display_sdr.frag` 的 6 通道 Debug View 绑定 0..5，属实际消费）。
 
 - T58 评审观察：`main.cpp` 中 `extractExplicitOutputArg` 遇 `--output ""` 空串时会先回退尝试默认目录再由 `parseLaunchOptions` 拒收，后续可直接把空值视为显式错误避免无谓副作用；`shaders/shaders.json` 中 `deferred_shadow.frag`（无 IBL 阴影）未标记为 `product`，后续如安装包需支持无 IBL 阴影场景可补入或显式收紧安装契约；`DiagnosticSession` 在 `memoryRingCapacity == 0` 时累加 `ringTotalRecorded` 而不累加 `ringDropped`，调用方若依赖 `droppedCount` 需注意口径；`JobSystem::parallelFor` 同步路径传播异常而异步路径捕获转取消，后续可在头注释明确说明。
 

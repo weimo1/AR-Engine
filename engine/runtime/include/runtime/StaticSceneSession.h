@@ -5,9 +5,11 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "render/StaticRenderInput.h"
+#include "runtime/SceneOutline.h"
 #include "scene/StaticScene.h"
 
 namespace ar::runtime {
@@ -32,6 +34,11 @@ public:
     std::expected<void, StaticSceneError> save(const std::filesystem::path& destination) const;
     [[nodiscard]] std::shared_ptr<const render::StaticRenderInput> input() const;
     [[nodiscard]] const scene::StaticScene* scene() const noexcept;
+    [[nodiscard]] std::uint64_t sceneGeneration() const noexcept;
+    [[nodiscard]] std::uint64_t revision() const noexcept;
+    [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
+    [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
+    [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const;
 
     [[nodiscard]] std::expected<void, StaticSceneError> setNodeTransform(
         std::uint64_t id,

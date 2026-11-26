@@ -110,6 +110,18 @@ KeyCode mapGlfwKey(int key) noexcept {
         return KeyCode::F5;
     case GLFW_KEY_F6:
         return KeyCode::F6;
+    case GLFW_KEY_F7:
+        return KeyCode::F7;
+    case GLFW_KEY_F8:
+        return KeyCode::F8;
+    case GLFW_KEY_F9:
+        return KeyCode::F9;
+    case GLFW_KEY_F10:
+        return KeyCode::F10;
+    case GLFW_KEY_F11:
+        return KeyCode::F11;
+    case GLFW_KEY_F12:
+        return KeyCode::F12;
     case GLFW_KEY_0:
         return KeyCode::Digit0;
     case GLFW_KEY_1:
@@ -384,6 +396,10 @@ FramebufferSize Window::framebufferSize() const noexcept {
 
 bool Window::isVisible() const noexcept {
     return glfwGetWindowAttrib(m_impl->handle, GLFW_VISIBLE) == GLFW_TRUE;
+}
+
+bool Window::isFocused() const noexcept {
+    return glfwGetWindowAttrib(m_impl->handle, GLFW_FOCUSED) == GLFW_TRUE;
 }
 
 bool Window::isMinimized() const noexcept {

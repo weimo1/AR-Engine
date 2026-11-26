@@ -37,6 +37,7 @@ enum class PresentationImage : std::uint32_t {
     Depth,
     Hdr,
     ShadowDepth,
+    ViewportColor,
     Count
 };
 enum class PresentationPass { Shadow, Geometry, Lighting, Display, Overlay, Copy, Present, Count };
@@ -68,6 +69,8 @@ struct PresentationGraphInput {
     DebugViewMode debugView = DebugViewMode::Final;
     bool overlay = false;
     bool readIndirectCounts = false;
+    bool editorViewport = false;
+    bool viewportActive = false;
 };
 
 struct PresentationBarrier {

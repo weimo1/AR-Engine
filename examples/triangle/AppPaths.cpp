@@ -276,6 +276,8 @@ parseLaunchOptions(std::span<const std::wstring_view> args, const AppPaths& path
             options.descriptorHeap = true;
         } else if (arg == L"--hidden") {
             options.visible = false;
+        } else if (arg == L"--pure-viewport") {
+            options.pureViewport = true;
         } else if (arg == L"--frames" && !options.frames && index + 1 < args.size()) {
             const std::wstring_view value = args[++index];
             if (value.empty() || value.find_first_not_of(L"0123456789") != value.npos) {
@@ -327,8 +329,9 @@ parseLaunchOptions(std::span<const std::wstring_view> args, const AppPaths& path
     }
 
     if (options.benchmarkSpec) {
-        if (options.descriptorHeap || !options.visible || options.frames || explicitScene ||
-            explicitAssetRoot || options.screenshot || options.gbufferProbes || explicitOutput) {
+        if (options.descriptorHeap || !options.visible || options.pureViewport || options.frames ||
+            explicitScene || explicitAssetRoot || options.screenshot || options.gbufferProbes ||
+            explicitOutput) {
             return std::nullopt;
         }
         return options;
@@ -355,8 +358,20 @@ parseLaunchOptions(std::span<const std::wstring_view> args, const AppPaths& path
     return options;
 }
 
+StartupDisplayMode resolveStartupDisplayMode(const LaunchOptions& options) noexcept {
+    if (!options.visible || options.benchmarkSpec.has_value() || options.screenshot.has_value() ||
+        options.gbufferProbes.has_value()) {
+        return StartupDisplayMode::DirectAutomated;
+    }
+    if (options.pureViewport) {
+        return StartupDisplayMode::PureViewport;
+    }
+    return StartupDisplayMode::EditorWorkbench;
+}
+
 std::string_view launchUsageText() noexcept {
-    return "usage: ar_engine [--descriptor-heap] [--scene JSON --asset-root DIRECTORY] "
+    return "usage: ar_engine [--descriptor-heap] [--pure-viewport] "
+           "[--scene JSON --asset-root DIRECTORY] "
            "[--hidden] [--frames N] [--screenshot PATH] [--gbuffer-probes PATH] "
            "[--output DIRECTORY] | ar_engine --benchmark SPEC_JSON\n";
 }

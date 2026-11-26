@@ -411,12 +411,12 @@ std::expected<void, core::Error> Presentation::createPersistentLightingResources
         false, shadow.directVertex, m_directShadowLayout, m_directShadowPipeline);
 }
 
-std::expected<void, core::Error>
-Presentation::writeLightingFrame(std::size_t frameIndex, bool activeShadows) {
+std::expected<void, core::Error> Presentation::writeLightingFrame(
+    std::size_t frameIndex, VkExtent2D sceneExtent, bool activeShadows) {
     LightingFrameGpu gpu{};
     gpu.inverseProjection = m_frameView.inverseProjection;
-    gpu.inverseProjection[0] *= static_cast<float>(m_swapchain.extent.width) /
-                                static_cast<float>(m_swapchain.extent.height);
+    gpu.inverseProjection[0] *=
+        static_cast<float>(sceneExtent.width) / static_cast<float>(sceneExtent.height);
     gpu.viewToWorld = m_frameView.viewToWorld;
     gpu.lightViewProj = m_lightingState.lightViewProj;
 
@@ -465,10 +465,11 @@ void Presentation::recordShadow(
     VkCommandBuffer commands,
     VkQueryPool queryPool,
     const Image& output,
+    const ViewportResources* viewport,
     const PresentationGraphPlan& plan) const {
     writeTimestamp(
         commands, queryPool, TimestampSlot::ShadowBegin, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
-    recordGraphBarriers(commands, output, plan, PresentationPass::Shadow);
+    recordGraphBarriers(commands, output, viewport, plan, PresentationPass::Shadow);
 
     const std::uint32_t resolution = m_lighting->shadow->resolution;
     VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -498,7 +499,8 @@ void Presentation::recordShadow(
         commands, queryPool, TimestampSlot::ShadowEnd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
 }
 
-std::expected<void, core::Error> Presentation::writeAttachmentHeapDescriptors() {
+std::expected<void, core::Error> Presentation::writeAttachmentHeapDescriptorsForSlot(
+    std::size_t frameIndex, const ViewportResources& vp) {
     if (!m_heapBinding) {
         return {};
     }
@@ -517,31 +519,22 @@ std::expected<void, core::Error> Presentation::writeAttachmentHeapDescriptors() 
     };
     const VkFormat depthFormat = toVkFormat(m_spec.depthFormat);
     const VkFormat hdrFormat = toVkFormat(m_spec.hdrFormat);
-    for (std::size_t frame = 0; frame < m_swapchain.attachments.size(); ++frame) {
-        const auto& slot = m_swapchain.attachments[frame];
-        const auto base = static_cast<std::uint32_t>(
-            kHeapExternalImageBase + frame * kHeapAttachmentSlotsPerFrame);
-        const std::array<VkImageViewCreateInfo, kHeapAttachmentSlotsPerFrame> views{
-            make2DView(
-                slot.gbuffer[0].image,
-                toVkFormat(m_spec.gbufferFormats[0]),
-                VK_IMAGE_ASPECT_COLOR_BIT),
-            make2DView(
-                slot.gbuffer[1].image,
-                toVkFormat(m_spec.gbufferFormats[1]),
-                VK_IMAGE_ASPECT_COLOR_BIT),
-            make2DView(
-                slot.gbuffer[2].image,
-                toVkFormat(m_spec.gbufferFormats[2]),
-                VK_IMAGE_ASPECT_COLOR_BIT),
-            make2DView(slot.depth.image, depthFormat, VK_IMAGE_ASPECT_DEPTH_BIT),
-            make2DView(slot.hdr.image, hdrFormat, VK_IMAGE_ASPECT_COLOR_BIT),
-        };
-        for (std::uint32_t i = 0; i < views.size(); ++i) {
-            if (auto written = m_heapBinding->writeExternalImageSlot(base + i, views[i]);
-                !written) {
-                return written;
-            }
+    const auto& slot = vp.slots[frameIndex];
+    const auto base = static_cast<std::uint32_t>(
+        kHeapExternalImageBase + frameIndex * kHeapAttachmentSlotsPerFrame);
+    const std::array<VkImageViewCreateInfo, kHeapAttachmentSlotsPerFrame> views{
+        make2DView(
+            slot.gbuffer[0].image, toVkFormat(m_spec.gbufferFormats[0]), VK_IMAGE_ASPECT_COLOR_BIT),
+        make2DView(
+            slot.gbuffer[1].image, toVkFormat(m_spec.gbufferFormats[1]), VK_IMAGE_ASPECT_COLOR_BIT),
+        make2DView(
+            slot.gbuffer[2].image, toVkFormat(m_spec.gbufferFormats[2]), VK_IMAGE_ASPECT_COLOR_BIT),
+        make2DView(slot.depth.image, depthFormat, VK_IMAGE_ASPECT_DEPTH_BIT),
+        make2DView(slot.hdr.image, hdrFormat, VK_IMAGE_ASPECT_COLOR_BIT),
+    };
+    for (std::uint32_t i = 0; i < views.size(); ++i) {
+        if (auto written = m_heapBinding->writeExternalImageSlot(base + i, views[i]); !written) {
+            return written;
         }
     }
     return {};
@@ -607,173 +600,19 @@ void Presentation::resetEnvironmentHeapDescriptors() noexcept {
     }
 }
 
-std::expected<void, core::Error> Presentation::createLightingResources(VkImageUsageFlags usage) {
-    const VkFormat hdrFormat = toVkFormat(m_spec.hdrFormat);
-    if (m_heapBinding) {
-        for (auto& slot : m_swapchain.attachments) {
-            auto attachment = m_staticScene->createAttachment(
-                m_swapchain.extent, hdrFormat, VK_IMAGE_ASPECT_COLOR_BIT, usage);
-            if (!attachment) {
-                return std::unexpected(attachment.error());
-            }
-            slot.hdr = *attachment;
-        }
-        if (auto written = writeAttachmentHeapDescriptors(); !written) {
-            resetAttachmentHeapDescriptors();
-            return written;
-        }
-        if (m_environmentReady) {
-            if (auto written = writeEnvironmentHeapDescriptors(m_environment); !written) {
-                return written;
-            }
-        }
-        return {};
-    }
-    constexpr std::uint32_t setsPerSlot = 2;
-    constexpr std::uint32_t gbufferBindings = 4;
-    const std::uint32_t combinedPerDirect = gbufferBindings +
-                                            (m_lighting->environmentLighting ? 3u : 0u) +
-                                            (m_lighting->shadow ? 1u : 0u);
-    constexpr std::uint32_t displayBindings = 6u;
-    const auto slotCount = static_cast<std::uint32_t>(m_swapchain.attachments.size());
-    const std::array<VkDescriptorPoolSize, 2> poolSizes{{
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-         slotCount * (combinedPerDirect + displayBindings)},
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, slotCount},
-    }};
-    VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool.maxSets = setsPerSlot * slotCount;
-    pool.poolSizeCount = static_cast<std::uint32_t>(poolSizes.size());
-    pool.pPoolSizes = poolSizes.data();
-    if (auto created = create(
-            m_device,
-            m_swapchain.lightingPool,
-            pool,
-            vkCreateDescriptorPool,
-            "lighting descriptor pool");
-        !created) {
-        return created;
-    }
-
-    for (std::size_t frame = 0; frame < m_swapchain.attachments.size(); ++frame) {
-        auto& slot = m_swapchain.attachments[frame];
-        auto attachment = m_staticScene->createAttachment(
-            m_swapchain.extent, hdrFormat, VK_IMAGE_ASPECT_COLOR_BIT, usage);
-        if (!attachment) {
-            return std::unexpected(attachment.error());
-        }
-        slot.hdr = *attachment;
-        const std::array layouts{m_lightingSetLayout, m_displaySetLayout};
-        std::array<VkDescriptorSet, setsPerSlot> sets{};
-        VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        allocate.descriptorPool = m_swapchain.lightingPool;
-        allocate.descriptorSetCount = setsPerSlot;
-        allocate.pSetLayouts = layouts.data();
-        const VkResult result = vkAllocateDescriptorSets(m_device, &allocate, sets.data());
-        if (result != VK_SUCCESS) {
-            return std::unexpected(failed("allocating lighting descriptor sets", result));
-        }
-        slot.directSet = sets[0];
-        slot.displaySet = sets[1];
-        const std::array directViews{
-            slot.gbuffer[0].view, slot.gbuffer[1].view, slot.gbuffer[2].view, slot.depth.view};
-        const std::array displayViews{
-            slot.hdr.view,
-            slot.gbuffer[0].view,
-            slot.gbuffer[1].view,
-            slot.gbuffer[2].view,
-            slot.depth.view,
-            m_lighting->shadow ? m_shadowDepth[frame].view : slot.depth.view};
-        std::array<VkDescriptorImageInfo, 11> images{};
-        std::array<VkWriteDescriptorSet, 12> writes{};
-        std::uint32_t imageCount = 0;
-        std::uint32_t writeCount = 0;
-        for (std::uint32_t i = 0; i < directViews.size(); ++i) {
-            images[imageCount] = {
-                VK_NULL_HANDLE, directViews[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            auto& write = writes[writeCount++];
-            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            write.dstSet = slot.directSet;
-            write.dstBinding = i;
-            write.descriptorCount = 1;
-            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            write.pImageInfo = &images[imageCount++];
-        }
-        for (std::uint32_t i = 0; i < displayViews.size(); ++i) {
-            images[imageCount] = {
-                VK_NULL_HANDLE, displayViews[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            auto& write = writes[writeCount++];
-            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            write.dstSet = slot.displaySet;
-            write.dstBinding = i;
-            write.descriptorCount = 1;
-            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            write.pImageInfo = &images[imageCount++];
-        }
-        if (m_lighting->shadow) {
-            images[imageCount] = {
-                VK_NULL_HANDLE,
-                m_shadowDepth[frame].view,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            auto& write = writes[writeCount++];
-            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            write.dstSet = slot.directSet;
-            write.dstBinding = 7u;
-            write.descriptorCount = 1;
-            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            write.pImageInfo = &images[imageCount++];
-        }
-        const VkDescriptorBufferInfo uboInfo{
-            m_lightingFrames[frame].buffer, 0, VkDeviceSize{sizeof(LightingFrameGpu)}};
-        auto& uboWrite = writes[writeCount++];
-        uboWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        uboWrite.dstSet = slot.directSet;
-        uboWrite.dstBinding = 8u;
-        uboWrite.descriptorCount = 1;
-        uboWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        uboWrite.pBufferInfo = &uboInfo;
-        vkUpdateDescriptorSets(m_device, writeCount, writes.data(), 0, nullptr);
-    }
-    if (m_environmentReady) {
-        writeEnvironmentDescriptors();
-    }
-    return {};
-}
-
-void Presentation::writeEnvironmentDescriptors() const {
-    for (const auto& slot : m_swapchain.attachments) {
-        std::array<VkDescriptorImageInfo, 3> images{};
-        std::array<VkWriteDescriptorSet, 3> writes{};
-        for (std::uint32_t i = 0; i < writes.size(); ++i) {
-            images[i] = {
-                VK_NULL_HANDLE, m_environment[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            writes[i] = {
-                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                nullptr,
-                slot.directSet,
-                4u + i,
-                0,
-                1,
-                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                &images[i],
-                nullptr,
-                nullptr};
-        }
-        vkUpdateDescriptorSets(
-            m_device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
-    }
-}
-
 void Presentation::recordLighting(
     VkCommandBuffer commands,
     VkQueryPool queryPool,
     const Image& output,
+    const ViewportResources& viewport,
+    bool editorViewport,
     const PresentationGraphPlan& plan,
     DebugViewMode effectiveView) const {
-    const auto& slot = m_swapchain.attachments[m_frameIndex];
+    const auto& slot = viewport.slots[m_frameIndex];
+    const VkExtent2D sceneExtent = viewport.extent;
     writeTimestamp(
         commands, queryPool, TimestampSlot::LightingBegin, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
-    recordGraphBarriers(commands, output, plan, PresentationPass::Lighting);
+    recordGraphBarriers(commands, output, &viewport, plan, PresentationPass::Lighting);
 
     const auto draw = [&](VkImageView target,
                           VkPipeline pipeline,
@@ -787,12 +626,22 @@ void Presentation::recordLighting(
         color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo render{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        render.renderArea.extent = m_swapchain.extent;
+        render.renderArea.extent = sceneExtent;
         render.layerCount = 1;
         render.colorAttachmentCount = 1;
         render.pColorAttachments = &color;
         vkCmdBeginRendering(commands, &render);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        const VkViewport vp{
+            0.F,
+            0.F,
+            static_cast<float>(sceneExtent.width),
+            static_cast<float>(sceneExtent.height),
+            0.F,
+            1.F};
+        const VkRect2D scissor{{0, 0}, sceneExtent};
+        vkCmdSetViewport(commands, 0u, 1u, &vp);
+        vkCmdSetScissor(commands, 0u, 1u, &scissor);
         if (m_heapBinding) {
             VkPushDataInfoEXT pushInfo{VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT};
             pushInfo.offset = 0;
@@ -832,10 +681,15 @@ void Presentation::recordLighting(
 
     writeTimestamp(
         commands, queryPool, TimestampSlot::DisplayBegin, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
-    recordGraphBarriers(commands, output, plan, PresentationPass::Display);
+    recordGraphBarriers(commands, output, &viewport, plan, PresentationPass::Display);
 
-    const bool srgb = m_swapchain.format == VK_FORMAT_B8G8R8A8_SRGB ||
-                      m_swapchain.format == VK_FORMAT_R8G8B8A8_SRGB;
+    const VkImageView displayTargetView = editorViewport ? slot.viewportColor.view : output.view;
+    const VkPipeline displayPipeline = (editorViewport && m_swapchain.viewportDisplayPipeline)
+                                           ? m_swapchain.viewportDisplayPipeline
+                                           : m_swapchain.displayPipeline;
+    const VkFormat displayTargetFormat =
+        editorViewport ? viewport.viewportColorFormat : m_swapchain.format;
+    const bool srgb = isSrgbFormat(displayTargetFormat);
     const DisplayPushData display = m_spec.buildDisplayPush(
         DisplayPushParams{
             m_spec.displayExposureEV,
@@ -853,16 +707,16 @@ void Presentation::recordLighting(
         std::memcpy(displayPush.payload.data(), display.bytes.data(), display.size);
         displayPush.frameSlot = static_cast<std::uint32_t>(m_frameIndex);
         draw(
-            output.view,
-            m_swapchain.displayPipeline,
+            displayTargetView,
+            displayPipeline,
             VK_NULL_HANDLE,
             VK_NULL_HANDLE,
             sizeof(displayPush),
             &displayPush);
     } else {
         draw(
-            output.view,
-            m_swapchain.displayPipeline,
+            displayTargetView,
+            displayPipeline,
             m_displayLayout,
             slot.displaySet,
             display.size,
@@ -941,21 +795,15 @@ std::expected<void, core::Error> Presentation::createGraphicsPipeline(
     VkPipelineInputAssemblyStateCreateInfo assembly{};
     assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    const float height = static_cast<float>(m_swapchain.extent.height);
-    const VkViewport viewport{
-        0.0F,
-        gbuffer ? height : 0.F,
-        static_cast<float>(m_swapchain.extent.width),
-        gbuffer ? -height : height,
-        0.0F,
-        1.0F};
-    const VkRect2D scissor{{0, 0}, m_swapchain.extent};
     VkPipelineViewportStateCreateInfo viewportState{};
     viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
     viewportState.viewportCount = 1;
-    viewportState.pViewports = &viewport;
     viewportState.scissorCount = 1;
-    viewportState.pScissors = &scissor;
+    constexpr std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamicState{
+        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamicState.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
+    dynamicState.pDynamicStates = dynamicStates.data();
     VkPipelineRasterizationStateCreateInfo raster{};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     raster.polygonMode = VK_POLYGON_MODE_FILL;
@@ -1224,6 +1072,7 @@ std::expected<void, core::Error> Presentation::createGraphicsPipeline(
     pipeline.pRasterizationState = &raster;
     pipeline.pMultisampleState = &multisample;
     pipeline.pColorBlendState = &blend;
+    pipeline.pDynamicState = &dynamicState;
     if (geometry) {
         pipeline.pDepthStencilState = &depth;
     }
