@@ -55,14 +55,45 @@ public:
     std::expected<void, core::Error>
     readBuffer(BufferHandle handle, std::uint64_t offset, std::span<std::byte> bytes);
     std::expected<void, core::Error> destroyBuffer(BufferHandle handle);
-    std::expected<ImageHandle, core::Error> createImage(ImageDesc desc);
-    std::expected<ImageViewHandle, core::Error> createImageView(ImageHandle image);
+    std::expected<ImageHandle, core::Error> createImage(ImageDesc desc, bool mutableSrgb = false);
+    std::expected<ImageViewHandle, core::Error>
+    createImageView(ImageHandle image, VkFormat formatOverride = VK_FORMAT_UNDEFINED);
     std::expected<ImageHandle, core::Error>
-    createSampledImage(ImageDesc desc, std::span<const std::byte> pixels);
+    createSampledImage(ImageDesc desc, std::span<const std::byte> pixels, bool mutableSrgb = false);
     std::expected<VkImageView, core::Error> retainSampledView(ImageViewHandle view);
     void releaseSampledView(VkImageView view) noexcept;
     std::expected<VkImage, core::Error> retainSampledImage(ImageHandle handle);
     void releaseSampledImage(ImageHandle handle) noexcept;
+    struct Attachment {
+        VkImage image = VK_NULL_HANDLE;
+        VmaAllocation_T* allocation = nullptr;
+        VkImageView view = VK_NULL_HANDLE;
+    };
+    struct EnvironmentResources {
+        Attachment diffuse{};
+        Attachment specular{};
+        Attachment brdf{};
+        Attachment skybox{};
+        std::uint32_t specularMipCount = 5u;
+        bool ownsSkybox = false;
+
+        [[nodiscard]] const Attachment& effectiveSkybox() const noexcept {
+            return (ownsSkybox && skybox.image != VK_NULL_HANDLE) ? skybox : specular;
+        }
+        [[nodiscard]] std::uint32_t effectiveSkyboxMipCount() const noexcept {
+            return (ownsSkybox && skybox.image != VK_NULL_HANDLE) ? 1u : specularMipCount;
+        }
+    };
+
+    std::expected<Attachment, core::Error> createAttachment(
+        VkExtent2D extent,
+        VkFormat format,
+        VkImageAspectFlags aspect,
+        VkImageUsageFlags usage,
+        std::uint32_t mipCount = 1,
+        bool cube = false);
+    void destroyAttachment(Attachment& attachment) noexcept;
+
     [[nodiscard]] VmaAllocator_T* allocator() const noexcept {
         return m_allocator;
     }
@@ -109,6 +140,7 @@ private:
         ImageDesc desc{};
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         std::size_t bindingReferences = 0;
+        bool mutableSrgb = false;
     };
 
     struct ViewSlot {

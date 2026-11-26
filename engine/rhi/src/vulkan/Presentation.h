@@ -91,8 +91,16 @@ public:
     std::expected<OverlayTextureId, core::Error>
     registerOverlayTexture(const OverlayTextureDesc& desc);
     std::expected<void, core::Error> unregisterOverlayTexture(OverlayTextureId id);
-    std::expected<void, core::Error>
-    publishEnvironment(const EnvironmentUpload& upload, bool verifyRollback);
+    std::expected<void, core::Error> publishEnvironment(
+        const EnvironmentUpload& upload,
+        bool verifyRollback,
+        std::optional<SkySettings> atomicSkySettings = std::nullopt);
+    void setSkySettings(const SkySettings& settings) noexcept {
+        m_skySettings = settings;
+    }
+    [[nodiscard]] SkySettings activeSkySettings() const noexcept {
+        return m_skySettings;
+    }
     std::expected<PresentStatus, core::Error> presentFrame(
         VkExtent2D framebuffer,
         FrameScreenshot* screenshot,
@@ -127,7 +135,7 @@ public:
     }
 
 private:
-    static constexpr std::uint32_t kTimestampCount = 14u;
+    static constexpr std::uint32_t kTimestampCount = 16u;
     static constexpr std::size_t kMaxRetiredViewports = 2u;
     enum class TimestampSlot : std::uint32_t {
         FrameBegin = 0u,
@@ -139,11 +147,13 @@ private:
         GeometryEnd = 6u,
         LightingBegin = 7u,
         LightingEnd = 8u,
-        DisplayBegin = 9u,
-        DisplayEnd = 10u,
-        OverlayBegin = 11u,
-        OverlayEnd = 12u,
-        FrameEnd = 13u,
+        SkyboxBegin = 9u,
+        SkyboxEnd = 10u,
+        DisplayBegin = 11u,
+        DisplayEnd = 12u,
+        OverlayBegin = 13u,
+        OverlayEnd = 14u,
+        FrameEnd = 15u,
     };
     enum TimestampPassBits : std::uint32_t {
         kPassShadow = 1u << 0,
@@ -152,6 +162,7 @@ private:
         kPassLighting = 1u << 3,
         kPassDisplay = 1u << 4,
         kPassOverlay = 1u << 5,
+        kPassSkybox = 1u << 6,
     };
 
     struct Image {
@@ -172,6 +183,7 @@ private:
         VkSwapchainKHR handle = VK_NULL_HANDLE;
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkPipeline directPipeline = VK_NULL_HANDLE;
+        VkPipeline skyboxPipeline = VK_NULL_HANDLE;
         VkPipeline displayPipeline = VK_NULL_HANDLE;
         VkPipeline viewportDisplayPipeline = VK_NULL_HANDLE;
         std::array<Readback, 2> readbacks{};
@@ -182,7 +194,7 @@ private:
     };
 
     enum class DrawStatus { Presented, Suboptimal, OutOfDate };
-    enum class PipelineKind { DirectGeometry, IndirectGeometry, DeferredLighting, Display };
+    enum class PipelineKind { DirectGeometry, IndirectGeometry, DeferredLighting, Skybox, Display };
 
     struct alignas(16) LightingFrameGpu {
         std::array<float, 16> inverseProjection{};
@@ -191,11 +203,16 @@ private:
         std::array<float, 4> lightDirView{};
         std::array<float, 4> lightColor{};
         std::array<float, 4> shadowParams{};
+        std::array<float, 4> skyParams{1.F, 0.F, 4.F, 0.F};
     };
 
     [[nodiscard]] bool activeShadowPass() const noexcept {
         return m_lighting != nullptr && m_lighting->shadow.has_value() &&
                m_lightingState.shadowEnabled;
+    }
+    [[nodiscard]] bool activeSkyboxPass() const noexcept {
+        return m_lighting != nullptr && !m_lighting->skyboxFragment.empty() && m_environmentReady &&
+               m_skySettings.renderSkybox && m_swapchain.skyboxPipeline != VK_NULL_HANDLE;
     }
 
     struct Fence {
@@ -266,12 +283,49 @@ private:
         const Image& output,
         const ViewportResources* viewport,
         const PresentationGraphPlan& plan) const;
+    void recordGeometryPass(
+        Frame& frame,
+        const Image& image,
+        const ViewportResources* viewport,
+        VkExtent2D sceneExtent,
+        float inverseAspect,
+        bool capture,
+        const PresentationGraphPlan* plan,
+        VkDependencyInfo& outputDependency) const;
+    void recordDeferredLightingPass(
+        VkCommandBuffer commands,
+        VkQueryPool queryPool,
+        const Image& output,
+        const ViewportResources& viewport,
+        const PresentationGraphPlan& plan) const;
+    void recordSkyboxPass(
+        VkCommandBuffer commands,
+        VkQueryPool queryPool,
+        const Image& output,
+        const ViewportResources& viewport,
+        const PresentationGraphPlan& plan) const;
+    void recordDisplayPass(
+        VkCommandBuffer commands,
+        VkQueryPool queryPool,
+        const Image& output,
+        const ViewportResources& viewport,
+        bool editorViewport,
+        const PresentationGraphPlan& plan,
+        DebugViewMode effectiveView) const;
+    void recordOverlayPass(
+        Frame& frame,
+        const Image& image,
+        const ViewportResources* viewport,
+        bool editorViewport,
+        const PresentationGraphPlan* plan,
+        const OverlayDrawList* overlay) const;
     void recordLighting(
         VkCommandBuffer commands,
         VkQueryPool queryPool,
         const Image& output,
         const ViewportResources& viewport,
         bool editorViewport,
+        bool activeSkybox,
         const PresentationGraphPlan& plan,
         DebugViewMode effectiveView) const;
     std::expected<void, core::Error> createReadback(VkPhysicalDevice physical, Readback& readback);
@@ -325,6 +379,8 @@ private:
     VkPipelineLayout m_lightingLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_displaySetLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_displayLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_skyboxSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_skyboxLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_directShadowLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_indirectShadowLayout = VK_NULL_HANDLE;
     VkPipeline m_directShadowPipeline = VK_NULL_HANDLE;
@@ -334,6 +390,7 @@ private:
     std::array<PresentationImageState, 2> m_shadowStates{};
     FrameView m_frameView{};
     DirectionalLightingState m_lightingState{};
+    SkySettings m_skySettings{};
     DebugViewMode m_debugView = DebugViewMode::Final;
     StaticSceneDraw::Environment m_environment{};
     bool m_environmentReady = false;
@@ -349,6 +406,7 @@ private:
     std::array<std::uint64_t, 2> m_slotBoundOverlayViewportGen{};
     VkDescriptorSet m_bindingSet = VK_NULL_HANDLE;
     DescriptorHeapTable* m_heapBinding = nullptr;
+    DeviceResources* m_resources = nullptr;
     StaticSceneDraw* m_staticScene = nullptr;
     std::optional<OverlayDraw> m_overlay;
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;

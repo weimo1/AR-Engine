@@ -21,11 +21,7 @@ public:
     ~StaticSceneDraw();
     StaticSceneDraw(const StaticSceneDraw&) = delete;
 
-    struct Attachment {
-        VkImage image = VK_NULL_HANDLE;
-        VmaAllocation_T* allocation = nullptr;
-        VkImageView view = VK_NULL_HANDLE;
-    };
+    using Attachment = DeviceResources::Attachment;
     struct UniformBuffer {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation_T* allocation = nullptr;
@@ -58,20 +54,12 @@ public:
         return m_indirect->cullMode() == StaticCullMode::CpuFrustum ? IndirectProducer::Cpu
                                                                     : IndirectProducer::GpuCompute;
     }
-    std::expected<Attachment, core::Error> createAttachment(
-        VkExtent2D extent,
-        VkFormat format,
-        VkImageAspectFlags aspect,
-        VkImageUsageFlags usage,
-        std::uint32_t mipCount = 1,
-        bool cube = false);
-    void destroyAttachment(Attachment& attachment) noexcept;
     std::expected<UniformBuffer, core::Error> createUniformBuffer(std::size_t bytes);
     std::expected<void, core::Error>
     writeUniformBuffer(const UniformBuffer& buffer, std::span<const std::byte> data);
     void destroyUniformBuffer(UniformBuffer& buffer) noexcept;
 
-    using Environment = std::array<Attachment, 3>;
+    using Environment = DeviceResources::EnvironmentResources;
     std::expected<Environment, core::Error>
     prepareEnvironment(const EnvironmentUpload& upload, bool verifyRollback);
     void destroyEnvironment(Environment& environment) noexcept;

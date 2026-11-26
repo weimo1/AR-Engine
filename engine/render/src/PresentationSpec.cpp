@@ -9,8 +9,8 @@ namespace ar::render {
 rhi::AttachmentProbeLayout defaultGBufferProbeLayout() {
     return rhi::AttachmentProbeLayout{
         {{0.5F, 0.38F}, {0.5F, 0.76F}, {0.05F, 0.05F}},
-        32u,
-        {0u, 8u, 16u, 20u, 24u},
+        40u,
+        {0u, 8u, 16u, 20u, 24u, 32u},
     };
 }
 
@@ -45,6 +45,7 @@ rhi::PresentationSpec buildDeferredPresentationSpec(float exposureEV) {
         rhi::AttachmentFormat::Rgba8Unorm,
         rhi::AttachmentFormat::Rgba16Sfloat,
         rhi::AttachmentFormat::Rg8Unorm,
+        rhi::AttachmentFormat::Rgba16Sfloat,
     };
     spec.hdrFormat = rhi::AttachmentFormat::Rgba16Sfloat;
     spec.displayExposureEV = exposureEV;
@@ -82,7 +83,8 @@ std::vector<rhi::GBufferProbe> decodeGBufferProbes(
         return offset <= stride && size <= stride - offset;
     };
     if (!fits(offsets[0], 4u) || !fits(offsets[1], 6u) || !fits(offsets[2], 2u) ||
-        !fits(offsets[3], sizeof(float)) || (raw.includesHdr && !fits(offsets[4], 6u))) {
+        !fits(offsets[3], sizeof(float)) || (raw.includesHdr && !fits(offsets[4], 6u)) ||
+        (offsets[5] != 0u && !fits(offsets[5], 8u))) {
         return {};
     }
     if (raw.pixels.size() > raw.bytes.size() / stride) {
@@ -122,6 +124,16 @@ std::vector<rhi::GBufferProbe> decodeGBufferProbes(
                 std::memcpy(&bits, sample + offsets[4] + channel * sizeof(bits), sizeof(bits));
                 rgb[channel] = halfToFloat(bits);
             }
+        }
+        if (offsets[5] != 0u) {
+            for (std::size_t channel = 0; channel < output.emissive.size(); ++channel) {
+                std::uint16_t bits = 0;
+                std::memcpy(&bits, sample + offsets[5] + channel * sizeof(bits), sizeof(bits));
+                output.emissive[channel] = halfToFloat(bits);
+            }
+            std::uint16_t aoBits = 0;
+            std::memcpy(&aoBits, sample + offsets[5] + 3u * sizeof(aoBits), sizeof(aoBits));
+            output.ambientOcclusion = halfToFloat(aoBits);
         }
         if (reconstructView && output.depth != 0.F) {
             const float distance =

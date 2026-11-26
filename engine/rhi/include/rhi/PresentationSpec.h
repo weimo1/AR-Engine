@@ -21,19 +21,22 @@ enum class DebugViewMode : std::uint32_t {
     MetallicRoughness = 3u,
     MainDepth = 4u,
     ShadowDepth = 5u,
+    Emissive = 6u,
+    AmbientOcclusion = 7u,
 };
 
-inline constexpr std::uint32_t kDebugViewModeCount = 6u;
+inline constexpr std::uint32_t kDebugViewModeCount = 8u;
 
 struct AttachmentProbeLayout {
     std::vector<std::array<float, 2>> normalizedCoords;
     std::uint32_t sampleStrideBytes = 0;
-    std::array<std::uint32_t, 5> attachmentByteOffsets{};
+    // Offsets for: [0]=BaseColor, [1]=Normal, [2]=Material, [3]=Depth, [4]=Hdr, [5]=EmissiveAo.
+    std::array<std::uint32_t, 6> attachmentByteOffsets{};
 };
 
 struct RawProbeCapture {
     std::uint32_t sampleStrideBytes = 0;
-    std::array<std::uint32_t, 5> attachmentByteOffsets{};
+    std::array<std::uint32_t, 6> attachmentByteOffsets{};
     std::vector<std::array<std::uint32_t, 2>> pixels;
     std::vector<std::byte> bytes;
     bool includesHdr = false;
@@ -59,8 +62,11 @@ struct PresentationSpec {
     AttachmentFormat depthFormat = AttachmentFormat::D32Sfloat;
     float depthClear = 0.F;
     bool depthReverseZ = true;
-    std::array<AttachmentFormat, 3> gbufferFormats{
-        AttachmentFormat::Rgba8Unorm, AttachmentFormat::Rgba16Sfloat, AttachmentFormat::Rg8Unorm};
+    std::array<AttachmentFormat, 4> gbufferFormats{
+        AttachmentFormat::Rgba8Unorm,
+        AttachmentFormat::Rgba16Sfloat,
+        AttachmentFormat::Rg8Unorm,
+        AttachmentFormat::Rgba16Sfloat};
     AttachmentFormat hdrFormat = AttachmentFormat::Rgba16Sfloat;
     float displayExposureEV = 0.F;
     BuildDisplayPush buildDisplayPush = nullptr;

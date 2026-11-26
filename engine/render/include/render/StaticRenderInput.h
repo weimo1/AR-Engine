@@ -22,11 +22,26 @@ struct StaticCamera {
     bool operator==(const StaticCamera&) const = default;
 };
 
+struct MaterialOverride {
+    std::array<float, 4> baseColorFactor{1.F, 1.F, 1.F, 1.F};
+    float metallicFactor = 1.F;
+    float roughnessFactor = 1.F;
+    std::array<float, 3> emissiveFactor{0.F, 0.F, 0.F};
+    float normalScale = 1.F;
+    float occlusionStrength = 1.F;
+    bool doubleSided = false;
+    std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
+
+    bool operator==(const MaterialOverride&) const = default;
+};
+
 struct StaticDraw {
     std::uint64_t objectId;
     std::array<float, 16> modelMatrix;
     std::shared_ptr<const assets::StaticMesh> mesh;
     bool castShadows = true;
+    std::uint32_t materialId = 0u;
+    std::optional<MaterialOverride> materialOverride{};
 };
 
 struct DirectionalLight {

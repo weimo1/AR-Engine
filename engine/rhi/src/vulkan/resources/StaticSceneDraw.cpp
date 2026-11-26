@@ -85,6 +85,8 @@ struct StaticSceneDraw::Mesh {
         if (retireHeapPublished) {
             static_cast<void>(owner.m_heapBindings->publishCompleted(true));
         }
+        // Destroy all image views before releasing owned images (shared images may have multiple
+        // views, e.g. SRGB + UNORM on the same mutable-format VkImage).
         for (const auto& texture : textures) {
             if (texture.sampled) {
                 resources.releaseSampledView(texture.sampled);
@@ -92,7 +94,9 @@ struct StaticSceneDraw::Mesh {
             if (texture.view.generation) {
                 static_cast<void>(resources.destroyImageView(texture.view));
             }
-            if (texture.image.generation) {
+        }
+        for (const auto& texture : textures) {
+            if (texture.ownsImage && texture.image.generation) {
                 static_cast<void>(resources.destroyImage(texture.image));
             }
         }
@@ -108,12 +112,16 @@ struct StaticSceneDraw::Mesh {
     DeviceResources::BufferSlot indices;
     struct Texture {
         ImageHandle image;
+        bool ownsImage = false;
         ImageViewHandle view;
         VkImageView sampled = VK_NULL_HANDLE;
         std::optional<SetBindingTable::ImageBinding> binding;
         std::optional<DescriptorHeapTable::ImageBinding> heapBinding;
+        std::optional<std::uint32_t> aliasOf;
     };
-    std::array<Texture, 2> textures{};
+    // 0 = baseColor, 1 = metallicRoughness, 2 = normal (opt), 3 = emissive (opt), 4 = occlusion
+    // (opt).
+    std::array<Texture, 5> textures{};
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
     std::uint32_t indexCount = 0;
@@ -187,83 +195,6 @@ VkDescriptorSetLayout StaticSceneDraw::indirectLayout() const noexcept {
     return m_indirect ? m_indirect->layout() : VK_NULL_HANDLE;
 }
 
-std::expected<StaticSceneDraw::Attachment, core::Error> StaticSceneDraw::createAttachment(
-    VkExtent2D extent,
-    VkFormat format,
-    VkImageAspectFlags aspect,
-    VkImageUsageFlags usage,
-    std::uint32_t mipCount,
-    bool cube) {
-    const std::uint32_t layers = cube ? 6u : 1u;
-    const VkImageCreateFlags flags =
-        cube ? VkImageCreateFlags{VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT} : 0;
-    VkImageFormatProperties properties{};
-    const auto supported = vkGetPhysicalDeviceImageFormatProperties(
-        m_resources.m_physical,
-        format,
-        VK_IMAGE_TYPE_2D,
-        VK_IMAGE_TILING_OPTIMAL,
-        usage,
-        flags,
-        &properties);
-    if (supported != VK_SUCCESS) {
-        return failed("static scene attachment format and usage unavailable", supported);
-    }
-    if (!extent.width || !extent.height || extent.width > properties.maxExtent.width ||
-        extent.height > properties.maxExtent.height || !mipCount ||
-        mipCount > properties.maxMipLevels || layers > properties.maxArrayLayers ||
-        (cube && extent.width != extent.height)) {
-        return invalid("static scene attachment extent is out of range");
-    }
-    if (auto ready = m_resources.ensureAllocator(); !ready) {
-        return std::unexpected(ready.error());
-    }
-    Attachment attachment;
-    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    image.imageType = VK_IMAGE_TYPE_2D;
-    image.format = format;
-    image.extent = {extent.width, extent.height, 1};
-    image.flags = flags;
-    image.mipLevels = mipCount;
-    image.arrayLayers = layers;
-    image.samples = VK_SAMPLE_COUNT_1_BIT;
-    image.tiling = VK_IMAGE_TILING_OPTIMAL;
-    image.usage = usage;
-    VmaAllocationCreateInfo allocation{};
-    allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (auto result = vmaCreateImage(
-            m_resources.m_allocator,
-            &image,
-            &allocation,
-            &attachment.image,
-            &attachment.allocation,
-            nullptr);
-        result != VK_SUCCESS) {
-        return failed("allocate static scene attachment", result);
-    }
-    VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    view.image = attachment.image;
-    view.viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
-    view.format = format;
-    view.subresourceRange = {aspect, 0, mipCount, 0, layers};
-    if (auto result = vkCreateImageView(m_resources.m_device, &view, nullptr, &attachment.view);
-        result != VK_SUCCESS) {
-        destroyAttachment(attachment);
-        return failed("create static scene attachment view", result);
-    }
-    return attachment;
-}
-
-void StaticSceneDraw::destroyAttachment(Attachment& attachment) noexcept {
-    if (attachment.view) {
-        vkDestroyImageView(m_resources.m_device, attachment.view, nullptr);
-    }
-    if (attachment.image) {
-        vmaDestroyImage(m_resources.m_allocator, attachment.image, attachment.allocation);
-    }
-    attachment = {};
-}
-
 std::expected<StaticSceneDraw::UniformBuffer, core::Error>
 StaticSceneDraw::createUniformBuffer(std::size_t bytes) {
     if (bytes == 0) {
@@ -330,13 +261,31 @@ void StaticSceneDraw::destroyUniformBuffer(UniformBuffer& buffer) noexcept {
 }
 
 void StaticSceneDraw::destroyEnvironment(Environment& environment) noexcept {
-    for (auto& attachment : environment) {
-        destroyAttachment(attachment);
+    m_resources.destroyAttachment(environment.diffuse);
+    m_resources.destroyAttachment(environment.specular);
+    m_resources.destroyAttachment(environment.brdf);
+    if (environment.ownsSkybox) {
+        m_resources.destroyAttachment(environment.skybox);
     }
+    environment = {};
 }
 
 std::expected<StaticSceneDraw::Environment, core::Error>
 StaticSceneDraw::prepareEnvironment(const EnvironmentUpload& upload, bool verifyRollback) {
+    if (upload.diffuseExtent == 0u || upload.diffuseExtent > 1024u || upload.specularExtent == 0u ||
+        upload.specularExtent > 1024u || upload.specularMipCount == 0u ||
+        upload.specularMipCount > 8u ||
+        (1u << (upload.specularMipCount - 1u)) > upload.specularExtent || upload.brdfExtent == 0u ||
+        upload.brdfExtent > 1024u) {
+        return invalid("environment texture extents or specular mip count are out of range");
+    }
+    const bool hasSkybox = !upload.skybox.empty();
+    if (hasSkybox && (upload.skyboxExtent == 0u || upload.skyboxExtent > 2048u)) {
+        return invalid("environment skybox extent is out of range");
+    }
+    if (!hasSkybox && upload.skyboxExtent != 0u) {
+        return invalid("environment skybox extent set without skybox texel data");
+    }
     struct Texture {
         const char* name;
         std::span<const std::uint16_t> texels;
@@ -346,16 +295,45 @@ StaticSceneDraw::prepareEnvironment(const EnvironmentUpload& upload, bool verify
         std::uint32_t layers;
         std::uint32_t channels;
     };
-    const std::array textures{
-        Texture{"diffuse", upload.diffuse, VK_FORMAT_R16G16B16A16_SFLOAT, 16, 1, 6, 4},
-        Texture{"specular", upload.specular, VK_FORMAT_R16G16B16A16_SFLOAT, 16, 5, 6, 4},
-        Texture{"BRDF", upload.brdf, VK_FORMAT_R16G16_SFLOAT, 32, 1, 1, 2},
-    };
+    std::vector<Texture> textures;
+    textures.reserve(hasSkybox ? 4u : 3u);
+    textures.push_back(
+        Texture{
+            "diffuse",
+            upload.diffuse,
+            VK_FORMAT_R16G16B16A16_SFLOAT,
+            upload.diffuseExtent,
+            1u,
+            6u,
+            4u});
+    textures.push_back(
+        Texture{
+            "specular",
+            upload.specular,
+            VK_FORMAT_R16G16B16A16_SFLOAT,
+            upload.specularExtent,
+            upload.specularMipCount,
+            6u,
+            4u});
+    textures.push_back(
+        Texture{"BRDF", upload.brdf, VK_FORMAT_R16G16_SFLOAT, upload.brdfExtent, 1u, 1u, 2u});
+    if (hasSkybox) {
+        textures.push_back(
+            Texture{
+                "skybox",
+                upload.skybox,
+                VK_FORMAT_R16G16B16A16_SFLOAT,
+                upload.skyboxExtent,
+                1u,
+                6u,
+                4u});
+    }
     if (auto ready = m_resources.settleTransfer(true); !ready) {
         return std::unexpected(ready.error());
     }
     destroyEnvironment(m_pendingEnvironment);
     Environment candidate{};
+    candidate.specularMipCount = upload.specularMipCount;
     const auto rollback = [&](core::Error error, const Texture& texture) {
         error.message = std::string("environment ") + texture.name + ": " + error.message;
         if (m_resources.hasPendingTransfer()) {
@@ -369,10 +347,10 @@ StaticSceneDraw::prepareEnvironment(const EnvironmentUpload& upload, bool verify
         const auto& texture = textures[i];
         const auto bytes = std::as_bytes(texture.texels);
         std::vector<VkBufferImageCopy> regions;
-        regions.reserve(texture.mips * texture.layers);
+        regions.reserve(static_cast<std::size_t>(texture.mips) * texture.layers);
         VkDeviceSize offset = 0;
         for (std::uint32_t mip = 0; mip < texture.mips; ++mip) {
-            const auto extent = texture.extent >> mip;
+            const auto extent = (std::max)(1u, texture.extent >> mip);
             for (std::uint32_t layer = 0; layer < texture.layers; ++layer) {
                 VkBufferImageCopy copy{};
                 copy.bufferOffset = offset;
@@ -391,17 +369,26 @@ StaticSceneDraw::prepareEnvironment(const EnvironmentUpload& upload, bool verify
               VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
             return rollback(invalid("format does not support linear sampling").error(), texture);
         }
-        auto image = createAttachment(
+        auto image = m_resources.createAttachment(
             {texture.extent, texture.extent},
             texture.format,
             VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             texture.mips,
-            texture.layers == 6);
+            texture.layers == 6u);
         if (!image) {
             return rollback(image.error(), texture);
         }
-        candidate[i] = *image;
+        if (i == 0u) {
+            candidate.diffuse = *image;
+        } else if (i == 1u) {
+            candidate.specular = *image;
+        } else if (i == 2u) {
+            candidate.brdf = *image;
+        } else {
+            candidate.skybox = *image;
+            candidate.ownsSkybox = true;
+        }
         DeviceResources::ImageSlot target{};
         target.image = image->image;
         auto submitted = m_resources.transfer(
@@ -465,26 +452,92 @@ StaticSceneDraw::upload(const StaticMeshUpload& input) {
             return std::unexpected(made.error());
         }
     }
-    const std::uint32_t textureCount = m_enableGBuffer ? 2 : 1;
-    const std::array descriptions{
-        ImageDesc{input.width, input.height}, ImageDesc{input.materialWidth, input.materialHeight}};
-    const std::array pixels{input.rgba, input.materialRgba};
-    for (std::uint32_t i = 0; i < textureCount; ++i) {
-        auto& texture = mesh->textures[i];
-        auto image = m_resources.createSampledImage(descriptions[i], std::as_bytes(pixels[i]));
-        if (!image) {
-            return std::unexpected(image.error());
+    struct RoleSpec {
+        ImageDesc desc{};
+        std::span<const std::uint8_t> pixels{};
+        VkFormat viewFormat = VK_FORMAT_R8G8B8A8_UNORM;
+        bool required = false;
+    };
+    const bool bindless = (m_bindings != nullptr) || (m_heapBindings != nullptr);
+    const std::array<RoleSpec, 5> roles{{
+        {ImageDesc{input.width, input.height},
+         input.rgba,
+         m_enableGBuffer ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
+         true},
+        {ImageDesc{input.materialWidth, input.materialHeight},
+         input.materialRgba,
+         VK_FORMAT_R8G8B8A8_UNORM,
+         m_enableGBuffer},
+        {ImageDesc{input.normalWidth, input.normalHeight},
+         input.normalRgba,
+         VK_FORMAT_R8G8B8A8_UNORM,
+         false},
+        {ImageDesc{input.emissiveWidth, input.emissiveHeight},
+         input.emissiveRgba,
+         VK_FORMAT_R8G8B8A8_SRGB,
+         false},
+        {ImageDesc{input.occlusionWidth, input.occlusionHeight},
+         input.occlusionRgba,
+         VK_FORMAT_R8G8B8A8_UNORM,
+         false},
+    }};
+    const std::uint32_t roleCount = bindless && m_enableGBuffer ? 5u : (m_enableGBuffer ? 2u : 1u);
+    const std::uint32_t textureCount = m_enableGBuffer ? 2u : 1u;
+    for (std::uint32_t i = 0; i < roleCount; ++i) {
+        const auto& role = roles[i];
+        if (!role.required && role.pixels.empty()) {
+            continue;
         }
-        texture.image = *image;
+        auto& texture = mesh->textures[i];
+        // Deduplicate identical pixel buffers within one mesh:
+        // - same pixels + same view format -> alias descriptor slot (zero extra GPU image/slot)
+        // - same pixels + different view format (e.g. SRGB + UNORM) -> share mutable VkImage
+        bool aliased = false;
+        std::optional<ImageHandle> sharedImage;
+        for (std::uint32_t j = 0; j < i; ++j) {
+            if (mesh->textures[j].aliasOf.has_value() || !mesh->textures[j].image.generation) {
+                continue;
+            }
+            if (roles[j].pixels.data() == role.pixels.data() &&
+                roles[j].pixels.size() == role.pixels.size() &&
+                roles[j].desc.width == role.desc.width &&
+                roles[j].desc.height == role.desc.height) {
+                if (bindless && roles[j].viewFormat == role.viewFormat) {
+                    texture.aliasOf = j;
+                    aliased = true;
+                    break;
+                }
+                sharedImage = mesh->textures[j].image;
+                break;
+            }
+        }
+        if (aliased) {
+            continue;
+        }
+        ImageHandle imageHandle{};
+        if (sharedImage) {
+            imageHandle = *sharedImage;
+            texture.image = imageHandle;
+            texture.ownsImage = false;
+        } else {
+            auto image = m_resources.createSampledImage(
+                role.desc, std::as_bytes(role.pixels), m_enableGBuffer);
+            if (!image) {
+                return std::unexpected(image.error());
+            }
+            imageHandle = *image;
+            texture.image = imageHandle;
+            texture.ownsImage = true;
+        }
         if (m_heapBindings) {
-            auto binding = m_heapBindings->registerImage(*image);
+            auto binding = m_heapBindings->registerImage(imageHandle, role.viewFormat);
             if (!binding) {
                 return std::unexpected(std::move(binding.error()));
             }
             texture.heapBinding = *binding;
             continue;
         }
-        auto view = m_resources.createImageView(*image);
+        auto view = m_resources.createImageView(imageHandle, role.viewFormat);
         if (!view) {
             return std::unexpected(view.error());
         }
@@ -503,7 +556,7 @@ StaticSceneDraw::upload(const StaticMeshUpload& input) {
             texture.sampled = *sampled;
         }
     }
-    if (m_bindings || m_heapBindings) {
+    if (bindless) {
         return mesh;
     }
     const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, textureCount};
@@ -603,17 +656,48 @@ StaticSceneDraw::prepareIndirect(
         }
         const auto& range = geometry->ranges[instance.meshIndex];
         const auto material = static_cast<std::uint32_t>(materials.size());
-        const auto textureSlot = [&](std::size_t index) {
-            return m_heapBindings
-                       ? static_cast<std::uint32_t>(draw.mesh->textures[index].heapBinding->slot)
-                       : static_cast<std::uint32_t>(draw.mesh->textures[index].binding->slot);
+        const auto textureSlot = [&](std::size_t index) -> std::uint32_t {
+            if (const auto alias = draw.mesh->textures[index].aliasOf; alias) {
+                index = *alias;
+            }
+            const auto& tex = draw.mesh->textures[index];
+            if (m_heapBindings) {
+                return tex.heapBinding ? static_cast<std::uint32_t>(tex.heapBinding->slot) : 0u;
+            }
+            return tex.binding ? static_cast<std::uint32_t>(tex.binding->slot) : 0u;
         };
-        materials.push_back(
-            {instance.baseColorFactor,
-             instance.normalFromModel[3],
-             instance.normalFromModel[7],
-             textureSlot(0),
-             textureSlot(1)});
+        const std::uint32_t slotBase = textureSlot(0);
+        const std::uint32_t slotMr = textureSlot(1);
+        const std::uint32_t slotNormal = textureSlot(2);
+        const std::uint32_t slotEmissive = textureSlot(3);
+        const std::uint32_t slotOcclusion = textureSlot(4);
+        std::uint32_t effectiveFlags = instance.material.flags;
+        if (slotNormal == 0u) {
+            effectiveFlags &= ~kMaterialFlagHasNormalMap;
+        }
+        if (slotEmissive == 0u) {
+            effectiveFlags &= ~kMaterialFlagHasEmissiveMap;
+        }
+        if (slotOcclusion == 0u) {
+            effectiveFlags &= ~kMaterialFlagHasOcclusionMap;
+        }
+        StaticSceneIndirect::Material mat{};
+        mat.baseColorFactor = instance.material.baseColorFactor;
+        mat.emissiveFactorAndNormalScale = {
+            instance.material.emissiveFactor[0],
+            instance.material.emissiveFactor[1],
+            instance.material.emissiveFactor[2],
+            instance.material.normalScale};
+        mat.metallicRoughnessAoCutoff = {
+            instance.material.metallicFactor,
+            instance.material.roughnessFactor,
+            instance.material.occlusionStrength,
+            instance.material.alphaCutoff};
+        mat.uvScaleOffset = instance.material.uvScaleOffset;
+        mat.textureSlots0 = {slotBase, slotMr, slotNormal, slotEmissive};
+        mat.textureSlots1 = {slotOcclusion, 0u, 0u, 0u};
+        mat.flagsAndMeta = {effectiveFlags, 0u, instance.material.materialId, 0u};
+        materials.push_back(mat);
         instances.push_back(
             {instance.modelMatrix,
              instance.normalFromModel,

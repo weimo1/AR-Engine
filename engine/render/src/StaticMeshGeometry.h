@@ -55,6 +55,7 @@ inline std::expected<std::pair<std::array<float, 3>, std::array<float, 3>>, core
 validateStaticMeshTopology(const assets::StaticMesh& mesh, bool checkFiniteNormals) {
     if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0 ||
         (!mesh.normals.empty() && mesh.normals.size() != mesh.vertices.size()) ||
+        (!mesh.tangents.empty() && mesh.tangents.size() != mesh.vertices.size()) ||
         std::ranges::any_of(
             mesh.indices, [&](std::uint32_t index) { return index >= mesh.vertices.size(); })) {
         return invalidStaticGeometry("invalid static mesh topology");
@@ -75,6 +76,13 @@ validateStaticMeshTopology(const assets::StaticMesh& mesh, bool checkFiniteNorma
         for (const auto& normal : mesh.normals) {
             if (!std::ranges::all_of(normal, isFiniteFloat)) {
                 return invalidStaticGeometry("non-finite static vertex normal");
+            }
+        }
+    }
+    if (checkFiniteNormals && !mesh.tangents.empty()) {
+        for (const auto& tangent : mesh.tangents) {
+            if (!std::ranges::all_of(tangent, isFiniteFloat)) {
+                return invalidStaticGeometry("non-finite static vertex tangent");
             }
         }
     }
@@ -110,13 +118,17 @@ std::expected<StaticMeshRange, core::Error> appendStaticMeshGeometry(
             outVertices.reserve(mesh.vertices.size());
             outIndices.reserve(mesh.indices.size());
         }
+        constexpr std::array<float, 4> kDefaultTangent{1.F, 0.F, 0.F, 1.F};
+        const bool hasTangents = needNormals && mesh.tangents.size() == mesh.vertices.size();
         for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
             const auto& vertex = mesh.vertices[i];
             const auto normal = needNormals ? mesh.normals[i] : std::array<float, 3>{};
-            outVertices.push_back(VertexT{vertex.position, vertex.uv, normal});
+            const auto tangent = hasTangents ? mesh.tangents[i] : kDefaultTangent;
+            outVertices.push_back(VertexT{vertex.position, vertex.uv, normal, tangent});
         }
         outIndices.insert(outIndices.end(), mesh.indices.begin(), mesh.indices.end());
     } else {
+        constexpr std::array<float, 4> kDefaultTangent{1.F, 0.F, 0.F, 1.F};
         for (std::size_t triangle = 0; triangle < mesh.indices.size(); triangle += 3) {
             const auto& a = mesh.vertices[mesh.indices[triangle]];
             const auto& b = mesh.vertices[mesh.indices[triangle + 1]];
@@ -137,7 +149,8 @@ std::expected<StaticMeshRange, core::Error> appendStaticMeshGeometry(
             const std::array normal{unit.x, unit.y, unit.z};
             for (const auto* vertex : {&a, &b, &c}) {
                 outIndices.push_back(static_cast<std::uint32_t>(outVertices.size() - firstVertex));
-                outVertices.push_back(VertexT{vertex->position, vertex->uv, normal});
+                outVertices.push_back(
+                    VertexT{vertex->position, vertex->uv, normal, kDefaultTangent});
             }
         }
     }

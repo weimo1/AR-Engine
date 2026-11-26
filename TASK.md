@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视口与停靠式编辑器工作台）均已收口通过双配置门禁与 DSH 独立评审（119/119 零警告）。下一里程碑按第二阶段计划进入 E1（环境材质与渲染质量增强）。各批方案与验收入口见[毕业交付的五项技术方案](docs/实施路线与阶段计划.md#毕业交付的五项技术方案)及 [E2 技术方案](openspec/changes/e2-dockable-editor-shell/design.md)。
+P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视口与停靠式编辑器工作台）、E1a（HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质与按效果 Pass 拆分）均已收口通过双配置门禁与 DSH 独立评审（122/122 零警告）。下一里程碑按第二阶段计划进入 E1b（透明裁剪与混合、点光源/聚光灯）与 E1c（后处理与综合场景）。各批方案与验收入口见[毕业交付的五项技术方案](docs/实施路线与阶段计划.md#毕业交付的五项技术方案)、[E2 技术方案](openspec/changes/e2-dockable-editor-shell/design.md)及 [E1a 技术方案](openspec/changes/e1a-hdr-ibl-and-pbr-materials/design.md)。
 
 ## 任务队列
 
@@ -220,6 +220,13 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - [x] T59 E2 离屏视口与停靠式编辑器工作台（E2a + E2b）：拆分每代 `ViewportResources`（双帧槽深度/GBuffer/HDR/离屏 `ViewportColor` 与 Set 描述符池、`kMaxRetiredViewports = 2` 有界在途退役与 `Frame::boundViewport` 保活、场景管线动态 `Viewport`/`Scissor` 零重建），升级 `OverlayDraw` 与 `shaders/overlay.*` 至 64 逻辑 / 65 物理槽（Heap 271..335 槽、`kHeapTotalSceneImages = 336`、24B Push Constant 双位 sRGB 标志零重复 gamma、非法/过期 `OverlayTextureId` 在 acquire 前拒收不毒化会话），扩展 `PresentationGraph` 支持 `EditorViewport` 活跃与 `0×0` 折叠；在 `StaticSceneSession` / `RuntimeSession` 新增按 `(sceneGeneration, revision)` 缓存的 `sceneOutline()`、`findSceneNode()` 与无锁快照 `recentDiagnostics()`；在应用私有 `examples/triangle/editor/` 落地 `EditorShell`（单窗口 ImGui Docking、`msyh.ttc` 中文字体回退链、五大停靠面板、`EditorInputRouter` 右键漫游与首帧跳变抑制、原子写 `editor_prefs.json` / `editor_layout.ini`、`--pure-viewport` 与 `F11` 纯画面切换，移除旧 `DebugPanel`）；统一根 `build/` 双配置干净门禁 Debug 与 RelWithDebInfo 各 119/119（含 39 项 `gpu` + Sync Validation）零警告通过，DSH 独立评审 `1583633b` 一次 PASS（无阻断项，独立复跑 4 项代表用例全过）。
   - 验收：`rhi-overlay-texture-registry`、`rhi-descriptor-heap-scene-layout`、`sample-offscreen-viewport-parity`（`gpu`）、`editor-input-routing`、`editor-layout-and-selection`、`sample-editor-workbench`（`gpu`）及既有展示室/安装包全量双配置 119/119 零警告通过，DSH 独立评审 `PASS`。
 
+### E1a：HDR 环境、确定性 IBL、Reverse-Z 天空盒、完整 PBR 材质与按效果 Pass 拆分
+
+参见 [E1a 技术方案](openspec/changes/e1a-hdr-ibl-and-pbr-materials/design.md)。在 E2 冻结基线上收口三项架构复核改进，交付 Radiance `.hdr` 受控解码、确定性 CPU IBL 烘焙、48B 切线顶点与 128B 完整 PBR 材质、4 目标 GBuffer（`EmissiveAo` `RGBA16F`）、Reverse-Z 天空盒、异步环境加载与运行期材质编辑，并按《渲染 Pass 设计规范》完成全部既有与新增 Pass 的按效果目录拆分。
+
+- [x] T60 E1a HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质、按效果 Pass 拆分与异步环境/材质编辑（E1a-0~E1a-3）：收口 E2 三项复核改进（`SceneOutline` 发布期预建并按 `outlineRevision` 窄化失效粒度、`EditorShell` Hierarchy 树缓存与 `buildFontAtlas` 上限修复、`Attachment` 下沉 `DeviceResources`）；新增 `EnvironmentAsset` 受控 `.hdr` 解码（原地校验与直读 `stb` 缓冲降采样、SHA-256 身份）、`TangentSpace` MikkTSpace 确定性切线拆点与完整 glTF PBR 提取（normal/emissive/occlusion/doubleSided/共享 `KHR_texture_transform`）、48B 顶点 / 128B 材质 / 256B `LightingFrameGpu` / 40B 探针及确定性可取消 CPU IBL 烘焙；升级 4 目标 GBuffer（`EmissiveAo`）、8 通道 Debug View、Set 256 槽 / Heap 339 槽、硬件 sRGB/UNORM 按用途视图、动态 `environmentSpecularMipCount`（1–8）Render Graph 契约、预乘 Alpha Reverse-Z `skybox.frag`（14 个产品 Shader，零 `DemoteToHelperInvocation` 依赖）与 `GpuFrameTimings::skyboxMs`，并按效果拆分 `engine/render/src/passes/*` 与 `engine/rhi/src/vulkan/passes/*`（含 RenderDoc 区域标签）；在 `RuntimeSession` 与 `EditorShell` 落地 `JobSystem` 异步环境请求/取消/回滚/关停汇合、内置 `studio_sky.hdr`、共享/单实例覆写材质编辑与 Sky/Material Inspector；统一根 `build/` 双配置干净门禁 Debug 与 RelWithDebInfo 各 122/122（含 40 项 `gpu` + Sync Validation）零警告通过，三项架构复核收口修复后受影响 8/8 双配置再通，DSH 独立评审终树 `f2d99d28` PASS（首轮 + 增量复核均独立复跑 4 项用例通过）。
+  - 验收：`assets-hdr-and-pbr-material`、`render-environment-bake`、`render-graph-plan`（含 3/6 层 mip 全覆盖）、`render-presentation-spec`、`rhi-descriptor-heap-scene-layout`、`runtime-observation-settings`、`editor-layout-and-selection`、`sample-skybox-and-pbr-parity`（`gpu`，Set/Heap + Sync Validation 含 6/3 层 mip、负缩放切线、双面法线、AO/Emissive/UV、天空盒、异步取消回滚与材质覆写）及既有展示室/安装包全量双配置 122/122 零警告通过，DSH 独立评审 `PASS`。
+
 ## 人工待办（不阻塞队列）
 
 - 云端 “Engine CPU build and test” 使用 `--no-gpu`，已配置自动触发与 vcpkg 二进制缓存。后续通过对应提交的 GitHub Actions 日志核对 Windows runner 与缓存命中。
@@ -228,7 +235,9 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 
 ## 待办池（建议级，不阻塞）
 
-- T59 评审观察：`EditorShell::buildFontAtlas` 当前先以 `TexMaxWidth/Height = 8192` 打包再按 `maxAtlasExtent`（默认 4096）裁决，后续可在 `maxAtlasExtent >= 512` 时直接设为 `maxAtlasExtent` 避免潜在误超限；多处重复的 `pathToUtf8` 小工具后续可统一收口；云端无 GPU CI（`--no-gpu`）与实机工作台帧耗时量化数据可按需补录（注：display set layout 6 个 combined sampler 对应 `display_sdr.frag` 的 6 通道 Debug View 绑定 0..5，属实际消费）。
+- T60 评审观察：后续进入 E1c（Bloom/GTAO 等带私有管线、临时资源或历史状态的效果）时，将对应效果专有管线与状态从 `Presentation` / `PipelineKind` 迁出至效果自有对象；`docs/standards/渲染Pass设计规范.md:28` 中“录制入口位于 `PresentationPasses.cpp`”可在后续文档同步时更新指向 `passes/*.cpp`；非 indirect 的 bindless 路径忽略 normal/emissive/AO 贴图边界可补充到模块文档；编辑器拖动材质/变换滑杆触发整场景重发布 + `drainFrames` 的帧停顿及 IBL 烘焙耗时基线待后续补实测采样与按需做局部 SSBO 更新；`sample-skybox-and-pbr-parity` 仅在 1.4 真机运行，云端 `--no-gpu` CI 与 RenderDoc 抓帧按里程碑安排补录。
+
+- T59 评审观察：`EditorShell::buildFontAtlas` `TexMaxWidth/Height` 上限已于 T60 修复；多处重复的 `pathToUtf8` 小工具后续可统一收口；云端无 GPU CI（`--no-gpu`）与实机工作台帧耗时量化数据可按需补录（注：display set layout 6 个 combined sampler 对应 `display_sdr.frag` 的调试视图绑定，属实际消费）。
 
 - T58 评审观察：`main.cpp` 中 `extractExplicitOutputArg` 遇 `--output ""` 空串时会先回退尝试默认目录再由 `parseLaunchOptions` 拒收，后续可直接把空值视为显式错误避免无谓副作用；`shaders/shaders.json` 中 `deferred_shadow.frag`（无 IBL 阴影）未标记为 `product`，后续如安装包需支持无 IBL 阴影场景可补入或显式收紧安装契约；`DiagnosticSession` 在 `memoryRingCapacity == 0` 时累加 `ringTotalRecorded` 而不累加 `ringDropped`，调用方若依赖 `droppedCount` 需注意口径；`JobSystem::parallelFor` 同步路径传播异常而异步路径捕获转取消，后续可在头注释明确说明。
 

@@ -23,6 +23,7 @@ EXPECTED_PRODUCT_SHADERS = sorted(
         "fullscreen.vert",
         "deferred_ibl.frag",
         "deferred_ibl_shadow.frag",
+        "skybox.frag",
         "display_sdr.frag",
         "overlay.vert",
         "overlay.frag",
@@ -145,8 +146,8 @@ def check_built_repo_manifest(manifest_path: Path, expected_config: str, spirv_v
         raise RuntimeError("shader manifest must record glslc_version and spirv_val_version")
 
     entries = data.get("shaders", [])
-    if len(entries) != 26:
-        raise RuntimeError(f"expected 26 compiled shader entries, got {len(entries)}")
+    if len(entries) != 27:
+        raise RuntimeError(f"expected 27 compiled shader entries, got {len(entries)}")
 
     shader_dir = manifest_path.parent
     product_ids: list[str] = []

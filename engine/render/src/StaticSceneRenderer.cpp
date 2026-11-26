@@ -98,12 +98,28 @@ std::expected<void, core::Error> publishStaticScene(
     }
 
     static constexpr std::array<std::uint8_t, 4> kWhiteMaterial{255, 255, 255, 255};
-    const auto attachMaterialTexture = [](rhi::StaticMeshUpload& mesh,
-                                          const assets::StaticMesh& asset) {
-        const auto& data = asset.material.metallicRoughness;
-        mesh.materialRgba = data ? std::span<const std::uint8_t>{data->rgba} : kWhiteMaterial;
-        mesh.materialWidth = data ? data->width : 1u;
-        mesh.materialHeight = data ? data->height : 1u;
+    const auto attachMaterialTextures = [](rhi::StaticMeshUpload& mesh,
+                                           const assets::StaticMesh& asset) {
+        const auto& mat = asset.material;
+        const auto& mr = mat.metallicRoughness;
+        mesh.materialRgba = mr ? std::span<const std::uint8_t>{mr->rgba} : kWhiteMaterial;
+        mesh.materialWidth = mr ? mr->width : 1u;
+        mesh.materialHeight = mr ? mr->height : 1u;
+        if (mat.normalTexture) {
+            mesh.normalRgba = mat.normalTexture->rgba;
+            mesh.normalWidth = mat.normalTexture->width;
+            mesh.normalHeight = mat.normalTexture->height;
+        }
+        if (mat.emissiveTexture) {
+            mesh.emissiveRgba = mat.emissiveTexture->rgba;
+            mesh.emissiveWidth = mat.emissiveTexture->width;
+            mesh.emissiveHeight = mat.emissiveTexture->height;
+        }
+        if (mat.occlusionTexture) {
+            mesh.occlusionRgba = mat.occlusionTexture->rgba;
+            mesh.occlusionWidth = mat.occlusionTexture->width;
+            mesh.occlusionHeight = mat.occlusionTexture->height;
+        }
     };
 
     if (rhi.staticIndirectEnabled()) {
@@ -114,12 +130,18 @@ std::expected<void, core::Error> publishStaticScene(
             return std::unexpected(packed.error());
         }
 
+        // One StaticMeshUpload per distinct mesh range (indexed by instance.meshIndex).
+        std::vector<std::shared_ptr<const assets::StaticMesh>> meshAssets(packed->meshes.size());
+        for (const auto& instance : packed->instances) {
+            if (!meshAssets[instance.meshIndex]) {
+                meshAssets[instance.meshIndex] = packed->materials[instance.materialIndex].source;
+            }
+        }
         std::vector<rhi::StaticMeshUpload> meshes;
-        meshes.reserve(packed->materials.size());
-        for (const auto& material : packed->materials) {
-            const auto& asset = material.source;
+        meshes.reserve(meshAssets.size());
+        for (const auto& asset : meshAssets) {
             rhi::StaticMeshUpload upload{asset, {}, {}, asset->rgba, asset->width, asset->height};
-            attachMaterialTexture(upload, *asset);
+            attachMaterialTextures(upload, *asset);
             meshes.push_back(upload);
         }
 
@@ -135,6 +157,17 @@ std::expected<void, core::Error> publishStaticScene(
             draw.normalFromModel[7] = material.roughnessFactor;
             draw.baseColorFactor = material.baseColorFactor;
             draw.castShadows = instance.castShadows;
+            draw.material = rhi::StaticMaterialParams{
+                material.baseColorFactor,
+                material.emissiveFactor,
+                material.normalScale,
+                material.metallicFactor,
+                material.roughnessFactor,
+                material.occlusionStrength,
+                material.alphaCutoff,
+                material.uvScaleOffset,
+                material.flags,
+                material.materialId};
             draws.push_back(draw);
             objectIds.push_back(instance.objectId);
         }
@@ -142,7 +175,7 @@ std::expected<void, core::Error> publishStaticScene(
         std::vector<rhi::StaticVertex> sharedVertices;
         sharedVertices.reserve(packed->vertices.size());
         for (const auto& vertex : packed->vertices) {
-            sharedVertices.push_back({vertex.position, vertex.uv, vertex.normal});
+            sharedVertices.push_back({vertex.position, vertex.uv, vertex.normal, vertex.tangent});
         }
         std::vector<rhi::StaticIndexedRange> ranges;
         ranges.reserve(packed->meshes.size());
@@ -225,7 +258,7 @@ std::expected<void, core::Error> publishStaticScene(
             mesh.asset->width,
             mesh.asset->height};
         if (enableGBuffer) {
-            attachMaterialTexture(upload, *mesh.asset);
+            attachMaterialTextures(upload, *mesh.asset);
         }
         meshes.push_back(upload);
     }

@@ -27,6 +27,9 @@ struct RuntimeConfig {
     std::optional<platform::WindowConfig> window;
     std::optional<std::filesystem::path> staticAssetRoot;
     rhi::PresentMode presentMode = rhi::PresentMode::Fifo;
+    // Background worker count for async HDR decode & IBL baking. Defaults to 2 when environment
+    // lighting is enabled; set to 0 for deterministic synchronous execution on the caller thread.
+    std::optional<std::size_t> environmentWorkerCount;
 };
 
 } // namespace ar::runtime

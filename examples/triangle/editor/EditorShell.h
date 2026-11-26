@@ -47,6 +47,7 @@ struct EditorFrameInput {
     rhi::ViewportSnapshot viewport{};
     const runtime::SceneOutline* outline = nullptr;
     std::optional<runtime::SceneNodeDetails> selectedNodeDetails;
+    std::optional<runtime::MaterialSnapshot> selectedMaterial;
     std::optional<core::LogRingSnapshot> diagnosticsSnapshot;
     std::string sceneRef;
     std::string bindingPath;
@@ -60,7 +61,16 @@ struct EditorFrameInput {
     render::DirectionalLight activeLight{};
     bool shadowsSupported = false;
     rhi::DebugViewMode activeViewMode = rhi::DebugViewMode::Final;
+    rhi::SkySettings activeSkySettings{};
+    runtime::EnvironmentStatus environmentStatus{};
+    std::filesystem::path defaultHdrPath;
     std::filesystem::path presetDirectory;
+};
+
+struct EditorNodeVisibilityRequest {
+    std::uint64_t objectId = 0u;
+    bool visible = true;
+    bool castShadows = true;
 };
 
 struct EditorFrameActions {
@@ -79,6 +89,10 @@ struct EditorFrameActions {
     std::optional<float> requestedExposureEV;
     std::optional<render::DirectionalLight> requestedLight;
     std::optional<rhi::DebugViewMode> requestedViewMode;
+    std::optional<rhi::SkySettings> requestedSkySettings;
+    std::optional<runtime::EnvironmentRequest> requestedEnvironment;
+    std::optional<runtime::MaterialEditRequest> requestedMaterialEdit;
+    std::optional<EditorNodeVisibilityRequest> requestedNodeVisibility;
     bool requestResetCamera = false;
     std::optional<std::filesystem::path> requestSavePreset;
     std::optional<std::filesystem::path> requestLoadPreset;
@@ -111,6 +125,7 @@ public:
     void requestResetLayout() noexcept;
     void setStatus(bool ok, std::string message);
     void saveStateNow();
+    [[nodiscard]] std::uint64_t hierarchyTreeBuildCount() const noexcept;
 
 private:
     struct Impl;

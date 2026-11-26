@@ -1,22 +1,30 @@
 #include "runtime/RuntimeSession.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <utility>
 
 #include "CapabilityJson.h"
+#include "assets/EnvironmentAsset.h"
 #include "core/BuildInfo.h"
 #include "core/Diagnostics.h"
 #include "core/Error.h"
-#include "rhi/Capabilities.h"
-#include "rhi/RhiSession.h"
+#include "core/JobSystem.h"
+#include "core/Profile.h"
 #include "render/DirectionalShadow.h"
+#include "render/EnvironmentLighting.h"
 #include "render/PresentationGraph.h"
 #include "render/PresentationSpec.h"
 #include "render/StaticSceneRenderer.h"
 #include "render/StaticSceneVisibility.h"
+#include "rhi/Capabilities.h"
+#include "rhi/RhiSession.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/StaticSceneSession.h"
 
@@ -106,14 +114,82 @@ core::RunSummaryIdentity identityFor(const core::BuildInfo& build) {
         build.buildId, build.inputHash, build.configuration, build.source};
 }
 
+std::string pathToUtf8(const std::filesystem::path& path) {
+    const auto u8 = path.generic_u8string();
+    return std::string(u8.begin(), u8.end());
+}
+
+bool hasHdrExtension(const std::filesystem::path& path) {
+    std::string ext = path.extension().string();
+    for (char& ch : ext) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return ext == ".hdr";
+}
+
+bool hasParentTraversal(const std::filesystem::path& path) {
+    for (const auto& part : path) {
+        if (part == "..") {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pathWithinRoot(const std::filesystem::path& candidate, const std::filesystem::path& root) {
+    auto rootIt = root.begin();
+    auto candIt = candidate.begin();
+    for (; rootIt != root.end(); ++rootIt, ++candIt) {
+        if (candIt == candidate.end() || *candIt != *rootIt) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const char* presetLabel(render::EnvironmentPreset preset) noexcept {
+    switch (preset) {
+    case render::EnvironmentPreset::Constant:
+        return "preset:constant";
+    case render::EnvironmentPreset::Directional:
+        return "preset:directional";
+    }
+    return "preset:unknown";
+}
+
 } // namespace
 
 struct RuntimeSession::Impl {
+    struct CompletedEnvironment {
+        EnvironmentRequestId requestId = 0u;
+        std::uint64_t sceneGeneration = 0u;
+        std::string sourceLabel;
+        std::uint32_t sourceWidth = 0u;
+        std::uint32_t sourceHeight = 0u;
+        bool downscaled = false;
+        double decodeMs = 0.0;
+        double bakeMs = 0.0;
+        std::optional<rhi::SkySettings> applySkySettings;
+        bool verifyUploadRollback = false;
+        std::optional<render::PackedBakedEnvironment> packed;
+        std::string errorStage;
+        std::string errorMessage;
+        bool cancelled = false;
+    };
+
     RuntimeConfig config;
     std::unique_ptr<core::DiagnosticSession> diagnostics;
     std::unique_ptr<platform::Window> window;
     std::unique_ptr<rhi::RhiSession> rhi;
     std::unique_ptr<StaticSceneSession> staticScene;
+    std::unique_ptr<core::JobSystem> envJobs;
+    std::mutex envMutex;
+    std::optional<CompletedEnvironment> envMailbox;
+    std::atomic<EnvironmentRequestId> latestEnvRequestId{0u};
+    std::atomic<std::uint64_t> activeEnvSceneGeneration{0u};
+    std::atomic<bool> envShuttingDown{false};
+    std::optional<core::CancelSource> currentEnvCancel;
+    EnvironmentStatus envStatus{};
     std::optional<render::StaticCamera> activeCamera;
     std::optional<render::SceneWorldBounds> activeSceneBounds;
     std::optional<render::EffectiveDirectionalLight> activeDirectionalLight;
@@ -121,6 +197,20 @@ struct RuntimeSession::Impl {
     rhi::DebugViewMode activeDebugView = rhi::DebugViewMode::Final;
     std::uint32_t activeInstanceCount = 0u;
     std::uint64_t staticSceneUploadCount = 0;
+
+    void shutdownEnvironmentWorkers() noexcept {
+        envShuttingDown.store(true, std::memory_order_release);
+        if (currentEnvCancel) {
+            currentEnvCancel->cancel();
+        }
+        if (envJobs) {
+            envJobs->stopAccepting();
+            envJobs->shutdown();
+            envJobs.reset();
+        }
+        std::lock_guard<std::mutex> lock(envMutex);
+        envMailbox.reset();
+    }
 
     std::expected<rhi::DirectionalLightingState, core::Error> buildLightingState(
         const render::EffectiveDirectionalLight& effective,
@@ -212,6 +302,8 @@ struct RuntimeSession::Impl {
 RuntimeSession::RuntimeSession(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
 
 RuntimeSession::~RuntimeSession() {
+    // Always join background workers before touching RHI, window, or diagnostics.
+    m_impl->shutdownEnvironmentWorkers();
     // Fallback release keeps window and diagnostics alive until RHI is destroyed.
     if (m_impl->window && m_impl->rhi) {
         m_impl->closeWindow(m_impl->rhi->close().residualResources);
@@ -337,6 +429,37 @@ RuntimeSession::start(const RuntimeConfig& config) {
         return std::unexpected(std::move(failure));
     }
 
+    if (query.deferredLighting && query.deferredLighting->environmentLighting) {
+        const std::size_t workers = config.environmentWorkerCount.value_or(2u);
+        auto pool = core::JobSystem::create(core::JobSystemConfig{workers, 64u, "ar-env"});
+        if (!pool) {
+            const rhi::CloseResult closeResult = session->rhi->close();
+            session->rhi.reset();
+            session->closeWindow(closeResult.residualResources);
+            session->closed = true;
+
+            core::RunSummaryInput summary;
+            summary.runId = config.diagnostics.runId;
+            summary.identity = identityFor(build);
+            summary.primaryResult = resultKindFor(pool.error().category);
+            summary.primaryError = pool.error();
+            summary.cleanupErrors = closeResult.errors;
+            summary.resourcesReleased = closeResult.resourcesReleased;
+            summary.residualResources = closeResult.residualResources;
+            const detail::EncodedCapability encoded = detail::encodeCapability(
+                session->report, config.mode, config.diagnostics.runId, build);
+            summary.capabilityJson = encoded.json;
+            summary.capabilityEncodingError = encoded.error;
+
+            StartFailure failure;
+            failure.endResult = session->diagnostics->finish(summary);
+            failure.report = session->report;
+            failure.diagnosticsAvailable = true;
+            return std::unexpected(std::move(failure));
+        }
+        session->envJobs = std::move(*pool);
+    }
+
     return std::unique_ptr<RuntimeSession>(new RuntimeSession(std::move(session)));
 }
 
@@ -367,6 +490,8 @@ std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
         window.waitEvents(kWindowEventWaitSeconds);
         return window.shouldClose() ? FrameStatus::Closed : FrameStatus::Paused;
     }
+    // Publish any completed async environment bake at frame boundary before rendering.
+    static_cast<void>(pollEnvironmentUpdates());
     const auto presented = m_impl->rhi->presentFrame(
         static_cast<std::uint32_t>(size.width),
         static_cast<std::uint32_t>(size.height),
@@ -469,6 +594,29 @@ RuntimeSession::openStaticScene(const std::filesystem::path& source, bool verify
     }
     m_impl->activeSceneBounds = pendingBounds;
     m_impl->activeDirectionalLight = pendingLight;
+    const std::uint64_t newGen = m_impl->staticScene->sceneGeneration();
+    const std::uint64_t prevGen =
+        m_impl->activeEnvSceneGeneration.exchange(newGen, std::memory_order_acq_rel);
+    if (prevGen != newGen && m_impl->envStatus.state == EnvironmentLoadState::Loading) {
+        if (m_impl->currentEnvCancel) {
+            m_impl->currentEnvCancel->cancel();
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_impl->envMutex);
+            m_impl->envMailbox.reset();
+        }
+        m_impl->envStatus.state = EnvironmentLoadState::Cancelled;
+        m_impl->envStatus.errorStage.clear();
+        m_impl->envStatus.errorMessage.clear();
+        if (m_impl->diagnostics) {
+            core::Event evt{};
+            evt.level = core::LogLevel::Info;
+            evt.module = "runtime";
+            evt.eventId = "runtime.environment.cancelled";
+            evt.message = "cancelled in-flight environment load on scene switch";
+            static_cast<void>(m_impl->diagnostics->emit(evt));
+        }
+    }
     return {};
 }
 
@@ -898,6 +1046,108 @@ std::optional<SceneNodeDetails> RuntimeSession::findSceneNode(std::uint64_t id) 
     return m_impl->staticScene->findSceneNode(id);
 }
 
+std::optional<MaterialSnapshot> RuntimeSession::findNodeMaterial(std::uint64_t id) const {
+    if (m_impl->closed || !m_impl->staticScene) {
+        return std::nullopt;
+    }
+    return m_impl->staticScene->findNodeMaterial(id);
+}
+
+std::expected<MaterialSnapshot, core::Error>
+RuntimeSession::updateNodeMaterial(const MaterialEditRequest& request) {
+    if (m_impl->closed || !m_impl->staticScene || !m_impl->rhi) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    std::optional<core::Error> gpuError;
+    auto updated = m_impl->staticScene->updateNodeMaterial(
+        request,
+        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
+            auto ready = render::publishStaticScene(
+                *m_impl->rhi, input, false, m_impl->config.query.enableGBuffer);
+            if (!ready) {
+                gpuError = std::move(ready.error());
+                return std::unexpected(
+                    StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
+            }
+            return {};
+        });
+    if (!updated) {
+        if (gpuError) {
+            return std::unexpected(std::move(*gpuError));
+        }
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            updated.error().message));
+    }
+    return *updated;
+}
+
+std::expected<void, core::Error>
+RuntimeSession::setNodeVisibility(std::uint64_t id, bool visible, bool castShadows) {
+    if (m_impl->closed || !m_impl->staticScene || !m_impl->rhi) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    std::optional<core::Error> gpuError;
+    std::optional<render::SceneWorldBounds> pendingBounds;
+    auto updated = m_impl->staticScene->setNodeVisibility(
+        id,
+        visible,
+        castShadows,
+        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
+            auto bounds = render::computeSceneWorldBounds(input);
+            if (!bounds) {
+                gpuError = std::move(bounds.error());
+                return std::unexpected(
+                    StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
+            }
+            auto ready = render::publishStaticScene(
+                *m_impl->rhi, input, false, m_impl->config.query.enableGBuffer);
+            if (!ready) {
+                gpuError = std::move(ready.error());
+                return std::unexpected(
+                    StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
+            }
+            if (m_impl->config.query.deferredLighting && m_impl->activeDirectionalLight) {
+                auto built = m_impl->buildLightingState(*m_impl->activeDirectionalLight, *bounds);
+                if (!built) {
+                    gpuError = std::move(built.error());
+                    return std::unexpected(
+                        StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
+                }
+                if (auto applied = m_impl->rhi->setDirectionalLighting(*built); !applied) {
+                    gpuError = std::move(applied.error());
+                    return std::unexpected(
+                        StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
+                }
+            }
+            pendingBounds = *bounds;
+            return {};
+        });
+    if (!updated) {
+        if (gpuError) {
+            return std::unexpected(std::move(*gpuError));
+        }
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            updated.error().message));
+    }
+    if (const auto input = m_impl->staticScene->input()) {
+        m_impl->activeInstanceCount = static_cast<std::uint32_t>(input->draws.size());
+    }
+    if (pendingBounds) {
+        m_impl->activeSceneBounds = pendingBounds;
+    }
+    return {};
+}
+
 core::LogRingSnapshot RuntimeSession::recentDiagnostics(
     std::optional<core::LogLevel> minLevel, std::size_t maxEntries) const {
     if (!m_impl->diagnostics) {
@@ -929,6 +1179,316 @@ RuntimeSession::replaceEnvironment(const rhi::EnvironmentUpload& upload, bool ve
     return m_impl->rhi->replaceEnvironment(upload, verifyRollback);
 }
 
+std::expected<EnvironmentRequestId, core::Error>
+RuntimeSession::requestEnvironment(const EnvironmentRequest& request) {
+    if (m_impl->closed || !m_impl->rhi || !m_impl->envJobs ||
+        !m_impl->config.query.deferredLighting ||
+        !m_impl->config.query.deferredLighting->environmentLighting) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "async environment pipeline is not enabled"));
+    }
+    // RHI validates test-hook gating on verifyUploadRollback when replaceEnvironment executes.
+    const auto failImmediate = [&](const char* stage, const std::string& message) {
+        m_impl->envStatus.state = EnvironmentLoadState::Failed;
+        m_impl->envStatus.errorStage = stage;
+        m_impl->envStatus.errorMessage = message;
+        if (m_impl->diagnostics) {
+            core::Event evt{};
+            evt.level = core::LogLevel::Warning;
+            evt.module = "runtime";
+            evt.eventId = "runtime.environment.failed";
+            evt.message = std::string("stage=") + stage + " " + message;
+            static_cast<void>(m_impl->diagnostics->emit(evt));
+        }
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, message));
+    };
+
+    if (request.applySkySettings) {
+        const auto& sky = *request.applySkySettings;
+        if (!std::isfinite(sky.intensity) || sky.intensity < 0.F || sky.intensity > 64.F ||
+            !std::isfinite(sky.rotationRadians)) {
+            return failImmediate(
+                "validate",
+                "sky settings intensity must be in [0, 64] and rotation must be finite");
+        }
+        if (sky.renderSkybox && m_impl->config.query.deferredLighting->skyboxFragment.empty()) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "skybox rendering requires skybox fragment shader to be configured"));
+        }
+    }
+
+    std::filesystem::path resolvedHdrPath;
+    std::string label;
+    if (request.kind == EnvironmentSourceKind::HdrFile) {
+        const std::string rawUtf8 = pathToUtf8(request.hdrPath);
+        if (request.hdrPath.empty() || rawUtf8.find('\0') != std::string::npos) {
+            return failImmediate("decode", "environment HDR path is empty or invalid");
+        }
+        if (!hasHdrExtension(request.hdrPath)) {
+            return failImmediate(
+                "decode", rawUtf8 + ": environment file must have a .hdr extension");
+        }
+        if (request.hdrPath.is_relative()) {
+            if (hasParentTraversal(request.hdrPath)) {
+                return failImmediate(
+                    "decode", rawUtf8 + ": relative HDR path cannot traverse parent directories");
+            }
+            if (m_impl->config.staticAssetRoot) {
+                std::error_code ec;
+                const auto rootCanon =
+                    std::filesystem::weakly_canonical(*m_impl->config.staticAssetRoot, ec);
+                const auto candCanon = std::filesystem::weakly_canonical(
+                    *m_impl->config.staticAssetRoot / request.hdrPath, ec);
+                if (ec || !pathWithinRoot(candCanon, rootCanon)) {
+                    return failImmediate(
+                        "decode", rawUtf8 + ": HDR path escapes configured asset root");
+                }
+                resolvedHdrPath = candCanon;
+            } else {
+                resolvedHdrPath = request.hdrPath;
+            }
+        } else {
+            resolvedHdrPath = request.hdrPath;
+        }
+        label = pathToUtf8(resolvedHdrPath.filename());
+    } else {
+        label = presetLabel(request.preset);
+    }
+
+    if (m_impl->currentEnvCancel) {
+        m_impl->currentEnvCancel->cancel();
+    }
+    m_impl->currentEnvCancel.emplace();
+    const core::CancelToken cancelToken = m_impl->currentEnvCancel->token();
+    const EnvironmentRequestId reqId =
+        m_impl->latestEnvRequestId.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    const std::uint64_t sceneGen = m_impl->activeEnvSceneGeneration.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> lock(m_impl->envMutex);
+        m_impl->envMailbox.reset();
+    }
+    m_impl->envStatus.state = EnvironmentLoadState::Loading;
+    m_impl->envStatus.latestRequestId = reqId;
+    m_impl->envStatus.errorStage.clear();
+    m_impl->envStatus.errorMessage.clear();
+
+    Impl* impl = m_impl.get();
+    const EnvironmentSourceKind kind = request.kind;
+    const render::EnvironmentPreset preset = request.preset;
+    const render::EnvironmentBakeSettings bakeSettings = request.bakeSettings;
+    const std::optional<rhi::SkySettings> applySky = request.applySkySettings;
+    const bool verifyRollback = request.verifyUploadRollback;
+
+    auto submitted = m_impl->envJobs->submit(
+        [impl,
+         reqId,
+         sceneGen,
+         kind,
+         preset,
+         resolvedHdrPath,
+         label,
+         bakeSettings,
+         applySky,
+         verifyRollback](const core::CancelToken& token) {
+            const auto stale = [&]() noexcept {
+                return token.cancelled() || impl->envShuttingDown.load(std::memory_order_acquire) ||
+                       impl->latestEnvRequestId.load(std::memory_order_acquire) != reqId ||
+                       impl->activeEnvSceneGeneration.load(std::memory_order_acquire) != sceneGen;
+            };
+            if (stale()) {
+                return;
+            }
+
+            Impl::CompletedEnvironment completed{};
+            completed.requestId = reqId;
+            completed.sceneGeneration = sceneGen;
+            completed.sourceLabel = label;
+            completed.applySkySettings = applySky;
+            completed.verifyUploadRollback = verifyRollback;
+
+            std::expected<render::BakedEnvironment, core::Error> baked = std::unexpected(makeError(
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "uninitialized environment bake"));
+
+            if (kind == EnvironmentSourceKind::HdrFile) {
+                const auto decodeStart = std::chrono::steady_clock::now();
+                auto decoded = assets::decodeHdrFile(resolvedHdrPath);
+                const auto decodeEnd = std::chrono::steady_clock::now();
+                completed.decodeMs =
+                    std::chrono::duration<double, std::milli>(decodeEnd - decodeStart).count();
+                if (stale()) {
+                    return;
+                }
+                if (!decoded) {
+                    completed.errorStage = "decode";
+                    completed.errorMessage = decoded.error().message;
+                    std::lock_guard<std::mutex> lock(impl->envMutex);
+                    if (!stale()) {
+                        impl->envMailbox = std::move(completed);
+                    }
+                    return;
+                }
+                completed.sourceWidth = decoded->sourceWidth;
+                completed.sourceHeight = decoded->sourceHeight;
+                completed.downscaled = decoded->downscaled;
+                const auto bakeStart = std::chrono::steady_clock::now();
+                baked = render::bakeEnvironment(*decoded, bakeSettings, token);
+                const auto bakeEnd = std::chrono::steady_clock::now();
+                completed.bakeMs =
+                    std::chrono::duration<double, std::milli>(bakeEnd - bakeStart).count();
+            } else {
+                const auto bakeStart = std::chrono::steady_clock::now();
+                baked = render::bakePresetEnvironment(preset, bakeSettings, token);
+                const auto bakeEnd = std::chrono::steady_clock::now();
+                completed.bakeMs =
+                    std::chrono::duration<double, std::milli>(bakeEnd - bakeStart).count();
+            }
+
+            if (stale()) {
+                return;
+            }
+            if (!baked) {
+                completed.errorStage = "bake";
+                completed.errorMessage = baked.error().message;
+                std::lock_guard<std::mutex> lock(impl->envMutex);
+                if (!stale()) {
+                    impl->envMailbox = std::move(completed);
+                }
+                return;
+            }
+            completed.packed = render::packBakedEnvironment(*baked);
+            if (stale()) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(impl->envMutex);
+            if (!stale()) {
+                impl->envMailbox = std::move(completed);
+            }
+        },
+        cancelToken);
+    if (!submitted) {
+        m_impl->envStatus.state = EnvironmentLoadState::Failed;
+        m_impl->envStatus.errorStage = "schedule";
+        m_impl->envStatus.errorMessage = submitted.error().message;
+        return std::unexpected(std::move(submitted.error()));
+    }
+    return reqId;
+}
+
+bool RuntimeSession::pollEnvironmentUpdates() {
+    if (m_impl->closed || !m_impl->rhi) {
+        return false;
+    }
+    std::optional<Impl::CompletedEnvironment> item;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->envMutex);
+        item = std::exchange(m_impl->envMailbox, std::nullopt);
+    }
+    if (!item) {
+        return false;
+    }
+    if (item->cancelled ||
+        item->requestId != m_impl->latestEnvRequestId.load(std::memory_order_acquire) ||
+        item->sceneGeneration != m_impl->activeEnvSceneGeneration.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (!item->packed) {
+        m_impl->envStatus.state = EnvironmentLoadState::Failed;
+        m_impl->envStatus.lastDecodeMs = item->decodeMs;
+        m_impl->envStatus.lastBakeMs = item->bakeMs;
+        m_impl->envStatus.errorStage = item->errorStage;
+        m_impl->envStatus.errorMessage = item->errorMessage;
+        if (m_impl->diagnostics) {
+            core::Event evt{};
+            evt.level = core::LogLevel::Warning;
+            evt.module = "runtime";
+            evt.eventId = "runtime.environment.failed";
+            evt.message = "stage=" + item->errorStage + " " + item->errorMessage;
+            static_cast<void>(m_impl->diagnostics->emit(evt));
+        }
+        return true;
+    }
+
+    AR_PROFILE_SCOPE_N("Environment.Publish");
+    const auto publishStart = std::chrono::steady_clock::now();
+    auto published = m_impl->rhi->replaceEnvironment(
+        item->packed->uploadView(), item->verifyUploadRollback, item->applySkySettings);
+    const auto publishEnd = std::chrono::steady_clock::now();
+    const double publishMs =
+        std::chrono::duration<double, std::milli>(publishEnd - publishStart).count();
+
+    if (!published) {
+        m_impl->envStatus.state = EnvironmentLoadState::Failed;
+        m_impl->envStatus.lastDecodeMs = item->decodeMs;
+        m_impl->envStatus.lastBakeMs = item->bakeMs;
+        m_impl->envStatus.lastPublishMs = publishMs;
+        m_impl->envStatus.errorStage = "upload";
+        m_impl->envStatus.errorMessage = published.error().message;
+        if (m_impl->diagnostics) {
+            core::Event evt{};
+            evt.level = core::LogLevel::Warning;
+            evt.module = "runtime";
+            evt.eventId = "runtime.environment.failed";
+            evt.message = "stage=upload " + published.error().message;
+            static_cast<void>(m_impl->diagnostics->emit(evt));
+        }
+        return true;
+    }
+
+    m_impl->envStatus.state = EnvironmentLoadState::Applied;
+    m_impl->envStatus.activeRequestId = item->requestId;
+    m_impl->envStatus.sourceLabel = item->sourceLabel;
+    m_impl->envStatus.activeIdentity = item->packed->bakeIdentity;
+    m_impl->envStatus.sourceWidth = item->sourceWidth;
+    m_impl->envStatus.sourceHeight = item->sourceHeight;
+    m_impl->envStatus.downscaled = item->downscaled;
+    m_impl->envStatus.lastDecodeMs = item->decodeMs;
+    m_impl->envStatus.lastBakeMs = item->bakeMs;
+    m_impl->envStatus.lastPublishMs = publishMs;
+    m_impl->envStatus.errorStage.clear();
+    m_impl->envStatus.errorMessage.clear();
+    if (m_impl->diagnostics) {
+        core::Event evt{};
+        evt.level = core::LogLevel::Info;
+        evt.module = "runtime";
+        evt.eventId = "runtime.environment.applied";
+        evt.message = "source=" + item->sourceLabel +
+                      " decode_ms=" + std::to_string(item->decodeMs) +
+                      " bake_ms=" + std::to_string(item->bakeMs) +
+                      " publish_ms=" + std::to_string(publishMs) +
+                      (item->downscaled ? " downscaled=true" : " downscaled=false");
+        static_cast<void>(m_impl->diagnostics->emit(evt));
+    }
+    return true;
+}
+
+EnvironmentStatus RuntimeSession::environmentStatus() const noexcept {
+    return m_impl->envStatus;
+}
+
+std::expected<void, core::Error> RuntimeSession::setSkySettings(const rhi::SkySettings& settings) {
+    if (m_impl->closed || !m_impl->rhi) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render session"));
+    }
+    return m_impl->rhi->setSkySettings(settings);
+}
+
+rhi::SkySettings RuntimeSession::activeSkySettings() const noexcept {
+    if (m_impl->closed || !m_impl->rhi) {
+        return {};
+    }
+    return m_impl->rhi->activeSkySettings();
+}
+
 std::expected<void, core::Error>
 RuntimeSession::saveStaticScene(const std::filesystem::path& destination) const {
     if (m_impl->closed || !m_impl->staticScene) {
@@ -948,6 +1508,10 @@ core::EndResult RuntimeSession::close() {
     if (m_impl->closed) {
         return m_impl->cachedClose;
     }
+
+    // Strict ordered teardown: cancel & join background workers -> clear mailbox -> close GPU ->
+    // close window -> finish diagnostics.
+    m_impl->shutdownEnvironmentWorkers();
 
     rhi::CloseResult closeResult;
     if (m_impl->rhi) {

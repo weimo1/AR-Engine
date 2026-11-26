@@ -17,6 +17,7 @@
 #include "rhi/Overlay.h"
 #include "rhi/PresentationSpec.h"
 #include "rhi/RhiSession.h"
+#include "runtime/EnvironmentTypes.h"
 #include "runtime/ObservationSettings.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/SceneOutline.h"
@@ -118,6 +119,11 @@ public:
     [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
     [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
     [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const;
+    [[nodiscard]] std::optional<MaterialSnapshot> findNodeMaterial(std::uint64_t id) const;
+    [[nodiscard]] std::expected<MaterialSnapshot, core::Error>
+    updateNodeMaterial(const MaterialEditRequest& request);
+    [[nodiscard]] std::expected<void, core::Error>
+    setNodeVisibility(std::uint64_t id, bool visible, bool castShadows);
     [[nodiscard]] core::LogRingSnapshot recentDiagnostics(
         std::optional<core::LogLevel> minLevel = std::nullopt, std::size_t maxEntries = 0u) const;
     std::expected<void, core::Error> emitDiagnostic(const core::Event& event);
@@ -126,9 +132,15 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error>
     replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback = false);
+    [[nodiscard]] std::expected<EnvironmentRequestId, core::Error>
+    requestEnvironment(const EnvironmentRequest& request);
+    bool pollEnvironmentUpdates();
+    [[nodiscard]] EnvironmentStatus environmentStatus() const noexcept;
+    [[nodiscard]] std::expected<void, core::Error> setSkySettings(const rhi::SkySettings& settings);
+    [[nodiscard]] rhi::SkySettings activeSkySettings() const noexcept;
 
-    // First call closes rhi, then finishes the diagnostic run. Repeated calls return the cached
-    // result without cleaning again or writing a second summary.
+    // First call cancels & joins background workers, closes rhi, then finishes the diagnostic run.
+    // Repeated calls return the cached result without cleaning again or writing a second summary.
     core::EndResult close();
 
 private:

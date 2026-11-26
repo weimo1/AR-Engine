@@ -82,6 +82,8 @@ struct DeferredLighting {
     float exposureEV = 0.F;
     bool environmentLighting = false;
     std::optional<ShadowMapConfig> shadow;
+    // Optional Reverse-Z skybox fragment shader (reuses vertex = fullscreen.vert).
+    std::vector<std::uint32_t> skyboxFragment{};
 };
 
 struct GBufferProbe {
@@ -92,6 +94,8 @@ struct GBufferProbe {
     float depth = 0;
     std::array<float, 3> viewPosition{};
     std::optional<std::array<float, 3>> hdrColor;
+    std::array<float, 3> emissive{0.F, 0.F, 0.F};
+    float ambientOcclusion = 1.F;
 };
 
 struct FrameScreenshot {
@@ -252,8 +256,12 @@ public:
     [[nodiscard]] bool shadowMappingEnabled() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
     [[nodiscard]] bool staticIndirectEnabled() const noexcept;
-    [[nodiscard]] std::expected<void, core::Error>
-    replaceEnvironment(const EnvironmentUpload& upload, bool verifyRollback = false);
+    [[nodiscard]] std::expected<void, core::Error> replaceEnvironment(
+        const EnvironmentUpload& upload,
+        bool verifyRollback = false,
+        std::optional<SkySettings> atomicSkySettings = std::nullopt);
+    [[nodiscard]] std::expected<void, core::Error> setSkySettings(const SkySettings& settings);
+    [[nodiscard]] SkySettings activeSkySettings() const noexcept;
 
     [[nodiscard]] std::expected<BufferHandle, core::Error> createBuffer(BufferDesc desc);
     // Byte offsets refer to the logical size. Only HostVisible buffers allow direct CPU access.

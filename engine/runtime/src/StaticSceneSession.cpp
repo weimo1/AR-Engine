@@ -31,6 +31,67 @@ StaticSceneError sceneError(scene::FileError error) {
     return {stage, std::move(error.source), std::move(error.message)};
 }
 
+MaterialParameters materialParametersFromAsset(const assets::OpaqueMaterial& mat) noexcept {
+    return MaterialParameters{
+        mat.baseColorFactor,
+        mat.metallicFactor,
+        mat.roughnessFactor,
+        mat.emissiveFactor,
+        mat.normalScale,
+        mat.occlusionStrength,
+        mat.doubleSided,
+        mat.uvScaleOffset};
+}
+
+render::MaterialOverride toMaterialOverride(const MaterialParameters& params) noexcept {
+    return render::MaterialOverride{
+        params.baseColorFactor,
+        params.metallicFactor,
+        params.roughnessFactor,
+        params.emissiveFactor,
+        params.normalScale,
+        params.occlusionStrength,
+        params.doubleSided,
+        params.uvScaleOffset};
+}
+
+std::optional<std::string> validateMaterialParameters(const MaterialParameters& params) {
+    const auto finite = [](float v) { return std::isfinite(v); };
+    if (!std::ranges::all_of(params.baseColorFactor, finite) ||
+        !std::ranges::all_of(params.emissiveFactor, finite) ||
+        !std::ranges::all_of(params.uvScaleOffset, finite) || !finite(params.metallicFactor) ||
+        !finite(params.roughnessFactor) || !finite(params.normalScale) ||
+        !finite(params.occlusionStrength)) {
+        return "material parameters contain non-finite values";
+    }
+    for (float c : params.baseColorFactor) {
+        if (c < 0.F || c > 1.F) {
+            return "baseColorFactor channels must lie in [0, 1]";
+        }
+    }
+    if (params.metallicFactor < 0.F || params.metallicFactor > 1.F) {
+        return "metallicFactor must lie in [0, 1]";
+    }
+    if (params.roughnessFactor < 0.F || params.roughnessFactor > 1.F) {
+        return "roughnessFactor must lie in [0, 1]";
+    }
+    for (float e : params.emissiveFactor) {
+        if (e < 0.F || e > 65504.F) {
+            return "emissiveFactor channels must lie in [0, 65504]";
+        }
+    }
+    if (params.normalScale < 0.F || params.normalScale > 4.F) {
+        return "normalScale must lie in [0, 4]";
+    }
+    if (params.occlusionStrength < 0.F || params.occlusionStrength > 1.F) {
+        return "occlusionStrength must lie in [0, 1]";
+    }
+    if (std::abs(params.uvScaleOffset[0]) <= 1e-6F || std::abs(params.uvScaleOffset[1]) <= 1e-6F) {
+        return "uvScale components must be non-zero";
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 struct StaticSceneSession::State {
@@ -38,6 +99,10 @@ struct StaticSceneSession::State {
         scene::StaticScene scene;
         std::filesystem::path source;
         std::unordered_map<std::uint64_t, std::shared_ptr<const assets::StaticMesh>> meshByNodeId;
+        std::unordered_map<std::uint32_t, MaterialParameters> materialParamsById;
+        std::unordered_map<std::uint64_t, std::uint32_t> materialIdByNodeId;
+        std::unordered_map<std::uint64_t, bool> isOverrideByNodeId;
+        std::uint32_t nextMaterialId = 1u;
         std::shared_ptr<const render::StaticRenderInput> input;
     };
 
@@ -51,8 +116,34 @@ struct StaticSceneSession::State {
     std::unique_ptr<Active> active;
     std::uint64_t sceneGeneration = 0u;
     std::uint64_t revision = 0u;
-    mutable SceneOutline cachedOutline{};
-    mutable std::uint64_t outlineBuildCount = 0u;
+    std::uint64_t outlineRevision = 0u;
+    SceneOutline cachedOutline{};
+    std::uint64_t outlineBuildCount = 0u;
+
+    void rebuildOutline() {
+        AR_PROFILE_SCOPE_N("Editor.SceneOutline");
+        if (!active) {
+            cachedOutline = SceneOutline{};
+            return;
+        }
+        SceneOutline rebuilt{};
+        rebuilt.sceneGeneration = sceneGeneration;
+        rebuilt.revision = outlineRevision;
+        const auto allNodes = active->scene.nodes();
+        rebuilt.nodes.reserve(allNodes.size());
+        for (const auto& node : allNodes) {
+            rebuilt.nodes.push_back(
+                SceneOutlineNode{
+                    node.id,
+                    node.parentId,
+                    node.name,
+                    node.mesh.has_value(),
+                    node.mesh ? node.mesh->visible : true,
+                    node.mesh ? node.mesh->castShadows : false});
+        }
+        cachedOutline = std::move(rebuilt);
+        ++outlineBuildCount;
+    }
 
     std::expected<std::shared_ptr<const render::StaticRenderInput>, StaticSceneError>
     extractFromActive(const scene::StaticScene& targetScene, const std::filesystem::path& source) {
@@ -97,7 +188,21 @@ struct StaticSceneSession::State {
                 }
                 mesh = std::move(*loaded);
             }
-            input.draws.push_back({node.id, *world, std::move(mesh), node.mesh->castShadows});
+            std::uint32_t matId = 0u;
+            std::optional<render::MaterialOverride> matOverride;
+            if (active != nullptr) {
+                if (const auto matIt = active->materialIdByNodeId.find(node.id);
+                    matIt != active->materialIdByNodeId.end()) {
+                    matId = matIt->second;
+                    if (const auto paramIt = active->materialParamsById.find(matId);
+                        paramIt != active->materialParamsById.end()) {
+                        matOverride = toMaterialOverride(paramIt->second);
+                    }
+                }
+            }
+            input.draws.push_back(
+                render::StaticDraw{
+                    node.id, *world, std::move(mesh), node.mesh->castShadows, matId, matOverride});
         }
         (void)source;
         return std::make_shared<const render::StaticRenderInput>(std::move(input));
@@ -132,7 +237,12 @@ StaticSceneSession::open(const std::filesystem::path& source, const PrepareRende
     // Deduplicate asset resolution within one open() so repeated instances avoid redundant
     // canonical path syscalls while keeping full root validation on each distinct asset reference.
     std::unordered_map<std::u8string, std::shared_ptr<const assets::StaticMesh>> loadedMeshes;
+    std::unordered_map<std::u8string, std::uint32_t> materialIdByAsset;
     std::unordered_map<std::uint64_t, std::shared_ptr<const assets::StaticMesh>> meshByNodeId;
+    std::unordered_map<std::uint32_t, MaterialParameters> materialParamsById;
+    std::unordered_map<std::uint64_t, std::uint32_t> materialIdByNodeId;
+    std::unordered_map<std::uint64_t, bool> isOverrideByNodeId;
+    std::uint32_t nextMaterialId = 1u;
     for (const auto& node : allNodes) {
         if (!node.mesh.has_value()) {
             continue;
@@ -143,8 +253,10 @@ StaticSceneSession::open(const std::filesystem::path& source, const PrepareRende
         }
         const auto assetKey = node.mesh->asset.generic_u8string();
         std::shared_ptr<const assets::StaticMesh> mesh;
+        std::uint32_t materialId = 0u;
         if (const auto cached = loadedMeshes.find(assetKey); cached != loadedMeshes.end()) {
             mesh = cached->second;
+            materialId = materialIdByAsset.at(assetKey);
         } else {
             auto loaded = m_state->assets.load(node.mesh->asset);
             if (!loaded) {
@@ -155,17 +267,33 @@ StaticSceneSession::open(const std::filesystem::path& source, const PrepareRende
                         "object " + std::to_string(node.id) + ": " + loaded.error().message});
             }
             mesh = std::move(*loaded);
+            materialId = nextMaterialId++;
             loadedMeshes.emplace(assetKey, mesh);
+            materialIdByAsset.emplace(assetKey, materialId);
+            materialParamsById.emplace(materialId, materialParametersFromAsset(mesh->material));
         }
         meshByNodeId.emplace(node.id, mesh);
+        materialIdByNodeId.emplace(node.id, materialId);
+        isOverrideByNodeId.emplace(node.id, false);
         if (node.mesh->visible) {
-            input.draws.push_back({node.id, *world, std::move(mesh), node.mesh->castShadows});
+            input.draws.push_back(
+                render::StaticDraw{
+                    node.id,
+                    *world,
+                    std::move(mesh),
+                    node.mesh->castShadows,
+                    materialId,
+                    toMaterialOverride(materialParamsById.at(materialId))});
         }
     }
     auto ready = std::make_unique<State::Active>(State::Active{
         std::move(*candidate),
         source,
         std::move(meshByNodeId),
+        std::move(materialParamsById),
+        std::move(materialIdByNodeId),
+        std::move(isOverrideByNodeId),
+        nextMaterialId,
         std::make_shared<const render::StaticRenderInput>(std::move(input))});
     if (prepareRender) {
         if (auto prepared = prepareRender(*ready->input); !prepared) {
@@ -175,6 +303,8 @@ StaticSceneSession::open(const std::filesystem::path& source, const PrepareRende
     m_state->active = std::move(ready);
     ++m_state->sceneGeneration;
     m_state->revision = 1u;
+    m_state->outlineRevision = 1u;
+    m_state->rebuildOutline();
     return {};
 }
 
@@ -208,35 +338,6 @@ std::uint64_t StaticSceneSession::revision() const noexcept {
 }
 
 const SceneOutline& StaticSceneSession::sceneOutline() const noexcept {
-    if (!m_state->active) {
-        if (m_state->cachedOutline.sceneGeneration != 0u || m_state->cachedOutline.revision != 0u ||
-            !m_state->cachedOutline.nodes.empty()) {
-            m_state->cachedOutline = SceneOutline{};
-        }
-        return m_state->cachedOutline;
-    }
-    if (m_state->cachedOutline.sceneGeneration == m_state->sceneGeneration &&
-        m_state->cachedOutline.revision == m_state->revision) {
-        return m_state->cachedOutline;
-    }
-    AR_PROFILE_SCOPE_N("Editor.SceneOutline");
-    SceneOutline rebuilt{};
-    rebuilt.sceneGeneration = m_state->sceneGeneration;
-    rebuilt.revision = m_state->revision;
-    const auto allNodes = m_state->active->scene.nodes();
-    rebuilt.nodes.reserve(allNodes.size());
-    for (const auto& node : allNodes) {
-        rebuilt.nodes.push_back(
-            SceneOutlineNode{
-                node.id,
-                node.parentId,
-                node.name,
-                node.mesh.has_value(),
-                node.mesh ? node.mesh->visible : true,
-                node.mesh ? node.mesh->castShadows : false});
-    }
-    m_state->cachedOutline = std::move(rebuilt);
-    ++m_state->outlineBuildCount;
     return m_state->cachedOutline;
 }
 
@@ -337,6 +438,8 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
     }
     m_state->active->input = std::move(*extracted);
     ++m_state->revision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
     return {};
 }
 
@@ -373,7 +476,133 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeVisibility(
     }
     m_state->active->input = std::move(*extracted);
     ++m_state->revision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
     return {};
+}
+
+std::optional<MaterialSnapshot> StaticSceneSession::findNodeMaterial(std::uint64_t id) const {
+    if (!m_state->active) {
+        return std::nullopt;
+    }
+    const auto& active = *m_state->active;
+    const auto meshIt = active.meshByNodeId.find(id);
+    const auto matIdIt = active.materialIdByNodeId.find(id);
+    if (meshIt == active.meshByNodeId.end() || matIdIt == active.materialIdByNodeId.end()) {
+        return std::nullopt;
+    }
+    const std::uint32_t matId = matIdIt->second;
+    const auto paramIt = active.materialParamsById.find(matId);
+    if (paramIt == active.materialParamsById.end()) {
+        return std::nullopt;
+    }
+    std::uint32_t affected = 0u;
+    for (const auto& [nodeId, assignedId] : active.materialIdByNodeId) {
+        (void)nodeId;
+        if (assignedId == matId) {
+            ++affected;
+        }
+    }
+    const auto ovIt = active.isOverrideByNodeId.find(id);
+    const auto& assetMat = meshIt->second->material;
+    return MaterialSnapshot{
+        m_state->sceneGeneration,
+        id,
+        matId,
+        affected,
+        ovIt != active.isOverrideByNodeId.end() && ovIt->second,
+        assetMat.normalTexture.has_value(),
+        assetMat.emissiveTexture.has_value(),
+        assetMat.occlusionTexture.has_value(),
+        paramIt->second};
+}
+
+std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNodeMaterial(
+    const MaterialEditRequest& request, const PrepareRender& prepareRender) {
+    if (!m_state->active) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
+    }
+    auto& active = *m_state->active;
+    if (request.sceneGeneration != m_state->sceneGeneration) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                active.source,
+                "stale sceneGeneration in material edit request"});
+    }
+    const auto matIdIt = active.materialIdByNodeId.find(request.objectId);
+    if (matIdIt == active.materialIdByNodeId.end()) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                active.source,
+                "object does not exist or has no editable material"});
+    }
+    const std::uint32_t currentMatId = matIdIt->second;
+    if (request.expectedMaterialId != 0u && request.expectedMaterialId != currentMatId) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                active.source,
+                "expectedMaterialId does not match node's active material"});
+    }
+    if (const auto err = validateMaterialParameters(request.parameters); err.has_value()) {
+        return std::unexpected(StaticSceneError{StaticSceneStage::Validate, active.source, *err});
+    }
+
+    const MaterialParameters prevParams = active.materialParamsById.at(currentMatId);
+    const bool prevIsOverride = active.isOverrideByNodeId[request.objectId];
+    const std::uint32_t prevNextId = active.nextMaterialId;
+    std::uint32_t targetMatId = currentMatId;
+    bool createdNewId = false;
+
+    if (request.scope == MaterialEditScope::InstanceOverride) {
+        std::uint32_t sharers = 0u;
+        for (const auto& [nodeId, assignedId] : active.materialIdByNodeId) {
+            (void)nodeId;
+            if (assignedId == currentMatId) {
+                ++sharers;
+            }
+        }
+        if (prevIsOverride && sharers == 1u) {
+            active.materialParamsById[currentMatId] = request.parameters;
+        } else {
+            targetMatId = active.nextMaterialId++;
+            createdNewId = true;
+            active.materialParamsById.emplace(targetMatId, request.parameters);
+            active.materialIdByNodeId[request.objectId] = targetMatId;
+            active.isOverrideByNodeId[request.objectId] = true;
+        }
+    } else {
+        active.materialParamsById[currentMatId] = request.parameters;
+    }
+
+    const auto rollback = [&]() {
+        if (createdNewId) {
+            active.materialParamsById.erase(targetMatId);
+            active.materialIdByNodeId[request.objectId] = currentMatId;
+            active.isOverrideByNodeId[request.objectId] = prevIsOverride;
+            active.nextMaterialId = prevNextId;
+        } else {
+            active.materialParamsById[currentMatId] = prevParams;
+        }
+    };
+
+    auto extracted = m_state->extractFromActive(active.scene, active.source);
+    if (!extracted) {
+        rollback();
+        return std::unexpected(std::move(extracted.error()));
+    }
+    if (prepareRender) {
+        if (auto prepared = prepareRender(**extracted); !prepared) {
+            rollback();
+            return std::unexpected(std::move(prepared.error()));
+        }
+    }
+    active.input = std::move(*extracted);
+    ++m_state->revision;
+    return *findNodeMaterial(request.objectId);
 }
 
 } // namespace ar::runtime

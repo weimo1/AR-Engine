@@ -221,6 +221,13 @@ std::optional<core::Error> validateRequest(const QueryConfig& config) {
                 core::ErrorStage::Validation,
                 "deferred lighting requires GBuffer, valid SPIR-V and EV in [-16, 16]");
         }
+        if (!lighting.skyboxFragment.empty() &&
+            (!lighting.environmentLighting || !validSpirv(lighting.skyboxFragment))) {
+            return makeError(
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "skybox pass requires environment lighting and valid fragment SPIR-V");
+        }
         if (!config.presentationSpec || !config.presentationSpec->buildDisplayPush) {
             return makeError(
                 core::ErrorCategory::InvalidArguments,
@@ -312,14 +319,17 @@ std::optional<core::Error> validateRequest(const QueryConfig& config) {
                         "presentation probe coordinates must be finite and within [0, 1]");
                 }
             }
-            const std::array<AttachmentFormat, 5> formats{
+            const std::array<AttachmentFormat, 6> formats{
                 spec.gbufferFormats[0],
                 spec.gbufferFormats[1],
                 spec.gbufferFormats[2],
                 spec.depthFormat,
-                spec.hdrFormat};
-            const std::size_t activeCount = config.deferredLighting ? 5u : 4u;
-            for (std::size_t i = 0; i < activeCount; ++i) {
+                spec.hdrFormat,
+                spec.gbufferFormats[3]};
+            for (std::size_t i = 0; i < formats.size(); ++i) {
+                if (i == 4u && !config.deferredLighting) {
+                    continue;
+                }
                 const std::uint32_t texelBytes = detail::presentation::formatTexelBytes(formats[i]);
                 const std::uint32_t offset = probes.attachmentByteOffsets[i];
                 if (texelBytes == 0u || (offset % texelBytes) != 0u ||
@@ -331,6 +341,9 @@ std::optional<core::Error> validateRequest(const QueryConfig& config) {
                         "presentation probe attachment offset is misaligned or out of bounds");
                 }
                 for (std::size_t j = 0; j < i; ++j) {
+                    if (j == 4u && !config.deferredLighting) {
+                        continue;
+                    }
                     const std::uint32_t prevOffset = probes.attachmentByteOffsets[j];
                     const std::uint32_t prevBytes =
                         detail::presentation::formatTexelBytes(formats[j]);
@@ -1397,7 +1410,7 @@ struct RhiSession::Impl {
             linearClamp.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
             linearClamp.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
             linearClamp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-            linearClamp.maxLod = 4.F;
+            linearClamp.maxLod = VK_LOD_CLAMP_NONE;
 
             const detail::DescriptorHeapCapacity capacity{
                 detail::kHeapTotalSceneImages,
@@ -1639,13 +1652,14 @@ struct RhiSession::Impl {
                     return ready;
                 }
             }
-            detail::DeviceResources* overlayResources = nullptr;
-            if (config.overlayShaders) {
+            detail::DeviceResources* presentationResources = resources ? &*resources : nullptr;
+            if (!presentationResources &&
+                (config.overlayShaders || config.deferredLighting || config.enableStaticScene)) {
                 auto owner = resourcesForCreation();
                 if (!owner) {
                     return std::unexpected(owner.error());
                 }
-                overlayResources = *owner;
+                presentationResources = *owner;
             }
             if (auto opened = presenter->open(
                     physical,
@@ -1667,7 +1681,7 @@ struct RhiSession::Impl {
                     config.planPresentation,
                     config.presentationSpec ? &*config.presentationSpec : nullptr,
                     descriptorHeap ? &*descriptorHeap : nullptr,
-                    overlayResources,
+                    presentationResources,
                     config.overlayShaders ? &*config.overlayShaders : nullptr,
                     config.presentation->presentMode);
                 !opened) {
@@ -2676,14 +2690,33 @@ bool RhiSession::staticIndirectEnabled() const noexcept {
     return m_impl->staticScene && m_impl->staticScene->indirectEnabled();
 }
 
-std::expected<void, core::Error>
-RhiSession::replaceEnvironment(const EnvironmentUpload& upload, bool verifyRollback) {
+std::expected<void, core::Error> RhiSession::replaceEnvironment(
+    const EnvironmentUpload& upload,
+    bool verifyRollback,
+    std::optional<SkySettings> atomicSkySettings) {
     if (m_impl->closed || !m_impl->presenter || !m_impl->config.deferredLighting ||
         !m_impl->config.deferredLighting->environmentLighting) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "environment lighting is not enabled"));
+    }
+    if (atomicSkySettings) {
+        if (!std::isfinite(atomicSkySettings->intensity) || atomicSkySettings->intensity < 0.F ||
+            atomicSkySettings->intensity > 64.F ||
+            !std::isfinite(atomicSkySettings->rotationRadians)) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "sky settings intensity must be in [0, 64] and rotation must be finite"));
+        }
+        if (atomicSkySettings->renderSkybox &&
+            m_impl->config.deferredLighting->skyboxFragment.empty()) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "skybox rendering requires skybox fragment shader to be configured"));
+        }
     }
 #ifndef AR_ENABLE_TEST_HOOKS
     if (verifyRollback) {
@@ -2693,13 +2726,51 @@ RhiSession::replaceEnvironment(const EnvironmentUpload& upload, bool verifyRollb
             "environment rollback verification requires test hooks"));
     }
 #endif
-    auto published = m_impl->presenter->publishEnvironment(upload, verifyRollback);
+    auto published =
+        m_impl->presenter->publishEnvironment(upload, verifyRollback, atomicSkySettings);
     emitEvent(
         *m_impl->diagnostics,
         core::LogLevel::Info,
         published ? "rhi.environment.ready" : "rhi.environment.rollback",
-        published ? "diffuse=6 specular=30 brdf=1" : published.error().message);
+        published ? ("diffuse=" + std::to_string(upload.diffuseExtent) +
+                     " specular=" + std::to_string(upload.specularExtent) + "x" +
+                     std::to_string(upload.specularMipCount) +
+                     " brdf=" + std::to_string(upload.brdfExtent) +
+                     " skybox=" + std::to_string(upload.skyboxExtent))
+                  : published.error().message);
     return published;
+}
+
+std::expected<void, core::Error> RhiSession::setSkySettings(const SkySettings& settings) {
+    if (m_impl->closed || !m_impl->presenter || !m_impl->config.deferredLighting ||
+        !m_impl->config.deferredLighting->environmentLighting) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "environment lighting is not enabled"));
+    }
+    if (!std::isfinite(settings.intensity) || settings.intensity < 0.F ||
+        settings.intensity > 64.F || !std::isfinite(settings.rotationRadians)) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "sky settings intensity must be in [0, 64] and rotation must be finite"));
+    }
+    if (settings.renderSkybox && m_impl->config.deferredLighting->skyboxFragment.empty()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "skybox rendering requires skybox fragment shader to be configured"));
+    }
+    m_impl->presenter->setSkySettings(settings);
+    return {};
+}
+
+SkySettings RhiSession::activeSkySettings() const noexcept {
+    if (m_impl->closed || !m_impl->presenter) {
+        return {};
+    }
+    return m_impl->presenter->activeSkySettings();
 }
 
 std::expected<BufferHandle, core::Error> RhiSession::createBuffer(BufferDesc desc) {

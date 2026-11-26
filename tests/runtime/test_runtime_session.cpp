@@ -1195,25 +1195,25 @@ TEST_CASE(
     using namespace rhi::detail;
 
     // Scene Heap slot partitions match design.md:
-    // 256 scene + 10 per-frame attachments + 3 IBL + 2 shadow depth + 65 overlay (1 font + 2
-    // per-frame viewport + 62 user textures) = 336 images, 8 indirect + 2 LightingFrame UBO = 10
+    // 256 scene + 12 per-frame attachments + 4 IBL/skybox + 2 shadow depth + 65 overlay (1 font + 2
+    // per-frame viewport + 62 user textures) = 339 images, 8 indirect + 2 LightingFrame UBO = 10
     // buffers, 4 samplers.
     STATIC_REQUIRE(kHeapSceneImageLimit == 256u);
     STATIC_REQUIRE(kHeapExternalImageBase == 256u);
-    STATIC_REQUIRE(kHeapAttachmentSlotsPerFrame == 5u);
+    STATIC_REQUIRE(kHeapAttachmentSlotsPerFrame == 6u);
     STATIC_REQUIRE(kHeapFrameSlotCount == 2u);
-    STATIC_REQUIRE(kHeapEnvironmentImageBase == 266u);
-    STATIC_REQUIRE(kHeapEnvironmentImageCount == 3u);
-    STATIC_REQUIRE(kHeapShadowImageBase == 269u);
+    STATIC_REQUIRE(kHeapEnvironmentImageBase == 268u);
+    STATIC_REQUIRE(kHeapEnvironmentImageCount == 4u);
+    STATIC_REQUIRE(kHeapShadowImageBase == 272u);
     STATIC_REQUIRE(kHeapShadowImageCount == 2u);
-    STATIC_REQUIRE(kHeapOverlayImageBase == 271u);
-    STATIC_REQUIRE(kHeapOverlayFontImage == 271u);
-    STATIC_REQUIRE(kHeapOverlayViewportImageBase == 272u);
+    STATIC_REQUIRE(kHeapOverlayImageBase == 274u);
+    STATIC_REQUIRE(kHeapOverlayFontImage == 274u);
+    STATIC_REQUIRE(kHeapOverlayViewportImageBase == 275u);
     STATIC_REQUIRE(kHeapOverlayViewportImageCount == 2u);
-    STATIC_REQUIRE(kHeapOverlayUserImageBase == 274u);
+    STATIC_REQUIRE(kHeapOverlayUserImageBase == 277u);
     STATIC_REQUIRE(kHeapOverlayUserImageCount == 62u);
     STATIC_REQUIRE(kHeapOverlayImageCount == 65u);
-    STATIC_REQUIRE(kHeapTotalSceneImages == 336u);
+    STATIC_REQUIRE(kHeapTotalSceneImages == 339u);
     STATIC_REQUIRE(kHeapIndirectBufferCount == 8u);
     STATIC_REQUIRE(kHeapLightingBufferBase == 8u);
     STATIC_REQUIRE(kHeapLightingBufferCount == 2u);
@@ -1251,7 +1251,7 @@ TEST_CASE(
     const auto plan = planDescriptorHeaps(limits, sceneCapacity);
     REQUIRE(plan.has_value());
     CHECK(plan->imageStride == 64u);
-    CHECK(plan->imageRegionSize == 336u * 64u);
+    CHECK(plan->imageRegionSize == 339u * 64u);
     CHECK(plan->bufferStride == 32u);
     CHECK(plan->bufferBaseOffset >= plan->imageRegionSize);
     CHECK((plan->bufferBaseOffset % limits.bufferDescriptorAlignment) == 0u);

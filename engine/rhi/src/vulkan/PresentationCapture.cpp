@@ -169,12 +169,15 @@ void Presentation::copyRawProbes(
         slot.gbuffer[1].image,
         slot.gbuffer[2].image,
         slot.depth.image,
-        slot.hdr.image};
-    const std::uint32_t count = m_lighting ? 5u : 4u;
+        slot.hdr.image,
+        slot.gbuffer[3].image};
     const auto pixels = resolveProbePixels(viewport.extent, m_spec.probes.normalizedCoords);
     std::vector<VkBufferImageCopy> copies(pixels.size());
     const VkDeviceSize baseOffset = probeStart(m_swapchain.readbackBytes);
-    for (std::uint32_t i = 0; i < count; ++i) {
+    for (std::uint32_t i = 0; i < images.size(); ++i) {
+        if (i == 4u && !m_lighting) {
+            continue;
+        }
         const VkImageAspectFlags aspect =
             i == 3u ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
         for (std::size_t j = 0; j < pixels.size(); ++j) {

@@ -150,6 +150,10 @@ std::string_view debugViewModeName(rhi::DebugViewMode mode) noexcept {
         return "main_depth";
     case rhi::DebugViewMode::ShadowDepth:
         return "shadow_depth";
+    case rhi::DebugViewMode::Emissive:
+        return "emissive";
+    case rhi::DebugViewMode::AmbientOcclusion:
+        return "ambient_occlusion";
     }
     return "unknown";
 }
@@ -172,6 +176,12 @@ std::optional<rhi::DebugViewMode> parseDebugViewMode(std::string_view name) noex
     }
     if (name == "shadow_depth") {
         return rhi::DebugViewMode::ShadowDepth;
+    }
+    if (name == "emissive") {
+        return rhi::DebugViewMode::Emissive;
+    }
+    if (name == "ambient_occlusion") {
+        return rhi::DebugViewMode::AmbientOcclusion;
     }
     return std::nullopt;
 }

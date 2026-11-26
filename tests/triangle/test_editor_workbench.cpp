@@ -512,6 +512,7 @@ TEST_CASE(
             CHECK(&session.sceneOutline() == &outline1);
         }
         CHECK(session.sceneOutlineBuildCount() == 1u);
+        const ar::runtime::SceneOutline outline1Snap = outline1;
 
         // Duplicate-named nodes remain uniquely addressable by stable uint64_t ID.
         const auto node10 = session.findSceneNode(10u);
@@ -543,6 +544,33 @@ TEST_CASE(
         CHECK(it20->castShadows);
         // Same scene generation keeps selection valid.
         CHECK_FALSE(ar::app::reconcileSelection(sel, outline2));
+        const ar::runtime::SceneOutline outline2Snap = outline2;
+
+        // Material parameter and transform edits advance session.revision() without invalidating
+        // SceneOutline or triggering Hierarchy tree rebuilds.
+        const auto mat20Before = session.findNodeMaterial(20u);
+        REQUIRE(mat20Before.has_value());
+        ar::runtime::MaterialEditRequest matEdit{
+            mat20Before->sceneGeneration,
+            20u,
+            mat20Before->materialId,
+            ar::runtime::MaterialEditScope::SharedMaterial,
+            mat20Before->parameters};
+        matEdit.parameters.roughnessFactor = 0.25F;
+        REQUIRE(session.updateNodeMaterial(matEdit).has_value());
+        CHECK(session.revision() == 3u);
+        CHECK(session.findNodeMaterial(20u)->parameters.roughnessFactor == Catch::Approx(0.25F));
+        CHECK(session.sceneOutlineBuildCount() == 2u);
+        CHECK(session.sceneOutline().revision == 2u);
+        CHECK(&session.sceneOutline() == &outline2);
+
+        ar::scene::Transform moved20{};
+        moved20.position = {2.5F, 0.F, 0.F};
+        REQUIRE(session.setNodeTransform(20u, moved20).has_value());
+        CHECK(session.revision() == 4u);
+        CHECK(session.sceneOutlineBuildCount() == 2u);
+        CHECK(session.sceneOutline().revision == 2u);
+        const ar::runtime::SceneOutline outlineAfterNonStructuralEditSnap = session.sceneOutline();
 
         // Reopening a different scene increments sceneGeneration and invalidates stale selection,
         // even if the new scene happens to contain an identical numeric ID (10).
@@ -555,6 +583,32 @@ TEST_CASE(
         CHECK(outlineB.sceneGeneration == 2u);
         CHECK(ar::app::reconcileSelection(selId10, outlineB));
         CHECK_FALSE(selId10.valid());
+        const ar::runtime::SceneOutline outlineBSnap = outlineB;
+
+        // EditorShell Hierarchy tree index caches by (sceneGeneration, revision) so steady frames
+        // and non-structural material/transform edits never rebuild adjacency maps.
+        ar::app::EditorShellConfig shellCfg{};
+        shellCfg.storageDirectory = temp.path / "tree-cache-shell";
+        ar::app::EditorShell shell(shellCfg);
+        static_cast<void>(shell.buildFontAtlas());
+        ar::app::EditorFrameInput fi{};
+        fi.windowInput = makeSteadyWindowInput(1280, 720);
+        fi.outline = &outline1Snap;
+        static_cast<void>(shell.tick(fi));
+        CHECK(shell.hierarchyTreeBuildCount() == 1u);
+        for (int i = 0; i < 4; ++i) {
+            static_cast<void>(shell.tick(fi));
+        }
+        CHECK(shell.hierarchyTreeBuildCount() == 1u);
+        fi.outline = &outline2Snap;
+        static_cast<void>(shell.tick(fi));
+        CHECK(shell.hierarchyTreeBuildCount() == 2u);
+        fi.outline = &outlineAfterNonStructuralEditSnap;
+        static_cast<void>(shell.tick(fi));
+        CHECK(shell.hierarchyTreeBuildCount() == 2u);
+        fi.outline = &outlineBSnap;
+        static_cast<void>(shell.tick(fi));
+        CHECK(shell.hierarchyTreeBuildCount() == 3u);
     }
 
     SECTION(

@@ -333,6 +333,9 @@ struct EditorShell::Impl {
     ConsoleFilter consoleFilter{};
     std::array<char, 128> consoleSearchBuf{};
     std::array<char, 128> presetFilenameBuf{};
+    std::array<char, 256> hdrPathBuf{};
+    bool hdrPathInitialized = false;
+    runtime::MaterialEditScope materialEditScope = runtime::MaterialEditScope::SharedMaterial;
 
     bool layoutInitialized = false;
     bool loadedIniFromDisk = false;
@@ -358,6 +361,67 @@ struct EditorShell::Impl {
     std::size_t cpuHistoryOffset = 0u;
     std::size_t gpuHistoryOffset = 0u;
     std::uint64_t lastGpuSampleFrame = 0u;
+
+    struct CachedHierarchyTree {
+        std::uint64_t sceneGeneration = 0u;
+        std::uint64_t revision = 0u;
+        std::size_t nodeCount = 0u;
+        std::vector<std::size_t> roots;
+        std::vector<std::vector<std::size_t>> childrenByNodeIndex;
+        std::vector<std::string> labels;
+        std::uint64_t buildCount = 0u;
+    } cachedTree{};
+    struct HierarchyStackFrame {
+        std::size_t nodeIndex = 0u;
+        bool popTree = false;
+    };
+    std::vector<HierarchyStackFrame> hierarchyStackScratch;
+
+    void ensureHierarchyTree(const runtime::SceneOutline& outline) {
+        if (cachedTree.sceneGeneration == outline.sceneGeneration &&
+            cachedTree.revision == outline.revision &&
+            cachedTree.nodeCount == outline.nodes.size() && cachedTree.buildCount > 0u) {
+            return;
+        }
+        cachedTree.sceneGeneration = outline.sceneGeneration;
+        cachedTree.revision = outline.revision;
+        cachedTree.nodeCount = outline.nodes.size();
+        cachedTree.roots.clear();
+        cachedTree.childrenByNodeIndex.assign(outline.nodes.size(), {});
+        cachedTree.labels.clear();
+        cachedTree.labels.reserve(outline.nodes.size());
+
+        std::unordered_map<std::uint64_t, std::size_t> indexById;
+        indexById.reserve(outline.nodes.size());
+        for (std::size_t i = 0u; i < outline.nodes.size(); ++i) {
+            indexById.emplace(outline.nodes[i].id, i);
+        }
+        for (std::size_t i = 0u; i < outline.nodes.size(); ++i) {
+            const auto& node = outline.nodes[i];
+            if (node.parentId == 0u) {
+                cachedTree.roots.push_back(i);
+            } else if (const auto parentIt = indexById.find(node.parentId);
+                       parentIt != indexById.end()) {
+                cachedTree.childrenByNodeIndex[parentIt->second].push_back(i);
+            } else {
+                cachedTree.roots.push_back(i);
+            }
+            const std::string safeName = node.name.empty() ? ("Node " + std::to_string(node.id))
+                                                           : sanitizeDisplayUtf8(node.name, 96u);
+            const char* kindBadge =
+                node.hasMesh ? (node.visible ? "[Mesh]" : "[Hidden]") : "[Group]";
+            char labelBuf[256];
+            std::snprintf(
+                labelBuf,
+                sizeof(labelBuf),
+                "%s  %s###node_%llu",
+                safeName.c_str(),
+                kindBadge,
+                static_cast<unsigned long long>(node.id));
+            cachedTree.labels.emplace_back(labelBuf);
+        }
+        ++cachedTree.buildCount;
+    }
 
     explicit Impl(EditorShellConfig cfg)
         : config(std::move(cfg)), router(config.initialPureViewport) {
@@ -485,43 +549,24 @@ struct EditorShell::Impl {
                     outline->nodes.size());
                 ImGui::Separator();
 
-                std::unordered_map<std::uint64_t, std::size_t> indexById;
-                indexById.reserve(outline->nodes.size());
-                for (std::size_t i = 0; i < outline->nodes.size(); ++i) {
-                    indexById.emplace(outline->nodes[i].id, i);
-                }
-                std::unordered_map<std::uint64_t, std::vector<std::size_t>> childrenByParent;
-                std::vector<std::size_t> roots;
-                for (std::size_t i = 0; i < outline->nodes.size(); ++i) {
-                    const auto parentId = outline->nodes[i].parentId;
-                    if (parentId == 0u || !indexById.contains(parentId)) {
-                        roots.push_back(i);
-                    } else {
-                        childrenByParent[parentId].push_back(i);
-                    }
-                }
+                ensureHierarchyTree(*outline);
 
-                // Iterative traversal avoids stack overflow even on 1024-deep hierarchies.
-                struct StackFrame {
-                    std::size_t nodeIndex = 0u;
-                    bool popTree = false;
-                };
-                std::vector<StackFrame> stack;
-                stack.reserve(outline->nodes.size());
-                for (auto it = roots.rbegin(); it != roots.rend(); ++it) {
-                    stack.push_back(StackFrame{*it, false});
+                // Iterative traversal reuses cached adjacency and scratch stack with zero per-frame
+                // hash-map allocations even on 1024-deep hierarchies.
+                hierarchyStackScratch.clear();
+                for (auto it = cachedTree.roots.rbegin(); it != cachedTree.roots.rend(); ++it) {
+                    hierarchyStackScratch.push_back(HierarchyStackFrame{*it, false});
                 }
-                while (!stack.empty()) {
-                    const StackFrame current = stack.back();
-                    stack.pop_back();
+                while (!hierarchyStackScratch.empty()) {
+                    const HierarchyStackFrame current = hierarchyStackScratch.back();
+                    hierarchyStackScratch.pop_back();
                     if (current.popTree) {
                         ImGui::TreePop();
                         continue;
                     }
                     const auto& node = outline->nodes[current.nodeIndex];
-                    const auto childIt = childrenByParent.find(node.id);
-                    const bool hasChildren =
-                        childIt != childrenByParent.end() && !childIt->second.empty();
+                    const auto& kids = cachedTree.childrenByNodeIndex[current.nodeIndex];
+                    const bool hasChildren = !kids.empty();
                     const bool selected = selection.valid() &&
                                           selection.sceneGeneration == outline->sceneGeneration &&
                                           selection.objectId == node.id;
@@ -536,29 +581,16 @@ struct EditorShell::Impl {
                         flags |= ImGuiTreeNodeFlags_Selected;
                     }
 
-                    const std::string safeName = node.name.empty()
-                                                     ? ("Node " + std::to_string(node.id))
-                                                     : sanitizeDisplayUtf8(node.name, 96u);
-                    const char* kindBadge =
-                        node.hasMesh ? (node.visible ? "[Mesh]" : "[Hidden]") : "[Group]";
-                    char labelBuf[256];
-                    std::snprintf(
-                        labelBuf,
-                        sizeof(labelBuf),
-                        "%s  %s###node_%llu",
-                        safeName.c_str(),
-                        kindBadge,
-                        static_cast<unsigned long long>(node.id));
-
-                    const bool opened = ImGui::TreeNodeEx(labelBuf, flags);
+                    const bool opened =
+                        ImGui::TreeNodeEx(cachedTree.labels[current.nodeIndex].c_str(), flags);
                     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
                         selection = EditorSelection{outline->sceneGeneration, node.id};
                     }
                     if (hasChildren && opened) {
-                        stack.push_back(StackFrame{current.nodeIndex, true});
-                        const auto& kids = childIt->second;
+                        hierarchyStackScratch.push_back(
+                            HierarchyStackFrame{current.nodeIndex, true});
                         for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
-                            stack.push_back(StackFrame{*it, false});
+                            hierarchyStackScratch.push_back(HierarchyStackFrame{*it, false});
                         }
                     }
                 }
@@ -595,10 +627,16 @@ struct EditorShell::Impl {
                 if (node.hasMesh) {
                     const std::string safeAsset = sanitizeDisplayUtf8(node.meshAsset, 160u);
                     ImGui::Text("Mesh: %s", safeAsset.c_str());
-                    ImGui::Text(
-                        "Visible: %s | Cast Shadows: %s",
-                        node.visible ? "Yes" : "No",
-                        node.castShadows ? "Yes" : "No");
+                    bool visible = node.visible;
+                    bool castShadows = node.castShadows;
+                    bool visChanged = false;
+                    visChanged |= ImGui::Checkbox("Visible", &visible);
+                    ImGui::SameLine();
+                    visChanged |= ImGui::Checkbox("Cast Shadows", &castShadows);
+                    if (visChanged) {
+                        actions.requestedNodeVisibility =
+                            EditorNodeVisibilityRequest{node.id, visible, castShadows};
+                    }
                 } else {
                     ImGui::TextDisabled("Component: Group / Transform Only");
                 }
@@ -606,7 +644,154 @@ struct EditorShell::Impl {
                 ImGui::TextDisabled("No node selected (click an item in Hierarchy)");
             }
 
-            ImGui::SeparatorText("Debug View (6 Channels)");
+            if (input.selectedMaterial) {
+                const auto& mat = *input.selectedMaterial;
+                ImGui::SeparatorText("Material Inspector");
+                ImGui::Text(
+                    "Material #%u | %s (%u inst)",
+                    mat.materialId,
+                    mat.isInstanceOverride ? "Instance Override" : "Shared Material",
+                    mat.affectedInstanceCount);
+                ImGui::TextDisabled(
+                    "Maps: Normal=%s | Emissive=%s | AO=%s",
+                    mat.hasNormalTexture ? "Yes" : "No",
+                    mat.hasEmissiveTexture ? "Yes" : "No",
+                    mat.hasOcclusionTexture ? "Yes" : "No");
+                int scopeIdx =
+                    materialEditScope == runtime::MaterialEditScope::InstanceOverride ? 1 : 0;
+                if (ImGui::RadioButton("Edit Shared", &scopeIdx, 0)) {
+                    materialEditScope = runtime::MaterialEditScope::SharedMaterial;
+                }
+                ImGui::SameLine();
+                if (ImGui::RadioButton("Override Instance", &scopeIdx, 1)) {
+                    materialEditScope = runtime::MaterialEditScope::InstanceOverride;
+                }
+                runtime::MaterialParameters params = mat.parameters;
+                bool matChanged = false;
+                matChanged |= ImGui::ColorEdit4("Base Color", params.baseColorFactor.data());
+                matChanged |= ImGui::SliderFloat("Metallic", &params.metallicFactor, 0.F, 1.F);
+                matChanged |= ImGui::SliderFloat("Roughness", &params.roughnessFactor, 0.04F, 1.F);
+                matChanged |= ImGui::ColorEdit3(
+                    "Emissive",
+                    params.emissiveFactor.data(),
+                    ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+                matChanged |= ImGui::SliderFloat("Normal Scale", &params.normalScale, 0.F, 2.F);
+                matChanged |=
+                    ImGui::SliderFloat("AO Strength", &params.occlusionStrength, 0.F, 1.F);
+                matChanged |= ImGui::Checkbox("Double-Sided", &params.doubleSided);
+                matChanged |= ImGui::DragFloat2(
+                    "UV Scale", params.uvScaleOffset.data(), 0.05F, 0.05F, 32.F, "%.2f");
+                matChanged |= ImGui::DragFloat2(
+                    "UV Offset", params.uvScaleOffset.data() + 2, 0.02F, -16.F, 16.F, "%.2f");
+                if (matChanged) {
+                    actions.requestedMaterialEdit = runtime::MaterialEditRequest{
+                        mat.sceneGeneration,
+                        mat.objectId,
+                        mat.materialId,
+                        materialEditScope,
+                        params};
+                }
+            }
+
+            ImGui::SeparatorText("Sky & Environment");
+            {
+                if (!hdrPathInitialized && !input.defaultHdrPath.empty()) {
+                    const std::string defUtf8 = pathToUtf8(input.defaultHdrPath);
+                    std::snprintf(hdrPathBuf.data(), hdrPathBuf.size(), "%s", defUtf8.c_str());
+                    hdrPathInitialized = true;
+                }
+                const auto& env = input.environmentStatus;
+                const char* stateLabel = "Idle";
+                switch (env.state) {
+                case runtime::EnvironmentLoadState::Idle:
+                    stateLabel = "Idle";
+                    break;
+                case runtime::EnvironmentLoadState::Loading:
+                    stateLabel = "Loading...";
+                    break;
+                case runtime::EnvironmentLoadState::Applied:
+                    stateLabel = "Applied";
+                    break;
+                case runtime::EnvironmentLoadState::Cancelled:
+                    stateLabel = "Cancelled";
+                    break;
+                case runtime::EnvironmentLoadState::Failed:
+                    stateLabel = "Failed";
+                    break;
+                }
+                ImGui::Text(
+                    "Env: %s (%s)",
+                    stateLabel,
+                    env.sourceLabel.empty() ? "default" : env.sourceLabel.c_str());
+                if (env.sourceWidth > 0u && env.sourceHeight > 0u) {
+                    ImGui::TextDisabled(
+                        "HDR %ux%u%s | D:%.1fms B:%.1fms P:%.1fms",
+                        env.sourceWidth,
+                        env.sourceHeight,
+                        env.downscaled ? " [Downscaled]" : "",
+                        env.lastDecodeMs,
+                        env.lastBakeMs,
+                        env.lastPublishMs);
+                } else if (env.lastBakeMs > 0.0 || env.lastPublishMs > 0.0) {
+                    ImGui::TextDisabled(
+                        "Bake:%.1fms Publish:%.1fms", env.lastBakeMs, env.lastPublishMs);
+                }
+                if (env.state == runtime::EnvironmentLoadState::Failed &&
+                    !env.errorMessage.empty()) {
+                    const std::string safeErr = sanitizeDisplayUtf8(env.errorMessage, 160u);
+                    ImGui::TextColored(
+                        ImVec4(0.96F, 0.42F, 0.42F, 1.F),
+                        "Env Error [%s]: %s",
+                        env.errorStage.c_str(),
+                        safeErr.c_str());
+                }
+
+                rhi::SkySettings sky = input.activeSkySettings;
+                bool skyChanged = false;
+                skyChanged |= ImGui::Checkbox("Render Skybox", &sky.renderSkybox);
+                skyChanged |= ImGui::SliderFloat("Sky Intensity", &sky.intensity, 0.F, 8.F, "%.2f");
+                float skyDeg = sky.rotationRadians * (180.F / 3.14159265F);
+                if (ImGui::SliderFloat("Sky Rotation", &skyDeg, -180.F, 180.F, "%.1f deg")) {
+                    sky.rotationRadians = skyDeg * (3.14159265F / 180.F);
+                    skyChanged = true;
+                }
+                if (skyChanged) {
+                    actions.requestedSkySettings = sky;
+                }
+
+                ImGui::InputText("HDR Path", hdrPathBuf.data(), hdrPathBuf.size());
+                if (ImGui::Button("Load HDR")) {
+                    runtime::EnvironmentRequest req{};
+                    req.kind = runtime::EnvironmentSourceKind::HdrFile;
+                    req.hdrPath = std::filesystem::path(hdrPathBuf.data());
+                    rhi::SkySettings nextSky = sky;
+                    nextSky.renderSkybox = true;
+                    req.applySkySettings = nextSky;
+                    actions.requestedEnvironment = std::move(req);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Preset: Dir")) {
+                    runtime::EnvironmentRequest req{};
+                    req.kind = runtime::EnvironmentSourceKind::Preset;
+                    req.preset = render::EnvironmentPreset::Directional;
+                    rhi::SkySettings nextSky = sky;
+                    nextSky.renderSkybox = true;
+                    req.applySkySettings = nextSky;
+                    actions.requestedEnvironment = std::move(req);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Preset: Const")) {
+                    runtime::EnvironmentRequest req{};
+                    req.kind = runtime::EnvironmentSourceKind::Preset;
+                    req.preset = render::EnvironmentPreset::Constant;
+                    rhi::SkySettings nextSky = sky;
+                    nextSky.renderSkybox = true;
+                    req.applySkySettings = nextSky;
+                    actions.requestedEnvironment = std::move(req);
+                }
+            }
+
+            ImGui::SeparatorText("Debug View (8 Channels)");
             constexpr std::array<const char*, rhi::kDebugViewModeCount> kViewLabels{
                 "Final (ACES HDR)",
                 "BaseColor (Albedo)",
@@ -614,6 +799,8 @@ struct EditorShell::Impl {
                 "Metallic / Roughness",
                 "Main Depth (Reverse-Z)",
                 "Shadow Depth (1:1)",
+                "Emissive (ACES HDR)",
+                "Ambient Occlusion",
             };
             const bool shadowViewAvailable =
                 input.shadowsSupported && input.activeLight.castShadows;
@@ -755,6 +942,9 @@ struct EditorShell::Impl {
                 if (input.gpuTimings.lightingMs) {
                     ImGui::Text("  Lighting: %.3f ms", *input.gpuTimings.lightingMs);
                 }
+                if (input.gpuTimings.skyboxMs) {
+                    ImGui::Text("  Skybox:   %.3f ms", *input.gpuTimings.skyboxMs);
+                }
                 if (input.gpuTimings.displayMs) {
                     ImGui::Text("  Display:  %.3f ms", *input.gpuTimings.displayMs);
                 }
@@ -878,10 +1068,12 @@ EditorFontBuildResult EditorShell::buildFontAtlas() {
         }
         io.Fonts->Clear();
         m_impl->loadedFontBytes = std::move(*bytes);
-        // Let ImGui finish packing cleanly without triggering its internal Debug assert on tight
-        // budgets, then reject any atlas whose dimensions exceed maxExtent below.
-        io.Fonts->TexMaxWidth = 8192;
-        io.Fonts->TexMaxHeight = 8192;
+        // Honor maxExtent directly when >= 512 so valid atlases pack inside budget without
+        // overshooting, while keeping >= 512 floor to avoid ImGui's Debug assert on tiny budgets.
+        const int packExtent =
+            maxExtent >= 512u ? static_cast<int>((std::min)(maxExtent, 8192u)) : 8192;
+        io.Fonts->TexMaxWidth = packExtent;
+        io.Fonts->TexMaxHeight = packExtent;
 
         ImFontConfig fontCfg{};
         fontCfg.FontDataOwnedByAtlas = false;
@@ -1158,6 +1350,8 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     "Metallic / Roughness",
                     "Main Depth (Reverse-Z)",
                     "Shadow Depth (1:1)",
+                    "Emissive (ACES HDR)",
+                    "Ambient Occlusion",
                 };
                 const bool shadowAvail = input.shadowsSupported && input.activeLight.castShadows;
                 for (int i = 0; i < static_cast<int>(kMenuViews.size()); ++i) {
@@ -1330,6 +1524,10 @@ void EditorShell::saveStateNow() {
     }
     m_impl->persistLayoutIfConfigured();
     m_impl->persistPreferencesIfConfigured();
+}
+
+std::uint64_t EditorShell::hierarchyTreeBuildCount() const noexcept {
+    return m_impl->cachedTree.buildCount;
 }
 
 } // namespace ar::app

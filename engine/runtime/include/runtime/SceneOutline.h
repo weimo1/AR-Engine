@@ -46,4 +46,43 @@ struct SceneNodeDetails {
     bool operator==(const SceneNodeDetails&) const = default;
 };
 
+// Editable PBR material parameter value set; crosses runtime/editor boundary by value.
+struct MaterialParameters {
+    std::array<float, 4> baseColorFactor{1.F, 1.F, 1.F, 1.F};
+    float metallicFactor = 1.F;
+    float roughnessFactor = 1.F;
+    std::array<float, 3> emissiveFactor{0.F, 0.F, 0.F};
+    float normalScale = 1.F;
+    float occlusionStrength = 1.F;
+    bool doubleSided = false;
+    std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
+
+    bool operator==(const MaterialParameters&) const = default;
+};
+
+enum class MaterialEditScope { SharedMaterial, InstanceOverride };
+
+struct MaterialSnapshot {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    std::uint32_t materialId = 0u;
+    std::uint32_t affectedInstanceCount = 0u;
+    bool isInstanceOverride = false;
+    bool hasNormalTexture = false;
+    bool hasEmissiveTexture = false;
+    bool hasOcclusionTexture = false;
+    MaterialParameters parameters{};
+
+    bool operator==(const MaterialSnapshot&) const = default;
+};
+
+struct MaterialEditRequest {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    // 0 skips expectedMaterialId verification; non-zero requires matching the node's current ID.
+    std::uint32_t expectedMaterialId = 0u;
+    MaterialEditScope scope = MaterialEditScope::SharedMaterial;
+    MaterialParameters parameters{};
+};
+
 } // namespace ar::runtime

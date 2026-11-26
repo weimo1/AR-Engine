@@ -82,6 +82,9 @@ bool writeGBufferProbes(const std::filesystem::path& path, const ar::rhi::FrameS
         array(probe.material);
         out << ",\"view_position\":";
         array(probe.viewPosition);
+        out << ",\"emissive\":";
+        array(probe.emissive);
+        out << ",\"ambient_occlusion\":" << probe.ambientOcclusion;
         if (probe.hdrColor) {
             out << ",\"hdr_color\":";
             array(*probe.hdrColor);
@@ -272,9 +275,10 @@ int wmain(int argc, wchar_t** argv) {
     auto displayFrag = readShader(*shaderDir / "display_sdr.frag.spv");
     auto shadowDirectVert = readShader(*shaderDir / "shadow_direct.vert.spv");
     auto shadowIndirectVert = readShader(*shaderDir / "shadow_indirect.vert.spv");
+    auto skyboxFrag = readShader(*shaderDir / "skybox.frag.spv");
     if (!gbufferVert || !gbufferFrag || !indirectVert || !indirectFrag || !indirectComp ||
         !fullscreenVert || !lightingFrag || !displayFrag || !shadowDirectVert ||
-        !shadowIndirectVert) {
+        !shadowIndirectVert || !skyboxFrag) {
         return 1;
     }
 
@@ -319,7 +323,8 @@ int wmain(int argc, wchar_t** argv) {
             ar::rhi::ShadowMapConfig{
                 std::move(*shadowDirectVert),
                 std::move(*shadowIndirectVert),
-                kDefaultShadowResolution}});
+                kDefaultShadowResolution},
+            std::move(*skyboxFrag)});
     config.query.overlayShaders = std::move(overlayShaders);
 
     config.window.emplace();
@@ -464,6 +469,8 @@ int wmain(int argc, wchar_t** argv) {
                     currentSel.sceneGeneration == editorInput.outline->sceneGeneration) {
                     editorInput.selectedNodeDetails =
                         (*session)->findSceneNode(currentSel.objectId);
+                    editorInput.selectedMaterial =
+                        (*session)->findNodeMaterial(currentSel.objectId);
                 }
                 editorInput.diagnosticsSnapshot = (*session)->recentDiagnostics();
                 editorInput.sceneRef = sceneRef;
@@ -481,6 +488,9 @@ int wmain(int argc, wchar_t** argv) {
                     ar::render::defaultDirectionalLight());
                 editorInput.shadowsSupported = true;
                 editorInput.activeViewMode = (*session)->activeDebugView();
+                editorInput.activeSkySettings = (*session)->activeSkySettings();
+                editorInput.environmentStatus = (*session)->environmentStatus();
+                editorInput.defaultHdrPath = std::filesystem::path("assets/studio_sky.hdr");
                 editorInput.presetDirectory = presetDir;
 
                 auto actions = editorShell->tick(editorInput);
@@ -515,6 +525,34 @@ int wmain(int argc, wchar_t** argv) {
                 }
                 if (actions.requestedViewMode) {
                     if (auto ok = (*session)->setDebugView(*actions.requestedViewMode); !ok) {
+                        editorShell->setStatus(false, ok.error().message);
+                    }
+                }
+                if (actions.requestedSkySettings) {
+                    if (auto ok = (*session)->setSkySettings(*actions.requestedSkySettings); !ok) {
+                        editorShell->setStatus(false, ok.error().message);
+                    }
+                }
+                if (actions.requestedEnvironment) {
+                    if (auto req = (*session)->requestEnvironment(*actions.requestedEnvironment);
+                        !req) {
+                        editorShell->setStatus(false, req.error().message);
+                    } else {
+                        editorShell->setStatus(true, "Baking environment...");
+                    }
+                }
+                if (actions.requestedMaterialEdit) {
+                    if (auto edited =
+                            (*session)->updateNodeMaterial(*actions.requestedMaterialEdit);
+                        !edited) {
+                        editorShell->setStatus(false, edited.error().message);
+                    }
+                }
+                if (actions.requestedNodeVisibility) {
+                    const auto& vis = *actions.requestedNodeVisibility;
+                    if (auto ok = (*session)->setNodeVisibility(
+                            vis.objectId, vis.visible, vis.castShadows);
+                        !ok) {
                         editorShell->setStatus(false, ok.error().message);
                     }
                 }

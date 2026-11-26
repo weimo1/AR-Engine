@@ -25,9 +25,14 @@ public:
         std::uint32_t material;
     };
     struct alignas(16) Material {
-        std::array<float, 4> baseColor;
-        float metallic, roughness;
-        std::uint32_t albedo, metalRough;
+        std::array<float, 4> baseColorFactor{1.F, 1.F, 1.F, 1.F};
+        std::array<float, 4> emissiveFactorAndNormalScale{0.F, 0.F, 0.F, 1.F};
+        std::array<float, 4> metallicRoughnessAoCutoff{1.F, 1.F, 1.F, 0.5F};
+        std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
+        std::array<std::uint32_t, 4> textureSlots0{0u, 0u, 0u, 0u};
+        std::array<std::uint32_t, 4> textureSlots1{0u, 0u, 0u, 0u};
+        std::array<std::uint32_t, 4> flagsAndMeta{0u, 0u, 0u, 0u};
+        std::array<std::uint32_t, 4> reserved{0u, 0u, 0u, 0u};
     };
     struct Scene {
         explicit Scene(StaticSceneIndirect& owner) : owner(owner) {}

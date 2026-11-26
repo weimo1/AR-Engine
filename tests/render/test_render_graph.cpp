@@ -238,7 +238,7 @@ TEST_CASE(
     base.lighting = true;
     base.shadows = true;
 
-    // All 6 debug views plan cleanly and transition Hdr to ShaderRead (display_sdr.frag statically
+    // All 8 debug views plan cleanly and transition Hdr to ShaderRead (display_sdr.frag statically
     // binds all display descriptors across every switch branch).
     for (const auto view :
          {DebugViewMode::Final,
@@ -246,11 +246,14 @@ TEST_CASE(
           DebugViewMode::ViewNormal,
           DebugViewMode::MetallicRoughness,
           DebugViewMode::MainDepth,
-          DebugViewMode::ShadowDepth}) {
+          DebugViewMode::ShadowDepth,
+          DebugViewMode::Emissive,
+          DebugViewMode::AmbientOcclusion}) {
         PresentationGraphInput input = base;
         input.debugView = view;
         const auto plan = planPresentationGraph(input);
         REQUIRE(plan.has_value());
+        CHECK(plan->barriers[static_cast<std::size_t>(PresentationPass::Skybox)].empty());
         CHECK(plan->barriers[static_cast<std::size_t>(PresentationPass::Overlay)].empty());
         const auto& displayBarriers =
             plan->barriers[static_cast<std::size_t>(PresentationPass::Display)];
@@ -261,6 +264,22 @@ TEST_CASE(
         CHECK(transitionsHdr);
     }
 
+    // Skybox pass preserves Hdr contents (discard == false) between Lighting and Display.
+    {
+        PresentationGraphInput withSky = base;
+        withSky.environment = true;
+        withSky.skybox = true;
+        const auto plan = planPresentationGraph(withSky);
+        REQUIRE(plan.has_value());
+        const auto& skyBarriers =
+            plan->barriers[static_cast<std::size_t>(PresentationPass::Skybox)];
+        const bool preservesHdr = std::ranges::any_of(skyBarriers, [](const auto& b) {
+            return b.image == PresentationImage::Hdr && b.before == GraphLayout::ColorAttachment &&
+                   b.after == GraphLayout::ColorAttachment && !b.discard;
+        });
+        CHECK(preservesHdr);
+    }
+
     // ShadowDepth debug view is explicitly rejected when shadows are disabled.
     PresentationGraphInput noShadows = base;
     noShadows.shadows = false;
@@ -268,6 +287,62 @@ TEST_CASE(
     const auto rejected = planPresentationGraph(noShadows);
     REQUIRE_FALSE(rejected.has_value());
     CHECK(rejected.error().category == ar::core::ErrorCategory::InvalidArguments);
+
+    // Environment specular mip count flows dynamically from the published environment into the
+    // Render Graph import & indirect-read subresource ranges (validated in [1, 8]).
+    for (const std::uint32_t mipCount : {3u, 6u}) {
+        PresentationGraphInput withEnv = base;
+        withEnv.environment = true;
+        withEnv.skybox = true;
+        withEnv.environmentSpecularMipCount = mipCount;
+        const auto detailed = ar::render::planPresentationGraphDetailed(withEnv);
+        REQUIRE(detailed.has_value());
+
+        std::vector<std::array<std::uint32_t, 2>> specularPairs;
+        std::size_t diffuseCount = 0u;
+        std::size_t brdfCount = 0u;
+        std::size_t skyboxCount = 0u;
+        for (const auto& sub : detailed->environmentSubresources) {
+            CHECK(sub.layout == GraphLayout::ShaderRead);
+            CHECK(sub.usages == ar::render::usageMask(GraphUsage::FragmentSample));
+            if (sub.image == ar::render::kPresentationEnvSpecularImage) {
+                CHECK(sub.mip < mipCount);
+                CHECK(sub.layer < 6u);
+                specularPairs.push_back({sub.mip, sub.layer});
+            } else if (sub.image == ar::render::kPresentationEnvDiffuseImage) {
+                CHECK(sub.mip == 0u);
+                CHECK(sub.layer < 6u);
+                ++diffuseCount;
+            } else if (sub.image == ar::render::kPresentationEnvBrdfImage) {
+                CHECK(sub.mip == 0u);
+                CHECK(sub.layer == 0u);
+                ++brdfCount;
+            } else if (sub.image == ar::render::kPresentationEnvSkyboxImage) {
+                CHECK(sub.mip == 0u);
+                CHECK(sub.layer < 6u);
+                ++skyboxCount;
+            }
+        }
+        CHECK(diffuseCount == 6u);
+        CHECK(brdfCount == 1u);
+        CHECK(skyboxCount == 6u);
+        REQUIRE(specularPairs.size() == static_cast<std::size_t>(mipCount) * 6u);
+        for (std::uint32_t mip = 0u; mip < mipCount; ++mip) {
+            for (std::uint32_t face = 0u; face < 6u; ++face) {
+                const bool found = std::ranges::any_of(
+                    specularPairs, [&](const auto& p) { return p[0] == mip && p[1] == face; });
+                CHECK(found);
+            }
+        }
+    }
+    for (const std::uint32_t invalidMipCount : {0u, 9u}) {
+        PresentationGraphInput badEnv = base;
+        badEnv.environment = true;
+        badEnv.environmentSpecularMipCount = invalidMipCount;
+        const auto rejectedEnv = planPresentationGraph(badEnv);
+        REQUIRE_FALSE(rejectedEnv.has_value());
+        CHECK(rejectedEnv.error().category == ar::core::ErrorCategory::InvalidArguments);
+    }
 
     // Overlay pass preserves prior Output color contents (discard == false) before Copy/Present.
     for (const bool capture : {false, true}) {

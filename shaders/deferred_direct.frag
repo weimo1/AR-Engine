@@ -1,5 +1,6 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#include "common/environment_math.glsl"
 #include "common/reverse_z.glsl"
 
 layout(set = 0, binding = 0) uniform sampler2D baseColorAttachment;
@@ -24,7 +25,10 @@ layout(std140, set = 0, binding = 8) uniform LightingFrame {
     vec4 lightDirView;
     vec4 lightColor;
     vec4 shadowParams;
+    vec4 skyParams;
 } lighting;
+
+layout(set = 0, binding = 9) uniform sampler2D emissiveAoAttachment;
 
 layout(location = 0) out vec4 hdrColor;
 
@@ -93,6 +97,9 @@ void main()
 
     vec3 baseColor = texelFetch(baseColorAttachment, pixel, 0).rgb;
     vec2 material = texelFetch(materialAttachment, pixel, 0).rg;
+    vec4 emissiveAo = texelFetch(emissiveAoAttachment, pixel, 0);
+    vec3 emissive = max(emissiveAo.rgb, vec3(0.0));
+    float ao = clamp(emissiveAo.a, 0.0, 1.0);
     vec3 f0 = mix(vec3(0.04), baseColor, material.x);
     vec3 totalLighting = vec3(0.0);
 #if defined(AR_ENVIRONMENT_LIGHTING) || defined(AR_SHADOW_MAP)
@@ -101,10 +108,15 @@ void main()
 #endif
 #ifdef AR_ENVIRONMENT_LIGHTING
     vec3 worldReflection = viewToWorldRotation * reflect(-view, normal);
+    vec3 rotatedNormal = rotateWorldY(worldNormal, lighting.skyParams.y);
+    vec3 rotatedReflection = rotateWorldY(worldReflection, lighting.skyParams.y);
     vec2 integrated = texture(environmentBrdf, vec2(nv, material.y)).rg;
-    vec3 irradiance = texture(diffuseEnvironment, worldNormal).rgb;
-    vec3 prefiltered = textureLod(specularEnvironment, worldReflection, material.y * 4.0).rgb;
-    totalLighting = irradiance * (1.0 - material.x) * (1.0 - f0) * baseColor +
+    vec3 irradiance = texture(diffuseEnvironment, rotatedNormal).rgb * lighting.skyParams.x;
+    vec3 prefiltered =
+        textureLod(specularEnvironment, rotatedReflection, material.y * lighting.skyParams.z).rgb *
+        lighting.skyParams.x;
+    // AO modulates indirect diffuse only (never double-multiplied; direct light and emissive stay independent).
+    totalLighting = (irradiance * ao) * (1.0 - material.x) * (1.0 - f0) * baseColor +
                     prefiltered * (f0 * integrated.x + integrated.y);
 #endif
     if (nl > 0.0 && lighting.lightDirView.w > 0.0) {
@@ -127,5 +139,6 @@ void main()
         totalLighting += shadowFactor * lighting.lightColor.rgb * lighting.lightDirView.w * nl *
                          (diffuse + specular);
     }
+    totalLighting += emissive;
     hdrColor.rgb = min(totalLighting, vec3(65504.0));
 }

@@ -50,6 +50,7 @@ set(triangle_showroom_generated_assets
     "${triangle_showroom_deploy_dir}/assets/unit_sphere.bin"
     "${triangle_showroom_deploy_dir}/assets/white.png"
     "${triangle_showroom_deploy_dir}/assets/floor_grid.png"
+    "${triangle_showroom_deploy_dir}/assets/studio_sky.hdr"
 )
 add_custom_command(OUTPUT ${triangle_showroom_generated_assets}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${triangle_showroom_deploy_dir}/assets"

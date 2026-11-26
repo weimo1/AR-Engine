@@ -31,6 +31,7 @@ EXPECTED_PRODUCT_SHADERS = [
     "fullscreen.vert.spv",
     "deferred_ibl.frag.spv",
     "deferred_ibl_shadow.frag.spv",
+    "skybox.frag.spv",
     "display_sdr.frag.spv",
     "overlay.vert.spv",
     "overlay.frag.spv",

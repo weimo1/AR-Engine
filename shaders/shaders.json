@@ -232,6 +232,16 @@
       "product": true
     },
     {
+      "id": "skybox.frag",
+      "source": "skybox.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
+    },
+    {
       "id": "display_sdr.frag",
       "source": "display_sdr.frag",
       "stage": "fragment",

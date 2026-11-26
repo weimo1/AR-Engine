@@ -34,13 +34,24 @@ enum class PresentationImage : std::uint32_t {
     Albedo,
     Normal,
     Material,
+    EmissiveAo,
     Depth,
     Hdr,
     ShadowDepth,
     ViewportColor,
     Count
 };
-enum class PresentationPass { Shadow, Geometry, Lighting, Display, Overlay, Copy, Present, Count };
+enum class PresentationPass {
+    Shadow,
+    Geometry,
+    Lighting,
+    Skybox,
+    Display,
+    Overlay,
+    Copy,
+    Present,
+    Count
+};
 enum class IndirectProducer { None, Cpu, GpuCompute };
 enum class IndirectBuffer { Commands, Counts };
 enum class IndirectUse { Clear, ComputeWrite, ComputeReadWrite, DrawRead, HostRead };
@@ -59,6 +70,8 @@ struct PresentationImageState {
 using PresentationStates =
     std::array<PresentationImageState, static_cast<std::size_t>(PresentationImage::Count)>;
 
+inline constexpr std::uint32_t kMaxEnvironmentSpecularMipCount = 8u;
+
 struct PresentationGraphInput {
     PresentationStates states;
     bool lighting;
@@ -71,6 +84,8 @@ struct PresentationGraphInput {
     bool readIndirectCounts = false;
     bool editorViewport = false;
     bool viewportActive = false;
+    bool skybox = false;
+    std::uint32_t environmentSpecularMipCount = 5u;
 };
 
 struct PresentationBarrier {

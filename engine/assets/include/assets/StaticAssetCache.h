@@ -30,6 +30,21 @@ struct OpaqueMaterial {
     float roughnessFactor = 1.F;
     // Raw linear data. G is roughness, B is metallic.
     std::optional<TexturePixels> metallicRoughness;
+
+    // E1a extended PBR inputs; defaults reproduce P3c/showroom lighting identically.
+    // Linear tangent-space normal map.
+    std::optional<TexturePixels> normalTexture;
+    float normalScale = 1.F;
+    // sRGB emissive texture modulated by linear emissiveFactor.
+    std::optional<TexturePixels> emissiveTexture;
+    std::array<float, 3> emissiveFactor{0.F, 0.F, 0.F};
+    // Linear occlusion texture (R channel).
+    std::optional<TexturePixels> occlusionTexture;
+    float occlusionStrength = 1.F;
+    bool doubleSided = false;
+    // Shared TEXCOORD_0 transform: (scaleU, scaleV, offsetU, offsetV).
+    std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
+    float alphaCutoff = 0.5F;
 };
 
 struct StaticMesh {
@@ -37,6 +52,9 @@ struct StaticMesh {
     std::vector<std::uint32_t> indices;
     // In opaque mode, empty means that the geometry stage supplies a face normal.
     std::vector<std::array<float, 3>> normals;
+    // Optional per-vertex orthogonal unit tangents (xyz = tangent, w = bitangent handedness +-1).
+    // Populated from glTF TANGENT or generated deterministically when normalTexture is present.
+    std::vector<std::array<float, 4>> tangents;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::vector<std::uint8_t> rgba;

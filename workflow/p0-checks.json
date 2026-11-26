@@ -243,6 +243,7 @@
         "render-culling-reference",
         "render-directional-shadow",
         "render-environment-lighting",
+        "render-environment-bake",
         "render-frame-view",
         "render-free-camera",
         "render-presentation-spec",
@@ -251,6 +252,7 @@
         "render-static-scene-visibility",
         "assets-static-gltf",
         "assets-opaque-material",
+        "assets-hdr-and-pbr-material",
         "scene-static-roundtrip",
         "scene-hierarchy-and-migration",
         "core-open-failed",
@@ -338,6 +340,7 @@
         "sample-debug-views-and-overlay",
         "sample-four-config-benchmark-parity",
         "sample-offscreen-viewport-parity",
+        "sample-skybox-and-pbr-parity",
         "runtime-system-inspect",
         "platform-window-create",
         "platform-window-vulkan-extensions",
@@ -390,6 +393,7 @@
         "sample-debug-views-and-overlay",
         "sample-four-config-benchmark-parity",
         "sample-offscreen-viewport-parity",
+        "sample-skybox-and-pbr-parity",
         "sample-editor-workbench",
         "runtime-system-inspect"
       ]
@@ -607,6 +611,7 @@
         "render-culling-reference",
         "render-directional-shadow",
         "render-environment-lighting",
+        "render-environment-bake",
         "render-frame-view",
         "render-free-camera",
         "render-presentation-spec",
@@ -615,6 +620,7 @@
         "render-static-scene-visibility",
         "assets-static-gltf",
         "assets-opaque-material",
+        "assets-hdr-and-pbr-material",
         "scene-static-roundtrip",
         "scene-hierarchy-and-migration",
         "core-open-failed",
@@ -702,6 +708,7 @@
         "sample-debug-views-and-overlay",
         "sample-four-config-benchmark-parity",
         "sample-offscreen-viewport-parity",
+        "sample-skybox-and-pbr-parity",
         "runtime-system-inspect",
         "platform-window-create",
         "platform-window-vulkan-extensions",
@@ -754,6 +761,7 @@
         "sample-debug-views-and-overlay",
         "sample-four-config-benchmark-parity",
         "sample-offscreen-viewport-parity",
+        "sample-skybox-and-pbr-parity",
         "sample-editor-workbench",
         "runtime-system-inspect"
       ]

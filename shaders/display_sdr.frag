@@ -6,6 +6,7 @@ layout(set = 0, binding = 2) uniform sampler2D normalAttachment;
 layout(set = 0, binding = 3) uniform sampler2D materialAttachment;
 layout(set = 0, binding = 4) uniform sampler2D depthAttachment;
 layout(set = 0, binding = 5) uniform sampler2D shadowDepthAttachment;
+layout(set = 0, binding = 6) uniform sampler2D emissiveAoAttachment;
 
 layout(push_constant) uniform DisplayPush {
     float exposureEV;
@@ -167,6 +168,20 @@ void main()
         float t = clamp((linearZ - nearP) / (farP - nearP), 0.0, 1.0);
         float vis = 1.0 - pow(t, 0.35);
         displayColor.rgb = encodeOutput(vec3(vis));
+        return;
+    }
+
+    if (pc.viewMode == 6u) {
+        vec3 emissive = max(texelFetch(emissiveAoAttachment, pixel, 0).rgb, vec3(0.0));
+        if (all(equal(emissive, vec3(0.0))))
+            return;
+        displayColor.rgb = encodeOutput(filmAces(emissive * exp2(pc.exposureEV)));
+        return;
+    }
+
+    if (pc.viewMode == 7u) {
+        float ao = clamp(texelFetch(emissiveAoAttachment, pixel, 0).a, 0.0, 1.0);
+        displayColor.rgb = encodeOutput(vec3(ao));
         return;
     }
 }

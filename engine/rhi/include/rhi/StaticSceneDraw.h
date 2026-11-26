@@ -5,13 +5,26 @@
 #include <memory>
 #include <span>
 
+#include <cstddef>
+
 namespace ar::rhi {
 
+inline constexpr std::uint32_t kMaterialFlagHasNormalMap = 1u << 0;
+inline constexpr std::uint32_t kMaterialFlagHasEmissiveMap = 1u << 1;
+inline constexpr std::uint32_t kMaterialFlagHasOcclusionMap = 1u << 2;
+inline constexpr std::uint32_t kMaterialFlagDoubleSided = 1u << 3;
+
 struct StaticVertex {
-    std::array<float, 3> position;
-    std::array<float, 2> uv;
+    std::array<float, 3> position{};
+    std::array<float, 2> uv{};
     std::array<float, 3> normal{};
+    std::array<float, 4> tangent{1.F, 0.F, 0.F, 1.F};
 };
+static_assert(sizeof(StaticVertex) == 48u);
+static_assert(offsetof(StaticVertex, position) == 0u);
+static_assert(offsetof(StaticVertex, uv) == 12u);
+static_assert(offsetof(StaticVertex, normal) == 20u);
+static_assert(offsetof(StaticVertex, tangent) == 32u);
 
 // Views are consumed synchronously. Identity refers to immutable mesh and texture data.
 struct StaticMeshUpload {
@@ -19,11 +32,34 @@ struct StaticMeshUpload {
     std::span<const StaticVertex> vertices;
     std::span<const std::uint32_t> indices;
     std::span<const std::uint8_t> rgba;
-    std::uint32_t width;
-    std::uint32_t height;
+    std::uint32_t width = 0u;
+    std::uint32_t height = 0u;
     std::span<const std::uint8_t> materialRgba{};
-    std::uint32_t materialWidth = 0;
-    std::uint32_t materialHeight = 0;
+    std::uint32_t materialWidth = 0u;
+    std::uint32_t materialHeight = 0u;
+    // Optional E1a extended PBR textures (empty uses default slot 0 + flags bit cleared).
+    std::span<const std::uint8_t> normalRgba{};
+    std::uint32_t normalWidth = 0u;
+    std::uint32_t normalHeight = 0u;
+    std::span<const std::uint8_t> emissiveRgba{};
+    std::uint32_t emissiveWidth = 0u;
+    std::uint32_t emissiveHeight = 0u;
+    std::span<const std::uint8_t> occlusionRgba{};
+    std::uint32_t occlusionWidth = 0u;
+    std::uint32_t occlusionHeight = 0u;
+};
+
+struct StaticMaterialParams {
+    std::array<float, 4> baseColorFactor{1.F, 1.F, 1.F, 1.F};
+    std::array<float, 3> emissiveFactor{0.F, 0.F, 0.F};
+    float normalScale = 1.F;
+    float metallicFactor = 1.F;
+    float roughnessFactor = 1.F;
+    float occlusionStrength = 1.F;
+    float alphaCutoff = 0.5F;
+    std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
+    std::uint32_t flags = 0u;
+    std::uint32_t materialId = 0u;
 };
 
 struct FrameView {
@@ -64,6 +100,7 @@ struct StaticInstanceDraw {
     std::array<float, 12> normalFromModel{};
     std::array<float, 4> baseColorFactor{1, 1, 1, 1};
     bool castShadows = true;
+    StaticMaterialParams material{};
 };
 
 struct StaticIndexedRange {

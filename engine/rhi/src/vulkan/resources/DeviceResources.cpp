@@ -307,10 +307,13 @@ std::expected<void, core::Error> DeviceResources::destroyBuffer(BufferHandle han
     return {};
 }
 
-std::expected<ImageHandle, core::Error> DeviceResources::createImage(ImageDesc desc) {
+std::expected<ImageHandle, core::Error>
+DeviceResources::createImage(ImageDesc desc, bool mutableSrgb) {
     if (!desc.width || !desc.height) {
         return std::unexpected(invalid("image dimensions must be positive"));
     }
+    const VkImageCreateFlags createFlags =
+        mutableSrgb ? VkImageCreateFlags{VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT} : 0u;
     VkImageFormatProperties limits{};
     const VkResult supported = vkGetPhysicalDeviceImageFormatProperties(
         m_physical,
@@ -318,13 +321,31 @@ std::expected<ImageHandle, core::Error> DeviceResources::createImage(ImageDesc d
         VK_IMAGE_TYPE_2D,
         VK_IMAGE_TILING_OPTIMAL,
         kImageUsage,
-        0,
+        createFlags,
         &limits);
     if (supported != VK_SUCCESS) {
         return std::unexpected(failed("vkGetPhysicalDeviceImageFormatProperties", supported));
     }
     if (desc.width > limits.maxExtent.width || desc.height > limits.maxExtent.height) {
         return std::unexpected(invalid("image dimensions exceed the device limit"));
+    }
+    if (mutableSrgb) {
+        VkImageFormatProperties srgbLimits{};
+        const VkResult srgbSupported = vkGetPhysicalDeviceImageFormatProperties(
+            m_physical,
+            VK_FORMAT_R8G8B8A8_SRGB,
+            VK_IMAGE_TYPE_2D,
+            VK_IMAGE_TILING_OPTIMAL,
+            kImageUsage,
+            createFlags,
+            &srgbLimits);
+        if (srgbSupported != VK_SUCCESS) {
+            return std::unexpected(
+                failed("vkGetPhysicalDeviceImageFormatProperties(SRGB)", srgbSupported));
+        }
+        if (desc.width > srgbLimits.maxExtent.width || desc.height > srgbLimits.maxExtent.height) {
+            return std::unexpected(invalid("sRGB image dimensions exceed the device limit"));
+        }
     }
     if (auto initialized = ensureAllocator(); !initialized) {
         return std::unexpected(std::move(initialized.error()));
@@ -333,8 +354,16 @@ std::expected<ImageHandle, core::Error> DeviceResources::createImage(ImageDesc d
     if (!index) {
         return std::unexpected(index.error());
     }
+    constexpr std::array<VkFormat, 2> kMutableSrgbFormats{
+        VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB};
+    VkImageFormatListCreateInfo formatList{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+    formatList.viewFormatCount = static_cast<std::uint32_t>(kMutableSrgbFormats.size());
+    formatList.pViewFormats = kMutableSrgbFormats.data();
+
     VkImageCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    info.pNext = mutableSrgb ? &formatList : nullptr;
+    info.flags = createFlags;
     info.imageType = VK_IMAGE_TYPE_2D;
     info.format = kImageFormat;
     info.extent = {desc.width, desc.height, 1};
@@ -355,14 +384,23 @@ std::expected<ImageHandle, core::Error> DeviceResources::createImage(ImageDesc d
     }
     created.lifetime.generation = nextGeneration++;
     created.desc = desc;
+    created.mutableSrgb = mutableSrgb;
     m_images[*index] = created;
     return ImageHandle{*index, created.lifetime.generation};
 }
 
-std::expected<ImageViewHandle, core::Error> DeviceResources::createImageView(ImageHandle image) {
+std::expected<ImageViewHandle, core::Error>
+DeviceResources::createImageView(ImageHandle image, VkFormat formatOverride) {
     const auto* source = findSlot(m_images, image);
     if (!source) {
         return std::unexpected(invalid("image handle is invalid or expired"));
+    }
+    const VkFormat viewFormat =
+        (formatOverride == VK_FORMAT_UNDEFINED) ? kImageFormat : formatOverride;
+    if (viewFormat != kImageFormat) {
+        if (viewFormat != VK_FORMAT_R8G8B8A8_SRGB || !source->mutableSrgb) {
+            return std::unexpected(invalid("image does not support the requested view format"));
+        }
     }
     const auto index = reserveSlot(m_views);
     if (!index) {
@@ -372,7 +410,7 @@ std::expected<ImageViewHandle, core::Error> DeviceResources::createImageView(Ima
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     info.image = source->image;
     info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    info.format = kImageFormat;
+    info.format = viewFormat;
     info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     ViewSlot created;
     const VkResult result = vkCreateImageView(m_device, &info, nullptr, &created.view);
@@ -385,13 +423,13 @@ std::expected<ImageViewHandle, core::Error> DeviceResources::createImageView(Ima
     return ImageViewHandle{*index, created.lifetime.generation};
 }
 
-std::expected<ImageHandle, core::Error>
-DeviceResources::createSampledImage(ImageDesc desc, std::span<const std::byte> pixels) {
+std::expected<ImageHandle, core::Error> DeviceResources::createSampledImage(
+    ImageDesc desc, std::span<const std::byte> pixels, bool mutableSrgb) {
     if (static_cast<std::uint64_t>(desc.width) * desc.height != pixels.size() / 4 ||
         pixels.size() % 4 != 0) {
         return std::unexpected(invalid("sampled upload requires the full RGBA8 byte count"));
     }
-    auto image = createImage(desc);
+    auto image = createImage(desc, mutableSrgb);
     if (!image) {
         return std::unexpected(std::move(image.error()));
     }
@@ -572,6 +610,72 @@ DeviceResources::readbackImage(ImageHandle handle, std::span<std::byte> bytes) {
         return std::unexpected(std::move(result.error()));
     }
     return {};
+}
+
+std::expected<DeviceResources::Attachment, core::Error> DeviceResources::createAttachment(
+    VkExtent2D extent,
+    VkFormat format,
+    VkImageAspectFlags aspect,
+    VkImageUsageFlags usage,
+    std::uint32_t mipCount,
+    bool cube) {
+    const std::uint32_t layers = cube ? 6u : 1u;
+    const VkImageCreateFlags flags =
+        cube ? VkImageCreateFlags{VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT} : 0u;
+    VkImageFormatProperties properties{};
+    const VkResult supported = vkGetPhysicalDeviceImageFormatProperties(
+        m_physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, flags, &properties);
+    if (supported != VK_SUCCESS) {
+        return std::unexpected(failed("attachment format and usage unavailable", supported));
+    }
+    if (!extent.width || !extent.height || extent.width > properties.maxExtent.width ||
+        extent.height > properties.maxExtent.height || !mipCount ||
+        mipCount > properties.maxMipLevels || layers > properties.maxArrayLayers ||
+        (cube && extent.width != extent.height)) {
+        return std::unexpected(invalid("attachment extent is out of range"));
+    }
+    if (auto ready = ensureAllocator(); !ready) {
+        return std::unexpected(std::move(ready.error()));
+    }
+    Attachment attachment{};
+    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    image.imageType = VK_IMAGE_TYPE_2D;
+    image.format = format;
+    image.extent = {extent.width, extent.height, 1u};
+    image.flags = flags;
+    image.mipLevels = mipCount;
+    image.arrayLayers = layers;
+    image.samples = VK_SAMPLE_COUNT_1_BIT;
+    image.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image.usage = usage;
+    VmaAllocationCreateInfo allocation{};
+    allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (const VkResult result = vmaCreateImage(
+            m_allocator, &image, &allocation, &attachment.image, &attachment.allocation, nullptr);
+        result != VK_SUCCESS) {
+        return std::unexpected(failed("allocate device attachment", result));
+    }
+    VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    view.image = attachment.image;
+    view.viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
+    view.format = format;
+    view.subresourceRange = {aspect, 0u, mipCount, 0u, layers};
+    if (const VkResult result = vkCreateImageView(m_device, &view, nullptr, &attachment.view);
+        result != VK_SUCCESS) {
+        destroyAttachment(attachment);
+        return std::unexpected(failed("create device attachment view", result));
+    }
+    return attachment;
+}
+
+void DeviceResources::destroyAttachment(Attachment& attachment) noexcept {
+    if (attachment.view) {
+        vkDestroyImageView(m_device, attachment.view, nullptr);
+    }
+    if (attachment.image) {
+        vmaDestroyImage(m_allocator, attachment.image, attachment.allocation);
+    }
+    attachment = {};
 }
 
 } // namespace ar::rhi::detail

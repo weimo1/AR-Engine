@@ -27,6 +27,7 @@ struct GpuFrameTimings {
     std::optional<double> cullMs;
     std::optional<double> geometryMs;
     std::optional<double> lightingMs;
+    std::optional<double> skyboxMs;
     std::optional<double> displayMs;
     std::optional<double> overlayMs;
     std::optional<double> totalGpuMs;

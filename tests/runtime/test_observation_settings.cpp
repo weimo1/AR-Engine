@@ -80,7 +80,7 @@ TEST_CASE(
 
     const TempDir temp(testOutputRoot());
 
-    SECTION("all 6 debug view modes map bijectively to stable names") {
+    SECTION("all 8 debug view modes map bijectively to stable names") {
         constexpr DebugViewMode modes[] = {
             DebugViewMode::Final,
             DebugViewMode::BaseColor,
@@ -88,6 +88,8 @@ TEST_CASE(
             DebugViewMode::MetallicRoughness,
             DebugViewMode::MainDepth,
             DebugViewMode::ShadowDepth,
+            DebugViewMode::Emissive,
+            DebugViewMode::AmbientOcclusion,
         };
         for (const auto mode : modes) {
             const auto name = debugViewModeName(mode);

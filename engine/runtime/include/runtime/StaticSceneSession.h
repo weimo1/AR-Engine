@@ -39,6 +39,7 @@ public:
     [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
     [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
     [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const;
+    [[nodiscard]] std::optional<MaterialSnapshot> findNodeMaterial(std::uint64_t id) const;
 
     [[nodiscard]] std::expected<void, StaticSceneError> setNodeTransform(
         std::uint64_t id,
@@ -51,6 +52,8 @@ public:
         const PrepareRender& prepareRender = {});
     [[nodiscard]] std::expected<void, StaticSceneError> setNodeVisibility(
         std::uint64_t id, bool visible, bool castShadows, const PrepareRender& prepareRender = {});
+    [[nodiscard]] std::expected<MaterialSnapshot, StaticSceneError>
+    updateNodeMaterial(const MaterialEditRequest& request, const PrepareRender& prepareRender = {});
 
 private:
     struct State;

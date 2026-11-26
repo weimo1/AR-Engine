@@ -147,6 +147,84 @@ def build_floor_grid_png() -> bytes:
     return _encode_png_rgba(size, size, rows)
 
 
+def _float_to_rgbe(r: float, g: float, b: float) -> tuple[int, int, int, int]:
+    v = max(r, g, b)
+    if v < 1e-32:
+        return (0, 0, 0, 0)
+    mantissa, exp = math.frexp(v)
+    scale = mantissa * 256.0 / v
+    return (
+        min(255, max(0, int(r * scale))),
+        min(255, max(0, int(g * scale))),
+        min(255, max(0, int(b * scale))),
+        min(255, max(0, exp + 128)),
+    )
+
+
+def build_studio_sky_hdr() -> bytes:
+    """Deterministic 256x128 Radiance .hdr studio sky dome with >10.0 HDR key light."""
+    width = 256
+    height = 128
+    header = f"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {height} +X {width}\n".encode("ascii")
+    out = bytearray(header)
+    sun_x, sun_y, sun_z = 0.48, 0.72, 0.50
+    sun_len = math.sqrt(sun_x * sun_x + sun_y * sun_y + sun_z * sun_z)
+    sun_x /= sun_len
+    sun_y /= sun_len
+    sun_z /= sun_len
+    rim_x, rim_y, rim_z = -0.65, 0.42, -0.63
+    rim_len = math.sqrt(rim_x * rim_x + rim_y * rim_y + rim_z * rim_z)
+    rim_x /= rim_len
+    rim_y /= rim_len
+    rim_z /= rim_len
+
+    for y in range(height):
+        v = (y + 0.5) / height
+        theta = v * math.pi
+        sin_t = math.sin(theta)
+        cos_t = math.cos(theta)
+        for x in range(width):
+            u = (x + 0.5) / width
+            phi = (u - 0.5) * 2.0 * math.pi
+            dx = sin_t * math.cos(phi)
+            dy = cos_t
+            dz = sin_t * math.sin(phi)
+
+            if dy >= 0.0:
+                t = math.pow(dy, 0.55)
+                r = 0.62 * (1.0 - t) + 0.20 * t
+                g = 0.66 * (1.0 - t) + 0.38 * t
+                b = 0.74 * (1.0 - t) + 0.78 * t
+            else:
+                t = min(1.0, -dy)
+                r = 0.34 * (1.0 - t) + 0.09 * t
+                g = 0.34 * (1.0 - t) + 0.09 * t
+                b = 0.36 * (1.0 - t) + 0.10 * t
+
+            # Primary HDR studio softbox / sun peak (>10.0 linear radiance).
+            sun_dot = max(0.0, dx * sun_x + dy * sun_y + dz * sun_z)
+            if sun_dot > 0.96:
+                disk = (sun_dot - 0.96) / 0.04
+                disk_glow = disk * disk
+                r += 16.0 * disk_glow
+                g += 14.5 * disk_glow
+                b += 12.0 * disk_glow
+            halo = math.pow(sun_dot, 16.0)
+            r += 1.6 * halo
+            g += 1.45 * halo
+            b += 1.2 * halo
+
+            # Secondary cool rim fill softbox.
+            rim_dot = max(0.0, dx * rim_x + dy * rim_y + dz * rim_z)
+            rim = math.pow(rim_dot, 24.0)
+            r += 2.2 * rim
+            g += 3.0 * rim
+            b += 4.2 * rim
+
+            out.extend(_float_to_rgbe(r, g, b))
+    return bytes(out)
+
+
 def generate_all(output_dir: Path) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     artifacts = {
@@ -154,6 +232,7 @@ def generate_all(output_dir: Path) -> None:
         "unit_sphere.bin": build_unit_sphere(),
         "white.png": build_white_png(),
         "floor_grid.png": build_floor_grid_png(),
+        "studio_sky.hdr": build_studio_sky_hdr(),
     }
     for name, payload in artifacts.items():
         (output_dir / name).write_bytes(payload)

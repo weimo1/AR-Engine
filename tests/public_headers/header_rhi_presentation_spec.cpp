@@ -12,13 +12,13 @@ ar::rhi::PresentationSpec makeSpec() {
     spec.depthFormat = ar::rhi::AttachmentFormat::D32Sfloat;
     spec.hdrFormat = ar::rhi::AttachmentFormat::Rgba16Sfloat;
     spec.buildDisplayPush = &dummyDisplayPush;
-    spec.probes.sampleStrideBytes = 32u;
+    spec.probes.sampleStrideBytes = 40u;
     return spec;
 }
 
 ar::rhi::RawProbeCapture makeRawCapture() {
     ar::rhi::RawProbeCapture capture;
-    capture.sampleStrideBytes = 32u;
+    capture.sampleStrideBytes = 40u;
     capture.includesHdr = true;
     return capture;
 }

@@ -33,7 +33,8 @@ TEST_CASE(
         spec.gbufferFormats == std::array{
                                    ar::rhi::AttachmentFormat::Rgba8Unorm,
                                    ar::rhi::AttachmentFormat::Rgba16Sfloat,
-                                   ar::rhi::AttachmentFormat::Rg8Unorm});
+                                   ar::rhi::AttachmentFormat::Rg8Unorm,
+                                   ar::rhi::AttachmentFormat::Rgba16Sfloat});
     CHECK(spec.hdrFormat == ar::rhi::AttachmentFormat::Rgba16Sfloat);
     CHECK(spec.displayExposureEV == Catch::Approx(1.5F));
     REQUIRE(spec.buildDisplayPush != nullptr);
@@ -74,8 +75,10 @@ TEST_CASE(
     CHECK(camFar == Catch::Approx(120.F));
 
     const auto layout = ar::render::defaultGBufferProbeLayout();
-    CHECK(spec.probes.sampleStrideBytes == 32u);
-    CHECK(spec.probes.attachmentByteOffsets == std::array<std::uint32_t, 5>{0u, 8u, 16u, 20u, 24u});
+    CHECK(spec.probes.sampleStrideBytes == 40u);
+    CHECK(
+        spec.probes.attachmentByteOffsets ==
+        std::array<std::uint32_t, 6>{0u, 8u, 16u, 20u, 24u, 32u});
     REQUIRE(spec.probes.normalizedCoords.size() == 3u);
     CHECK(spec.probes.normalizedCoords == layout.normalizedCoords);
 }
@@ -100,11 +103,11 @@ TEST_CASE(
     "decodeGBufferProbes decodes attachments and reconstructs Reverse-Z view position",
     "[render-presentation-spec]") {
     ar::rhi::RawProbeCapture raw;
-    raw.sampleStrideBytes = 32u;
-    raw.attachmentByteOffsets = {0u, 8u, 16u, 20u, 24u};
+    raw.sampleStrideBytes = 40u;
+    raw.attachmentByteOffsets = {0u, 8u, 16u, 20u, 24u, 32u};
     raw.pixels = {{160u, 68u}, {16u, 9u}};
     raw.includesHdr = true;
-    raw.bytes.resize(64u, std::byte{0});
+    raw.bytes.resize(80u, std::byte{0});
 
     // Probe 0: hit at distance 2.5 with near=0.1, far=100, fov=90 deg on 320x180.
     const std::array<std::uint8_t, 4> albedo{51u, 102u, 204u, 255u};
@@ -113,12 +116,15 @@ TEST_CASE(
     const float distance = 2.5F;
     const float depth = 0.1F * (100.F - distance) / (distance * (100.F - 0.1F));
     const std::array<std::uint16_t, 3> hdrHalf{0x3800u, 0x3C00u, 0x4000u}; // (0.5, 1.0, 2.0)
+    const std::array<std::uint16_t, 4> emissiveAoHalf{
+        0x3400u, 0x3800u, 0x3C00u, 0x3800u}; // (0.25, 0.5, 1.0, AO=0.5)
 
     writeAt(raw.bytes, 0u, albedo);
     writeAt(raw.bytes, 8u, normalHalf);
     writeAt(raw.bytes, 16u, material);
     writeAt(raw.bytes, 20u, depth);
     writeAt(raw.bytes, 24u, hdrHalf);
+    writeAt(raw.bytes, 32u, emissiveAoHalf);
     // Probe 1 remains zeroed (background depth == 0).
 
     ar::render::StaticCamera camera;
@@ -144,6 +150,10 @@ TEST_CASE(
     CHECK((*decoded[0].hdrColor)[0] == Catch::Approx(0.5F).margin(1e-5F));
     CHECK((*decoded[0].hdrColor)[1] == Catch::Approx(1.F).margin(1e-5F));
     CHECK((*decoded[0].hdrColor)[2] == Catch::Approx(2.F).margin(1e-5F));
+    CHECK(decoded[0].emissive[0] == Catch::Approx(0.25F).margin(1e-5F));
+    CHECK(decoded[0].emissive[1] == Catch::Approx(0.5F).margin(1e-5F));
+    CHECK(decoded[0].emissive[2] == Catch::Approx(1.0F).margin(1e-5F));
+    CHECK(decoded[0].ambientOcclusion == Catch::Approx(0.5F).margin(1e-5F));
 
     const float expectedX = (2.F * 160.5F / 320.F - 1.F) * distance * (320.F / 180.F);
     const float expectedY = (1.F - 2.F * 68.5F / 180.F) * distance;

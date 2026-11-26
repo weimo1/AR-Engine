@@ -166,11 +166,13 @@ set(AR_REQUIRED_RUNTIME_CASES
     sample-debug-views-and-overlay
     sample-four-config-benchmark-parity
     sample-offscreen-viewport-parity
+    sample-skybox-and-pbr-parity
 )
 
 add_executable(ar_runtime_tests
     runtime/test_runtime_session.cpp
     runtime/test_observation_settings.cpp
+    runtime/test_skybox_and_pbr_parity.cpp
 )
 target_link_libraries(ar_runtime_tests
     PRIVATE
@@ -199,7 +201,7 @@ endforeach()
 # hosted CI runner) leave them out with `ctest -LE gpu`; keep it in step with gpu_cases in
 # workflow/p0-checks.json.
 set_tests_properties(runtime-system-inspect runtime-system-development PROPERTIES LABELS gpu)
-set_tests_properties(sample-resize sample-camera-view-update sample-static-scene-heap-gbuffer sample-static-scene-heap-gpu-driven sample-directional-shadow-parity sample-free-camera-shadows sample-debug-views-and-overlay sample-four-config-benchmark-parity sample-offscreen-viewport-parity PROPERTIES LABELS gpu TIMEOUT 90
+set_tests_properties(sample-resize sample-camera-view-update sample-static-scene-heap-gbuffer sample-static-scene-heap-gpu-driven sample-directional-shadow-parity sample-free-camera-shadows sample-debug-views-and-overlay sample-four-config-benchmark-parity sample-offscreen-viewport-parity sample-skybox-and-pbr-parity PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_executable(ar_platform_tests platform/test_window.cpp platform/test_window_input.cpp)
@@ -294,6 +296,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_rhi_session.cpp
     public_headers/header_rhi_verification.cpp
     public_headers/header_runtime_config.cpp
+    public_headers/header_runtime_environment_types.cpp
     public_headers/header_runtime_observation_settings.cpp
     public_headers/header_runtime_session.cpp
     public_headers/header_render_static_scene_visibility.cpp
@@ -411,6 +414,7 @@ set_tests_properties(render-directional-shadow PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
 )
 add_test(NAME render-environment-lighting COMMAND ar_render_tests "[render-environment-lighting]")
+add_test(NAME render-environment-bake COMMAND ar_render_tests "[render-environment-bake]")
 add_test(NAME render-frame-view COMMAND ar_render_tests "[render-frame-view]")
 add_test(NAME render-free-camera COMMAND ar_render_tests "[render-free-camera]")
 add_test(NAME render-presentation-spec COMMAND ar_render_tests "[render-presentation-spec]")
@@ -420,6 +424,7 @@ add_test(NAME render-static-scene-visibility COMMAND ar_render_tests "[render-st
 
 add_executable(ar_assets_tests
     assets/test_static_asset.cpp
+    assets/test_hdr_and_pbr_material.cpp
     assets/test_scene_hierarchy.cpp
 )
 target_link_libraries(ar_assets_tests PRIVATE ar_assets ar_render ar_runtime ar_scene Catch2::Catch2WithMain)
@@ -433,7 +438,8 @@ set_target_properties(ar_assets_tests PROPERTIES
 )
 add_test(NAME assets-static-gltf COMMAND ar_assets_tests "[assets-static-gltf]")
 add_test(NAME assets-opaque-material COMMAND ar_assets_tests "[assets-opaque-material]")
-set_tests_properties(assets-static-gltf assets-opaque-material PROPERTIES
+add_test(NAME assets-hdr-and-pbr-material COMMAND ar_assets_tests "[assets-hdr-and-pbr-material]")
+set_tests_properties(assets-static-gltf assets-opaque-material assets-hdr-and-pbr-material PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>")
 add_test(NAME scene-static-roundtrip COMMAND ar_assets_tests "[scene-static-roundtrip]")
 add_test(NAME scene-hierarchy-and-migration COMMAND ar_assets_tests "[scene-hierarchy-and-migration]")

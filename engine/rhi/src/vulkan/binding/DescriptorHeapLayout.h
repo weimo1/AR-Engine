@@ -12,11 +12,11 @@ namespace ar::rhi::detail {
 
 inline constexpr std::uint32_t kHeapSceneImageLimit = 256;
 inline constexpr std::uint32_t kHeapExternalImageBase = kHeapSceneImageLimit;
-inline constexpr std::uint32_t kHeapAttachmentSlotsPerFrame = 5;
+inline constexpr std::uint32_t kHeapAttachmentSlotsPerFrame = 6;
 inline constexpr std::uint32_t kHeapFrameSlotCount = 2;
 inline constexpr std::uint32_t kHeapEnvironmentImageBase =
     kHeapExternalImageBase + kHeapFrameSlotCount * kHeapAttachmentSlotsPerFrame;
-inline constexpr std::uint32_t kHeapEnvironmentImageCount = 3;
+inline constexpr std::uint32_t kHeapEnvironmentImageCount = 4;
 inline constexpr std::uint32_t kHeapShadowImageBase =
     kHeapEnvironmentImageBase + kHeapEnvironmentImageCount;
 inline constexpr std::uint32_t kHeapShadowImageCount = kHeapFrameSlotCount;
