@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -7,6 +8,7 @@
 #include <string>
 
 #include "render/StaticRenderInput.h"
+#include "scene/StaticScene.h"
 
 namespace ar::runtime {
 
@@ -23,12 +25,25 @@ public:
     explicit StaticSceneSession(std::filesystem::path assetRoot, bool opaqueMaterials = false);
     ~StaticSceneSession();
 
-    using PrepareRender = std::function<std::expected<void, StaticSceneError>(
-        const render::StaticRenderInput&)>;
-    std::expected<void, StaticSceneError> open(
-        const std::filesystem::path& source, const PrepareRender& prepareRender = {});
+    using PrepareRender =
+        std::function<std::expected<void, StaticSceneError>(const render::StaticRenderInput&)>;
+    std::expected<void, StaticSceneError>
+    open(const std::filesystem::path& source, const PrepareRender& prepareRender = {});
     std::expected<void, StaticSceneError> save(const std::filesystem::path& destination) const;
-    std::shared_ptr<const render::StaticRenderInput> input() const;
+    [[nodiscard]] std::shared_ptr<const render::StaticRenderInput> input() const;
+    [[nodiscard]] const scene::StaticScene* scene() const noexcept;
+
+    [[nodiscard]] std::expected<void, StaticSceneError> setNodeTransform(
+        std::uint64_t id,
+        const scene::Transform& localTransform,
+        const PrepareRender& prepareRender = {});
+    [[nodiscard]] std::expected<void, StaticSceneError> setNodeParent(
+        std::uint64_t id,
+        std::uint64_t newParentId,
+        scene::ReparentMode mode = scene::ReparentMode::KeepLocal,
+        const PrepareRender& prepareRender = {});
+    [[nodiscard]] std::expected<void, StaticSceneError> setNodeVisibility(
+        std::uint64_t id, bool visible, bool castShadows, const PrepareRender& prepareRender = {});
 
 private:
     struct State;

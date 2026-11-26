@@ -23,12 +23,12 @@ target_link_libraries(ar_runtime
         ar_platform
         ar_rhi
         ar_render
+        ar_scene
         ar_cxx23
         ar_cxx_flags
     PRIVATE
         nlohmann_json::nlohmann_json
         ar_assets
-        ar_scene
         glm::glm
 )
 

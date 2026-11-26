@@ -15,6 +15,11 @@
     "fastgltf",
     "entt",
     "glm",
-    "imgui"
+    {
+      "name": "imgui",
+      "features": ["docking-experimental"]
+    },
+    "imguizmo",
+    "tracy"
   ]
 }

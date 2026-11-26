@@ -30,6 +30,8 @@ struct DiagnosticQuota {
     std::uint64_t jsonlBytes = 8ull * 1024ull * 1024ull;
     std::uint64_t singleEventBytes = 16ull * 1024ull;
     std::uint64_t summaryBytes = 64ull * 1024ull;
+    // Bounded in-memory ring buffer entry count for live console views (0 disables memory buffer).
+    std::size_t memoryRingCapacity = 2048u;
 };
 
 struct DiagnosticConfig {
@@ -47,6 +49,24 @@ struct Event {
     std::string message;
     std::optional<ErrorStage> stage;
     std::optional<ErrorOrigin> origin;
+};
+
+struct LogEntry {
+    std::uint64_t sequence = 0;
+    LogLevel level = LogLevel::Info;
+    std::string timestamp;
+    std::string threadId;
+    std::string module;
+    std::string eventId;
+    std::string message;
+    std::optional<ErrorStage> stage;
+    std::optional<ErrorOrigin> origin;
+};
+
+struct LogRingSnapshot {
+    std::vector<LogEntry> entries;
+    std::uint64_t droppedCount = 0;
+    std::uint64_t totalRecorded = 0;
 };
 
 enum class ResourceKind {
@@ -107,7 +127,8 @@ struct EndResult {
     bool operator==(const EndResult& other) const;
 };
 
-// Single-owner, single-thread diagnostic session for one run.
+// Single-owner diagnostic session for one run; emit() and recentEntries() are mutex-protected so
+// background workers can emit safely before the owner joins workers and calls finish().
 class DiagnosticSession {
 public:
     static std::expected<std::unique_ptr<DiagnosticSession>, Error>
@@ -123,12 +144,20 @@ public:
     // Read-only level filter: callers check before building an expensive message.
     [[nodiscard]] bool enabled(LogLevel level) const noexcept;
 
-    // Encodes and writes both sinks before returning. After finish it returns
-    // invalid_state with message "invalid state: ...", and nothing is written.
+    // Thread-safe: encodes and writes both sinks and appends to the bounded in-memory ring buffer
+    // before returning. After finish it returns invalid_state with message "invalid state: ...".
     std::expected<void, Error> emit(const Event& event);
 
+    // Thread-safe snapshot of buffered in-memory entries in chronological sequence order.
+    // maxEntries == 0 returns all buffered entries matching minLevel.
+    [[nodiscard]] LogRingSnapshot recentEntries(
+        std::optional<LogLevel> minLevel = std::nullopt, std::size_t maxEntries = 0u) const;
+
+    // Clears only the in-memory ring view without affecting disk logs or sequence counters.
+    void clearRecentEntries() noexcept;
+
     // Flushes the streams, writes summary.json once, and returns the owned end result.
-    // Repeated calls return the cached result without writing again.
+    // Callers must join background workers before calling finish(). Repeated calls return cached.
     EndResult finish(const RunSummaryInput& input);
 
 private:

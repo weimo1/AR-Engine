@@ -22,8 +22,10 @@ struct Fixture {
     fs::path directory;
 
     explicit Fixture(const fs::path& output)
-        : directory(output / ("static-gltf-" + std::to_string(
-                                     std::chrono::steady_clock::now().time_since_epoch().count()))) {
+        : directory(
+              output /
+              ("static-gltf-" +
+               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
         fs::create_directories(directory / "assets/models");
     }
 
@@ -36,19 +38,24 @@ struct Fixture {
 template <typename T, std::size_t N>
 void writeBytes(const fs::path& path, const std::array<T, N>& data, bool append = false) {
     std::ofstream out(path, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
-    out.write(reinterpret_cast<const char*>(data.data()),
-              static_cast<std::streamsize>(data.size() * sizeof(T)));
+    out.write(
+        reinterpret_cast<const char*>(data.data()),
+        static_cast<std::streamsize>(data.size() * sizeof(T)));
     REQUIRE(out.good());
 }
 
-void writeModel(const fs::path& path, std::string buffer = "quad.bin",
-                std::string image = "colors.png", std::string node = R"({"mesh":0})",
-                std::string positionOffset = "0",
-                std::string_view material = R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}})",
-                std::string_view materialRef = R"(,"material":0)", unsigned normalCount = 0) {
+void writeModel(
+    const fs::path& path,
+    std::string buffer = "quad.bin",
+    std::string image = "colors.png",
+    std::string node = R"({"mesh":0})",
+    std::string positionOffset = "0",
+    std::string_view material = R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}})",
+    std::string_view materialRef = R"(,"material":0)",
+    unsigned normalCount = 0) {
     std::ofstream out(path, std::ios::binary);
-    out << R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[)"
-        << node << R"(],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1)"
+    out << R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[)" << node
+        << R"(],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1)"
         << (normalCount ? R"(,"NORMAL":3)" : "") << "},"
         << R"("indices":2)" << materialRef << R"(,"mode":4}]}],"buffers":[{"uri":")" << buffer
         << R"(","byteLength":)" << (normalCount ? 140 : 92)
@@ -60,8 +67,8 @@ void writeModel(const fs::path& path, std::string buffer = "quad.bin",
         << R"({"bufferView":1,"componentType":5126,"count":4,"type":"VEC2"},)"
         << R"({"bufferView":2,"componentType":5123,"count":6,"type":"SCALAR"})";
     if (normalCount) {
-        out << R"(,{"bufferView":3,"componentType":5126,"type":"VEC3","count":)"
-            << normalCount << '}';
+        out << R"(,{"bufferView":3,"componentType":5126,"type":"VEC3","count":)" << normalCount
+            << '}';
     }
     out << R"(],"materials":[)" << material << R"(],)"
         << R"("textures":[{"source":0}],"images":[{"uri":")" << image << R"("}]})";
@@ -87,9 +94,10 @@ void writeQuad(const fs::path& models) {
     const std::array uv{0.F, 0.F, 1.F, 0.F, 1.F, 1.F, 0.F, 1.F};
     const std::array<std::uint16_t, 6> indices{0, 1, 2, 0, 2, 3};
     constexpr std::array<unsigned char, 71> png{
-        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,1,8,6,0,0,0,244,34,127,138,
-        0,0,0,14,73,68,65,84,120,156,99,248,207,192,0,66,255,1,15,249,3,253,133,17,153,118,
-        0,0,0,0,73,69,78,68,174,66,96,130};
+        137, 80,  78, 71,  13,  10,  26,  10, 0,   0,   0,   13,  73, 72,  68,  82, 0,   0,
+        0,   2,   0,  0,   0,   1,   8,   6,  0,   0,   0,   244, 34, 127, 138, 0,  0,   0,
+        14,  73,  68, 65,  84,  120, 156, 99, 248, 207, 192, 0,   66, 255, 1,   15, 249, 3,
+        253, 133, 17, 153, 118, 0,   0,   0,  0,   73,  69,  78,  68, 174, 66,  96, 130};
     writeBytes(models / "quad.bin", positions);
     writeBytes(models / "quad.bin", uv, true);
     writeBytes(models / "quad.bin", indices, true);
@@ -98,7 +106,8 @@ void writeQuad(const fs::path& models) {
 }
 } // namespace
 
-TEST_CASE("Static glTF resolves external files and only caches complete assets", "[assets-static-gltf]") {
+TEST_CASE(
+    "Static glTF resolves external files and only caches complete assets", "[assets-static-gltf]") {
     const Fixture fixture(testOutput());
     const auto root = fixture.directory / "assets";
     const auto models = root / "models";
@@ -118,13 +127,18 @@ TEST_CASE("Static glTF resolves external files and only caches complete assets",
     const auto bad = models / "retry.gltf";
     const std::string badRef = "models/retry.gltf";
     using ar::assets::AssetStage;
-    for (const auto& [buffer, image, node, offset, stage] : {
-             std::tuple{"../../outside.bin", "colors.png", R"({"mesh":0})", "0", AssetStage::Resolve},
-             std::tuple{"quad.bin", "../../outside.png", R"({"mesh":0})", "0", AssetStage::Resolve},
-             std::tuple{"missing.bin", "colors.png", R"({"mesh":0})", "0", AssetStage::Read},
-             std::tuple{"quad.bin", "quad.png", R"({"mesh":0})", "0", AssetStage::Decode},
-             std::tuple{"quad.bin", "colors.png", R"({"mesh":0,"translation":[1,0,0]})", "0", AssetStage::Geometry},
-             std::tuple{"quad.bin", "colors.png", R"({"mesh":0})", "4", AssetStage::Geometry}}) {
+    for (const auto& [buffer, image, node, offset, stage] :
+         {std::tuple{"../../outside.bin", "colors.png", R"({"mesh":0})", "0", AssetStage::Resolve},
+          std::tuple{"quad.bin", "../../outside.png", R"({"mesh":0})", "0", AssetStage::Resolve},
+          std::tuple{"missing.bin", "colors.png", R"({"mesh":0})", "0", AssetStage::Read},
+          std::tuple{"quad.bin", "quad.png", R"({"mesh":0})", "0", AssetStage::Decode},
+          std::tuple{
+              "quad.bin",
+              "colors.png",
+              R"({"mesh":0,"translation":[1,0,0]})",
+              "0",
+              AssetStage::Geometry},
+          std::tuple{"quad.bin", "colors.png", R"({"mesh":0})", "4", AssetStage::Geometry}}) {
         writeBytes(models / "quad.png", std::array{std::uint8_t{0}});
         writeModel(bad, buffer, image, node, offset);
         auto failure = cache.load(badRef);
@@ -136,7 +150,6 @@ TEST_CASE("Static glTF resolves external files and only caches complete assets",
     writeModel(bad);
     CHECK(cache.load(badRef).has_value());
 }
-
 
 TEST_CASE("Opaque glTF keeps factors and texture roles", "[assets-opaque-material]") {
     const Fixture fixture(testOutput());
@@ -158,35 +171,51 @@ TEST_CASE("Opaque glTF keeps factors and texture roles", "[assets-opaque-materia
     CHECK((*defaults)->height == 1);
     CHECK((*defaults)->rgba == std::vector<std::uint8_t>{255, 255, 255, 255});
     CHECK((*defaults)->baseColorSource.empty());
-    writeModel(models / "no-material.gltf", "quad.bin", "missing.png", R"({"mesh":0})", "0", "{}", "");
+    writeModel(
+        models / "no-material.gltf", "quad.bin", "missing.png", R"({"mesh":0})", "0", "{}", "");
     const auto noMaterial = cache.load("models/no-material.gltf");
     REQUIRE(noMaterial.has_value());
     CHECK((*noMaterial)->rgba == (*defaults)->rgba);
 
-    constexpr std::array normals{0.F, 0.6F, 0.8F, 0.F, 0.6F, 0.8F,
-                                 0.F, 0.6F, 0.8F, 0.F, 0.6F, 0.8F};
+    constexpr std::array normals{
+        0.F, 0.6F, 0.8F, 0.F, 0.6F, 0.8F, 0.F, 0.6F, 0.8F, 0.F, 0.6F, 0.8F};
     writeBytes(models / "quad.bin", normals, true);
-    writeModel(models / "normals.gltf", "quad.bin", "colors.png", R"({"mesh":0})", "0",
-               "{}", R"(,"material":0)", 4);
+    writeModel(
+        models / "normals.gltf",
+        "quad.bin",
+        "colors.png",
+        R"({"mesh":0})",
+        "0",
+        "{}",
+        R"(,"material":0)",
+        4);
     const auto withNormals = cache.load("models/normals.gltf");
     REQUIRE(withNormals.has_value());
     REQUIRE((*withNormals)->normals.size() == 4);
     CHECK((*withNormals)->normals[0] == std::array{0.F, 0.6F, 0.8F});
-    writeModel(models / "bad-normals.gltf", "quad.bin", "colors.png", R"({"mesh":0})", "0",
-               "{}", R"(,"material":0)", 3);
+    writeModel(
+        models / "bad-normals.gltf",
+        "quad.bin",
+        "colors.png",
+        R"({"mesh":0})",
+        "0",
+        "{}",
+        R"(,"material":0)",
+        3);
     const auto badNormals = cache.load("models/bad-normals.gltf");
     REQUIRE_FALSE(badNormals.has_value());
     CHECK(badNormals.error().stage == ar::assets::AssetStage::Geometry);
 
     // Non-endpoint RGB/alpha and distinct G/B detect color decoding and swapped channels.
     constexpr std::array<std::uint8_t, 70> png{
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0,
-        0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156,
-        99, 104, 112, 56, 176, 0, 0, 4, 229, 2, 33, 24, 57, 169, 78, 0, 0, 0, 0, 73,
-        69, 78, 68, 174, 66, 96, 130};
+        137, 80, 78,  71, 13, 10,  26,  10, 0,   0,   0,  13,  73,  72,  68,  82,  0, 0,
+        0,   1,  0,   0,  0,  1,   8,   6,  0,   0,   0,  31,  21,  196, 137, 0,   0, 0,
+        13,  73, 68,  65, 84, 120, 156, 99, 104, 112, 56, 176, 0,   0,   4,   229, 2, 33,
+        24,  57, 169, 78, 0,  0,   0,   0,  73,  69,  78, 68,  174, 66,  96,  130};
     writeBytes(models / "material.png", png);
     const auto explicitPath = models / "explicit.gltf";
-    constexpr std::string_view material = R"({"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.6,0.7,0.8],"metallicFactor":0.4,"roughnessFactor":0.7,"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":0}}})";
+    constexpr std::string_view material =
+        R"({"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.6,0.7,0.8],"metallicFactor":0.4,"roughnessFactor":0.7,"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":0}}})";
     writeModel(explicitPath, "quad.bin", "material.png", R"({"mesh":0})", "0", material);
     const auto mesh = cache.load("models/explicit.gltf");
     REQUIRE(mesh.has_value());
@@ -219,41 +248,57 @@ TEST_CASE("Opaque glTF keeps factors and texture roles", "[assets-opaque-materia
     CHECK(white.roughness == values.roughnessFactor);
 
     const auto bad = models / "bad-material.gltf";
-    for (const auto invalid : {R"({"pbrMetallicRoughness":{"metallicFactor":1.2}})",
-                               R"({"pbrMetallicRoughness":{"baseColorFactor":[1,1,-0.5,1]}})",
-                               R"({"pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":5}}})",
-                               R"({"alphaMode":"BLEND"})"}) {
+    for (const auto invalid :
+         {R"({"pbrMetallicRoughness":{"metallicFactor":1.2}})",
+          R"({"pbrMetallicRoughness":{"baseColorFactor":[1,1,-0.5,1]}})",
+          R"({"pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":5}}})",
+          R"({"alphaMode":"BLEND"})"}) {
         writeModel(bad, "quad.bin", "material.png", R"({"mesh":0})", "0", invalid);
         const auto result = cache.load("models/bad-material.gltf");
         REQUIRE_FALSE(result.has_value());
         CHECK_FALSE(result.error().source.empty());
         CHECK_FALSE(result.error().message.empty());
     }
-    writeModel(bad, "quad.bin", "missing.png", R"({"mesh":0})", "0",
-               R"({"pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":0}}})");
+    writeModel(
+        bad,
+        "quad.bin",
+        "missing.png",
+        R"({"mesh":0})",
+        "0",
+        R"({"pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":0}}})");
     CHECK_FALSE(cache.load("models/bad-material.gltf").has_value());
     writeModel(bad, "quad.bin", "material.png", R"({"mesh":0})", "0", material, R"(,"material":4)");
     CHECK_FALSE(cache.load("models/bad-material.gltf").has_value());
     ar::assets::StaticAssetCache legacy(root);
-    writeModel(bad, "quad.bin", "material.png", R"({"mesh":0})", "0",
-               R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":5}}})");
+    writeModel(
+        bad,
+        "quad.bin",
+        "material.png",
+        R"({"mesh":0})",
+        "0",
+        R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":5}}})");
     REQUIRE(legacy.load("models/bad-material.gltf").has_value());
     CHECK_FALSE(cache.load("models/bad-material.gltf").has_value());
     writeModel(bad, "quad.bin", "material.png", R"({"mesh":0})", "0", material);
     CHECK(cache.load("models/bad-material.gltf").has_value());
 }
 
-TEST_CASE("Static scene keeps the active input until a candidate fully loads", "[scene-static-roundtrip]") {
+TEST_CASE(
+    "Static scene keeps the active input until a candidate fully loads",
+    "[scene-static-roundtrip]") {
     const Fixture fixture(testOutput());
     const auto root = fixture.directory / "assets";
     writeQuad(root / "models");
     const auto source = fixture.directory / "source.json";
     const auto saved = fixture.directory / "saved.json";
-    const auto camera = R"({"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1,"near":0.25,"far":40})";
-    const auto objects = R"([{"id":9,"asset":"models/quad.gltf","position":[2,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},{"id":3,"asset":"models/quad.gltf","position":[-2,0,0],"rotation":[0,0,0,1],"scale":[2,1,1]}])";
+    const auto camera =
+        R"({"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1,"near":0.25,"far":40})";
+    const auto objects =
+        R"([{"id":9,"asset":"models/quad.gltf","position":[2,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},{"id":3,"asset":"models/quad.gltf","position":[-2,0,0],"rotation":[0,0,0,1],"scale":[2,1,1]}])";
     const auto writeScene = [&](int version, std::string_view instances) {
         std::ofstream out(source);
-        out << "{\"version\":" << version << ",\"camera\":" << camera << ",\"objects\":" << instances << '}';
+        out << "{\"version\":" << version << ",\"camera\":" << camera
+            << ",\"objects\":" << instances << '}';
         REQUIRE(out.good());
     };
     writeScene(1, objects);
@@ -283,7 +328,7 @@ TEST_CASE("Static scene keeps the active input until a candidate fully loads", "
             CHECK(reopened->draws[i].modelMatrix == retained->draws[i].modelMatrix);
             CHECK(reopened->draws[i].mesh == retained->draws[i].mesh);
         }
-        writeScene(2, objects);
+        writeScene(99, objects);
         CHECK_FALSE(session.open(source).has_value());
         CHECK(session.input() == reopened);
         auto duplicate = std::string(objects);

@@ -2505,6 +2505,47 @@ TEST_CASE(
                {"scale", {1.2, 1.0, 1.2}}}}}};
         REQUIRE(scene.good());
     }
+    // v2 variant: in-frustum occluder ID 2 disables cast_shadows while off-frustum ID 3 keeps it.
+    const std::filesystem::path sceneNoCastPath = runRoot / "shadow_scene_v2_nocast.json";
+    {
+        std::ofstream scene(sceneNoCastPath, std::ios::binary);
+        scene << Json{
+            {"version", 2},
+            {"camera",
+             {{"position", {0.0, 6.0, 0.0}},
+              {"orientation", {-invSqrt2, 0.0, 0.0, invSqrt2}},
+              {"fov_y", std::numbers::pi_v<double> * 0.5},
+              {"near", 0.1},
+              {"far", 50.0}}},
+            {"directional_light",
+             {{"direction", {-1.0, -1.0, 0.0}},
+              {"color", {1.0, 1.0, 1.0}},
+              {"intensity", 6.0},
+              {"cast_shadows", true}}},
+            {"objects",
+             {{{"id", 1},
+               {"asset", "models/floor.gltf"},
+               {"position", {0.0, 0.0, 0.0}},
+               {"rotation", {0.0, 0.0, 0.0, 1.0}},
+               {"scale", {12.0, 1.0, 8.0}},
+               {"visible", true},
+               {"cast_shadows", true}},
+              {{"id", 2},
+               {"asset", "models/occluder.gltf"},
+               {"position", {2.0, 2.0, -2.5}},
+               {"rotation", {0.0, 0.0, 0.0, 1.0}},
+               {"scale", {1.0, 1.0, 1.0}},
+               {"visible", true},
+               {"cast_shadows", false}},
+              {{"id", 3},
+               {"asset", "models/occluder.gltf"},
+               {"position", {5.0, 5.0, 2.5}},
+               {"rotation", {0.0, 0.0, 0.0, 1.0}},
+               {"scale", {1.2, 1.0, 1.2}},
+               {"visible", true},
+               {"cast_shadows", true}}}}};
+        REQUIRE(scene.good());
+    }
 
     const rhi::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
@@ -2638,6 +2679,7 @@ TEST_CASE(
         rhi::FrameScreenshot d1Disabled;
         rhi::FrameScreenshot resized1;
         rhi::FrameScreenshot resized2;
+        rhi::FrameScreenshot instanceNoShadow;
     };
 
     const auto runShadowPath =
@@ -2722,11 +2764,31 @@ TEST_CASE(
         CHECK(hdrLum(out.resized1.gbuffer[1]) < 0.05F);
         CHECK(hdrLum(out.resized1.gbuffer[2]) < 0.05F);
         CHECK(hdrLum(out.resized1.gbuffer[3]) > 0.6F);
+        CHECK((*session)->staticSceneUploadCount() == 1);
+
+        // Per-instance cast_shadows=false on ID 2: ID 2 stays rendered in the main GBuffer pass
+        // while its shadow disappears on Probe 1, and ID 3 still casts shadow on Probe 2.
+        REQUIRE((*session)->openStaticScene(sceneNoCastPath));
+        CHECK((*session)->staticSceneUploadCount() == 2);
+        capture(out.instanceNoShadow);
+        CHECK(hdrLum(out.instanceNoShadow.gbuffer[0]) > 0.6F);
+        CHECK(hdrLum(out.instanceNoShadow.gbuffer[1]) > 0.6F);
+        for (std::size_t c = 0; c < 3; ++c) {
+            CHECK(
+                (*out.instanceNoShadow.gbuffer[1].hdrColor)[c] ==
+                Catch::Approx((*noShadowReference.gbuffer[1].hdrColor)[c]).margin(2e-3F));
+        }
+        CHECK(hdrLum(out.instanceNoShadow.gbuffer[2]) < 0.05F);
+        CHECK(hdrLum(out.instanceNoShadow.gbuffer[3]) > 0.6F);
+        if (indirectMode) {
+            CHECK(out.instanceNoShadow.indirect->visible == 2u);
+            CHECK(out.instanceNoShadow.indirect->drawnIds == std::vector<std::uint64_t>{1u, 2u});
+        }
 
         const auto closed = (*session)->close();
         REQUIRE(closed.result == core::ResultKind::Success);
         REQUIRE(closed.resourcesReleased);
-        CHECK((*session)->staticSceneUploadCount() == 1);
+        CHECK((*session)->staticSceneUploadCount() == 2);
         verifyEvents(runId, heapMode);
         return out;
     };
@@ -2780,6 +2842,7 @@ TEST_CASE(
     checkNearParity(directSet.d2Shifted, indirectSet.d2Shifted);
     checkNearParity(directSet.d1Disabled, indirectSet.d1Disabled);
     checkNearParity(directSet.resized1, indirectSet.resized1);
+    checkNearParity(directSet.instanceNoShadow, indirectSet.instanceNoShadow);
 
     if (supportsHeap) {
         const ShadowRun directHeap = runShadowPath(true, false, "heap-direct");
@@ -2790,12 +2853,14 @@ TEST_CASE(
         checkExactParity(directSet.d1Disabled, directHeap.d1Disabled);
         checkExactParity(directSet.resized1, directHeap.resized1);
         checkExactParity(directSet.resized2, directHeap.resized2);
+        checkExactParity(directSet.instanceNoShadow, directHeap.instanceNoShadow);
         checkExactParity(indirectSet.d1Slot0, indirectHeap.d1Slot0);
         checkExactParity(indirectSet.d1Slot1, indirectHeap.d1Slot1);
         checkExactParity(indirectSet.d2Shifted, indirectHeap.d2Shifted);
         checkExactParity(indirectSet.d1Disabled, indirectHeap.d1Disabled);
         checkExactParity(indirectSet.resized1, indirectHeap.resized1);
         checkExactParity(indirectSet.resized2, indirectHeap.resized2);
+        checkExactParity(indirectSet.instanceNoShadow, indirectHeap.instanceNoShadow);
     }
 }
 

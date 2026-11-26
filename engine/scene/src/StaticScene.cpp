@@ -8,8 +8,21 @@
 #include <fstream>
 #include <numbers>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
+
+#ifndef GLM_FORCE_RADIANS
+#define GLM_FORCE_RADIANS
+#endif
+#ifndef GLM_FORCE_DEPTH_ZERO_TO_ONE
+#define GLM_FORCE_DEPTH_ZERO_TO_ONE
+#endif
+#include <glm/ext/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <glm/mat3x3.hpp>
+#include <glm/mat4x4.hpp>
 
 #include <entt/entity/registry.hpp>
 #include <nlohmann/json.hpp>
@@ -46,14 +59,83 @@ template <std::size_t N> std::array<float, N> vector(const Json& value) {
     return result;
 }
 
-std::array<float, 4> quaternion(const Json& value) {
-    const auto result = vector<4>(value);
-    double lengthSquared = 0;
-    for (const auto component : result) {
+void validateUnitQuaternion(const std::array<float, 4>& q) {
+    double lengthSquared = 0.0;
+    for (const float component : q) {
+        if (!std::isfinite(component)) {
+            throw std::invalid_argument("quaternion components must be finite");
+        }
         lengthSquared += static_cast<double>(component) * component;
     }
     if (std::abs(lengthSquared - 1.0) > 0.001) {
         throw std::invalid_argument("quaternion must have unit length");
+    }
+}
+
+void validateTransform(const Transform& transform) {
+    for (const float c : transform.position) {
+        if (!std::isfinite(c)) {
+            throw std::invalid_argument("transform position must be finite");
+        }
+    }
+    validateUnitQuaternion(transform.rotation);
+    for (const float c : transform.scale) {
+        if (!std::isfinite(c)) {
+            throw std::invalid_argument("transform scale must be finite");
+        }
+    }
+}
+
+std::array<float, 4> quaternion(const Json& value) {
+    const auto result = vector<4>(value);
+    validateUnitQuaternion(result);
+    return result;
+}
+
+glm::mat4 composeLocalMatrix(const Transform& transform) {
+    const auto& [px, py, pz] = transform.position;
+    const auto& [x, y, z, w] = transform.rotation;
+    const auto& [sx, sy, sz] = transform.scale;
+    const glm::quat rot = glm::normalize(glm::quat(w, x, y, z));
+    return glm::translate(glm::mat4(1.F), glm::vec3{px, py, pz}) * glm::mat4_cast(rot) *
+           glm::scale(glm::mat4(1.F), glm::vec3{sx, sy, sz});
+}
+
+std::array<float, 16> toArray(const glm::mat4& matrix) {
+    std::array<float, 16> result{};
+    std::copy_n(glm::value_ptr(matrix), result.size(), result.begin());
+    return result;
+}
+
+std::expected<Transform, std::string> decomposeTrs(const glm::mat4& matrix) {
+    const auto raw = toArray(matrix);
+    if (!std::ranges::all_of(raw, [](float v) { return std::isfinite(v); })) {
+        return std::unexpected("reparented local matrix is non-finite");
+    }
+    const glm::vec3 pos(matrix[3]);
+    const glm::vec3 c0(matrix[0]);
+    const glm::vec3 c1(matrix[1]);
+    const glm::vec3 c2(matrix[2]);
+    float sx = glm::length(c0);
+    const float sy = glm::length(c1);
+    const float sz = glm::length(c2);
+    if (sx <= 1e-7F || sy <= 1e-7F || sz <= 1e-7F) {
+        return std::unexpected("degenerate scale cannot be decomposed during KeepWorld reparent");
+    }
+    if (glm::determinant(glm::mat3(c0, c1, c2)) < 0.F) {
+        sx = -sx;
+    }
+    const glm::mat3 rotMat(c0 / sx, c1 / sy, c2 / sz);
+    const glm::quat q = glm::normalize(glm::quat_cast(rotMat));
+    Transform result{
+        {pos.x, pos.y, pos.z},
+        {q.x, q.y, q.z, q.w},
+        {sx, sy, sz},
+    };
+    try {
+        validateTransform(result);
+    } catch (const std::invalid_argument& ex) {
+        return std::unexpected(ex.what());
     }
     return result;
 }
@@ -108,12 +190,8 @@ DirectionalLight readDirectionalLight(const Json& value) {
     return light;
 }
 
-Instance readInstance(const Json& value) {
-    const auto& id = value.at("id");
-    if (!id.is_number_unsigned() || id.get<std::uint64_t>() == 0) {
-        throw std::invalid_argument("object ID must be a positive integer");
-    }
-    const auto key = value.at("asset").get<std::string>();
+fs::path readAssetPath(const Json& value) {
+    const auto key = value.get<std::string>();
     if (key.empty() || key.find_first_of(":\\") != std::string::npos ||
         key.find('\0') != std::string::npos) {
         throw std::invalid_argument("asset must be a relative path using forward slashes");
@@ -124,12 +202,59 @@ Instance readInstance(const Json& value) {
         asset.extension() != ".gltf") {
         throw std::invalid_argument("invalid relative glTF asset path");
     }
-    return {
-        id.get<std::uint64_t>(),
-        std::move(asset),
-        {vector<3>(value.at("position")),
-         quaternion(value.at("rotation")),
-         vector<3>(value.at("scale"))}};
+    return asset;
+}
+
+SceneNode readSceneNode(const Json& value, int schemaVersion) {
+    const auto& id = value.at("id");
+    if (!id.is_number_unsigned() || id.get<std::uint64_t>() == 0u) {
+        throw std::invalid_argument("object ID must be a positive integer");
+    }
+    SceneNode node;
+    node.id = id.get<std::uint64_t>();
+    node.localTransform = Transform{
+        vector<3>(value.at("position")),
+        quaternion(value.at("rotation")),
+        vector<3>(value.at("scale"))};
+
+    if (schemaVersion == 1) {
+        node.parentId = kNoParent;
+        node.mesh = MeshRenderer{readAssetPath(value.at("asset")), true, true};
+        return node;
+    }
+
+    if (const auto it = value.find("name"); it != value.end() && !it->is_null()) {
+        if (!it->is_string()) {
+            throw std::invalid_argument("node name must be a string");
+        }
+        node.name = it->get<std::string>();
+        if (node.name.find('\0') != std::string::npos) {
+            throw std::invalid_argument("node name must not contain NUL bytes");
+        }
+    }
+    if (const auto it = value.find("parent"); it != value.end() && !it->is_null()) {
+        if (!it->is_number_unsigned()) {
+            throw std::invalid_argument("parent ID must be an unsigned integer or null");
+        }
+        node.parentId = it->get<std::uint64_t>();
+    }
+    if (const auto it = value.find("asset"); it != value.end() && !it->is_null()) {
+        MeshRenderer renderer{readAssetPath(*it), true, true};
+        if (const auto vis = value.find("visible"); vis != value.end()) {
+            if (!vis->is_boolean()) {
+                throw std::invalid_argument("visible must be a boolean");
+            }
+            renderer.visible = vis->get<bool>();
+        }
+        if (const auto cast = value.find("cast_shadows"); cast != value.end()) {
+            if (!cast->is_boolean()) {
+                throw std::invalid_argument("cast_shadows must be a boolean");
+            }
+            renderer.castShadows = cast->get<bool>();
+        }
+        node.mesh = std::move(renderer);
+    }
+    return node;
 }
 
 std::expected<void, FileError> saveFile(const fs::path& destination, const std::string& bytes) {
@@ -162,12 +287,123 @@ std::expected<void, FileError> saveFile(const fs::path& destination, const std::
     fs::remove(temp, ignored);
     return fail(FileStage::Save, destination, "could not write or replace the scene file");
 }
+
+struct NodeIdComp {
+    std::uint64_t id = 0u;
+};
+
+struct NodeNameComp {
+    std::string name;
+};
+
+struct NodeHierarchyComp {
+    std::uint64_t parentId = kNoParent;
+};
+
+struct NodeTransformComp {
+    Transform local;
+    glm::mat4 world{1.F};
+    bool dirty = true;
+};
+
 } // namespace
 
 struct StaticScene::Data {
+    int sourceVersion = 1;
+    fs::path sourcePath;
     entt::registry registry;
+    std::unordered_map<std::uint64_t, entt::entity> byId;
     Camera camera;
     std::optional<DirectionalLight> directionalLight;
+
+    entt::entity findEntity(std::uint64_t id) const noexcept {
+        const auto it = byId.find(id);
+        return it == byId.end() ? entt::null : it->second;
+    }
+
+    std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> buildChildrenMap() const {
+        std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> childrenByParent;
+        const auto view = std::as_const(registry).view<const NodeIdComp, const NodeHierarchyComp>();
+        for (const auto candidate : view) {
+            const std::uint64_t parentId = view.get<const NodeHierarchyComp>(candidate).parentId;
+            if (parentId != kNoParent) {
+                childrenByParent[parentId].push_back(view.get<const NodeIdComp>(candidate).id);
+            }
+        }
+        return childrenByParent;
+    }
+
+    void markSubtreeDirty(std::uint64_t rootId) {
+        const auto childrenByParent = buildChildrenMap();
+        std::vector<std::uint64_t> stack{rootId};
+        while (!stack.empty()) {
+            const std::uint64_t current = stack.back();
+            stack.pop_back();
+            const entt::entity entity = findEntity(current);
+            if (entity == entt::null) {
+                continue;
+            }
+            registry.get<NodeTransformComp>(entity).dirty = true;
+            if (const auto it = childrenByParent.find(current); it != childrenByParent.end()) {
+                for (const std::uint64_t childId : it->second) {
+                    stack.push_back(childId);
+                }
+            }
+        }
+    }
+
+    std::size_t subtreeHeight(std::uint64_t rootId) const {
+        const auto childrenByParent = buildChildrenMap();
+        std::size_t maxHeight = 0u;
+        std::vector<std::pair<std::uint64_t, std::size_t>> stack{{rootId, 0u}};
+        while (!stack.empty()) {
+            const auto [current, height] = stack.back();
+            stack.pop_back();
+            maxHeight = (std::max)(maxHeight, height);
+            if (const auto it = childrenByParent.find(current); it != childrenByParent.end()) {
+                for (const std::uint64_t childId : it->second) {
+                    stack.emplace_back(childId, height + 1u);
+                }
+            }
+        }
+        return maxHeight;
+    }
+
+    glm::mat4 evaluateWorldMatrix(std::uint64_t id) const {
+        auto& mutableRegistry = const_cast<entt::registry&>(registry);
+        std::vector<entt::entity> chain;
+        std::uint64_t cursor = id;
+        glm::mat4 parentWorld(1.F);
+        while (cursor != kNoParent) {
+            const entt::entity entity = findEntity(cursor);
+            const auto& transform = mutableRegistry.get<const NodeTransformComp>(entity);
+            if (!transform.dirty) {
+                parentWorld = transform.world;
+                break;
+            }
+            chain.push_back(entity);
+            cursor = registry.get<const NodeHierarchyComp>(entity).parentId;
+        }
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            auto& transform = mutableRegistry.get<NodeTransformComp>(*it);
+            parentWorld = parentWorld * composeLocalMatrix(transform.local);
+            transform.world = parentWorld;
+            transform.dirty = false;
+        }
+        return mutableRegistry.get<const NodeTransformComp>(findEntity(id)).world;
+    }
+
+    SceneNode readNode(entt::entity entity) const {
+        SceneNode node;
+        node.id = registry.get<const NodeIdComp>(entity).id;
+        node.parentId = registry.get<const NodeHierarchyComp>(entity).parentId;
+        node.name = registry.get<const NodeNameComp>(entity).name;
+        node.localTransform = registry.get<const NodeTransformComp>(entity).local;
+        if (const auto* mesh = registry.try_get<const MeshRenderer>(entity); mesh != nullptr) {
+            node.mesh = *mesh;
+        }
+        return node;
+    }
 };
 
 StaticScene::StaticScene(std::unique_ptr<Data> data) : m_data(std::move(data)) {}
@@ -197,7 +433,11 @@ std::expected<StaticScene, FileError> StaticScene::load(const fs::path& source) 
     }
     try {
         const auto& version = document.at("version");
-        if (!version.is_number_integer() || version != 1) {
+        if (!version.is_number_integer()) {
+            return fail(FileStage::Validate, source, "unsupported scene version");
+        }
+        const int schemaVersion = version.get<int>();
+        if (schemaVersion != 1 && schemaVersion != 2) {
             return fail(FileStage::Validate, source, "unsupported scene version");
         }
         const auto& objects = document.at("objects");
@@ -205,22 +445,85 @@ std::expected<StaticScene, FileError> StaticScene::load(const fs::path& source) 
             return fail(FileStage::Validate, source, "invalid object array or too many instances");
         }
         auto data = std::make_unique<Data>();
+        data->sourceVersion = schemaVersion;
+        data->sourcePath = source;
         data->camera = readCamera(document.at("camera"));
         if (const auto light = document.find("directional_light"); light != document.end()) {
             data->directionalLight = readDirectionalLight(*light);
         }
-        std::unordered_set<std::uint64_t> ids;
+
+        std::vector<SceneNode> parsedNodes;
+        parsedNodes.reserve(objects.size());
         for (const auto& object : objects) {
-            auto instance = readInstance(object);
-            if (!ids.insert(instance.id).second) {
+            auto node = readSceneNode(object, schemaVersion);
+            if (data->byId.contains(node.id)) {
+                return fail(
+                    FileStage::Validate, source, "duplicate object ID " + std::to_string(node.id));
+            }
+            const auto entity = data->registry.create();
+            data->registry.emplace<NodeIdComp>(entity, node.id);
+            data->registry.emplace<NodeNameComp>(entity, node.name);
+            data->registry.emplace<NodeHierarchyComp>(entity, node.parentId);
+            data->registry.emplace<NodeTransformComp>(
+                entity, NodeTransformComp{node.localTransform, glm::mat4(1.F), true});
+            if (node.mesh.has_value()) {
+                data->registry.emplace<MeshRenderer>(entity, *node.mesh);
+            }
+            data->byId.emplace(node.id, entity);
+            parsedNodes.push_back(std::move(node));
+        }
+
+        // Validate every parent reference exists and detect hierarchy cycles via 3-color DFS.
+        for (const auto& node : parsedNodes) {
+            if (node.parentId != kNoParent && !data->byId.contains(node.parentId)) {
                 return fail(
                     FileStage::Validate,
                     source,
-                    "duplicate object ID " + std::to_string(instance.id));
+                    "object " + std::to_string(node.id) + " references missing parent ID " +
+                        std::to_string(node.parentId));
             }
-            const auto entity = data->registry.create();
-            data->registry.emplace<Instance>(entity, std::move(instance));
         }
+        std::unordered_map<std::uint64_t, std::uint8_t> color;
+        std::unordered_map<std::uint64_t, std::size_t> depth;
+        color.reserve(parsedNodes.size());
+        depth.reserve(parsedNodes.size());
+        for (const auto& node : parsedNodes) {
+            if (color[node.id] == 2u) {
+                continue;
+            }
+            std::vector<std::uint64_t> trail;
+            std::uint64_t cursor = node.id;
+            while (cursor != kNoParent) {
+                const std::uint8_t state = color[cursor];
+                if (state == 1u) {
+                    return fail(
+                        FileStage::Validate,
+                        source,
+                        "hierarchy cycle detected involving object ID " + std::to_string(cursor));
+                }
+                if (state == 2u) {
+                    break;
+                }
+                color[cursor] = 1u;
+                trail.push_back(cursor);
+                cursor =
+                    data->registry.get<const NodeHierarchyComp>(data->byId.at(cursor)).parentId;
+            }
+            std::size_t currentDepth = (cursor == kNoParent) ? 0u : (depth.at(cursor) + 1u);
+            for (auto it = trail.rbegin(); it != trail.rend(); ++it) {
+                if (currentDepth > kMaxHierarchyDepth) {
+                    return fail(
+                        FileStage::Validate,
+                        source,
+                        "hierarchy depth exceeds maximum limit of " +
+                            std::to_string(kMaxHierarchyDepth));
+                }
+                depth[*it] = currentDepth;
+                color[*it] = 2u;
+                ++currentDepth;
+            }
+        }
+
         return StaticScene(std::move(data));
     } catch (const Json::exception& exception) {
         return fail(FileStage::Validate, source, exception.what());
@@ -229,6 +532,10 @@ std::expected<StaticScene, FileError> StaticScene::load(const fs::path& source) 
     } catch (const fs::filesystem_error& exception) {
         return fail(FileStage::Validate, source, exception.what());
     }
+}
+
+int StaticScene::sourceVersion() const noexcept {
+    return m_data ? m_data->sourceVersion : 1;
 }
 
 Camera StaticScene::camera() const {
@@ -241,29 +548,230 @@ std::optional<DirectionalLight> StaticScene::directionalLight() const {
 
 std::vector<Instance> StaticScene::instances() const {
     std::vector<Instance> result;
-    const auto view = std::as_const(m_data->registry).view<const Instance>();
-    result.reserve(view.size());
+    const auto view = std::as_const(m_data->registry)
+                          .view<const NodeIdComp, const NodeTransformComp, const MeshRenderer>();
+    result.reserve(view.size_hint());
     for (const auto entity : view) {
-        result.push_back(view.get<const Instance>(entity));
+        result.push_back(
+            Instance{
+                view.get<const NodeIdComp>(entity).id,
+                view.get<const MeshRenderer>(entity).asset,
+                view.get<const NodeTransformComp>(entity).local});
     }
     std::ranges::sort(result, {}, &Instance::id);
     return result;
 }
 
+std::vector<SceneNode> StaticScene::nodes() const {
+    std::vector<SceneNode> result;
+    result.reserve(m_data->byId.size());
+    for (const auto& [id, entity] : m_data->byId) {
+        (void)id;
+        result.push_back(m_data->readNode(entity));
+    }
+    std::ranges::sort(result, {}, &SceneNode::id);
+    return result;
+}
+
+std::optional<SceneNode> StaticScene::findNode(std::uint64_t id) const {
+    const entt::entity entity = m_data->findEntity(id);
+    if (entity == entt::null) {
+        return std::nullopt;
+    }
+    return m_data->readNode(entity);
+}
+
+std::vector<std::uint64_t> StaticScene::childrenOf(std::uint64_t parentId) const {
+    std::vector<std::uint64_t> children;
+    const auto view =
+        std::as_const(m_data->registry).view<const NodeIdComp, const NodeHierarchyComp>();
+    for (const auto entity : view) {
+        if (view.get<const NodeHierarchyComp>(entity).parentId == parentId) {
+            children.push_back(view.get<const NodeIdComp>(entity).id);
+        }
+    }
+    std::ranges::sort(children);
+    return children;
+}
+
+std::expected<std::array<float, 16>, FileError> StaticScene::worldMatrix(std::uint64_t id) const {
+    if (m_data->findEntity(id) == entt::null) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "unknown object ID " + std::to_string(id));
+    }
+    const auto matrix = toArray(m_data->evaluateWorldMatrix(id));
+    if (!std::ranges::all_of(matrix, [](float v) { return std::isfinite(v); })) {
+        return fail(
+            FileStage::Validate,
+            m_data->sourcePath,
+            "non-finite world matrix for object ID " + std::to_string(id));
+    }
+    return matrix;
+}
+
+std::expected<void, FileError> StaticScene::setName(std::uint64_t id, std::string name) {
+    const entt::entity entity = m_data->findEntity(id);
+    if (entity == entt::null) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "unknown object ID " + std::to_string(id));
+    }
+    if (name.find('\0') != std::string::npos) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "node name must not contain NUL bytes");
+    }
+    m_data->registry.get<NodeNameComp>(entity).name = std::move(name);
+    return {};
+}
+
+std::expected<void, FileError>
+StaticScene::setLocalTransform(std::uint64_t id, const Transform& transform) {
+    const entt::entity entity = m_data->findEntity(id);
+    if (entity == entt::null) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "unknown object ID " + std::to_string(id));
+    }
+    try {
+        validateTransform(transform);
+    } catch (const std::invalid_argument& ex) {
+        return fail(FileStage::Validate, m_data->sourcePath, ex.what());
+    }
+    m_data->registry.get<NodeTransformComp>(entity).local = transform;
+    m_data->markSubtreeDirty(id);
+    return {};
+}
+
+std::expected<void, FileError>
+StaticScene::setParent(std::uint64_t id, std::uint64_t newParentId, ReparentMode mode) {
+    const entt::entity entity = m_data->findEntity(id);
+    if (entity == entt::null) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "unknown object ID " + std::to_string(id));
+    }
+    if (newParentId == id) {
+        return fail(
+            FileStage::Validate,
+            m_data->sourcePath,
+            "object " + std::to_string(id) + " cannot be parented to itself");
+    }
+    if (newParentId != kNoParent) {
+        if (m_data->findEntity(newParentId) == entt::null) {
+            return fail(
+                FileStage::Validate,
+                m_data->sourcePath,
+                "unknown parent ID " + std::to_string(newParentId));
+        }
+        // Reject ancestor cycle and enforce maximum hierarchy depth.
+        std::size_t newParentDepth = 0u;
+        std::uint64_t cursor = newParentId;
+        while (cursor != kNoParent) {
+            if (cursor == id) {
+                return fail(
+                    FileStage::Validate,
+                    m_data->sourcePath,
+                    "reparenting object " + std::to_string(id) + " under descendant " +
+                        std::to_string(newParentId) + " would form a cycle");
+            }
+            const entt::entity parentEnt = m_data->findEntity(cursor);
+            cursor = (parentEnt != entt::null)
+                         ? m_data->registry.get<const NodeHierarchyComp>(parentEnt).parentId
+                         : kNoParent;
+            if (cursor != kNoParent) {
+                ++newParentDepth;
+            }
+        }
+        const std::size_t maxResultDepth = newParentDepth + 1u + m_data->subtreeHeight(id);
+        if (maxResultDepth > kMaxHierarchyDepth) {
+            return fail(
+                FileStage::Validate,
+                m_data->sourcePath,
+                "reparenting object " + std::to_string(id) +
+                    " exceeds maximum hierarchy depth of " + std::to_string(kMaxHierarchyDepth));
+        }
+    }
+
+    if (mode == ReparentMode::KeepWorld) {
+        const glm::mat4 oldWorld = m_data->evaluateWorldMatrix(id);
+        const glm::mat4 parentWorld =
+            (newParentId == kNoParent) ? glm::mat4(1.F) : m_data->evaluateWorldMatrix(newParentId);
+        const float det = glm::determinant(parentWorld);
+        if (!std::isfinite(det) || std::abs(det) <= 1e-12F) {
+            return fail(
+                FileStage::Validate,
+                m_data->sourcePath,
+                "cannot reparent with KeepWorld under a singular parent transform");
+        }
+        const glm::mat4 newLocalMat = glm::inverse(parentWorld) * oldWorld;
+        const auto decomposed = decomposeTrs(newLocalMat);
+        if (!decomposed) {
+            return fail(FileStage::Validate, m_data->sourcePath, decomposed.error());
+        }
+        m_data->registry.get<NodeTransformComp>(entity).local = *decomposed;
+    }
+
+    m_data->registry.get<NodeHierarchyComp>(entity).parentId = newParentId;
+    m_data->markSubtreeDirty(id);
+    return {};
+}
+
+std::expected<void, FileError>
+StaticScene::setMeshVisibility(std::uint64_t id, bool visible, bool castShadows) {
+    const entt::entity entity = m_data->findEntity(id);
+    if (entity == entt::null) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "unknown object ID " + std::to_string(id));
+    }
+    auto* mesh = m_data->registry.try_get<MeshRenderer>(entity);
+    if (mesh == nullptr) {
+        return fail(
+            FileStage::Validate,
+            m_data->sourcePath,
+            "object " + std::to_string(id) + " has no MeshRenderer component");
+    }
+    mesh->visible = visible;
+    mesh->castShadows = castShadows;
+    return {};
+}
+
 std::expected<void, FileError> StaticScene::save(const fs::path& destination) const {
     const auto view = camera();
+    const auto allNodes = nodes();
+    bool needsV2 = false;
+    for (const auto& node : allNodes) {
+        if (node.parentId != kNoParent || !node.name.empty() || !node.mesh.has_value() ||
+            !node.mesh->visible || !node.mesh->castShadows) {
+            needsV2 = true;
+            break;
+        }
+    }
+    const int outputVersion = needsV2 ? 2 : 1;
+
     Json objects = Json::array();
-    for (const auto& instance : instances()) {
-        const auto key = instance.asset.generic_u8string();
-        objects.push_back(
-            {{"id", instance.id},
-             {"asset", std::string(key.begin(), key.end())},
-             {"position", instance.transform.position},
-             {"rotation", instance.transform.rotation},
-             {"scale", instance.transform.scale}});
+    for (const auto& node : allNodes) {
+        Json item{
+            {"id", node.id},
+            {"position", node.localTransform.position},
+            {"rotation", node.localTransform.rotation},
+            {"scale", node.localTransform.scale}};
+        if (outputVersion == 2) {
+            if (!node.name.empty()) {
+                item["name"] = node.name;
+            }
+            if (node.parentId != kNoParent) {
+                item["parent"] = node.parentId;
+            }
+        }
+        if (node.mesh.has_value()) {
+            const auto key = node.mesh->asset.generic_u8string();
+            item["asset"] = std::string(key.begin(), key.end());
+            if (outputVersion == 2) {
+                item["visible"] = node.mesh->visible;
+                item["cast_shadows"] = node.mesh->castShadows;
+            }
+        }
+        objects.push_back(std::move(item));
     }
     Json document{
-        {"version", 1},
+        {"version", outputVersion},
         {"objects", std::move(objects)},
         {"camera",
          {{"position", view.position},

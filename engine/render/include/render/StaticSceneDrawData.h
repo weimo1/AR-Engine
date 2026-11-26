@@ -31,6 +31,7 @@ struct StaticDrawInstance {
     std::uint32_t materialIndex;
     std::array<float, 16> modelMatrix;
     std::array<float, 12> normalMatrix;
+    bool castShadows = true;
 };
 
 struct StaticDrawMaterial {

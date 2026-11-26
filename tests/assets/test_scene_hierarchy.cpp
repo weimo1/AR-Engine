@@ -1,0 +1,368 @@
+#include "render/DirectionalShadow.h"
+#include "render/StaticSceneDrawData.h"
+#include "render/StaticSceneRenderer.h"
+#include "render/StaticSceneVisibility.h"
+#include "runtime/StaticSceneSession.h"
+#include "scene/StaticScene.h"
+
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <numbers>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path testOutputRoot() {
+#ifdef _WIN32
+    wchar_t output[4096]{};
+    std::size_t length = 0;
+    REQUIRE(_wgetenv_s(&length, output, std::size(output), L"AR_TEST_OUTPUT_ROOT") == 0);
+    REQUIRE(length > 1);
+    return output;
+#else
+    const auto* output = std::getenv("AR_TEST_OUTPUT_ROOT");
+    REQUIRE(output != nullptr);
+    return output;
+#endif
+}
+
+struct TempDir {
+    fs::path path;
+
+    explicit TempDir(const fs::path& root)
+        : path(
+              root /
+              ("scene-hierarchy-" +
+               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
+        fs::create_directories(path);
+    }
+
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+void writeText(const fs::path& path, const std::string& text) {
+    fs::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    REQUIRE(out.good());
+}
+
+ar::render::StaticDraw findDraw(const ar::render::StaticRenderInput& input, std::uint64_t id) {
+    const ar::render::StaticDraw* found = nullptr;
+    for (const auto& draw : input.draws) {
+        if (draw.objectId == id) {
+            found = &draw;
+            break;
+        }
+    }
+    REQUIRE(found != nullptr);
+    return *found;
+}
+
+} // namespace
+
+TEST_CASE(
+    "Hierarchical scene v1 migration, parent edits, culling/shadow propagation, and cycle "
+    "rejection",
+    "[scene-hierarchy-and-migration]") {
+    const TempDir temp(testOutputRoot());
+
+    SECTION(
+        "v1 showroom migrates to root nodes, parent edits propagate to culling and shadows, and v2 "
+        "round-trips") {
+        const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+        const fs::path sceneFile = showroomDir / "scene.json";
+        const fs::path assetsDir = showroomDir / "assets";
+
+        ar::runtime::StaticSceneSession session(assetsDir, true);
+        REQUIRE(session.open(sceneFile).has_value());
+        REQUIRE(session.scene() != nullptr);
+        CHECK(session.scene()->sourceVersion() == 1);
+
+        // v1 objects migrate as root nodes with stable uint64_t IDs and default visibility/shadows.
+        const auto nodesBefore = session.scene()->nodes();
+        REQUIRE(nodesBefore.size() == 14u);
+        for (const auto& node : nodesBefore) {
+            CHECK(node.parentId == ar::scene::kNoParent);
+            REQUIRE(node.mesh.has_value());
+            CHECK(node.mesh->visible);
+            CHECK(node.mesh->castShadows);
+        }
+
+        // Baseline child (ID 101) world position and shadow bounds.
+        const auto childBefore = session.scene()->worldMatrix(101u);
+        REQUIRE(childBefore.has_value());
+        const auto boundsBefore = ar::render::computeSceneWorldBounds(*session.input());
+        REQUIRE(boundsBefore.has_value());
+        const auto light =
+            session.input()->directionalLight.value_or(ar::render::defaultDirectionalLight());
+        const auto shadowBefore = ar::render::buildDirectionalShadowView(*boundsBefore, light);
+        REQUIRE(shadowBefore.has_value());
+
+        // Reparent 101 under pillar 3 with KeepWorld: world matrix MUST remain unchanged!
+        REQUIRE(session.setNodeParent(101u, 3u, ar::scene::ReparentMode::KeepWorld).has_value());
+        const auto childAfterKeepWorld = session.scene()->worldMatrix(101u);
+        REQUIRE(childAfterKeepWorld.has_value());
+        for (std::size_t i = 0; i < 16u; ++i) {
+            CHECK((*childAfterKeepWorld)[i] == Catch::Approx((*childBefore)[i]).margin(1e-4F));
+        }
+
+        // Reparent 102 under pillar 3 (identity rotation, non-unit scale) with KeepLocal:
+        // world translation becomes M_parent * localPosition = parent.pos + parent.scale *
+        // child.pos.
+        const auto parentNode = session.scene()->findNode(3u);
+        const auto child102Before = session.scene()->findNode(102u);
+        REQUIRE(parentNode.has_value());
+        REQUIRE(child102Before.has_value());
+        REQUIRE(session.setNodeParent(102u, 3u, ar::scene::ReparentMode::KeepLocal).has_value());
+        const auto child102AfterKeepLocal = session.scene()->worldMatrix(102u);
+        REQUIRE(child102AfterKeepLocal.has_value());
+        for (std::size_t axis = 0; axis < 3u; ++axis) {
+            const float expected = parentNode->localTransform.position[axis] +
+                                   parentNode->localTransform.scale[axis] *
+                                       child102Before->localTransform.position[axis];
+            CHECK((*child102AfterKeepLocal)[12u + axis] == Catch::Approx(expected).margin(1e-4F));
+        }
+
+        // Now move parent 3 far off to (+80, 0, 0): both children 101 & 102 move with it,
+        // updating rendered StaticDraw matrices, CPU frustum visibility, and directional shadows!
+        ar::scene::Transform movedParent = parentNode->localTransform;
+        movedParent.position[0] += 80.F;
+        REQUIRE(session.setNodeTransform(3u, movedParent).has_value());
+
+        const auto draw3 = findDraw(*session.input(), 3u);
+        const auto draw101 = findDraw(*session.input(), 101u);
+        CHECK(draw3.modelMatrix[12] == Catch::Approx(movedParent.position[0]).margin(1e-4F));
+        CHECK(draw101.modelMatrix[12] == Catch::Approx((*childBefore)[12] + 80.F).margin(1e-3F));
+
+        // Verify CPU frustum culling reflects the moved subtree leaving the camera view.
+        const auto packedMoved = ar::render::packStaticSceneDrawData(*session.input());
+        REQUIRE(packedMoved.has_value());
+        const auto cullInstances = ar::render::buildCpuCullInstances(*packedMoved);
+        const auto frameView = ar::render::buildFrameView(session.input()->camera, true);
+        REQUIRE(frameView.has_value());
+        std::vector<ar::rhi::IndexedIndirectDrawCommand> commands(cullInstances.size());
+        const auto cullRes = ar::render::cullStaticSceneCpu(
+            cullInstances, frameView->clipFromWorld, 9.F / 16.F, commands);
+        // Moved parent (3) and its two children (101, 102) are now far outside the frustum.
+        CHECK(cullRes.visibleCount <= 11u);
+
+        // Verify directional shadow bounds and lightViewProj expanded with the moved subtree.
+        const auto boundsAfter = ar::render::computeSceneWorldBounds(*session.input());
+        REQUIRE(boundsAfter.has_value());
+        CHECK(boundsAfter->max[0] > boundsBefore->max[0] + 60.F);
+        const auto shadowAfter = ar::render::buildDirectionalShadowView(*boundsAfter, light);
+        REQUIRE(shadowAfter.has_value());
+        CHECK(shadowAfter->lightViewProj != shadowBefore->lightViewProj);
+
+        // Toggle visibility / shadow flags on 101: invisible removes from draws; visible+noShadow
+        // keeps draw with castShadows=false.
+        REQUIRE(session.setNodeVisibility(101u, false, false).has_value());
+        CHECK(session.input()->draws.size() == 13u);
+        REQUIRE(session.setNodeVisibility(101u, true, false).has_value());
+        CHECK(session.input()->draws.size() == 14u);
+        CHECK_FALSE(findDraw(*session.input(), 101u).castShadows);
+        const auto packedNoShadow = ar::render::packStaticSceneDrawData(*session.input());
+        REQUIRE(packedNoShadow.has_value());
+        bool saw101NoShadow = false;
+        for (const auto& inst : packedNoShadow->instances) {
+            if (inst.objectId == 101u) {
+                CHECK_FALSE(inst.castShadows);
+                saw101NoShadow = true;
+            } else {
+                CHECK(inst.castShadows);
+            }
+        }
+        CHECK(saw101NoShadow);
+
+        // Save as v2 and reopen cleanly into a fresh session: hierarchy, IDs, flags & world
+        // matrices match.
+        const fs::path savedV2 = temp.path / "showroom_v2.json";
+        REQUIRE(session.save(savedV2).has_value());
+
+        ar::runtime::StaticSceneSession reopened(assetsDir, true);
+        REQUIRE(reopened.open(savedV2).has_value());
+        REQUIRE(reopened.scene() != nullptr);
+        CHECK(reopened.scene()->sourceVersion() == 2);
+        const auto r101 = reopened.scene()->findNode(101u);
+        REQUIRE(r101.has_value());
+        CHECK(r101->parentId == 3u);
+        REQUIRE(r101->mesh.has_value());
+        CHECK(r101->mesh->visible);
+        CHECK_FALSE(r101->mesh->castShadows);
+        const auto children3 = reopened.scene()->childrenOf(3u);
+        REQUIRE(children3 == std::vector<std::uint64_t>({101u, 102u}));
+        const auto rDraw101 = findDraw(*reopened.input(), 101u);
+        for (std::size_t i = 0; i < 16u; ++i) {
+            CHECK(rDraw101.modelMatrix[i] == Catch::Approx(draw101.modelMatrix[i]).margin(1e-4F));
+        }
+    }
+
+    SECTION(
+        "v2 loader and runtime reparent reject cycles, self-parents, missing parents, and bad "
+        "transforms") {
+        const std::string cameraJson =
+            R"({"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1,"near":0.1,"far":100})";
+
+        // 1. Self-parent cycle in v2 JSON is rejected.
+        const fs::path selfCycle = temp.path / "self_cycle.json";
+        writeText(
+            selfCycle,
+            "{\"version\":2,\"camera\":" + cameraJson +
+                ",\"objects\":[{\"id\":1,\"parent\":1,\"name\":\"self\","
+                "\"position\":[0,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,1]}]}");
+        CHECK_FALSE(ar::scene::StaticScene::load(selfCycle).has_value());
+
+        // 2. Multi-node cycle (1 -> 2 -> 3 -> 1) in v2 JSON is rejected.
+        const fs::path multiCycle = temp.path / "multi_cycle.json";
+        writeText(
+            multiCycle,
+            "{\"version\":2,\"camera\":" + cameraJson +
+                ",\"objects\":["
+                "{\"id\":1,\"parent\":3,\"position\":[0,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,"
+                "1]},"
+                "{\"id\":2,\"parent\":1,\"position\":[0,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,"
+                "1]},"
+                "{\"id\":3,\"parent\":2,\"position\":[0,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,"
+                "1]}]}");
+        CHECK_FALSE(ar::scene::StaticScene::load(multiCycle).has_value());
+
+        // 3. Dangling parent ID in v2 JSON is rejected.
+        const fs::path danglingParent = temp.path / "dangling_parent.json";
+        writeText(
+            danglingParent,
+            "{\"version\":2,\"camera\":" + cameraJson +
+                ",\"objects\":[{\"id\":1,\"parent\":999,"
+                "\"position\":[0,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,1]}]}");
+        CHECK_FALSE(ar::scene::StaticScene::load(danglingParent).has_value());
+
+        // 4. Valid v2 with transform-only group node + child: live setParent rejects self/ancestor
+        // cycle & missing parent.
+        const fs::path validV2 = temp.path / "valid_group_v2.json";
+        writeText(
+            validV2,
+            "{\"version\":2,\"camera\":" + cameraJson +
+                ",\"objects\":["
+                "{\"id\":10,\"name\":\"RigGroup\",\"position\":[1,2,3],\"rotation\":[0,0,0,1],"
+                "\"scale\":[1,1,1]},"
+                "{\"id\":20,\"parent\":10,\"name\":\"ChildGroup\",\"position\":[4,0,0],"
+                "\"rotation\":[0,0,0,1],\"scale\":[1,1,1]},"
+                "{\"id\":30,\"parent\":20,\"name\":\"LeafGroup\",\"position\":[0,5,0],\"rotation\":"
+                "[0,0,0,1],\"scale\":[1,1,1]}]}");
+        auto loaded = ar::scene::StaticScene::load(validV2);
+        REQUIRE(loaded.has_value());
+        CHECK(loaded->sourceVersion() == 2);
+        const auto leafWorld = loaded->worldMatrix(30u);
+        REQUIRE(leafWorld.has_value());
+        CHECK((*leafWorld)[12] == Catch::Approx(5.F));
+        CHECK((*leafWorld)[13] == Catch::Approx(7.F));
+        CHECK((*leafWorld)[14] == Catch::Approx(3.F));
+
+        // Cycle & invalid parent mutations fail cleanly without corrupting hierarchy.
+        CHECK_FALSE(loaded->setParent(10u, 10u).has_value());
+        CHECK_FALSE(loaded->setParent(10u, 30u).has_value());
+        CHECK_FALSE(loaded->setParent(10u, 999u).has_value());
+        CHECK_FALSE(loaded->setParent(999u, 10u).has_value());
+        CHECK(loaded->findNode(10u)->parentId == ar::scene::kNoParent);
+
+        // Non-unit quaternion and non-finite transform are rejected.
+        CHECK_FALSE(
+            loaded->setLocalTransform(10u, {{0.F, 0.F, 0.F}, {0.F, 0.F, 0.F, 0.F}, {1.F, 1.F, 1.F}})
+                .has_value());
+        CHECK_FALSE(loaded
+                        ->setLocalTransform(
+                            10u,
+                            {{std::numeric_limits<float>::quiet_NaN(), 0.F, 0.F},
+                             {0.F, 0.F, 0.F, 1.F},
+                             {1.F, 1.F, 1.F}})
+                        .has_value());
+
+        // Singular parent (zero scale) rejects KeepWorld reparenting cleanly.
+        REQUIRE(
+            loaded->setLocalTransform(20u, {{0.F, 0.F, 0.F}, {0.F, 0.F, 0.F, 1.F}, {0.F, 0.F, 0.F}})
+                .has_value());
+        CHECK_FALSE(loaded->setParent(30u, 20u, ar::scene::ReparentMode::KeepWorld).has_value());
+    }
+
+    SECTION("deep hierarchy chains evaluate iteratively up to limit and reject overflow") {
+        const std::string cameraJson =
+            R"({"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1,"near":0.1,"far":100})";
+        const auto makeChainJson = [&](std::size_t nodeCount, bool addExtraRoot) {
+            std::string json;
+            json.reserve(nodeCount * 110u + 256u);
+            json += "{\"version\":2,\"camera\":";
+            json += cameraJson;
+            json += ",\"objects\":[";
+            for (std::size_t i = 1u; i <= nodeCount; ++i) {
+                if (i > 1u) {
+                    json += ',';
+                }
+                json += "{\"id\":";
+                json += std::to_string(i);
+                if (i > 1u) {
+                    json += ",\"parent\":";
+                    json += std::to_string(i - 1u);
+                }
+                json += ",\"position\":[1,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,1]}";
+            }
+            if (addExtraRoot) {
+                json += ",{\"id\":999999,\"position\":[1,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,"
+                        "1,1]}";
+            }
+            json += "]}";
+            return json;
+        };
+
+        // Exact limit: kMaxHierarchyDepth + 1 nodes (root at depth 0, leaf at kMaxHierarchyDepth).
+        const std::size_t maxChainNodes = ar::scene::kMaxHierarchyDepth + 1u;
+        const fs::path maxChainFile = temp.path / "chain_at_limit.json";
+        writeText(maxChainFile, makeChainJson(maxChainNodes, true));
+        auto atLimit = ar::scene::StaticScene::load(maxChainFile);
+        REQUIRE(atLimit.has_value());
+        const auto leafWorld = atLimit->worldMatrix(static_cast<std::uint64_t>(maxChainNodes));
+        REQUIRE(leafWorld.has_value());
+        CHECK((*leafWorld)[12] == Catch::Approx(static_cast<float>(maxChainNodes)).margin(1e-2F));
+
+        // Reparenting under the leaf at max depth must fail cleanly without mutating the node.
+        const auto overReparent =
+            atLimit->setParent(999999u, static_cast<std::uint64_t>(maxChainNodes));
+        REQUIRE_FALSE(overReparent.has_value());
+        CHECK(overReparent.error().stage == ar::scene::FileStage::Validate);
+        CHECK(atLimit->findNode(999999u)->parentId == ar::scene::kNoParent);
+
+        // Reparenting under depth (kMaxHierarchyDepth - 1) puts 999999 at exact kMaxHierarchyDepth.
+        REQUIRE(atLimit->setParent(999999u, static_cast<std::uint64_t>(maxChainNodes - 1u))
+                    .has_value());
+        const auto extraWorld = atLimit->worldMatrix(999999u);
+        REQUIRE(extraWorld.has_value());
+        CHECK((*extraWorld)[12] == Catch::Approx(static_cast<float>(maxChainNodes)).margin(1e-2F));
+
+        // One level over the limit is rejected cleanly with FileStage::Validate.
+        const fs::path overLimitFile = temp.path / "chain_over_limit.json";
+        writeText(overLimitFile, makeChainJson(maxChainNodes + 1u, false));
+        const auto overLimit = ar::scene::StaticScene::load(overLimitFile);
+        REQUIRE_FALSE(overLimit.has_value());
+        CHECK(overLimit.error().stage == ar::scene::FileStage::Validate);
+
+        // Deep 5000-node chain is rejected cleanly without stack overflow.
+        const fs::path veryDeepFile = temp.path / "chain_5000.json";
+        writeText(veryDeepFile, makeChainJson(5000u, false));
+        const auto veryDeep = ar::scene::StaticScene::load(veryDeepFile);
+        REQUIRE_FALSE(veryDeep.has_value());
+        CHECK(veryDeep.error().stage == ar::scene::FileStage::Validate);
+    }
+}

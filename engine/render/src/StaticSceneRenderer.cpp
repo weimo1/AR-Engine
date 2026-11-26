@@ -134,6 +134,7 @@ std::expected<void, core::Error> publishStaticScene(
             draw.normalFromModel[3] = material.metallicFactor;
             draw.normalFromModel[7] = material.roughnessFactor;
             draw.baseColorFactor = material.baseColorFactor;
+            draw.castShadows = instance.castShadows;
             draws.push_back(draw);
             objectIds.push_back(instance.objectId);
         }
@@ -209,6 +210,7 @@ std::expected<void, core::Error> publishStaticScene(
             instance.normalFromModel = normalFromModel;
             instance.baseColorFactor = asset->material.baseColorFactor;
         }
+        instance.castShadows = draw.castShadows;
         draws.push_back(instance);
     }
 

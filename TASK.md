@@ -206,6 +206,13 @@ P0–P7 毕业交付基线已全部收口：零参数 `ar_engine` 展示室（Vu
 - [x] T57 P7 独立便携运行包与毕业交付复现：移除 `AR_ENGINE_OUTPUT_ROOT` 编译宏，`AppPaths` 落地 `--output` > `AR_ENGINE_OUTPUT_DIR` > 便携优先回退链（`<exeDir>/output` > `%LOCALAPPDATA%\AR Engine` > `%USERPROFILE%\AppData\Local\AR Engine` > `%TEMP%\AR Engine`）与写探针校验、Windows 控制台 UTF-8、预置预设只读回退及 `BenchmarkRun` `$USER_OUTPUT/` 展开与时间戳唯一 `runId`；新增 CMake `install(...)` 组装 38 文件/6.48 MB 零第三方 DLL 便携包（`ar_engine.exe` + 13 个产品 SPIR-V + 展示室/预设/基准/README）及真机 `sample-installed-package` 端到端验收；Debug 与 RelWithDebInfo 双配置各 111/111（含 37 项 `gpu`）零警告通过，DSH 独立评审 `e997caab` 24/24 PASS（含独立复跑 `check_installed_app.py` exit 0）。
   - 验收：`app-paths-and-showroom-cli`、`app-benchmark-run` 与 `sample-installed-package`（`gpu`，中文+空格只读安装前缀、PE 导入表零第三方 DLL、Set/Heap PNG 一致、可重复基准导出与三类错误诊断）全绿，双配置 111/111 零警告、DSH 独立评审通过。
 
+### F0：第二阶段基础建设（Shader 工程、并发观测与层级场景）
+
+参见 [F0 技术方案](openspec/changes/f0-engine-foundation/design.md)。在不破坏单 Vulkan 后端、1.3 Set / 1.4 Heap 双路径等价与独立运行包零第三方 DLL 约束的前提下，补齐 Shader 声明式构建与产物双身份、ADR-0007 依赖（Tracy / ImGui Docking / ImGuizmo）、`core::JobSystem` 与并发环形日志，以及层级 `ar_scene` 稳定 ID 与 v1→v2 迁移。
+
+- [x] T58 F0 第二阶段基础建设（F0-1 Shader 声明式构建 + F0-2 依赖/Tracy/线程池/环形日志 + F0-3 层级 `scene` 与实例级 `castShadows`）：新增 `shaders/shaders.json`（26 变体 / 13 产品）、`shaders/common/`、`scripts/compile_shader.py`（传递 `#include`、`logical_variant_id` vs `artifact_identity`、按 `$<CONFIG>` 隔离、事务式 `spirv-val` 后发布）与 `cmake/ArShaders.cmake` 并收口 T57 遗留三项 CLI/安装断言；`vcpkg.json` 接入 `tracy`/`imgui[docking-experimental]`/`imguizmo`，落地可选 `AR_ENABLE_TRACY`（OFF/ON 双验证 0 警告）、`core::JobSystem`（固定线程池/取消/有序关停/`workerCount==0` 同步模式）与线程安全 `DiagnosticSession` 内存环形缓冲；升级 `ar_scene` 为 EnTT 层级场景（保持不链接 `ar_assets`、`kMaxHierarchyDepth = 1024` 迭代求值、v1→v2 迁移与环/无效父拒绝），并端到端打通实例级 `MeshRenderer.castShadows`（Direct/Indirect × Set/Heap 全路径消费）；Debug 与 RelWithDebInfo 双配置全量门禁各 114/114（含 37 项 `gpu`）零警告通过，B1/B2/B3 修复后受影响双配置 7/7 及 `scene-hierarchy-and-migration` 连续 20/20 全绿，DSH 独立评审 `474963d8` PASS（独立复跑 Debug 20/20 通过）。
+  - 验收：`shader-build-pipeline`、`shader-build`、`core-job-system-and-log-ring`、`scene-hierarchy-and-migration`、`sample-directional-shadow-parity`、`sample-installed-package` 与全量双配置 114/114 零警告通过，DSH 独立评审 `PASS`。
+
 ## 人工待办（不阻塞队列）
 
 - 云端 “Engine CPU build and test” 使用 `--no-gpu`，已配置自动触发与 vcpkg 二进制缓存。后续通过对应提交的 GitHub Actions 日志核对 Windows runner 与缓存命中。
@@ -214,7 +221,9 @@ P0–P7 毕业交付基线已全部收口：零参数 `ar_engine` 展示室（Vu
 
 ## 待办池（建议级，不阻塞）
 
-- T57 评审观察：`main.cpp` 在解析 `--output` 前即调用 `defaultOutputDirectoryFor`（若全部默认候选目录不可写且显式传有效 `--output` 可能误拒，可改为先解析参数再按需回退）；`check_installed_app.py` 的 `verify_installed_layout` 可补充“安装树初始无预存 `output/`”断言；`selectDefaultOutputDirectory` 的 `%USERPROFILE%` 中间级回退可补直接单测断言（当前已由 `resolveDefaultUserOutputDirectory` 覆盖）。
+- T58 评审观察：`main.cpp` 中 `extractExplicitOutputArg` 遇 `--output ""` 空串时会先回退尝试默认目录再由 `parseLaunchOptions` 拒收，后续可直接把空值视为显式错误避免无谓副作用；`shaders/shaders.json` 中 `deferred_shadow.frag`（无 IBL 阴影）未标记为 `product`，后续如安装包需支持无 IBL 阴影场景可补入或显式收紧安装契约；`DiagnosticSession` 在 `memoryRingCapacity == 0` 时累加 `ringTotalRecorded` 而不累加 `ringDropped`，调用方若依赖 `droppedCount` 需注意口径；`JobSystem::parallelFor` 同步路径传播异常而异步路径捕获转取消，后续可在头注释明确说明。
+
+- T57 评审观察（均已于 T58 收口）：`main.cpp` 改为先解析 `--output` 再按需回退默认目录、`check_installed_app.py` 补齐安装树初始无 `output/` 断言、`test_app_paths.cpp` 补齐 `%USERPROFILE%` 中间级回退直接单测断言。
 
 - T55 评审观察：`ObservationSettings` 保存若遇非法 UTF-8 `name` 未捕获 `json::type_error`；原子写失败分支先删目标再 rename 若 rename 失败可能丢旧文件；`--benchmark` 复用同一 `output_dir` 会重用 `probe`/`bench-run` 诊断目录（已于 T57 改为时间戳唯一 runId）；`BenchmarkRun.cpp` 约 1.5 K 行后续可按需独立成工具目标；`gpu_total` 在无 UI 时不含 overlay 段可补充说明；后续可补 ImGui 捕获交互与无时间戳设备的专项覆盖及跨轮温升方差分析。
 

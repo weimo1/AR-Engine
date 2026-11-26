@@ -18,6 +18,7 @@ set(AR_TEST_OUTPUT_ROOT "${CMAKE_BINARY_DIR}/test-output")
 
 add_executable(ar_core_tests
     core/test_diagnostics.cpp
+    core/test_job_system_and_log_ring.cpp
 )
 target_link_libraries(ar_core_tests
     PRIVATE
@@ -52,6 +53,7 @@ set(AR_REQUIRED_CORE_CASES
     core-capability-combinations
     core-summary-conflicts
     core-event-encoding-failure
+    core-job-system-and-log-ring
 )
 foreach(case IN LISTS AR_REQUIRED_CORE_CASES)
     add_test(NAME ${case} COMMAND ar_core_tests "[${case}]")
@@ -180,7 +182,7 @@ target_include_directories(ar_runtime_tests
 )
 target_compile_definitions(ar_runtime_tests PRIVATE
     AR_ENABLE_TEST_HOOKS=1
-    AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders"
+    AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
     AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
     AR_TRIANGLE_EXECUTABLE=u8"$<TARGET_FILE:ar_engine>"
 )
@@ -212,7 +214,7 @@ target_include_directories(ar_sample_harness SYSTEM PRIVATE "${Stb_INCLUDE_DIR}"
 add_dependencies(ar_sample_harness ar_triangle_shaders ar_engine_content)
 target_link_libraries(ar_sample_harness PRIVATE ar_runtime ar_render)
 target_compile_definitions(ar_sample_harness PRIVATE
-    AR_SAMPLE_HARNESS_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders"
+    AR_SAMPLE_HARNESS_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
     AR_SAMPLE_HARNESS_CONTENT_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content"
     AR_SAMPLE_HARNESS_OUTPUT_ROOT=u8"${CMAKE_BINARY_DIR}/sample-output/$<CONFIG>"
 )
@@ -250,8 +252,17 @@ add_test(NAME sample-gpu-driven-pixels
         "$<TARGET_FILE:ar_verify_screenshot>"
 )
 add_test(NAME shader-build COMMAND ${CMAKE_COMMAND}
-    "-DVALIDATOR=${AR_SPIRV_VAL}" "-DSHADER_DIR=${CMAKE_BINARY_DIR}/shaders"
+    "-DVALIDATOR=${AR_SPIRV_VAL}" "-DSHADER_DIR=${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/triangle/check_shaders.cmake")
+add_test(NAME shader-build-pipeline
+    COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_SOURCE_DIR}/triangle/check_shader_pipeline.py"
+        --compiler "${PROJECT_SOURCE_DIR}/scripts/compile_shader.py"
+        --glslc "${AR_GLSLC}"
+        --spirv-val "${AR_SPIRV_VAL}"
+        --output-root "${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
+        --built-manifest "${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/shader-manifest.json"
+        --config "$<CONFIG>"
+)
 set_tests_properties(sample-clear-frames sample-triangle-frames sample-triangle-screenshot sample-set-binding-pixels sample-set-binding-retirement sample-gpu-driven-pixels PROPERTIES
     LABELS gpu TIMEOUT 50 ENVIRONMENT "VK_VALIDATION_VALIDATE_SYNC=1"
 )
@@ -269,6 +280,8 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_error.cpp
     public_headers/header_build_info.cpp
     public_headers/header_diagnostics.cpp
+    public_headers/header_core_profile.cpp
+    public_headers/header_core_job_system.cpp
     public_headers/header_rhi_loader_source.cpp
     public_headers/header_rhi_capabilities.cpp
     public_headers/header_rhi_buffer.cpp
@@ -283,8 +296,9 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_runtime_session.cpp
     public_headers/header_render_static_scene_visibility.cpp
     public_headers/header_platform_window.cpp
+    public_headers/header_scene_static_scene.cpp
 )
-target_link_libraries(ar_public_header_probe PRIVATE ar_core ar_rhi ar_render ar_runtime ar_platform)
+target_link_libraries(ar_public_header_probe PRIVATE ar_core ar_rhi ar_render ar_runtime ar_platform ar_scene)
 add_test(NAME public-headers
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check_public_headers.py"
         --search-root "${CMAKE_CURRENT_BINARY_DIR}"
@@ -402,8 +416,15 @@ add_test(NAME render-graph-plan COMMAND ar_render_tests "[render-graph-plan]")
 add_test(NAME render-static-scene-draw-data COMMAND ar_render_tests "[render-static-scene-draw-data]")
 add_test(NAME render-static-scene-visibility COMMAND ar_render_tests "[render-static-scene-visibility]")
 
-add_executable(ar_assets_tests assets/test_static_asset.cpp)
-target_link_libraries(ar_assets_tests PRIVATE ar_assets ar_runtime Catch2::Catch2WithMain)
+add_executable(ar_assets_tests
+    assets/test_static_asset.cpp
+    assets/test_scene_hierarchy.cpp
+)
+target_link_libraries(ar_assets_tests PRIVATE ar_assets ar_render ar_runtime ar_scene Catch2::Catch2WithMain)
+add_dependencies(ar_assets_tests ar_engine_content)
+target_compile_definitions(ar_assets_tests PRIVATE
+    AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
+)
 # Direct Visual Studio launches need the same output root as CTest.
 set_target_properties(ar_assets_tests PROPERTIES
     VS_DEBUGGER_ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
@@ -413,14 +434,15 @@ add_test(NAME assets-opaque-material COMMAND ar_assets_tests "[assets-opaque-mat
 set_tests_properties(assets-static-gltf assets-opaque-material PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>")
 add_test(NAME scene-static-roundtrip COMMAND ar_assets_tests "[scene-static-roundtrip]")
-set_tests_properties(scene-static-roundtrip PROPERTIES
+add_test(NAME scene-hierarchy-and-migration COMMAND ar_assets_tests "[scene-hierarchy-and-migration]")
+set_tests_properties(scene-static-roundtrip scene-hierarchy-and-migration PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>")
 
 target_link_libraries(ar_rhi_tests PRIVATE ar_render)
 add_dependencies(ar_rhi_tests ar_triangle_shaders)
 target_compile_definitions(ar_rhi_tests PRIVATE
-    AR_GPU_CULL_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/gpu_cull.comp.spv"
-    AR_HEAP_PROBE_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/heap_probe.comp.spv")
+    AR_GPU_CULL_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/gpu_cull.comp.spv"
+    AR_HEAP_PROBE_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/heap_probe.comp.spv")
 
 add_executable(ar_app_tests
     triangle/test_app_paths.cpp

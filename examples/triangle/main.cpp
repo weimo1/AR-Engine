@@ -2,6 +2,7 @@
 #include "BenchmarkRun.h"
 #include "DebugPanel.h"
 #include "core/BuildInfo.h"
+#include "core/Profile.h"
 #include "render/DirectionalShadow.h"
 #include "render/EnvironmentLighting.h"
 #include "render/FreeCameraController.h"
@@ -194,17 +195,6 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "%s\n", exeDir.error().c_str());
         return 1;
     }
-    const auto defaultOutput = ar::app::defaultOutputDirectoryFor(*exeDir);
-    if (!defaultOutput) {
-        std::fprintf(stderr, "%s\n", defaultOutput.error().c_str());
-        return 1;
-    }
-    const auto paths = ar::app::resolveAppPaths(*exeDir, std::nullopt, *defaultOutput);
-    if (!paths) {
-        std::fprintf(stderr, "%s\n", paths.error().c_str());
-        return 1;
-    }
-
     std::vector<std::wstring_view> args;
     if (argc > 1) {
         args.reserve(static_cast<std::size_t>(argc - 1));
@@ -212,6 +202,25 @@ int wmain(int argc, wchar_t** argv) {
             args.emplace_back(argv[index]);
         }
     }
+
+    const auto explicitOutput = ar::app::extractExplicitOutputArg(args);
+    std::filesystem::path baseOutput;
+    if (explicitOutput) {
+        baseOutput = *explicitOutput;
+    } else {
+        const auto defaultOutput = ar::app::defaultOutputDirectoryFor(*exeDir);
+        if (!defaultOutput) {
+            std::fprintf(stderr, "%s\n", defaultOutput.error().c_str());
+            return 1;
+        }
+        baseOutput = *defaultOutput;
+    }
+    const auto paths = ar::app::resolveAppPaths(*exeDir, explicitOutput, baseOutput);
+    if (!paths) {
+        std::fprintf(stderr, "%s\n", paths.error().c_str());
+        return 1;
+    }
+
     const auto options = ar::app::parseLaunchOptions(args, *paths);
     if (!options) {
         const auto usage = ar::app::launchUsageText();
@@ -545,22 +554,26 @@ int wmain(int argc, wchar_t** argv) {
             }
         }
 
-        const auto frame = (*session)->presentFrame(
-            capture ? &screenshot : nullptr,
-            overlayDraw ? &*overlayDraw : nullptr,
-            !polledThisFrame);
-        if (!frame) {
-            printError(frame.error());
-            break;
-        }
-        if (*frame == ar::runtime::FrameStatus::Closed) {
-            break;
-        }
-        if (*frame == ar::runtime::FrameStatus::Presented) {
-            ++presented;
-            const auto frameEnd = std::chrono::steady_clock::now();
-            lastCpuFrameMs =
-                std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+        {
+            AR_PROFILE_SCOPE_N("ar_engine::presentFrame");
+            const auto frame = (*session)->presentFrame(
+                capture ? &screenshot : nullptr,
+                overlayDraw ? &*overlayDraw : nullptr,
+                !polledThisFrame);
+            if (!frame) {
+                printError(frame.error());
+                break;
+            }
+            if (*frame == ar::runtime::FrameStatus::Closed) {
+                break;
+            }
+            if (*frame == ar::runtime::FrameStatus::Presented) {
+                ++presented;
+                const auto frameEnd = std::chrono::steady_clock::now();
+                lastCpuFrameMs =
+                    std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+                AR_PROFILE_FRAME();
+            }
         }
     }
 

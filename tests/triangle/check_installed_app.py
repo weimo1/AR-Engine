@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -83,12 +84,14 @@ def set_tree_readonly(root: Path, readonly: bool) -> None:
             os.chmod(item, stat.S_IREAD if readonly else (stat.S_IREAD | stat.S_IWRITE))
 
 
-def verify_installed_layout(prefix: Path) -> None:
+def verify_installed_layout(prefix: Path, build_dir: Path, configuration: str) -> None:
     exe = prefix / "ar_engine.exe"
     if not exe.is_file():
         raise RuntimeError(f"missing installed ar_engine.exe in {prefix}")
     if not (prefix / "README.txt").is_file():
         raise RuntimeError(f"missing installed README.txt in {prefix}")
+    if (prefix / "output").exists():
+        raise RuntimeError(f"installed package must not contain pre-existing output/: {prefix / 'output'}")
 
     # Verify zero unexpected third-party DLL dependencies.
     imports = read_pe_imports(exe)
@@ -107,6 +110,25 @@ def verify_installed_layout(prefix: Path) -> None:
             f"installed shaders mismatch:\nexpected={sorted(EXPECTED_PRODUCT_SHADERS)}\n"
             f"actual={actual_shaders}"
         )
+
+    # Cross-check every installed .spv against the requested configuration's shader manifest.
+    manifest_path = build_dir / "shaders" / configuration / "shader-manifest.json"
+    if not manifest_path.is_file():
+        raise RuntimeError(f"missing built shader manifest for {configuration}: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("configuration") != configuration:
+        raise RuntimeError(
+            f"shader manifest configuration mismatch: expected {configuration}, got {manifest.get('configuration')}"
+        )
+    by_filename = {f"{item['id']}.spv": item["spirv_sha256"] for item in manifest.get("shaders", [])}
+    for name in EXPECTED_PRODUCT_SHADERS:
+        installed_hash = hashlib.sha256((shader_dir / name).read_bytes()).hexdigest()
+        expected_hash = by_filename.get(name)
+        if installed_hash != expected_hash:
+            raise RuntimeError(
+                f"installed shader {name} does not match {configuration} build manifest: "
+                f"installed={installed_hash} expected={expected_hash}"
+            )
 
     for rel in [
         "content/showroom/scene.json",
@@ -156,7 +178,7 @@ def run(cmake_exe: str, build_dir: Path, configuration: str, output_root: Path) 
                 f"stdout:\n{install_proc.stdout}\nstderr:\n{install_proc.stderr}"
             )
 
-        verify_installed_layout(install_prefix)
+        verify_installed_layout(install_prefix, build_dir, configuration)
         installed_exe = (install_prefix / "ar_engine.exe").resolve()
         expected_scene = (install_prefix / "content" / "showroom" / "scene.json").resolve()
         expected_assets = (install_prefix / "content" / "showroom" / "assets").resolve()

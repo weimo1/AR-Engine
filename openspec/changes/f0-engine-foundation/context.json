@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "objective": "完成 F0（第二阶段基础建设打底，含 F0-1 Shader 声明式构建与产物身份、F0-2 ADR-0007 依赖/Tracy/JobSystem/并发环形日志、F0-3 层级化 Scene 稳定 ID 与 v1->v2 迁移）：建立配置隔离与传递 include 追踪的声明式 Shader 工程、补齐 tracy/imgui[docking-experimental]/imguizmo 并落地可控关闭协议的固定线程池与环形日志缓冲、将 ar_scene 升级为保持 v1 兼容与环拒绝的层级场景模型，为后续 E2-E5 打牢底座。",
+  "non_goals": [
+    "在 F0 中构建 E2 ImGui Docking 编辑器面板、多纹理 OverlayDraw 或离屏视口",
+    "在 F0 中引入独立渲染线程、GPU 多队列或无界纤维任务调度器",
+    "在 F0-3 中提前创建尚未被渲染消费的 PointLight/SpotLight/Sky/PostProcess 空壳组件",
+    "改变既有 P0-P7 111 项回归契约或破坏安装包零第三方 DLL 约束"
+  ],
+  "tags": ["native"],
+  "documents": [],
+  "skills": ["ar-cpp-oop-style", "ar-e2e-side-effect-safety"],
+  "write_paths": [
+    "CMakeLists.txt",
+    "vcpkg.json",
+    "TASK.md",
+    "cmake/**",
+    "scripts/compile_shader.py",
+    "scripts/p0_build_identity.py",
+    "workflow/p0-checks.json",
+    "shaders/**",
+    "engine/core/**",
+    "engine/scene/**",
+    "engine/runtime/**",
+    "examples/triangle/**",
+    "tests/**",
+    "openspec/changes/f0-engine-foundation/**"
+  ]
+}

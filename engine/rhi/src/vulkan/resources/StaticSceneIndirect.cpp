@@ -309,8 +309,10 @@ std::expected<std::shared_ptr<StaticSceneIndirect::Scene>, core::Error>
 StaticSceneIndirect::prepare(
     const StaticIndirectGeometry& geometry,
     std::span<const Instance> instances,
-    std::span<const Material> materials) {
+    std::span<const Material> materials,
+    std::span<const std::uint8_t> shadowCasters) {
     if (instances.size() != geometry.objectIds.size() ||
+        (!shadowCasters.empty() && shadowCasters.size() != instances.size()) ||
         (instances.size() + 63) / 64 > m_limits.maxComputeWorkGroupCount[0] ||
         instances.size_bytes() > m_limits.maxStorageBufferRange ||
         materials.size_bytes() > m_limits.maxStorageBufferRange) {
@@ -397,10 +399,12 @@ StaticSceneIndirect::prepare(
             return std::unexpected(result.error());
         }
     }
-    scene->shadowInstanceCount = static_cast<std::uint32_t>(instances.size());
     std::vector<VkDrawIndexedIndirectCommand> shadowCmds;
     shadowCmds.reserve(instances.size());
-    for (std::uint32_t index = 0; index < scene->shadowInstanceCount; ++index) {
+    for (std::uint32_t index = 0; index < static_cast<std::uint32_t>(instances.size()); ++index) {
+        if (!shadowCasters.empty() && shadowCasters[index] == 0u) {
+            continue;
+        }
         shadowCmds.push_back(
             VkDrawIndexedIndirectCommand{
                 instances[index].indexCount,
@@ -409,6 +413,7 @@ StaticSceneIndirect::prepare(
                 instances[index].vertexOffset,
                 index});
     }
+    scene->shadowInstanceCount = static_cast<std::uint32_t>(shadowCmds.size());
     if (auto made = fill(
             scene->shadowCommands,
             VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,

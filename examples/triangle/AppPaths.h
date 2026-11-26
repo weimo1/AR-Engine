@@ -66,6 +66,9 @@ defaultOutputDirectoryFor(const std::filesystem::path& executableDirectory);
 
 [[nodiscard]] std::expected<std::filesystem::path, std::string> currentExecutableDirectory();
 
+[[nodiscard]] std::optional<std::filesystem::path>
+extractExplicitOutputArg(std::span<const std::wstring_view> args);
+
 [[nodiscard]] std::optional<LaunchOptions>
 parseLaunchOptions(std::span<const std::wstring_view> args, const AppPaths& paths);
 

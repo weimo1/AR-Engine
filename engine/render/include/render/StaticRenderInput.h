@@ -26,6 +26,7 @@ struct StaticDraw {
     std::uint64_t objectId;
     std::array<float, 16> modelMatrix;
     std::shared_ptr<const assets::StaticMesh> mesh;
+    bool castShadows = true;
 };
 
 struct DirectionalLight {

@@ -385,17 +385,42 @@ TEST_CASE(
         REQUIRE(pickedLocal.has_value());
         CHECK(*pickedLocal == fs::weakly_canonical(portableExeDir / "output"));
 
-        // When exeDir/output is blocked by a file and LOCALAPPDATA is blocked, fall back to TEMP.
+        // When exeDir/output and LOCALAPPDATA are blocked, fall back to USERPROFILE middle tier.
         const fs::path blockedExeDir = temp.path / "readonly-app";
         fs::create_directories(blockedExeDir);
         {
             std::ofstream out(blockedExeDir / "output", std::ios::binary);
             out << "blocker";
         }
+        const auto pickedUserProfile = ar::app::selectDefaultOutputDirectory(
+            blockedExeDir,
+            std::nullopt,
+            blockingFile,
+            temp.path / "profile-fallback",
+            temp.path / "temp-fallback");
+        REQUIRE(pickedUserProfile.has_value());
+        CHECK(
+            *pickedUserProfile ==
+            fs::weakly_canonical(
+                temp.path / "profile-fallback" / "AppData" / "Local" / "AR Engine"));
+
+        // When exeDir/output, LOCALAPPDATA, and USERPROFILE are all blocked, fall back to TEMP.
         const auto pickedFallback = ar::app::selectDefaultOutputDirectory(
             blockedExeDir, std::nullopt, blockingFile, blockingFile, temp.path / "temp-fallback");
         REQUIRE(pickedFallback.has_value());
         CHECK(*pickedFallback == fs::weakly_canonical(temp.path / "temp-fallback" / "AR Engine"));
+
+        // Explicit --output extraction runs before default output probing so unwritable fallback
+        // directories do not block an explicit --output override.
+        const std::vector<std::wstring_view> withExplicitOut{
+            L"--hidden", L"--frames", L"1", L"--output", L"D:/explicit-cli-out"};
+        const auto extractedOut = ar::app::extractExplicitOutputArg(withExplicitOut);
+        REQUIRE(extractedOut.has_value());
+        CHECK(*extractedOut == fs::path(L"D:/explicit-cli-out"));
+        const std::vector<std::wstring_view> withoutExplicitOut{L"--hidden", L"--frames", L"1"};
+        CHECK_FALSE(ar::app::extractExplicitOutputArg(withoutExplicitOut).has_value());
+        const std::vector<std::wstring_view> emptyExplicitOut{L"--output", L""};
+        CHECK_FALSE(ar::app::extractExplicitOutputArg(emptyExplicitOut).has_value());
 
         // Explicit AR_ENGINE_OUTPUT_DIR is honored without silent fallback.
         const auto explicitEnv = ar::app::selectDefaultOutputDirectory(

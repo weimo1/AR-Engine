@@ -80,7 +80,8 @@ public:
     std::expected<std::shared_ptr<Scene>, core::Error> prepare(
         const StaticIndirectGeometry& geometry,
         std::span<const Instance> instances,
-        std::span<const Material> materials);
+        std::span<const Material> materials,
+        std::span<const std::uint8_t> shadowCasters = {});
     std::expected<void, core::Error> publishHeapBuffers(const Scene& scene);
     std::expected<void, core::Error> updateFrameView(
         const Scene& scene, std::size_t slot, const FrameView& view, float inverseAspect);

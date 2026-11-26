@@ -1,4 +1,6 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common/reverse_z.glsl"
 
 layout(set = 0, binding = 0) uniform sampler2D baseColorAttachment;
 layout(set = 0, binding = 1) uniform sampler2D normalAttachment;
@@ -72,9 +74,8 @@ void main()
     if (depth == 0.0)
         return;
 
-    vec2 ndc = 2.0 * gl_FragCoord.xy / vec2(textureSize(depthAttachment, 0)) - 1.0;
-    vec4 viewPosition = lighting.inverseProjection * vec4(ndc.x, -ndc.y, depth, 1.0);
-    vec3 viewPos = viewPosition.xyz / viewPosition.w;
+    vec3 viewPos = reconstructViewPositionReverseZ(
+        gl_FragCoord.xy, vec2(textureSize(depthAttachment, 0)), depth, lighting.inverseProjection);
     vec3 view = normalize(-viewPos);
     vec3 storedNormal = texelFetch(normalAttachment, pixel, 0).xyz;
     float normalLengthSquared = dot(storedNormal, storedNormal);

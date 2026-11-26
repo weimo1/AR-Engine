@@ -42,6 +42,7 @@ INCLUDE_GLOBS = (
     "examples/**/*",
     "shaders/**/*",
     "tests/**/*",
+    "scripts/compile_shader.py",
     "scripts/p0_build_identity.py",
     "scripts/build_checks.py",
     "scripts/workflow_p0.py",

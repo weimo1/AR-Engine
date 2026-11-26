@@ -592,8 +592,10 @@ StaticSceneDraw::prepareIndirect(
     }
     std::vector<StaticSceneIndirect::Instance> instances;
     std::vector<StaticSceneIndirect::Material> materials;
+    std::vector<std::uint8_t> shadowCasters;
     instances.reserve(draws.size());
     materials.reserve(draws.size());
+    shadowCasters.reserve(draws.size());
     for (const auto& draw : draws) {
         const auto& instance = draw.instance;
         if (instance.meshIndex >= geometry->ranges.size()) {
@@ -621,8 +623,9 @@ StaticSceneDraw::prepareIndirect(
              range.indexCount,
              range.vertexOffset,
              material});
+        shadowCasters.push_back(instance.castShadows ? std::uint8_t{1} : std::uint8_t{0});
     }
-    return m_indirect->prepare(*geometry, instances, materials);
+    return m_indirect->prepare(*geometry, instances, materials, shadowCasters);
 }
 
 std::expected<void, core::Error> StaticSceneDraw::publish(
@@ -807,6 +810,9 @@ void StaticSceneDraw::recordShadow(
     }
     constexpr VkDeviceSize offset = 0;
     for (const auto& draw : m_active) {
+        if (!draw.instance.castShadows) {
+            continue;
+        }
         const auto lightClipFromModel = multiplyMat4(lightViewProj, draw.instance.modelMatrix);
         if (m_heapBindings) {
             VkPushDataInfoEXT pushInfo{VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT};

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -299,6 +300,7 @@ struct DiagnosticSession::Impl {
         Closed,
     };
 
+    mutable std::mutex mutex;
     DiagnosticConfig config;
     RunSummaryIdentity identity;
     std::filesystem::path runDirectory;
@@ -319,6 +321,32 @@ struct DiagnosticSession::Impl {
     std::optional<Error> stickyError;
     std::map<std::pair<ErrorStage, ErrorCategory>, std::pair<Error, std::size_t>> aggregated;
     std::optional<EndResult> cachedResult;
+
+    std::vector<LogEntry> ringBuffer;
+    std::size_t ringHead = 0;
+    std::size_t ringCount = 0;
+    std::uint64_t ringDropped = 0;
+    std::uint64_t ringTotalRecorded = 0;
+
+    void appendRingEntry(LogEntry entry) {
+        ++ringTotalRecorded;
+        const std::size_t capacity = config.quota.memoryRingCapacity;
+        if (capacity == 0u) {
+            return;
+        }
+        if (ringBuffer.size() < capacity) {
+            ringBuffer.push_back(std::move(entry));
+            ringCount = ringBuffer.size();
+            return;
+        }
+        ringBuffer[ringHead] = std::move(entry);
+        ringHead = (ringHead + 1u) % capacity;
+        if (ringCount < capacity) {
+            ++ringCount;
+        } else {
+            ++ringDropped;
+        }
+    }
 
     void recordDiagnostic(const Error& error) {
         incomplete = true;
@@ -438,6 +466,7 @@ DiagnosticSession::~DiagnosticSession() {
     if (m_impl == nullptr) {
         return;
     }
+    std::scoped_lock lock(m_impl->mutex);
     if (m_impl->state != Impl::State::Closed) {
         std::fprintf(
             stderr,
@@ -514,6 +543,10 @@ DiagnosticSession::create(DiagnosticConfig config, RunSummaryIdentity identity) 
     impl->config = std::move(config);
     impl->identity = std::move(identity);
     impl->runDirectory = runDirectory;
+    if (impl->config.quota.memoryRingCapacity > 0u) {
+        impl->ringBuffer.reserve(
+            std::min<std::size_t>(impl->config.quota.memoryRingCapacity, 4096u));
+    }
 
     try {
         auto textSink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
@@ -545,6 +578,7 @@ std::expected<void, Error> DiagnosticSession::emit(const Event& event) {
             makeError(ErrorCategory::InternalError, ErrorStage::Output, "session is not valid"));
     }
     Impl& impl = *m_impl;
+    std::scoped_lock lock(impl.mutex);
     if (impl.state != Impl::State::Open) {
         return std::unexpected(makeError(
             ErrorCategory::InvalidState,
@@ -559,6 +593,7 @@ std::expected<void, Error> DiagnosticSession::emit(const Event& event) {
     }
 
     const std::string timestamp = timestampNow();
+    const std::string threadId = threadIdText();
     std::string textLine = timestamp;
     textLine += ' ';
     textLine += toString(event.level);
@@ -596,7 +631,7 @@ std::expected<void, Error> DiagnosticSession::emit(const Event& event) {
                            ? Json{{"domain", event.origin->domain}, {"code", event.origin->code}}
                            : Json(nullptr);
     record["timestamp"] = timestamp;
-    record["thread_id"] = threadIdText();
+    record["thread_id"] = threadId;
     std::string jsonLine;
     try {
         jsonLine = record.dump();
@@ -621,6 +656,18 @@ std::expected<void, Error> DiagnosticSession::emit(const Event& event) {
     }
 
     ++impl.sequence;
+    impl.appendRingEntry(
+        LogEntry{
+            impl.sequence,
+            event.level,
+            timestamp,
+            threadId,
+            sanitizeUtf8(event.module),
+            sanitizeUtf8(event.eventId),
+            sanitizeUtf8(event.message),
+            event.stage,
+            event.origin,
+        });
     auto textResult = impl.writeLine(
         *impl.textLogger,
         textLine,
@@ -641,6 +688,52 @@ std::expected<void, Error> DiagnosticSession::emit(const Event& event) {
     return jsonlResult;
 }
 
+LogRingSnapshot
+DiagnosticSession::recentEntries(std::optional<LogLevel> minLevel, std::size_t maxEntries) const {
+    LogRingSnapshot snapshot;
+    if (m_impl == nullptr) {
+        return snapshot;
+    }
+    const Impl& impl = *m_impl;
+    std::scoped_lock lock(impl.mutex);
+    snapshot.droppedCount = impl.ringDropped;
+    snapshot.totalRecorded = impl.ringTotalRecorded;
+    if (impl.ringCount == 0u) {
+        return snapshot;
+    }
+
+    const std::size_t capacity = impl.ringBuffer.size();
+    const std::size_t start = (impl.ringCount < capacity) ? 0u : impl.ringHead;
+    std::vector<LogEntry> matched;
+    matched.reserve(impl.ringCount);
+    for (std::size_t i = 0; i < impl.ringCount; ++i) {
+        const LogEntry& entry = impl.ringBuffer[(start + i) % capacity];
+        if (!minLevel.has_value() || static_cast<int>(entry.level) >= static_cast<int>(*minLevel)) {
+            matched.push_back(entry);
+        }
+    }
+    if (maxEntries > 0u && matched.size() > maxEntries) {
+        const auto drop = static_cast<std::ptrdiff_t>(matched.size() - maxEntries);
+        snapshot.entries.assign(
+            std::make_move_iterator(matched.begin() + drop),
+            std::make_move_iterator(matched.end()));
+    } else {
+        snapshot.entries = std::move(matched);
+    }
+    return snapshot;
+}
+
+void DiagnosticSession::clearRecentEntries() noexcept {
+    if (m_impl == nullptr) {
+        return;
+    }
+    Impl& impl = *m_impl;
+    std::scoped_lock lock(impl.mutex);
+    impl.ringBuffer.clear();
+    impl.ringHead = 0u;
+    impl.ringCount = 0u;
+}
+
 EndResult DiagnosticSession::finish(const RunSummaryInput& input) {
     if (m_impl == nullptr) {
         EndResult result;
@@ -649,6 +742,7 @@ EndResult DiagnosticSession::finish(const RunSummaryInput& input) {
         return result;
     }
     Impl& impl = *m_impl;
+    std::scoped_lock lock(impl.mutex);
     if (impl.state == Impl::State::Closed && impl.cachedResult.has_value()) {
         return *impl.cachedResult;
     }

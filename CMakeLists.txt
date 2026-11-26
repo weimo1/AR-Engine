@@ -76,6 +76,9 @@ set(AR_P0_REQUIRED_CONFIGURATIONS Debug RelWithDebInfo)
 # ar_core so a shipped static library has no test entry points.
 option(AR_ENABLE_TEST_HOOKS "Compile the test-only diagnostics fault-injection hooks" OFF)
 
+# Optional Tracy CPU profiling; defaults OFF so release packages and benchmarks carry zero overhead.
+option(AR_ENABLE_TRACY "Enable Tracy CPU profiling instrumentation" OFF)
+
 # The suite is on by default so the verify command table always registers every required case;
 # integration consumers may build the engine without a test suite.
 option(AR_BUILD_TESTS "Build and register the CTest suite" ON)

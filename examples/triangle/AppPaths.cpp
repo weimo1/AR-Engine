@@ -248,6 +248,20 @@ std::expected<fs::path, std::string> currentExecutableDirectory() {
 #endif
 }
 
+std::optional<fs::path> extractExplicitOutputArg(std::span<const std::wstring_view> args) {
+    std::optional<fs::path> explicitOutput;
+    for (std::size_t index = 0; index < args.size(); ++index) {
+        if (args[index] == L"--output" && index + 1 < args.size()) {
+            const std::wstring_view value = args[++index];
+            if (value.empty()) {
+                return std::nullopt;
+            }
+            explicitOutput = fs::path(value);
+        }
+    }
+    return explicitOutput;
+}
+
 std::optional<LaunchOptions>
 parseLaunchOptions(std::span<const std::wstring_view> args, const AppPaths& paths) {
     LaunchOptions options;

@@ -63,6 +63,7 @@ struct StaticInstanceDraw {
     // World-space normal matrix (3 column-major vec4s; w components carry material factors).
     std::array<float, 12> normalFromModel{};
     std::array<float, 4> baseColorFactor{1, 1, 1, 1};
+    bool castShadows = true;
 };
 
 struct StaticIndexedRange {

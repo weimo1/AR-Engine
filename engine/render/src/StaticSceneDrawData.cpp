@@ -45,7 +45,8 @@ packStaticSceneDrawData(const StaticRenderInput& input, StaticDrawLimits limits)
                  draw.mesh});
         }
         const auto index = entry->second;
-        data.instances.push_back({draw.objectId, index, index, draw.modelMatrix, *normalMatrix});
+        data.instances.push_back(
+            {draw.objectId, index, index, draw.modelMatrix, *normalMatrix, draw.castShadows});
     }
     return data;
 }
