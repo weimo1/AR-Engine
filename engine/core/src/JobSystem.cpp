@@ -4,6 +4,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -39,49 +40,35 @@ CancelToken CancelSource::token() const noexcept {
     return CancelToken(m_state);
 }
 
-struct JobHandle::State {
-    mutable std::mutex mutex;
-    mutable std::condition_variable cv;
-    bool done = false;
-    bool cancelled = false;
+namespace detail {
 
-    void markFinished(bool wasCancelled) noexcept {
-        {
-            std::scoped_lock lock(mutex);
-            cancelled = wasCancelled;
-            done = true;
-        }
-        cv.notify_all();
-    }
+struct JobNode {
+    std::atomic<JobStatus> status{JobStatus::Pending};
+    std::atomic<std::uint32_t> unfinishedDeps{0u};
+    std::atomic<bool> dependencyFailed{false};
+    std::atomic<bool> dependencyCancelled{false};
+
+    mutable std::mutex depMutex;
+    bool finalized = false;
+    std::optional<Error> error;
+    std::optional<Error> upstreamError;
+    std::vector<std::shared_ptr<JobNode>> dependents;
+
+    JobLane lane = JobLane::Frame;
+    DependencyFailurePolicy failurePolicy = DependencyFailurePolicy::PropagateFailure;
+    CancelToken cancel;
+    const char* debugName = nullptr;
+    std::move_only_function<std::expected<void, Error>(const CancelToken&)> body;
 };
 
-JobHandle::JobHandle(std::shared_ptr<State> state) noexcept : m_state(std::move(state)) {}
-
-void JobHandle::wait() const {
-    if (m_state == nullptr) {
-        return;
-    }
-    std::unique_lock lock(m_state->mutex);
-    m_state->cv.wait(lock, [this]() { return m_state->done; });
-}
-
-bool JobHandle::done() const noexcept {
-    if (m_state == nullptr) {
-        return true;
-    }
-    std::scoped_lock lock(m_state->mutex);
-    return m_state->done;
-}
-
-bool JobHandle::cancelled() const noexcept {
-    if (m_state == nullptr) {
-        return false;
-    }
-    std::scoped_lock lock(m_state->mutex);
-    return m_state->cancelled;
-}
+} // namespace detail
 
 namespace {
+
+bool isTerminal(JobStatus status) noexcept {
+    return status == JobStatus::Succeeded || status == JobStatus::Cancelled ||
+           status == JobStatus::Failed;
+}
 
 Error makeJobError(ErrorCategory category, ErrorStage stage, std::string message) {
     return Error{category, stage, std::move(message), std::nullopt};
@@ -89,69 +76,309 @@ Error makeJobError(ErrorCategory category, ErrorStage stage, std::string message
 
 } // namespace
 
+bool JobToken::done() const noexcept {
+    if (m_node == nullptr) {
+        return true;
+    }
+    return isTerminal(m_node->status.load(std::memory_order_acquire));
+}
+
+JobStatus JobToken::status() const noexcept {
+    if (m_node == nullptr) {
+        return JobStatus::Succeeded;
+    }
+    return m_node->status.load(std::memory_order_acquire);
+}
+
+JobLane JobToken::lane() const noexcept {
+    return m_node != nullptr ? m_node->lane : JobLane::Frame;
+}
+
+std::optional<Error> JobToken::error() const {
+    if (m_node == nullptr) {
+        return std::nullopt;
+    }
+    std::scoped_lock lock(m_node->depMutex);
+    return m_node->error;
+}
+
+void JobToken::waitBlocking() const {
+    if (m_node == nullptr) {
+        return;
+    }
+    JobStatus current = m_node->status.load(std::memory_order_acquire);
+    while (!isTerminal(current)) {
+        m_node->status.wait(current, std::memory_order_acquire);
+        current = m_node->status.load(std::memory_order_acquire);
+    }
+}
+
+void JobHandle::wait() const {
+    m_token.waitBlocking();
+}
+
+bool JobHandle::done() const noexcept {
+    return m_token.done();
+}
+
+bool JobHandle::cancelled() const noexcept {
+    return m_token.status() == JobStatus::Cancelled;
+}
+
+JobStatus JobHandle::status() const noexcept {
+    return m_token.status();
+}
+
 struct JobSystem::Impl {
-    struct QueuedJob {
-        std::function<void(const CancelToken&)> task;
-        CancelToken cancel;
-        std::shared_ptr<JobHandle::State> state;
+    struct LaneQueue {
+        mutable std::mutex mutex;
+        std::condition_variable cv;
+        std::deque<std::shared_ptr<detail::JobNode>> queue;
+        std::vector<std::thread> workers;
+        bool stopping = false;
     };
 
-    static void executeJobSafe(
-        const std::function<void(const CancelToken&)>& task,
-        const CancelToken& cancel,
-        const std::shared_ptr<JobHandle::State>& state) noexcept {
-        if (cancel.cancelled()) {
-            state->markFinished(true);
-            return;
-        }
-        try {
-            task(cancel);
-        } catch (...) {}
-        state->markFinished(cancel.cancelled());
+    JobSystemConfig config;
+    std::size_t frameWorkers = 0u;
+    std::size_t bgWorkers = 0u;
+    std::atomic<bool> accepting{true};
+    LaneQueue frameLane;
+    LaneQueue bgLane;
+
+    LaneQueue& laneFor(JobLane lane) noexcept {
+        return lane == JobLane::Background ? bgLane : frameLane;
     }
 
-    JobSystemConfig config;
-    mutable std::mutex mutex;
-    std::condition_variable cv;
-    std::deque<QueuedJob> queue;
-    bool accepting = true;
-    bool stopping = false;
-    std::vector<std::thread> workers;
+    bool isSyncMode() const noexcept {
+        return frameWorkers == 0u && bgWorkers == 0u;
+    }
 
-    void workerLoop(std::size_t index) {
-        const std::string threadName = config.threadNamePrefix + "-" + std::to_string(index);
+    void completeNode(
+        const std::shared_ptr<detail::JobNode>& node,
+        JobStatus finalStatus,
+        std::optional<Error> finalError) {
+        std::vector<std::shared_ptr<detail::JobNode>> toNotify;
+        std::optional<Error> errorSnapshot;
+        {
+            std::scoped_lock lock(node->depMutex);
+            if (node->finalized) {
+                return;
+            }
+            node->error = std::move(finalError);
+            if (finalStatus == JobStatus::Failed) {
+                errorSnapshot = node->error;
+            }
+            node->finalized = true;
+            toNotify.swap(node->dependents);
+        }
+        node->status.store(finalStatus, std::memory_order_release);
+        node->status.notify_all();
+
+        // Release callable captures promptly once finished.
+        node->body = nullptr;
+
+        for (auto& dep : toNotify) {
+            if (finalStatus == JobStatus::Failed) {
+                dep->dependencyFailed.store(true, std::memory_order_release);
+                std::scoped_lock depLock(dep->depMutex);
+                if (!dep->upstreamError.has_value()) {
+                    dep->upstreamError = errorSnapshot;
+                }
+            } else if (finalStatus == JobStatus::Cancelled) {
+                dep->dependencyCancelled.store(true, std::memory_order_release);
+            }
+            if (dep->unfinishedDeps.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                dispatchReadyNode(dep);
+            }
+        }
+    }
+
+    void executeNode(const std::shared_ptr<detail::JobNode>& node) {
+        if (node->failurePolicy == DependencyFailurePolicy::PropagateFailure) {
+            if (node->dependencyFailed.load(std::memory_order_acquire)) {
+                std::optional<Error> propagated;
+                {
+                    std::scoped_lock lock(node->depMutex);
+                    propagated = node->upstreamError;
+                }
+                if (!propagated.has_value()) {
+                    propagated = makeJobError(
+                        ErrorCategory::InvalidState,
+                        ErrorStage::Validation,
+                        "prerequisite job failed");
+                }
+                completeNode(node, JobStatus::Failed, std::move(propagated));
+                return;
+            }
+            if (node->dependencyCancelled.load(std::memory_order_acquire) ||
+                node->cancel.cancelled()) {
+                completeNode(
+                    node,
+                    JobStatus::Cancelled,
+                    makeJobError(
+                        ErrorCategory::InvalidState,
+                        ErrorStage::Validation,
+                        "job cancelled before execution"));
+                return;
+            }
+        }
+
+        node->status.store(JobStatus::Running, std::memory_order_release);
+        AR_PROFILE_SCOPE_N("JobSystem::executeNode");
+        try {
+            if (!node->body) {
+                completeNode(node, JobStatus::Succeeded, std::nullopt);
+                return;
+            }
+            std::expected<void, Error> res = node->body(node->cancel);
+            if (!res.has_value()) {
+                completeNode(node, JobStatus::Failed, std::move(res.error()));
+            } else if (node->cancel.cancelled()) {
+                completeNode(
+                    node,
+                    JobStatus::Cancelled,
+                    makeJobError(
+                        ErrorCategory::InvalidState,
+                        ErrorStage::Validation,
+                        "job cancelled during execution"));
+            } else {
+                completeNode(node, JobStatus::Succeeded, std::nullopt);
+            }
+        } catch (const std::exception& ex) {
+            completeNode(
+                node,
+                JobStatus::Failed,
+                makeJobError(
+                    ErrorCategory::InternalError,
+                    ErrorStage::Validation,
+                    std::string("unhandled job exception: ") + ex.what()));
+        } catch (...) {
+            completeNode(
+                node,
+                JobStatus::Failed,
+                makeJobError(
+                    ErrorCategory::InternalError,
+                    ErrorStage::Validation,
+                    "unhandled non-std job exception"));
+        }
+    }
+
+    void dispatchReadyNode(const std::shared_ptr<detail::JobNode>& node) {
+        // Short-circuit failed/cancelled PropagateFailure nodes immediately without queueing
+        // overhead.
+        if (node->failurePolicy == DependencyFailurePolicy::PropagateFailure &&
+            (node->dependencyFailed.load(std::memory_order_acquire) ||
+             node->dependencyCancelled.load(std::memory_order_acquire) ||
+             node->cancel.cancelled())) {
+            executeNode(node);
+            return;
+        }
+
+        if (isSyncMode()) {
+            executeNode(node);
+            return;
+        }
+
+        LaneQueue& target = laneFor(node->lane);
+        bool enqueued = false;
+        {
+            std::scoped_lock lock(target.mutex);
+            if (!target.stopping) {
+                target.queue.push_back(node);
+                enqueued = true;
+            }
+        }
+        if (enqueued) {
+            target.cv.notify_one();
+        } else {
+            completeNode(
+                node,
+                JobStatus::Cancelled,
+                makeJobError(
+                    ErrorCategory::InvalidState,
+                    ErrorStage::Validation,
+                    "JobSystem shutting down"));
+        }
+    }
+
+    bool tryRunOneFrameJob() {
+        std::shared_ptr<detail::JobNode> node;
+        {
+            std::scoped_lock lock(frameLane.mutex);
+            if (frameLane.queue.empty()) {
+                return false;
+            }
+            node = std::move(frameLane.queue.front());
+            frameLane.queue.pop_front();
+        }
+        executeNode(node);
+        return true;
+    }
+
+    void workerLoop(LaneQueue& lane, std::string threadName) {
         AR_PROFILE_THREAD(threadName.c_str());
         for (;;) {
-            QueuedJob job;
+            std::shared_ptr<detail::JobNode> node;
             {
-                std::unique_lock lock(mutex);
-                cv.wait(lock, [this]() { return stopping || !queue.empty(); });
-                if (stopping) {
+                std::unique_lock lock(lane.mutex);
+                lane.cv.wait(lock, [&lane]() { return lane.stopping || !lane.queue.empty(); });
+                if (lane.stopping) {
                     return;
                 }
-                job = std::move(queue.front());
-                queue.pop_front();
+                node = std::move(lane.queue.front());
+                lane.queue.pop_front();
             }
-            AR_PROFILE_SCOPE_N("JobSystem::workerTask");
-            executeJobSafe(job.task, job.cancel, job.state);
+            executeNode(node);
         }
     }
 
     void shutdown() noexcept {
-        std::deque<QueuedJob> unstarted;
-        std::vector<std::thread> threadsToJoin;
+        accepting.store(false, std::memory_order_release);
+
+        std::deque<std::shared_ptr<detail::JobNode>> unstartedFrame;
+        std::deque<std::shared_ptr<detail::JobNode>> unstartedBg;
+        std::vector<std::thread> frameThreads;
+        std::vector<std::thread> bgThreads;
         {
-            std::scoped_lock lock(mutex);
-            accepting = false;
-            stopping = true;
-            unstarted.swap(queue);
-            threadsToJoin.swap(workers);
+            std::scoped_lock lock(frameLane.mutex);
+            frameLane.stopping = true;
+            unstartedFrame.swap(frameLane.queue);
+            frameThreads.swap(frameLane.workers);
         }
-        cv.notify_all();
-        for (auto& job : unstarted) {
-            job.state->markFinished(true);
+        {
+            std::scoped_lock lock(bgLane.mutex);
+            bgLane.stopping = true;
+            unstartedBg.swap(bgLane.queue);
+            bgThreads.swap(bgLane.workers);
         }
-        for (auto& worker : threadsToJoin) {
+        frameLane.cv.notify_all();
+        bgLane.cv.notify_all();
+
+        auto cancelUnstarted = [this](std::deque<std::shared_ptr<detail::JobNode>>& queue) {
+            for (auto& node : queue) {
+                try {
+                    completeNode(
+                        node,
+                        JobStatus::Cancelled,
+                        makeJobError(
+                            ErrorCategory::InvalidState,
+                            ErrorStage::Validation,
+                            "JobSystem shut down before job started"));
+                } catch (...) {
+                    node->status.store(JobStatus::Cancelled, std::memory_order_release);
+                    node->status.notify_all();
+                }
+            }
+        };
+        cancelUnstarted(unstartedFrame);
+        cancelUnstarted(unstartedBg);
+
+        for (auto& worker : frameThreads) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+        for (auto& worker : bgThreads) {
             if (worker.joinable()) {
                 worker.join();
             }
@@ -175,12 +402,34 @@ std::expected<std::unique_ptr<JobSystem>, Error> JobSystem::create(JobSystemConf
     if (config.threadNamePrefix.empty()) {
         config.threadNamePrefix = "ar-worker";
     }
+
     auto impl = std::make_unique<Impl>();
     impl->config = std::move(config);
-    impl->workers.reserve(impl->config.workerCount);
+    impl->frameWorkers = impl->config.workerCount;
+    if (impl->config.backgroundWorkerCount > 0u) {
+        impl->bgWorkers = impl->config.backgroundWorkerCount;
+    } else if (impl->frameWorkers > 0u) {
+        impl->bgWorkers = (std::max)(std::size_t{1u}, impl->frameWorkers / 2u);
+    } else {
+        impl->bgWorkers = 0u;
+    }
+
     try {
-        for (std::size_t i = 0; i < impl->config.workerCount; ++i) {
-            impl->workers.emplace_back([raw = impl.get(), i]() { raw->workerLoop(i); });
+        impl->frameLane.workers.reserve(impl->frameWorkers);
+        for (std::size_t i = 0u; i < impl->frameWorkers; ++i) {
+            std::string name = impl->config.threadNamePrefix + "-frame-" + std::to_string(i);
+            impl->frameLane.workers.emplace_back(
+                [raw = impl.get(), threadName = std::move(name)]() mutable {
+                    raw->workerLoop(raw->frameLane, std::move(threadName));
+                });
+        }
+        impl->bgLane.workers.reserve(impl->bgWorkers);
+        for (std::size_t i = 0u; i < impl->bgWorkers; ++i) {
+            std::string name = impl->config.threadNamePrefix + "-bg-" + std::to_string(i);
+            impl->bgLane.workers.emplace_back(
+                [raw = impl.get(), threadName = std::move(name)]() mutable {
+                    raw->workerLoop(raw->bgLane, std::move(threadName));
+                });
         }
     } catch (const std::exception& ex) {
         impl->shutdown();
@@ -189,19 +438,109 @@ std::expected<std::unique_ptr<JobSystem>, Error> JobSystem::create(JobSystemConf
             ErrorStage::Validation,
             std::string("failed to start JobSystem worker threads: ") + ex.what()));
     }
+
     return std::unique_ptr<JobSystem>(new JobSystem(std::move(impl)));
 }
 
 std::size_t JobSystem::workerCount() const noexcept {
-    return m_impl != nullptr ? m_impl->config.workerCount : 0u;
+    return m_impl != nullptr ? m_impl->frameWorkers : 0u;
+}
+
+std::size_t JobSystem::frameWorkerCount() const noexcept {
+    return m_impl != nullptr ? m_impl->frameWorkers : 0u;
+}
+
+std::size_t JobSystem::backgroundWorkerCount() const noexcept {
+    return m_impl != nullptr ? m_impl->bgWorkers : 0u;
 }
 
 bool JobSystem::accepting() const noexcept {
-    if (m_impl == nullptr) {
-        return false;
+    return m_impl != nullptr && m_impl->accepting.load(std::memory_order_acquire);
+}
+
+std::expected<JobToken, Error> JobSystem::submitErased(
+    const JobSubmitDesc& desc,
+    std::move_only_function<std::expected<void, Error>(const CancelToken&)> body) {
+    if (!body) {
+        return std::unexpected(makeJobError(
+            ErrorCategory::InvalidArguments,
+            ErrorStage::Validation,
+            "JobSystem::submit requires a callable task"));
     }
-    std::scoped_lock lock(m_impl->mutex);
-    return m_impl->accepting;
+    if (m_impl == nullptr || !m_impl->accepting.load(std::memory_order_acquire)) {
+        return std::unexpected(makeJobError(
+            ErrorCategory::InvalidState,
+            ErrorStage::Validation,
+            "JobSystem is not accepting new jobs"));
+    }
+
+    // Backpressure check on target lane queue (only when async).
+    if (!m_impl->isSyncMode() && desc.prerequisites.empty()) {
+        Impl::LaneQueue& lane = m_impl->laneFor(desc.lane);
+        std::scoped_lock lock(lane.mutex);
+        if (lane.stopping || !m_impl->accepting.load(std::memory_order_acquire)) {
+            return std::unexpected(makeJobError(
+                ErrorCategory::InvalidState,
+                ErrorStage::Validation,
+                "JobSystem is no longer accepting new jobs"));
+        }
+        if (lane.queue.size() >= m_impl->config.maxQueuedJobs) {
+            return std::unexpected(makeJobError(
+                ErrorCategory::InvalidState,
+                ErrorStage::Validation,
+                "JobSystem pending queue capacity exhausted"));
+        }
+    }
+
+    auto node = std::make_shared<detail::JobNode>();
+    node->lane = desc.lane;
+    node->failurePolicy = desc.failurePolicy;
+    node->cancel = desc.cancel;
+    node->debugName = desc.debugName;
+    node->body = std::move(body);
+
+    // +1 guards the node from firing before all prerequisites finish attaching.
+    node->unfinishedDeps.store(
+        static_cast<std::uint32_t>(desc.prerequisites.size() + 1u), std::memory_order_release);
+
+    for (const JobToken& prereqToken : desc.prerequisites) {
+        if (!prereqToken.valid()) {
+            node->unfinishedDeps.fetch_sub(1u, std::memory_order_acq_rel);
+            continue;
+        }
+        const auto& prereq = prereqToken.m_node;
+        bool alreadyDone = false;
+        JobStatus prereqStatus = JobStatus::Pending;
+        std::optional<Error> prereqErr;
+        {
+            std::scoped_lock lock(prereq->depMutex);
+            if (!prereq->finalized) {
+                prereq->dependents.push_back(node);
+            } else {
+                alreadyDone = true;
+                prereqStatus = prereq->status.load(std::memory_order_acquire);
+                prereqErr = prereq->error;
+            }
+        }
+        if (alreadyDone) {
+            if (prereqStatus == JobStatus::Failed) {
+                node->dependencyFailed.store(true, std::memory_order_release);
+                std::scoped_lock depLock(node->depMutex);
+                if (!node->upstreamError.has_value()) {
+                    node->upstreamError = std::move(prereqErr);
+                }
+            } else if (prereqStatus == JobStatus::Cancelled) {
+                node->dependencyCancelled.store(true, std::memory_order_release);
+            }
+            node->unfinishedDeps.fetch_sub(1u, std::memory_order_acq_rel);
+        }
+    }
+
+    if (node->unfinishedDeps.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+        m_impl->dispatchReadyNode(node);
+    }
+
+    return JobToken(std::move(node));
 }
 
 std::expected<JobHandle, Error>
@@ -212,45 +551,34 @@ JobSystem::submit(std::function<void(const CancelToken&)> task, CancelToken canc
             ErrorStage::Validation,
             "JobSystem::submit requires a callable task"));
     }
-    if (m_impl == nullptr) {
-        return std::unexpected(makeJobError(
-            ErrorCategory::InvalidState, ErrorStage::Validation, "JobSystem is not initialized"));
+    JobSubmitDesc desc{};
+    desc.lane = JobLane::Frame;
+    desc.cancel = std::move(cancel);
+    auto tokenRes = submitErased(
+        desc, [fn = std::move(task)](const CancelToken& tok) -> std::expected<void, Error> {
+            fn(tok);
+            return {};
+        });
+    if (!tokenRes.has_value()) {
+        return std::unexpected(std::move(tokenRes.error()));
     }
+    return JobHandle(std::move(*tokenRes));
+}
 
-    auto state = std::make_shared<JobHandle::State>();
-    if (m_impl->config.workerCount == 0u) {
-        {
-            std::scoped_lock lock(m_impl->mutex);
-            if (!m_impl->accepting) {
-                return std::unexpected(makeJobError(
-                    ErrorCategory::InvalidState,
-                    ErrorStage::Validation,
-                    "JobSystem is no longer accepting new jobs"));
-            }
-        }
-        AR_PROFILE_SCOPE_N("JobSystem::syncTask");
-        Impl::executeJobSafe(task, cancel, state);
-        return JobHandle(std::move(state));
+void JobSystem::wait(const JobToken& token) {
+    if (!token.valid() || m_impl == nullptr) {
+        return;
     }
-
-    {
-        std::scoped_lock lock(m_impl->mutex);
-        if (!m_impl->accepting) {
-            return std::unexpected(makeJobError(
-                ErrorCategory::InvalidState,
-                ErrorStage::Validation,
-                "JobSystem is no longer accepting new jobs"));
-        }
-        if (m_impl->queue.size() >= m_impl->config.maxQueuedJobs) {
-            return std::unexpected(makeJobError(
-                ErrorCategory::InvalidState,
-                ErrorStage::Validation,
-                "JobSystem pending queue capacity exhausted"));
-        }
-        m_impl->queue.push_back(Impl::QueuedJob{std::move(task), std::move(cancel), state});
+    if (token.lane() != JobLane::Frame || m_impl->isSyncMode()) {
+        token.waitBlocking();
+        return;
     }
-    m_impl->cv.notify_one();
-    return JobHandle(std::move(state));
+    // Frame-lane Help-While-Waiting: never starve or deadlock nested Frame waits/parallelFor.
+    while (!token.done()) {
+        if (!m_impl->tryRunOneFrameJob()) {
+            std::this_thread::yield();
+        }
+    }
 }
 
 std::expected<void, Error> JobSystem::parallelFor(
@@ -275,50 +603,132 @@ std::expected<void, Error> JobSystem::parallelFor(
     }
 
     const std::size_t chunks = (count + grainSize - 1u) / grainSize;
-    if (m_impl->config.workerCount == 0u || chunks <= 1u) {
-        for (std::size_t chunk = 0; chunk < chunks; ++chunk) {
-            if (cancel.cancelled()) {
-                break;
+    if (m_impl->frameWorkers == 0u || chunks <= 1u) {
+        try {
+            for (std::size_t chunk = 0u; chunk < chunks; ++chunk) {
+                if (cancel.cancelled()) {
+                    break;
+                }
+                const std::size_t begin = chunk * grainSize;
+                const std::size_t end = (std::min)(begin + grainSize, count);
+                fn(begin, end, cancel);
             }
-            const std::size_t begin = chunk * grainSize;
-            const std::size_t end = std::min(begin + grainSize, count);
-            fn(begin, end, cancel);
+        } catch (const std::exception& ex) {
+            return std::unexpected(makeJobError(
+                ErrorCategory::InternalError,
+                ErrorStage::Validation,
+                std::string("unhandled parallelFor exception: ") + ex.what()));
+        } catch (...) {
+            return std::unexpected(makeJobError(
+                ErrorCategory::InternalError,
+                ErrorStage::Validation,
+                "unhandled non-std parallelFor exception"));
         }
         return {};
     }
 
-    std::vector<JobHandle> handles;
-    handles.reserve(chunks - 1u);
-    for (std::size_t chunk = 0; chunk + 1u < chunks; ++chunk) {
-        const std::size_t begin = chunk * grainSize;
-        const std::size_t end = std::min(begin + grainSize, count);
-        auto submitted =
-            submit([&fn, begin, end](const CancelToken& token) { fn(begin, end, token); }, cancel);
-        if (submitted.has_value()) {
-            handles.push_back(std::move(*submitted));
-        } else {
-            // Queue full or shutting down: execute overflow chunk inline on the calling thread.
-            if (!cancel.cancelled()) {
-                fn(begin, end, cancel);
+    // WorkStealingRange: decouple queue slots from iteration chunks for optimal load balance.
+    struct WorkStealingRange {
+        std::atomic<std::size_t> next{0u};
+        std::atomic<bool> failed{false};
+        std::size_t count = 0u;
+        std::size_t grain = 1u;
+    };
+    WorkStealingRange range{};
+    range.count = count;
+    range.grain = grainSize;
+
+    auto drainRange = [&range, &fn](const CancelToken& tok) {
+        for (;;) {
+            if (tok.cancelled() || range.failed.load(std::memory_order_acquire)) {
+                return;
+            }
+            const std::size_t begin = range.next.fetch_add(range.grain, std::memory_order_relaxed);
+            if (begin >= range.count) {
+                return;
+            }
+            const std::size_t end = (std::min)(begin + range.grain, range.count);
+            fn(begin, end, tok);
+        }
+    };
+
+    const std::size_t helperCount = (std::min)(chunks - 1u, m_impl->frameWorkers);
+    std::vector<JobToken> helpers;
+    helpers.reserve(helperCount);
+
+    // Guarantee every submitted helper finishes before stack-local range/drainRange go out of
+    // scope.
+    struct HelperJoinGuard {
+        JobSystem* self = nullptr;
+        std::vector<JobToken>* tokens = nullptr;
+        ~HelperJoinGuard() {
+            if (self != nullptr && tokens != nullptr) {
+                for (const JobToken& helper : *tokens) {
+                    self->wait(helper);
+                }
             }
         }
+    } joinGuard{this, &helpers};
+
+    JobSubmitDesc helperDesc{};
+    helperDesc.lane = JobLane::Frame;
+    helperDesc.cancel = cancel;
+    for (std::size_t i = 0u; i < helperCount; ++i) {
+        auto tok = submitErased(
+            helperDesc, [&drainRange, &range](const CancelToken& t) -> std::expected<void, Error> {
+                try {
+                    drainRange(t);
+                    return {};
+                } catch (...) {
+                    range.failed.store(true, std::memory_order_release);
+                    throw;
+                }
+            });
+        if (tok.has_value()) {
+            helpers.push_back(std::move(*tok));
+        }
     }
-    const std::size_t lastBegin = (chunks - 1u) * grainSize;
-    if (!cancel.cancelled()) {
-        fn(lastBegin, count, cancel);
+
+    std::optional<Error> callerError;
+    try {
+        drainRange(cancel);
+    } catch (const std::exception& ex) {
+        range.failed.store(true, std::memory_order_release);
+        callerError = makeJobError(
+            ErrorCategory::InternalError,
+            ErrorStage::Validation,
+            std::string("unhandled parallelFor exception: ") + ex.what());
+    } catch (...) {
+        range.failed.store(true, std::memory_order_release);
+        callerError = makeJobError(
+            ErrorCategory::InternalError,
+            ErrorStage::Validation,
+            "unhandled non-std parallelFor exception");
     }
-    for (const auto& handle : handles) {
-        handle.wait();
+
+    std::optional<Error> helperError;
+    for (const JobToken& helper : helpers) {
+        wait(helper);
+        if (!helperError.has_value() && helper.status() == JobStatus::Failed) {
+            helperError = helper.error().value_or(makeJobError(
+                ErrorCategory::InternalError, ErrorStage::Validation, "parallelFor worker failed"));
+        }
+    }
+    helpers.clear();
+
+    if (callerError.has_value()) {
+        return std::unexpected(std::move(*callerError));
+    }
+    if (helperError.has_value()) {
+        return std::unexpected(std::move(*helperError));
     }
     return {};
 }
 
 void JobSystem::stopAccepting() noexcept {
-    if (m_impl == nullptr) {
-        return;
+    if (m_impl != nullptr) {
+        m_impl->accepting.store(false, std::memory_order_release);
     }
-    std::scoped_lock lock(m_impl->mutex);
-    m_impl->accepting = false;
 }
 
 void JobSystem::shutdown() noexcept {

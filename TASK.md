@@ -6,7 +6,9 @@
 
 ## 当前阶段
 
-P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视口与停靠式编辑器工作台）、E1a（HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质与按效果 Pass 拆分）均已收口通过双配置门禁与 DSH 独立评审（122/122 零警告）。下一里程碑按第二阶段计划进入 E1b（透明裁剪与混合、点光源/聚光灯）与 E1c（后处理与综合场景）。各批方案与验收入口见[毕业交付的五项技术方案](docs/实施路线与阶段计划.md#毕业交付的五项技术方案)、[E2 技术方案](openspec/changes/e2-dockable-editor-shell/design.md)及 [E1a 技术方案](openspec/changes/e1a-hdr-ibl-and-pbr-materials/design.md)。
+P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视口与停靠式编辑器工作台）、E1a（HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质与按效果 Pass 拆分）均已收口通过双配置门禁与 DSH 独立评审（122/122 零警告），作为后续重构的回归安全网。
+
+**路线调整（2026-11-28 已确认）**：E1b（透明与多光源）、E1c（后处理）、E3（拾取/Gizmo/Undo）、E4 与 E5 **暂挂顺延**，当前优先执行[全引擎架构重塑总方案](docs/架构重塑/全引擎架构重塑总方案.md)的 Phase 1–5（`core` → 6 层 `rhi` → Shader/PSO → 动态 `RenderGraph` 与自治 Pass → `RenderWorld` / 新 `scene`/`assets`/`runtime` 解耦），完成后于 Phase 6 在洁净底座上恢复上述特性开发。**R1（Phase 1，`ar_core` 基础原语，T61–T63）已收口通过双配置 125/125 零警告门禁与 DSH 独立评审 `PASS`（`17e009da`）**，下一步启动 **Phase 2（`ar_rhi` 六层底座重构）**。
 
 ## 任务队列
 
@@ -227,6 +229,20 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - [x] T60 E1a HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质、按效果 Pass 拆分与异步环境/材质编辑（E1a-0~E1a-3）：收口 E2 三项复核改进（`SceneOutline` 发布期预建并按 `outlineRevision` 窄化失效粒度、`EditorShell` Hierarchy 树缓存与 `buildFontAtlas` 上限修复、`Attachment` 下沉 `DeviceResources`）；新增 `EnvironmentAsset` 受控 `.hdr` 解码（原地校验与直读 `stb` 缓冲降采样、SHA-256 身份）、`TangentSpace` MikkTSpace 确定性切线拆点与完整 glTF PBR 提取（normal/emissive/occlusion/doubleSided/共享 `KHR_texture_transform`）、48B 顶点 / 128B 材质 / 256B `LightingFrameGpu` / 40B 探针及确定性可取消 CPU IBL 烘焙；升级 4 目标 GBuffer（`EmissiveAo`）、8 通道 Debug View、Set 256 槽 / Heap 339 槽、硬件 sRGB/UNORM 按用途视图、动态 `environmentSpecularMipCount`（1–8）Render Graph 契约、预乘 Alpha Reverse-Z `skybox.frag`（14 个产品 Shader，零 `DemoteToHelperInvocation` 依赖）与 `GpuFrameTimings::skyboxMs`，并按效果拆分 `engine/render/src/passes/*` 与 `engine/rhi/src/vulkan/passes/*`（含 RenderDoc 区域标签）；在 `RuntimeSession` 与 `EditorShell` 落地 `JobSystem` 异步环境请求/取消/回滚/关停汇合、内置 `studio_sky.hdr`、共享/单实例覆写材质编辑与 Sky/Material Inspector；统一根 `build/` 双配置干净门禁 Debug 与 RelWithDebInfo 各 122/122（含 40 项 `gpu` + Sync Validation）零警告通过，三项架构复核收口修复后受影响 8/8 双配置再通，DSH 独立评审终树 `f2d99d28` PASS（首轮 + 增量复核均独立复跑 4 项用例通过）。
   - 验收：`assets-hdr-and-pbr-material`、`render-environment-bake`、`render-graph-plan`（含 3/6 层 mip 全覆盖）、`render-presentation-spec`、`rhi-descriptor-heap-scene-layout`、`runtime-observation-settings`、`editor-layout-and-selection`、`sample-skybox-and-pbr-parity`（`gpu`，Set/Heap + Sync Validation 含 6/3 层 mip、负缩放切线、双面法线、AO/Emissive/UV、天空盒、异步取消回滚与材质覆写）及既有展示室/安装包全量双配置 122/122 零警告通过，DSH 独立评审 `PASS`。
 
+### R1：全引擎架构重塑 Phase 1（`ar_core` 基础原语、数学几何、内存模型与新一代 `JobSystem`）
+
+参见 [R1 提案](openspec/changes/r1-core-primitives/proposal.md) 与 [01 core 与内存并发](docs/架构重塑/01-core与内存并发.md)。在 E1a 冻结基线之上零破坏补齐 `ar_core` 现代底层原语，不改动既有模块行为与 122 项回归。
+
+- [x] T61 `ar_core` 基础工具、断言守卫、显式 `CVarRegistry` 与统一数学/几何/颜色：落地 `Assert`/`ThreadAffinity`（Release 内联零开销）/`BitFlags`/`Clock`/`Hash`/`Uuid`/`NameId`/显式无单例 `CVarRegistry` 及 `Math`/`Bounds`/`Color`（CMake `PUBLIC` 锁定 `glm::glm`、`GLM_FORCE_RADIANS`、`GLM_FORCE_DEPTH_ZERO_TO_ONE`，不反转右手系）；`core-utils-and-math` 与公开头探针全过，双配置 125/125 零警告，DSH 独立评审 `17e009da` PASS。
+  - 目标：新增 `Assert.h`、`ThreadAffinity.h`、`BitFlags.h`、`Clock.h`、`Hash.h`、`Uuid.h`、`CVar.h`、`Math.h`（CMake `PUBLIC` 锁定 `GLM_FORCE_RADIANS` 与 `GLM_FORCE_DEPTH_ZERO_TO_ONE`）、`Bounds.h`、`Color.h` 及实现与公开头探针。
+  - 验收：CTest `core-utils-and-math` 与 `public-headers` 通过，增量构建零警告。
+- [x] T62 `ar_core` 8 字节世代句柄、双槽表与帧级/块级 CPU 内存原语：落地 8B `Handle<Tag>`（校验非零索引与世代）、`SlotPool`/`DenseSlotMap`（12-bit 池盐 + 局部 20-bit 世代耗尽停槽防 ABA）、`FrameLinearArena`（对齐/溢出防护/Debug `0xCD` 毒药/PMR 适配）、`FixedBlockPool`（构造异常归还槽位）与 `MemoryTag` 原子预算统计；`core-handle-and-memory` 与公开头探针全过，双配置 125/125 零警告，DSH 独立评审 `17e009da` PASS。
+  - 目标：新增 `Handle.h`、`SlotPool.h`（`SlotPool` + `DenseSlotMap`）、`Memory.h`（`kCacheLineSize`、`FrameLinearArena` + `ArenaMemoryResource`、`FixedBlockPool`、`MemoryTag`）及公开头探针。
+  - 验收：CTest `core-handle-and-memory` 与 `public-headers` 通过，增量构建零警告。
+- [x] T63 `ar_core` 新一代双车道 DAG `JobSystem` 与 `MainThreadInbox`：保留既有 `JobSystem` 兼容接口，落地 `Frame`/`Background` 双车道物理隔离、`WorkStealingRange` `parallelFor`（RAII 汇合防栈悬空 + 异常统一转 `Error`）、Frame 车道 Help-While-Waiting 防嵌套死锁、`TaskOutcome<T>`/`TaskHandle<T>`、DAG `prerequisites` 失败传播（`PropagateFailure`/`RunAlways`）、对称双车道关闭及有界 `MainThreadInbox<T>` 无死锁关闭；`core-job-system-v2` 与 `core-job-system-and-log-ring` 全绿，双配置 125/125 零警告，DSH 独立评审 `17e009da` PASS。
+  - 目标：保留既有 `JobSystem` 兼容接口，扩展双车道（`Frame`/`Background`）、`WorkStealingRange`、Frame 车道 `Help-While-Waiting` 防嵌套死锁、`TaskOutcome<T>`/`TaskHandle<T>`、DAG `prerequisites` 失败传播（`JobStatus::Failed` + `PropagateFailure`/`RunAlways`）及 `MainThreadInbox<T>`。
+  - 验收：CTest `core-job-system-v2` 与既有 `core-job-system-and-log-ring` 全绿，增量构建零警告。
+
 ## 人工待办（不阻塞队列）
 
 - 云端 “Engine CPU build and test” 使用 `--no-gpu`，已配置自动触发与 vcpkg 二进制缓存。后续通过对应提交的 GitHub Actions 日志核对 Windows runner 与缓存命中。
@@ -234,6 +250,8 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - 首次使用自动循环前：修正 Codex CLI 的默认模型（见 [自动运行](docs/workflow/自动运行.md) 的注意事项），设置 `CLAUDE_CODE_GIT_BASH_PATH`，然后用 `--max-tasks 1` 试跑 T01。
 
 ## 待办池（建议级，不阻塞）
+
+- T61–T63（R1）评审观察与后续约束（C-20/C-21）：`JobSystem` 带 `prerequisites` 节点在 `dispatchReadyNode` 就绪入队时补齐 `maxQueuedJobs` 背压策略或明确契约（C-20），并补齐 `maxQueuedJobs` 拒绝、shutdown 队列取消与 hybrid（`workerCount=0` + `backgroundWorkerCount>0`）边界用例；`SlotPool`/`DenseSlotMap::clear()` 须推进池盐/代数使既有句柄失效并补测（C-21，Phase 2 RHI Store 接入前收口），另补 20-bit 世代耗尽边界测试；`FrameLinearArena` 明确非 2 次幂对齐策略、`decomposeTrs` 文档注明仅限非退化 TRS；Phase 2/5 集成时补 JobSystem/Arena/SlotPool 负载基准；`05`/`06` 实施前统一收紧 `AssetId` 单一身份规则并与 R1 `Handle` 退役失效语义对齐。
 
 - T60 评审观察：后续进入 E1c（Bloom/GTAO 等带私有管线、临时资源或历史状态的效果）时，将对应效果专有管线与状态从 `Presentation` / `PipelineKind` 迁出至效果自有对象；`docs/standards/渲染Pass设计规范.md:28` 中“录制入口位于 `PresentationPasses.cpp`”可在后续文档同步时更新指向 `passes/*.cpp`；非 indirect 的 bindless 路径忽略 normal/emissive/AO 贴图边界可补充到模块文档；编辑器拖动材质/变换滑杆触发整场景重发布 + `drainFrames` 的帧停顿及 IBL 烘焙耗时基线待后续补实测采样与按需做局部 SSBO 更新；`sample-skybox-and-pbr-parity` 仅在 1.4 真机运行，云端 `--no-gpu` CI 与 RenderDoc 抓帧按里程碑安排补录。
 

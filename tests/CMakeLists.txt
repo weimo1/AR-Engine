@@ -19,6 +19,9 @@ set(AR_TEST_OUTPUT_ROOT "${CMAKE_BINARY_DIR}/test-output")
 add_executable(ar_core_tests
     core/test_diagnostics.cpp
     core/test_job_system_and_log_ring.cpp
+    core/test_core_utils_and_math.cpp
+    core/test_handle_and_memory.cpp
+    core/test_job_system_v2.cpp
 )
 target_link_libraries(ar_core_tests
     PRIVATE
@@ -54,6 +57,9 @@ set(AR_REQUIRED_CORE_CASES
     core-summary-conflicts
     core-event-encoding-failure
     core-job-system-and-log-ring
+    core-utils-and-math
+    core-handle-and-memory
+    core-job-system-v2
 )
 foreach(case IN LISTS AR_REQUIRED_CORE_CASES)
     add_test(NAME ${case} COMMAND ar_core_tests "[${case}]")
@@ -286,6 +292,11 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_diagnostics.cpp
     public_headers/header_core_profile.cpp
     public_headers/header_core_job_system.cpp
+    public_headers/header_core_utils.cpp
+    public_headers/header_core_cvar.cpp
+    public_headers/header_core_math.cpp
+    public_headers/header_core_handle.cpp
+    public_headers/header_core_memory.cpp
     public_headers/header_rhi_loader_source.cpp
     public_headers/header_rhi_capabilities.cpp
     public_headers/header_rhi_buffer.cpp
