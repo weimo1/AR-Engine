@@ -1,5 +1,22 @@
 # rhi 模块
 
+## 内部代码组织
+
+2026-11-11 用户同意沿 Flower 的职责划分明确 RHI 代码组织，采用 [代码架构规范](../../standards/代码架构规范.md)。公开入口继续由 `RhiSession` 组织启动、失败回滚和关闭。Vulkan 对象按所有权与生命周期拆分，源码优先在 `src/vulkan/` 按职责平铺。下表名称是候选文件或对象名，按对应能力落地。
+
+| 职责 | 代码落点 | 所有权与使用边界 |
+| --- | --- | --- |
+| 会话组合 | `RhiSession` | 组织加载器、instance、设备和呈现；统一安排关闭并汇总失败 |
+| 加载与实例 | `VulkanLoader`、`VulkanInstance` | 各自管理 OS 库与入口、instance 与 Validation messenger；入口存活到所有借用对象释放 |
+| 设备 | `VulkanDevice` | 组织物理设备查询与选择，持有逻辑设备；队列随设备释放 |
+| 呈现 | `Presentation` | 借用设备、队列及 surface，持有交换链、视图及帧上下文；负责获取、录制、提交、呈现和重建顺序 |
+| 图形管线 | `GraphicsPipeline` | 管线和 layout 的具体私有对象；按实际颜色格式和 SPIR-V 创建，按最后一次 GPU 使用释放 |
+| 图像读回 | `ImageReadback` | 组织复制与已完成像素读取；返回自有数据，PNG 编码由示例或调用方负责 |
+
+当前 `RhiSession.cpp` 仍集中加载、设备与回滚，`Presentation.cpp` 仍包含管线和读回。T06 先明确交换链重建涉及的视图、格式依赖管线、读回缓冲和在途帧。随后的拆分沿同一所有权及关闭语义，使用既有清屏、三角形、截图和重建用例验证。
+
+P2a 随 VMA、Buffer/Image/View、上传和退役落地 `resources/`，读回逐步复用通用资源能力。公开资源接口用类型化句柄表达身份，退役同时明确 CPU 失效和 GPU 安全释放条件。P2b 随 Set Bindless 落地 `binding/`，统一槽位和资源映射的生命周期。P5 在该边界内加入 Heap 实现。帧上下文及命令提交出现实际复用方时，再从呈现中抽出对应实现。各切片的签名、同步协议与验收由当期方案定义。
+
 ## P2a 资源与上传
 
 `RhiSession` 在逻辑设备就绪后组合私有 `resources/`。资源层持有一个 VMA allocator，动态 Vulkan 入口来自现有加载器。VMA 实现只在一个私有编译单元实例化。Buffer 和 Image 各自绑定 allocation，ImageView 借用所属 Image。仅能力查询的会话沿用既有入口。

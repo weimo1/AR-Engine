@@ -1,16 +1,16 @@
 # 模块文档入口
 
-2026-10-23。这里按模块组织长期设计。阶段范围、验收与实际进度见 [P0 变更](../../openspec/changes/bootstrap-engine-p0/tasks.md)。组织、命名及变更流程统一见 [文档体系与确认机制](../workflow/文档体系与确认机制.md)。
+这里按模块组织长期设计。2026-11-27 补充统一入口，各层抽象、所有权、已有实现与候选缺口见[全引擎抽象对照](../第二阶段/架构接口与诊断.md#全引擎抽象阅读入口)。阶段范围及实际进度见 [TASK.md](../../TASK.md)。下表原有“当前边界”保留早期设计与交付语境，阅读第二阶段实现时使用任务记录和新方案核对。组织、命名及变更流程统一见 [文档体系与确认机制](../workflow/文档体系与确认机制.md)。
 
 | 模块 | 长期入口 | 当前边界 |
 | --- | --- | --- |
 | core | [core](core/README.md) | 基础职责已确认；P0 最小诊断、错误和摘要已实现 |
-| rhi | [rhi](rhi/README.md) | 底层职责已确认；P0 基础加载与查询已实现，关闭后报告失效和进程隔离待收口 |
-| runtime | [runtime](runtime/README.md) | 模块组合及scene到render的提取边界已确认；详细接口未交付 |
-| platform | [platform](platform/README.md) | 窗口、事件及呈现所需的平台接入 |
-| scene | [scene](scene/README.md) | 权威场景数据与render分离已确认；未实施 |
-| assets | [assets](assets/README.md) | P3b 首批 CPU 资产加载与共享；方案已准备，未实施 |
-| render | [render](render/README.md) | 持久场景、视图、缓存及未来GI扩展边界已确认；未实施 |
+| rhi | [rhi](rhi/README.md) | 底层职责已确认；P0–P2b、P3a/P4a 执行与 T37 Heap 布局规划已实现，T38–T39 Heap 读写与退役在途 |
+| runtime | [runtime](runtime/README.md) | 模块组合、窗口帧循环及 scene 到 render 的静态场景同步提取已实现 |
+| platform | [platform](platform/README.md) | 窗口、事件及呈现所需的平台接入（GLFW 3.4 已实现） |
+| scene | [scene](scene/README.md) | 权威场景数据与 render 分离已确认；T23 已实现静态场景保存、重开与同步提取 |
+| assets | [assets](assets/README.md) | T22/T26 已实现静态 glTF/PNG 加载、不透明材质解析与 CPU 缓存共享 |
+| render | [render](render/README.md) | 已实现 CPU 剔除参考、IBL 预计算、轻量 Render Graph 规划与静态场景打包；具体 Pass 管线待 P5 第一批后从 rhi 归位 |
 
 构建、工作流和跨模块变更见 [模块与变更索引](../workflow/模块与变更索引.md)。tools/probe 是可执行探针工具，不因为有目录就认定为运行时模块。其他模块按已确认方案和实际工作建立，不预建一排空文档。
 

@@ -76,17 +76,18 @@ python -m unittest discover -s scripts/tests -v
 
 ## 评审与交付
 
-每个开发任务按 [AGENTS.md](../../AGENTS.md) 先核对技术方案，再执行 TDD 和构建检查。开发中用 `--fast`，收尾运行 `python scripts/build_checks.py` 的完整门禁。通过后，只暂存本批差异并生成 OCR 输入：
+每个开发任务按 [AGENTS.md](../../AGENTS.md) 核对技术方案、执行 TDD 并按分级规则完成验收（日常切片走增量编译与受影响 CTest，里程碑首次收口或构建/依赖改动走一次全量双配置门禁；阻断修复只增量编译并重跑受影响用例，不再全量重编）。随后只暂存本批差异，直接把本批 change-id、暂存差异（`git diff --cached` 与暂存树哈希）、适用方案和实际测试结果转交 DSH 独立代码审查对话（不再运行 `prepare_review.py` 生成全量源码快照、副本目录或 `ocr.git`）。
 
-```powershell
-python scripts/prepare_review.py --change <change-id>
-```
-
-脚本用 OCR 的离线预览筛选文件，记录排除项及输入快照。把打印的目录、方案章节和实际测试结果交给未参与本批实现的 Codex 评审者。评审者按差异和调用方给出阻断意见或通过结论。修复阻断项后重跑受影响的检查，并让同一评审者复核修复差异。OCR 输入无法准备、缺少独立评审结论或额度耗尽时，保留差异，暂停勾选和提交。
+DSH 按 [独立代码评审规程](DSH独立代码评审规程.md) 直接在仓库只读审查暂存差异、相关源码和工程证据，并返回标准回执。
 
 提交时由 Git hook 检查暂存内容和提交信息。GitHub Actions 的共享检查在推送 main、PR 或手动触发时运行，使用 `workflow.py ci` 检查文档、Python 工具测试和 OpenSpec。共享检查保留 OCR 安装，因为其中有使用真实 OCR 二进制的离线文件筛选测试。
 
-引擎 CPU Action 由手动触发，先核对 runner 的工具链，再使用 `build_checks.py` 编译和运行 CTest。GitHub 验证按实际提交和运行结果记录。OpenSpec 归档以适用验收完成为依据。
+引擎 CPU Action 在推送 main 和 PR 时自动触发，先核对 runner 的工具链，再使用 `build_checks.py` 编译和运行 CTest。GitHub 验证按实际提交和运行结果记录。OpenSpec 归档以适用验收完成为依据。
+
+### GitHub Actions 操作
+
+远程 CI 优先使用已登录的 GitHub CLI（`gh`）。获得推送授权后，用 `git push` 发布提交。推送到 main 和 PR 会自动触发 Workflow checks 和 CPU 构建。需要补跑 CPU 构建时，使用 `gh workflow run p0-cpu-build.yml --ref main` 手动触发。用 `gh run list --commit <完整提交 SHA>` 和 `gh run view <run-id>` 核对运行对应的提交，使用 `gh run watch <run-id> --exit-status` 等待结果。失败时用 `gh run view <run-id> --log-failed` 查失败日志，需要产物时用 `gh run download <run-id>` 下载到仓库的 build/ 目录。
+
 
 ## Token 用量记录
 

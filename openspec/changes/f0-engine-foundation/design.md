@@ -1,5 +1,7 @@
 # F0 技术设计
 
+代码职责、现有接口与待补的并发/发布验证见[详细基础方案](../../../docs/第二阶段/F0基础与并发.md)，后续视口与画质共用的诊断契约见[架构接口与诊断](../../../docs/第二阶段/架构接口与诊断.md)。
+
 ## 1. 子切片边界与模块依赖
 
 F0 按 `F0-1 → F0-2 → F0-3` 三个独立可定位子切片实施，不改变 `core ← rhi ← render` 与 `ar_scene` 不链接 `ar_assets` 的既有边界：
@@ -19,7 +21,7 @@ flowchart LR
 - **配置隔离**：所有 `.spv` 与 `shader-manifest.json` 输出到 `${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/`；`Debug` profile 附加 `-g`，`RelWithDebInfo`/`Release` profile 附加 `-O`，避免同一生成树双配置构建互相覆盖。
 
 ### 2.2 双重身份与传递 include 追踪（兼容 VS MSBuild）
-- VS 2026 MSBuild 不原生支持 Ninja 风格 `DEPFILE`，因此由 `scripts/compile_shader.py` 统一执行：
+- 当前实现选择由 `scripts/compile_shader.py` 收集依赖并计算内容身份，由每次构建的轻量检查决定是否调用编译器。Visual Studio 生成器的 DEPFILE 支持应按固定 CMake 版本核对，本方案不以“VS 不支持”作为选择脚本的依据。脚本当前按字面量 include 收集依赖，其支持子集与中断恢复验证见详细基础方案。执行流程为：
   1. 解析 C++ 绑定容量常量（`SetBindingLimits.h`）并与清单宏合并，按 key 排序归一化，拒绝重复/冲突宏与非法宏名；
   2. 递归解析每个源码中的 `#include "..."`（含多级传递 include），拒绝缺失头文件与循环 include，收集有序传递依赖文件及其 SHA-256；
   3. 计算 **逻辑变体身份 `logical_variant_id`** = `sha256(canonical({id, source, stage, entry, target_env, canonical_defines, extra_flags}))`；
@@ -37,7 +39,7 @@ flowchart LR
 - **关闭与所有权协议**：
   - `DiagnosticSession::emit` 内部加轻量锁并写入定容内存环形缓冲（默认 2,048 条），提供只读快照拷贝接口；
   - `core::JobSystem` 持有固定数量 worker 线程（`workerCount == 0` 时在调用线程同步执行），任务仅捕获值数据、`CancelToken` 与请求代数，不持可变场景或诊断会话裸引用；
-  - 关闭/切场景顺序：`stopAccepting()` → 递增场景代数并置取消 → `waitAndShutdown()`（阻塞等待在途 worker 全部退出）→ 丢弃过期代数结果 → GPU 资源按完成条件退役 → `DiagnosticSession::finish()`。
+  - 会话关闭顺序：`stopAccepting()` → 递增场景代数并置取消 → `shutdown()`（现有 JobSystem 接口，汇合 worker）→ 丢弃过期代数结果 → GPU 资源按完成条件退役 → `DiagnosticSession::finish()`。普通场景切换只取消旧场景请求并递增代数，线程池可继续存活。
 
 ## 4. F0-3：层级化 `scene` 与稳定 ID
 

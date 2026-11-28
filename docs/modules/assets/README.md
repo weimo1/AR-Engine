@@ -2,7 +2,7 @@
 
 ## 状态与依据
 
-依赖选型见 [ADR-0007](../../adr/0007-基础构建与第三方依赖选型.md)。以下为 [P3b 技术方案](../../../openspec/changes/p3b-static-scene-assets/design.md)中的首批落点，尚未实现。
+依赖选型见 [ADR-0007](../../adr/0007-基础构建与第三方依赖选型.md)。[P3b 技术方案](../../../openspec/changes/p3b-static-scene-assets/design.md)中的 T22 已实现静态 glTF/PNG 加载；双配置测试和 DSH 独立评审已通过。
 
 ## 职责与模块关系
 
