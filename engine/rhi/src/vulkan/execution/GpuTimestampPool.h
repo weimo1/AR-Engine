@@ -63,8 +63,8 @@ public:
     acquireForRecording(std::span<const std::uint64_t, kMaxPhysicalQueues> completedValues);
 
     // Commit a recorded batch after QueueScheduler::submitCommands() succeeds.
-    void commitRecording(
-        RecordingHandle&& handle, std::uint64_t submittedFrame, SyncPoint submitPoint);
+    void
+    commitRecording(RecordingHandle&& handle, std::uint64_t submittedFrame, SyncPoint submitPoint);
 
     // Release a recording slot immediately without submitting.
     void discardRecording(RecordingHandle&& handle) noexcept;

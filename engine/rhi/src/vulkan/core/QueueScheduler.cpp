@@ -333,11 +333,9 @@ QueueScheduler::refreshCompletedValues() {
                 "vkGetSemaphoreCounterValue failed: " + detail::vkResultName(res),
                 vkOrigin(res)));
         }
-        std::uint64_t prev =
-            m_impl->queues[i].cachedCompletedValue.load(std::memory_order_relaxed);
+        std::uint64_t prev = m_impl->queues[i].cachedCompletedValue.load(std::memory_order_relaxed);
         while (value > prev && !m_impl->queues[i].cachedCompletedValue.compare_exchange_weak(
-                                   prev, value, std::memory_order_release)) {
-        }
+                                   prev, value, std::memory_order_release)) {}
         out[i] = (std::max)(prev, value);
     }
     return out;
@@ -358,9 +356,7 @@ std::expected<bool, core::Error> QueueScheduler::isComplete(SyncPoint point) con
     }
     if (m_impl->deviceLost.load(std::memory_order_acquire)) {
         return std::unexpected(queueError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Output,
-            "device is lost"));
+            core::ErrorCategory::InvalidState, core::ErrorStage::Output, "device is lost"));
     }
     std::uint64_t current = 0u;
     const VkResult res = m_impl->vulkan->table().vkGetSemaphoreCounterValue(
@@ -379,13 +375,11 @@ std::expected<bool, core::Error> QueueScheduler::isComplete(SyncPoint point) con
         m_impl->queues[point.queueId].cachedCompletedValue.load(std::memory_order_relaxed);
     while (current > prev &&
            !m_impl->queues[point.queueId].cachedCompletedValue.compare_exchange_weak(
-               prev, current, std::memory_order_release)) {
-    }
+               prev, current, std::memory_order_release)) {}
     return current >= point.value;
 }
 
-std::expected<void, core::Error>
-QueueScheduler::wait(SyncPoint point, std::uint64_t timeoutNs) {
+std::expected<void, core::Error> QueueScheduler::wait(SyncPoint point, std::uint64_t timeoutNs) {
     if (!point.valid()) {
         return {};
     }
@@ -428,8 +422,8 @@ QueueScheduler::waitAll(const SyncPointSet& points, std::uint64_t timeoutNs) {
     waitInfo.semaphoreCount = count;
     waitInfo.pSemaphores = sems.data();
     waitInfo.pValues = vals.data();
-    const VkResult res = m_impl->vulkan->table().vkWaitSemaphores(
-        m_impl->vulkan->vkDevice(), &waitInfo, timeoutNs);
+    const VkResult res =
+        m_impl->vulkan->table().vkWaitSemaphores(m_impl->vulkan->vkDevice(), &waitInfo, timeoutNs);
     if (res != VK_SUCCESS) {
         if (res == VK_ERROR_DEVICE_LOST) {
             m_impl->deviceLost.store(true, std::memory_order_release);

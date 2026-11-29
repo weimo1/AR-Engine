@@ -90,10 +90,7 @@ std::expected<VulkanLoader, core::Error> VulkanLoader::load(const LoaderSource& 
         "vkEnumerateInstanceExtensionProperties",
         loader.m_dispatch.enumerateInstanceExtensionProperties);
     loadProc(
-        getInstanceProcAddr,
-        VK_NULL_HANDLE,
-        "vkCreateInstance",
-        loader.m_dispatch.createInstance);
+        getInstanceProcAddr, VK_NULL_HANDLE, "vkCreateInstance", loader.m_dispatch.createInstance);
     return loader;
 }
 
