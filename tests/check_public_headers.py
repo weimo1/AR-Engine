@@ -47,6 +47,7 @@ EXPECTED_STEMS = (
     "header_render_view",
     "header_render_overlay_data",
     "header_render_passes",
+    "header_render_scene_passes",
     "header_platform_window",
 )
 

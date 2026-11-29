@@ -92,6 +92,20 @@ AR_GPU_STATIC_ASSERT(offsetof(RenderOverlayPushParams, flags) == 16u, "RenderOve
 AR_GPU_STATIC_ASSERT(offsetof(RenderOverlayPushParams, samplerSlot) == 24u, "RenderOverlayPushParams::samplerSlot offset");
 #endif
 
+AR_GPU_PUSH_STRUCT(RenderCullPushParams) {
+    ar_uint instancesSlot;
+    ar_uint frameSlot;
+    ar_uint commandsSlot;
+    ar_uint countsSlot;
+    ar_uint instanceCount;
+    ar_uint capacity;
+    ar_uint pad0;
+    ar_uint pad1;
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(sizeof(RenderCullPushParams) == 32u, "RenderCullPushParams size");
+#endif
+
 AR_SHARED_NAMESPACE_END
 
 #endif // AR_SHADERS_SHARED_PUSH_CONSTANTS_H

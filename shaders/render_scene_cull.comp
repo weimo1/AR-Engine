@@ -1,0 +1,36 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+#include "shared/InstanceGpu.h"
+#include "shared/FrameGpu.h"
+#include "shared/PushConstants.h"
+
+layout(local_size_x=64) in;
+layout(set=0,binding=2,std430) readonly buffer Instances { InstanceGpu values[]; } instanceBuffers[];
+layout(set=0,binding=2,std430) readonly buffer Frames { FrameGpu value; } frameBuffers[];
+layout(set=0,binding=2,std430) buffer Words { uint values[]; } words[];
+layout(push_constant) uniform Push { RenderCullPushParams params; } pc;
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    if(id>=pc.params.instanceCount) return;
+    InstanceGpu item=instanceBuffers[nonuniformEXT(pc.params.instancesSlot)].values[id];
+    mat4 clipFromModel=frameBuffers[nonuniformEXT(pc.params.frameSlot)].value.viewProj*item.modelMatrix;
+    bvec3 outsideMin=bvec3(true);
+    bvec3 outsideMax=bvec3(true);
+    for(uint corner=0u;corner<8u;++corner) {
+        vec3 p=mix(item.boundsMin.xyz,item.boundsMax.xyz,
+                   vec3(float(corner&1u),float((corner>>1u)&1u),float((corner>>2u)&1u)));
+        vec4 clip=clipFromModel*vec4(p,1.0);
+        outsideMin=bvec3(outsideMin.x && clip.x < -clip.w, outsideMin.y && clip.y < -clip.w, outsideMin.z && clip.z < 0.0);
+        outsideMax=bvec3(outsideMax.x && clip.x > clip.w, outsideMax.y && clip.y > clip.w, outsideMax.z && clip.z > clip.w);
+    }
+    if(any(outsideMin)||any(outsideMax)) return;
+    uint slot=atomicAdd(words[nonuniformEXT(pc.params.countsSlot)].values[0],1u);
+    if(slot>=pc.params.capacity) return;
+    uint base=slot*5u;
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base+0u]=item.indexCount;
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base+1u]=1u;
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base+2u]=item.firstIndex;
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base+3u]=uint(item.vertexOffset);
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base+4u]=id;
+    atomicAdd(words[nonuniformEXT(pc.params.countsSlot)].values[1],1u);
+}

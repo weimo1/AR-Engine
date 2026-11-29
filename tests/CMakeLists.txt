@@ -390,6 +390,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_view.cpp
     public_headers/header_render_overlay_data.cpp
     public_headers/header_render_passes.cpp
+    public_headers/header_render_scene_passes.cpp
     public_headers/header_render_static_scene_visibility.cpp
     public_headers/header_platform_window.cpp
     public_headers/header_scene_static_scene.cpp
@@ -493,6 +494,7 @@ add_executable(ar_render_tests
     render/test_render_graph.cpp
     render/test_render_graph_v2.cpp
     render/test_render_display_and_overlay.cpp
+    render/test_render_scene_passes.cpp
     render/test_static_scene_draw_data.cpp
     render/test_static_scene_visibility.cpp
 )
@@ -525,6 +527,12 @@ set_tests_properties(render-graph-gpu-exec-and-rollback PROPERTIES
     LABELS "gpu" TIMEOUT 60
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
 )
+add_test(NAME render-gpu-vs-cpu-cull-parity COMMAND ar_render_tests "[render-gpu-vs-cpu-cull-parity]")
+set_tests_properties(render-gpu-vs-cpu-cull-parity PROPERTIES
+    LABELS "gpu" TIMEOUT 60
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
+add_test(NAME render-scene-cull-reference COMMAND ar_render_tests "[render-scene-cull-reference]")
 add_test(NAME render-display-and-overlay-set-heap-parity COMMAND ar_render_tests "[render-display-and-overlay-set-heap-parity]")
 set_tests_properties(render-display-and-overlay-set-heap-parity PROPERTIES
     LABELS "gpu" TIMEOUT 60

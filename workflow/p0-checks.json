@@ -389,7 +389,9 @@
         "sample-editor-workbench",
         "sample-showroom-launch",
         "sample-four-config-benchmark-export",
-        "sample-installed-package"
+        "sample-installed-package",
+        "render-scene-cull-reference",
+        "render-gpu-vs-cpu-cull-parity"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -454,7 +456,8 @@
         "sample-offscreen-viewport-parity",
         "sample-skybox-and-pbr-parity",
         "sample-editor-workbench",
-        "runtime-system-inspect"
+        "runtime-system-inspect",
+        "render-gpu-vs-cpu-cull-parity"
       ]
     },
     {
@@ -816,7 +819,9 @@
         "sample-editor-workbench",
         "sample-showroom-launch",
         "sample-four-config-benchmark-export",
-        "sample-installed-package"
+        "sample-installed-package",
+        "render-scene-cull-reference",
+        "render-gpu-vs-cpu-cull-parity"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -881,7 +886,8 @@
         "sample-offscreen-viewport-parity",
         "sample-skybox-and-pbr-parity",
         "sample-editor-workbench",
-        "runtime-system-inspect"
+        "runtime-system-inspect",
+        "render-gpu-vs-cpu-cull-parity"
       ]
     },
     {

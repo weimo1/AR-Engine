@@ -17,6 +17,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "PushConstants.h"
+#include "FrameGpu.h"
+#include "render/ScenePasses.h"
 #include "core/Diagnostics.h"
 #include "core/Memory.h"
 #include "core/Uuid.h"
@@ -1370,5 +1372,161 @@ TEST_CASE(
     CHECK(heapPixel == setPixel);
     for (std::size_t i = 0u; i < 4u; ++i) {
         CHECK(std::fabs(heapVec[i] - setVec[i]) < 1e-5F);
+    }
+}
+
+TEST_CASE(
+    "Autonomous GPU cull agrees with CPU reference with bounded indirect writes",
+    "[render-gpu-vs-cpu-cull-parity]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "scene-cull-heap" : "scene-cull-set",
+            backend);
+        auto& device = *harness.device;
+        render::PassPrepareContext prepare(device);
+        REQUIRE(prepare.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+        render::GpuCullPass cull;
+        REQUIRE(cull.prepare(prepare).has_value());
+
+        ar::gpu::InstanceGpu visible{};
+        visible.modelMatrix = glm::mat4{1.0F};
+        visible.boundsMin = {-0.25F, -0.25F, 0.25F, 0.0F};
+        visible.boundsMax = {0.25F, 0.25F, 0.75F, 0.0F};
+        visible.indexCount = 3u;
+        visible.firstIndex = 2u;
+        visible.vertexOffset = -1;
+        auto outside = visible;
+        outside.modelMatrix[3].x = 3.0F;
+        auto tangent = visible;
+        tangent.modelMatrix[3].x = 1.25F;
+        const std::array instances{visible, outside, tangent};
+        ar::gpu::FrameGpu frame{};
+        frame.viewProj = glm::mat4{1.0F};
+
+        const auto makeBuffer =
+            [&](std::uint64_t size, rhi::BufferUsage usage, rhi::MemoryDomain memory) {
+                auto made = device.buffers().create(rhi::BufferDesc{size, usage, memory});
+                REQUIRE(made.has_value());
+                return *made;
+            };
+        const auto instanceBuffer = makeBuffer(
+            sizeof(instances), rhi::BufferUsage::StorageBuffer, rhi::MemoryDomain::CpuToGpu);
+        const auto frameBuffer =
+            makeBuffer(sizeof(frame), rhi::BufferUsage::StorageBuffer, rhi::MemoryDomain::CpuToGpu);
+        const auto readback = makeBuffer(
+            8u + 3u * sizeof(render::SceneDrawCommand),
+            rhi::BufferUsage::TransferDst,
+            rhi::MemoryDomain::GpuToCpu);
+        REQUIRE(device.buffers()
+                    .write(instanceBuffer, 0u, std::as_bytes(std::span{instances}))
+                    .has_value());
+        REQUIRE(device.buffers()
+                    .write(frameBuffer, 0u, std::as_bytes(std::span{&frame, 1u}))
+                    .has_value());
+        auto context = device.createCommandContext(rhi::QueueType::Graphics);
+        REQUIRE(context.has_value());
+        core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        render::TransientBindingCache bindings;
+        for (const bool emptyView : {false, true}) {
+            frame.viewProj = glm::mat4{1.0F};
+            if (emptyView) {
+                frame.viewProj[3].x = 6.0F;
+            }
+            REQUIRE(device.buffers()
+                        .write(frameBuffer, 0u, std::as_bytes(std::span{&frame, 1u}))
+                        .has_value());
+            for (const std::uint32_t count : {3u, 0u}) {
+                for (const std::uint32_t capacity : {3u, 1u, 0u}) {
+                    CAPTURE(backend, count, capacity);
+                    REQUIRE(device.beginFrame().has_value());
+                    arena.reset();
+                    graph.reset(arena);
+                    const render::RgBufferSyncState hostWrite{
+                        rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+                    const auto rgInstances = graph.importBuffer(
+                        "Instances", device.buffers(), instanceBuffer, hostWrite);
+                    const auto rgFrame =
+                        graph.importBuffer("Frame", device.buffers(), frameBuffer, hostWrite);
+                    const auto rgReadback = graph.importBuffer(
+                        "Readback",
+                        device.buffers(),
+                        readback,
+                        {},
+                        render::RgBufferSyncState{
+                            rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+                    const auto output = cull.addToGraph(
+                        graph, render::GpuCullInputs{rgInstances, rgFrame, count, capacity});
+                    struct CopyData {
+                        render::RgTransferBuffer commands;
+                        render::RgTransferBuffer counts;
+                        render::RgTransferBuffer readback;
+                    };
+                    static_cast<void>(graph.addTransferPass<CopyData>(
+                        "CullReadback",
+                        [&](render::TransferPassBuilder& builder, CopyData& data) {
+                            data.commands = builder.readBuffer(output.commands);
+                            data.counts = builder.readBuffer(output.counts);
+                            data.readback = builder.writeBuffer(rgReadback).token;
+                        },
+                        [capacity](render::TransferContext& ctx, const CopyData& data) {
+                            const rhi::BufferCopyRegion countsCopy{0u, 0u, 8u};
+                            ctx.copyBuffer(data.counts, data.readback, std::span{&countsCopy, 1u});
+                            if (capacity != 0u) {
+                                const rhi::BufferCopyRegion commandsCopy{
+                                    0u, 8u, capacity * sizeof(render::SceneDrawCommand)};
+                                ctx.copyBuffer(
+                                    data.commands, data.readback, std::span{&commandsCopy, 1u});
+                            }
+                        }));
+                    REQUIRE(graph.compile().has_value());
+                    auto submitted = graph.executeAndSubmit(device, **context, bindings);
+                    REQUIRE(submitted.has_value());
+                    device.endFrame(*submitted);
+                    REQUIRE(device.queues().wait(*submitted).has_value());
+                    REQUIRE(device.buffers().invalidate(readback).has_value());
+                    std::array<std::uint32_t, 2> counts{};
+                    REQUIRE(device.buffers()
+                                .read(readback, 0u, std::as_writable_bytes(std::span{counts}))
+                                .has_value());
+                    const auto reference = render::cpuCullReference(
+                        std::span{instances}.first(count), frame.viewProj, capacity);
+                    CHECK(counts[0] == reference.visibleCount);
+                    REQUIRE(counts[1] == reference.commands.size());
+                    std::vector<render::SceneDrawCommand> commands(counts[1]);
+                    if (!commands.empty()) {
+                        REQUIRE(device.buffers()
+                                    .read(readback, 8u, std::as_writable_bytes(std::span{commands}))
+                                    .has_value());
+                    }
+                    std::vector<std::uint32_t> ids;
+                    for (const auto& command : commands) {
+                        CHECK(command.indexCount == visible.indexCount);
+                        CHECK(command.instanceCount == 1u);
+                        CHECK(command.firstIndex == visible.firstIndex);
+                        CHECK(command.vertexOffset == visible.vertexOffset);
+                        CHECK((command.firstInstance == 0u || command.firstInstance == 2u));
+                        ids.push_back(command.firstInstance);
+                    }
+                    std::ranges::sort(ids);
+                    CHECK(std::adjacent_find(ids.begin(), ids.end()) == ids.end());
+                    if (capacity >= reference.visibleCount) {
+                        std::vector<std::uint32_t> expectedIds;
+                        for (const auto& expected : reference.commands) {
+                            expectedIds.push_back(expected.firstInstance);
+                        }
+                        std::ranges::sort(expectedIds);
+                        CHECK(ids == expectedIds);
+                    }
+                }
+            }
+        }
+        REQUIRE(device.waitIdle().has_value());
+        bindings.clear(device.binding());
+        REQUIRE(device.buffers().destroy(instanceBuffer).has_value());
+        REQUIRE(device.buffers().destroy(frameBuffer).has_value());
+        REQUIRE(device.buffers().destroy(readback).has_value());
+        harness.closeAndVerifyClean();
     }
 }
