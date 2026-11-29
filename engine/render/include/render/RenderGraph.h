@@ -204,6 +204,9 @@ public:
 
     [[nodiscard]] std::uint32_t generation() const noexcept;
 
+    // Metadata for input-range validation without exposing a physical resource or access token.
+    [[nodiscard]] std::optional<std::uint64_t> bufferSize(RgBuffer buffer) const noexcept;
+
     // Virtual transient resources (physical usage flags are inferred during compile()).
     [[nodiscard]] RgTexture createTexture(RgName name, const RgTextureDesc& desc);
     [[nodiscard]] RgBuffer createBuffer(RgName name, const RgBufferDesc& desc);

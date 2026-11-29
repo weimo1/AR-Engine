@@ -3,7 +3,8 @@
 #include <span>
 #include <vector>
 #include "InstanceGpu.h"
-#include "render/RenderPasses.h"
+#include "render/PassContext.h"
+#include "render/RenderGraph.h"
 #include "core/Math.h"
 
 namespace ar::render {
@@ -49,6 +50,56 @@ public:
 
 private:
     rhi::PipelineHandle m_pipeline{};
+};
+
+// CPU packing validates each index + vertexOffset and each InstanceGpu::materialIndex.
+// Counts describe the valid prefixes of the supplied buffers; bufferSize guards their extents.
+struct SceneGeometryInputs {
+    RgBuffer vertices{};
+    RgBuffer indices{};
+    RgBuffer instances{};
+    RgBuffer materials{};
+    RgBuffer frame{};
+    RgBindlessGroup materialTextures{};
+    std::uint32_t vertexCount = 0u;
+    std::uint32_t indexCount = 0u;
+    std::uint32_t instanceCount = 0u;
+    std::uint32_t materialCount = 0u;
+    // Borrows immutable CPU commands until graph execution finishes.
+    std::span<const SceneDrawCommand> directDraws{};
+    // When set, consumes emitted count at byte offset 4. Capacity is the producer's command limit.
+    std::optional<GpuCullOutputs> indirect{};
+    std::uint32_t capacity = 0u;
+};
+
+struct GBufferOutputs {
+    RgTexture baseColor{};
+    RgTexture normal{};
+    RgTexture material{};
+    RgTexture emissiveAo{};
+    RgTexture depth{};
+};
+
+// Fixed E1a attachment formats and existing PackedStaticVertex/InstanceGpu/MaterialGpu/FrameGpu
+// layouts. FrameGpu has an unflipped projection; this pass uses a negative-height viewport.
+// The graph owns transient attachments. Device caches own the prepared PSO.
+class GBufferPass {
+public:
+    GBufferPass() = default;
+    ~GBufferPass() = default;
+    GBufferPass(const GBufferPass&) = delete;
+    GBufferPass& operator=(const GBufferPass&) = delete;
+    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
+    [[nodiscard]] std::expected<GBufferOutputs, core::Error>
+    addToGraph(RenderGraph& graph, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const;
+    void release(rhi::BindingSystem& binding) noexcept;
+
+private:
+    rhi::PipelineHandle m_pipeline{};
+    rhi::BindlessHandle m_sampler{};
+    std::uint32_t m_samplerSlot = 0u;
+    std::uint32_t m_maxIndirectDraws = 0u;
+    bool m_supportsIndirect = false;
 };
 
 } // namespace ar::render

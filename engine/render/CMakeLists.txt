@@ -21,6 +21,7 @@ add_library(ar_render STATIC
     src/passes/DisplayPass.cpp
     src/passes/DisplayPassNode.cpp
     src/passes/GBufferPass.cpp
+    src/passes/GBufferPassNode.cpp
     src/passes/OverlayPass.cpp
     src/passes/OverlayPassNode.cpp
     src/passes/ShadowPass.cpp

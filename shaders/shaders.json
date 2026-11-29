@@ -372,6 +372,26 @@
         "--target-spv=spv1.5"
       ],
       "product": false
+    },
+    {
+      "id": "render_scene_gbuffer.vert",
+      "source": "render_scene_gbuffer.vert",
+      "stage": "vertex",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
+    },
+    {
+      "id": "render_scene_gbuffer.frag",
+      "source": "render_scene_gbuffer.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
     }
   ]
 }

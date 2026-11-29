@@ -1,4 +1,5 @@
 #include <array>
+#include <type_traits>
 #include <catch2/catch_test_macros.hpp>
 #include "render/ScenePasses.h"
 
@@ -21,3 +22,23 @@ TEST_CASE(
     CHECK(truncated.visibleCount == 1u);
     CHECK(truncated.commands.empty());
 }
+
+TEST_CASE(
+    "GBuffer pass rejects use before preparation and stale geometry inputs",
+    "[render-gbuffer-input-validation]") {
+    ar::core::FrameLinearArena arena(64u * 1024u, ar::core::MemoryTag::RenderWorld);
+    ar::render::RenderGraph graph;
+    graph.reset(arena);
+    const auto buffer = graph.createBuffer("Metadata", ar::render::RgBufferDesc{128u});
+    REQUIRE(graph.bufferSize(buffer).has_value());
+    CHECK(*graph.bufferSize(buffer) == 128u);
+    arena.reset();
+    graph.reset(arena);
+    CHECK_FALSE(graph.bufferSize(buffer).has_value());
+    ar::render::GBufferPass pass;
+    const auto result = pass.addToGraph(graph, ar::render::SceneGeometryInputs{}, {16u, 16u});
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
+}
+
+static_assert(!std::is_copy_constructible_v<ar::render::GBufferPass>);

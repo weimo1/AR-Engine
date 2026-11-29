@@ -245,6 +245,13 @@ std::uint32_t RenderGraph::generation() const noexcept {
     return m_state->graphGen;
 }
 
+std::optional<std::uint64_t> RenderGraph::bufferSize(RgBuffer buffer) const noexcept {
+    if (!m_state || !m_state->isValidBuffer(buffer)) {
+        return std::nullopt;
+    }
+    return m_state->buffers[buffer.id].desc.size;
+}
+
 RgTexture RenderGraph::createTexture(RgName name, const RgTextureDesc& desc) {
     if (m_state->arena == nullptr) {
         m_state->recordSetupError(

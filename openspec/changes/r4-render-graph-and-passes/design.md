@@ -145,3 +145,18 @@ sequenceDiagram
 2. **T75（P4b）**：交付 `View.h`、`OverlayData.h` 与新版自治 `DisplayPass` + `OverlayPass`（新 R3 分离 Bindless Shader），通过 `render-display-and-overlay-set-heap-parity`。
 3. **T76（P4c-1）**：逐一交付自治 `GpuCullPass` + `CpuCullReference`、`ShadowPass`、`GBufferPass`、`DeferredLightingPass`、`SkyboxPass` 与一个多级 Mip 演示 Pass，通过 3 项 GPU 验收用例。
 4. **T77（P4c-2）**：将产品运行入口切到新 `render::Renderer` / `RenderPipeline`，复核展示室、漫游阴影、编辑器离屏视口、便携包与四配置基准全绿后彻底删除 `engine/rhi/src/vulkan/passes/`、旧 `PresentationGraph` 与旧 `planRenderGraph` 兼容段，执行全量双配置门禁与 DSH 独立评审。
+
+
+## 4. T76 GBuffer 纵切的具体接口与边界
+
+当前纵切在 `render/ScenePasses.h` 定义 `SceneGeometryInputs`、`GBufferOutputs` 与 `GBufferPass`，声明和录制集中于 `passes/GBufferPassNode.cpp`。Prepare 通过 R3 ShaderLibrary 与 PipelineCache 准备同一套 Set/Heap Shader 和四附件 PSO，取得 PointRepeat 采样器。设备缓存持有管线，Pass 释放自己的采样器绑定；调用方保证设备和 Pass 生命周期覆盖录制。
+
+输入复用 48B PackedStaticVertex，以及共享的 InstanceGpu、MaterialGpu、FrameGpu。位置与法线在顶点 Shader 中按四分量读取，只使用 xyz，匹配现有 RHI 格式集合及原顶点步长。FrameGpu 使用未翻转投影，GBuffer 在光栅边界设置负高度 viewport，沿用既有坐标约定。材质图片按颜色或数据用途选择格式，材质引用和索引值由 CPU 打包阶段校验。
+
+Graph 的 `bufferSize(RgBuffer)` 只查询当前图的逻辑描述，拒绝过期句柄。GBuffer 在新增节点前校验实例、材质、顶点、索引与帧数据的有效字节前缀，检查 Direct 绘制范围及间接命令容量。运行时仍由访问令牌解析物理资源。
+
+四张瞬态附件依次为 RGBA8 UNORM 基础色、RGBA16F 视空间法线、RG8 UNORM 金属度/粗糙度、RGBA16F 自发光/AO。颜色全部清零，D32 深度清零并采用 GreaterOrEqual。Graph 持有附件借用并生成写入、读回等依赖。材料贴图集合经 `readBindlessGroup` 声明，实例与帧数据属于顶点读取，材质属于片元读取。
+
+Direct 消费 CPU 命令，Indirect 消费 GpuCull 输出。DrawIndexedIndirectCount 从计数偏移 4 读取 emitted，以生产者 capacity 和设备 maxDrawIndirectCount 的较小值作为最大条数。测试另构造 visible=2、emitted=1 的哨兵流验证偏移，避免两类计数相等时掩盖错误。
+
+补充验收 `render-gbuffer-input-validation` 与 `render-gbuffer-direct-indirect-parity`。覆盖全部附件与深度的 Direct/Indirect 整图对照、实际 Heap 1.4 与 Set 1.3 对照、非均匀缩放法线、上下不对称探针、颜色/数据纹理、自发光与 AO、零容量及非法范围拒绝。产品入口切换仍按 T77 实施。

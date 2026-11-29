@@ -18,6 +18,8 @@
 
 #include "PushConstants.h"
 #include "FrameGpu.h"
+#include "MaterialGpu.h"
+#include "render/StaticSceneDrawData.h"
 #include "render/ScenePasses.h"
 #include "core/Diagnostics.h"
 #include "core/Memory.h"
@@ -1527,6 +1529,335 @@ TEST_CASE(
         REQUIRE(device.buffers().destroy(instanceBuffer).has_value());
         REQUIRE(device.buffers().destroy(frameBuffer).has_value());
         REQUIRE(device.buffers().destroy(readback).has_value());
+        harness.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "Autonomous GBuffer matches direct and indirect geometry in every attachment",
+    "[render-gbuffer-direct-indirect-parity]") {
+    std::vector<std::byte> heapReference;
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "gbuffer-heap" : "gbuffer-set",
+            backend);
+        auto& device = *harness.device;
+        if (backend == rhi::BindingBackendPreference::Auto) {
+            REQUIRE(device.binding().backend() == rhi::BindingBackend::DescriptorHeap14);
+        }
+        render::PassPrepareContext prepare(device);
+        REQUIRE(prepare.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+        render::GBufferPass pass;
+        render::GpuCullPass cull;
+        REQUIRE(pass.prepare(prepare).has_value());
+        REQUIRE(cull.prepare(prepare).has_value());
+        constexpr std::uint32_t width = 16u;
+        constexpr std::uint64_t pixels = width * width;
+        constexpr std::array<std::uint64_t, 5> offsets{
+            0u, pixels * 4u, pixels * 12u, pixels * 14u, pixels * 22u};
+        constexpr std::uint64_t byteCount = pixels * 26u;
+
+        const std::array<render::PackedStaticVertex, 3> vertices{
+            {{{-0.8F, -0.8F, 0.5F}, {0.F, 0.F}, {0.F, 0.6F, 0.8F}},
+             {{0.8F, -0.8F, 0.5F}, {1.F, 0.F}, {0.F, 0.6F, 0.8F}},
+             {{0.F, 0.8F, 0.5F}, {0.5F, 1.F}, {0.F, 0.6F, 0.8F}}}};
+        const std::array<std::uint32_t, 3> indices{0u, 1u, 2u};
+        ar::gpu::InstanceGpu nearObject{};
+        nearObject.modelMatrix = glm::mat4{1.0F};
+        nearObject.modelMatrix[2].z = 0.5F;
+        nearObject.modelMatrix[3].z = 0.5F;
+        nearObject.normalColumn0 = {1.F, 0.F, 0.F, 0.F};
+        nearObject.normalColumn1 = {0.F, 1.F, 0.F, 0.F};
+        nearObject.normalColumn2 = {0.F, 0.F, 2.F, 0.F};
+        nearObject.boundsMin = {-0.8F, -0.8F, 0.5F, 0.F};
+        nearObject.boundsMax = {0.8F, 0.8F, 0.5F, 0.F};
+        nearObject.indexCount = 3u;
+        auto farObject = nearObject;
+        farObject.modelMatrix[3].z = 0.0F;
+        farObject.materialIndex = 1u;
+        auto outsideObject = nearObject;
+        outsideObject.modelMatrix[3].x = 4.F;
+        const std::array instances{nearObject, farObject, outsideObject};
+        ar::gpu::FrameGpu frame{};
+        frame.view = glm::mat4{1.F};
+        frame.viewProj = glm::mat4{1.F};
+
+        std::vector<rhi::BufferHandle> buffers;
+        const auto buffer = [&](std::span<const std::byte> bytes, rhi::BufferUsage usage) {
+            auto created = device.buffers().create(
+                rhi::BufferDesc{bytes.size(), usage, rhi::MemoryDomain::CpuToGpu});
+            REQUIRE(created.has_value());
+            REQUIRE(device.buffers().write(*created, 0u, bytes).has_value());
+            buffers.push_back(*created);
+            return *created;
+        };
+        const auto vb = buffer(std::as_bytes(std::span{vertices}), rhi::BufferUsage::VertexBuffer);
+        const auto ib = buffer(std::as_bytes(std::span{indices}), rhi::BufferUsage::IndexBuffer);
+        const auto instancesBuffer =
+            buffer(std::as_bytes(std::span{instances}), rhi::BufferUsage::StorageBuffer);
+        const auto frameBuffer =
+            buffer(std::as_bytes(std::span{&frame, 1u}), rhi::BufferUsage::StorageBuffer);
+        const std::array<render::SceneDrawCommand, 2> sentinelCommands{
+            render::SceneDrawCommand{3u, 1u, 0u, 0, 1u},
+            render::SceneDrawCommand{3u, 1u, 0u, 0, 0u}};
+        const std::array<std::uint32_t, 2> sentinelCounts{2u, 1u};
+        const auto sentinelCommandBuffer =
+            buffer(std::as_bytes(std::span{sentinelCommands}), rhi::BufferUsage::IndirectBuffer);
+        const auto sentinelCountBuffer =
+            buffer(std::as_bytes(std::span{sentinelCounts}), rhi::BufferUsage::IndirectBuffer);
+        auto rb = device.buffers().create(
+            rhi::BufferDesc{byteCount, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(rb.has_value());
+        buffers.push_back(*rb);
+
+        // Same encoded bytes have distinct color/data formats, preserving the E1a color contract.
+        std::vector<rhi::ImageHandle> textures;
+        std::vector<rhi::BindlessHandle> textureBindings;
+        const std::array<std::uint8_t, 4> texel{128u, 64u, 192u, 255u};
+        const auto upload = buffer(std::as_bytes(std::span{texel}), rhi::BufferUsage::TransferSrc);
+        core::FrameLinearArena arena(512u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        render::TransientBindingCache bindings;
+        auto command = device.createCommandContext(rhi::QueueType::Graphics);
+        REQUIRE(command.has_value());
+        const render::RgBufferSyncState hostWrite{
+            rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+        std::array<std::uint32_t, 2> textureSlots{};
+        for (std::size_t i = 0u; i < textureSlots.size(); ++i) {
+            rhi::ImageDesc desc{};
+            desc.width = 1u;
+            desc.height = 1u;
+            desc.format = i == 0u ? rhi::Format::Rgba8Srgb : rhi::Format::Rgba8Unorm;
+            desc.usage = rhi::ImageUsage::Sampled | rhi::ImageUsage::TransferDst;
+            auto image = device.images().create(desc);
+            REQUIRE(image.has_value());
+            textures.push_back(*image);
+            REQUIRE(device.beginFrame().has_value());
+            arena.reset();
+            graph.reset(arena);
+            const auto source = graph.importBuffer("Texel", device.buffers(), upload, hostWrite);
+            const auto target = graph.importTexture(
+                "Texture", device.images(), *image, rhi::ImageLayout::ShaderReadOnly);
+            struct Upload {
+                render::RgTransferBuffer src;
+                render::RgTransferTexture dst;
+            };
+            static_cast<void>(graph.addTransferPass<Upload>(
+                "MaterialUpload",
+                [&](render::TransferPassBuilder& b, Upload& d) {
+                    d.src = b.readBuffer(source);
+                    d.dst = b.writeTexture(target).token;
+                },
+                [](render::TransferContext& ctx, const Upload& d) {
+                    const rhi::BufferImageCopyRegion region{
+                        0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {1u, 1u, 1u}};
+                    ctx.copyBufferToImage(d.src, d.dst, std::span{&region, 1u});
+                }));
+            REQUIRE(graph.compile().has_value());
+            auto submitted = graph.executeAndSubmit(device, **command, bindings);
+            REQUIRE(submitted.has_value());
+            device.endFrame(*submitted);
+            REQUIRE(device.queues().wait(*submitted).has_value());
+            auto view = device.images().createView(rhi::ImageViewDesc{*image});
+            REQUIRE(view.has_value());
+            auto registered = device.binding().registerSampledImage(*view);
+            REQUIRE(registered.has_value());
+            textureBindings.push_back(registered->handle);
+            textureSlots[i] = registered->shaderIndex;
+        }
+
+        ar::gpu::MaterialGpu nearMaterial{};
+        nearMaterial.baseColorFactor = {0.5F, 0.75F, 0.25F, 1.F};
+        nearMaterial.emissiveFactorAndNormalScale = {0.05F, 0.1F, 0.2F, 1.F};
+        nearMaterial.metallicRoughnessAoCutoff = {0.4F, 0.7F, 0.8F, 0.5F};
+        nearMaterial.uvScaleOffset = {1.F, 1.F, 0.F, 0.F};
+        nearMaterial.textureSlots0 = {textureSlots[0], textureSlots[1], 0u, textureSlots[0]};
+        nearMaterial.textureSlots1.x = textureSlots[1];
+        nearMaterial.flagsAndMeta.x = 2u | 4u; // textured emissive and AO
+        auto farMaterial = nearMaterial;
+        farMaterial.baseColorFactor = {1.F, 0.F, 0.F, 1.F};
+        const std::array materials{nearMaterial, farMaterial};
+        const auto materialsBuffer =
+            buffer(std::as_bytes(std::span{materials}), rhi::BufferUsage::StorageBuffer);
+        const auto reference = render::cpuCullReference(instances, frame.viewProj, 3u);
+        REQUIRE(reference.commands.size() == 2u);
+
+        const auto capture = [&](bool indirect, std::uint32_t capacity, bool sentinel) {
+            REQUIRE(device.beginFrame().has_value());
+            arena.reset();
+            graph.reset(arena);
+            render::SceneGeometryInputs geometry{};
+            geometry.vertices = graph.importBuffer("Vertices", device.buffers(), vb, hostWrite);
+            geometry.indices = graph.importBuffer("Indices", device.buffers(), ib, hostWrite);
+            geometry.instances =
+                graph.importBuffer("Instances", device.buffers(), instancesBuffer, hostWrite);
+            geometry.materials =
+                graph.importBuffer("Materials", device.buffers(), materialsBuffer, hostWrite);
+            geometry.frame = graph.importBuffer("Frame", device.buffers(), frameBuffer, hostWrite);
+            geometry.materialTextures =
+                graph.importBindlessGroup("MaterialTextures", device.images(), textures);
+            geometry.vertexCount = 3u;
+            geometry.indexCount = 3u;
+            geometry.instanceCount = 3u;
+            geometry.materialCount = 2u;
+            geometry.directDraws =
+                sentinel ? std::span{sentinelCommands}.first(1u)
+                         : std::span<const render::SceneDrawCommand>{reference.commands};
+            geometry.capacity = capacity;
+            if (indirect && sentinel) {
+                geometry.indirect = render::GpuCullOutputs{
+                    graph.importBuffer(
+                        "SentinelCommands", device.buffers(), sentinelCommandBuffer, hostWrite),
+                    graph.importBuffer(
+                        "SentinelCounts", device.buffers(), sentinelCountBuffer, hostWrite)};
+            } else if (indirect) {
+                geometry.indirect = cull.addToGraph(
+                    graph, {geometry.instances, geometry.frame, geometry.instanceCount, capacity});
+            }
+            auto invalid = geometry;
+            invalid.instanceCount = 4u;
+            CHECK_FALSE(pass.addToGraph(graph, invalid, {width, width}).has_value());
+            invalid = geometry;
+            invalid.materialCount = 0u;
+            CHECK_FALSE(pass.addToGraph(graph, invalid, {width, width}).has_value());
+            invalid = geometry;
+            invalid.frame = {};
+            CHECK_FALSE(pass.addToGraph(graph, invalid, {width, width}).has_value());
+            if (geometry.indirect) {
+                invalid = geometry;
+                invalid.capacity = capacity + 4u;
+                CHECK_FALSE(pass.addToGraph(graph, invalid, {width, width}).has_value());
+            }
+            const std::array badDraw{render::SceneDrawCommand{4u, 1u, 0u, 0, 0u}};
+            invalid = geometry;
+            invalid.indirect.reset();
+            invalid.directDraws = badDraw;
+            CHECK_FALSE(pass.addToGraph(graph, invalid, {width, width}).has_value());
+            const auto output = pass.addToGraph(graph, geometry, {width, width});
+            REQUIRE(output.has_value());
+            const auto readback = graph.importBuffer(
+                "Readback",
+                device.buffers(),
+                *rb,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct Copy {
+                std::array<render::RgTransferTexture, 5> source;
+                render::RgTransferBuffer destination;
+            };
+            const std::array images{
+                output->baseColor,
+                output->normal,
+                output->material,
+                output->emissiveAo,
+                output->depth};
+            static_cast<void>(graph.addTransferPass<Copy>(
+                "GBufferReadback",
+                [&](render::TransferPassBuilder& b, Copy& d) {
+                    for (std::size_t i = 0u; i < images.size(); ++i) {
+                        d.source[i] = b.readTexture(images[i]);
+                    }
+                    d.destination = b.writeBuffer(readback).token;
+                },
+                [](render::TransferContext& ctx, const Copy& d) {
+                    for (std::size_t i = 0u; i < d.source.size(); ++i) {
+                        const rhi::BufferImageCopyRegion region{
+                            offsets[i],
+                            0u,
+                            0u,
+                            i == 4u ? rhi::ImageAspect::Depth : rhi::ImageAspect::Color,
+                            0u,
+                            0u,
+                            1u,
+                            {0, 0, 0},
+                            {width, width, 1u}};
+                        ctx.copyImageToBuffer(d.source[i], d.destination, std::span{&region, 1u});
+                    }
+                }));
+            REQUIRE(graph.compile().has_value());
+            auto submitted = graph.executeAndSubmit(device, **command, bindings);
+            REQUIRE(submitted.has_value());
+            device.endFrame(*submitted);
+            REQUIRE(device.queues().wait(*submitted).has_value());
+            REQUIRE(device.buffers().invalidate(*rb).has_value());
+            std::vector<std::byte> result(byteCount);
+            REQUIRE(device.buffers().read(*rb, 0u, result).has_value());
+            return result;
+        };
+
+        const auto direct = capture(false, 3u, false);
+        CHECK(capture(true, 3u, false) == direct);
+        CHECK(capture(true, 2u, true) == capture(false, 2u, true));
+        const auto empty = capture(true, 0u, false);
+        CHECK(std::ranges::all_of(empty, [](std::byte b) { return b == std::byte{}; }));
+        if (heapReference.empty()) {
+            heapReference = direct;
+        } else {
+            CHECK(direct == heapReference);
+        }
+
+        const auto byte = [&](std::uint64_t offset) {
+            return std::to_integer<unsigned>(direct[offset]);
+        };
+        // The unflipped projection and negative viewport place the broad triangle edge at
+        // the bottom. Direct/indirect parity alone would miss a shared vertical flip.
+        CHECK(byte((3u * width + 3u) * 4u) == 0u);
+        CHECK(byte((12u * width + 3u) * 4u) > 0u);
+        const std::uint64_t center = 8u * width + 8u;
+        const auto srgb = [](float value) {
+            return value <= 0.04045F ? value / 12.92F : std::pow((value + 0.055F) / 1.055F, 2.4F);
+        };
+        const std::array colorBytes{128.F, 64.F, 192.F};
+        const std::array factors{0.5F, 0.75F, 0.25F};
+        for (std::size_t i = 0u; i < 3u; ++i) {
+            const auto expected =
+                static_cast<int>(std::lround(srgb(colorBytes[i] / 255.F) * factors[i] * 255.F));
+            CHECK(std::abs(static_cast<int>(byte(center * 4u + i)) - expected) <= 1);
+        }
+        CHECK(std::abs(static_cast<int>(byte(offsets[2] + center * 2u)) - 77) <= 1);
+        CHECK(std::abs(static_cast<int>(byte(offsets[2] + center * 2u + 1u)) - 45) <= 1);
+        CHECK(byte(center * 4u + 3u) == 255u);
+        const auto half = [&](std::uint64_t offset) {
+            std::uint16_t bits{};
+            std::memcpy(&bits, direct.data() + offset, sizeof(bits));
+            const auto exponent = (bits >> 10u) & 31u;
+            const float mantissa = static_cast<float>(bits & 1023u);
+            const float value =
+                exponent == 0u
+                    ? std::ldexp(mantissa, -24)
+                    : std::ldexp(1.F + mantissa / 1024.F, static_cast<int>(exponent) - 15);
+            return (bits & 0x8000u) ? -value : value;
+        };
+        CHECK(std::abs(half(offsets[1] + center * 8u + 2u) - 0.6F / std::sqrt(2.92F)) < 0.001F);
+        CHECK(std::abs(half(offsets[1] + center * 8u + 4u) - 1.6F / std::sqrt(2.92F)) < 0.001F);
+        CHECK(half(offsets[1] + center * 8u) == 0.F);
+        const std::array emissiveFactors{0.05F, 0.1F, 0.2F};
+        for (std::size_t i = 0u; i < 3u; ++i) {
+            const auto expected = emissiveFactors[i] * srgb(colorBytes[i] / 255.F);
+            CHECK(std::abs(half(offsets[3] + center * 8u + i * 2u) - expected) < 0.001F);
+        }
+        CHECK(
+            std::abs(half(offsets[3] + center * 8u + 6u) - (0.2F + 0.8F * 128.F / 255.F)) < 0.001F);
+        float depth{};
+        std::memcpy(&depth, direct.data() + offsets[4] + center * 4u, sizeof(depth));
+        CHECK(depth == 0.75F);
+        for (std::size_t i = 0u; i < offsets.size(); ++i) {
+            CHECK(byte(offsets[i]) == 0u);
+        }
+
+        REQUIRE(device.waitIdle().has_value());
+        pass.release(device.binding());
+        bindings.clear(device.binding());
+        for (auto handle : textureBindings) {
+            device.binding().unregister(handle);
+        }
+        for (auto image : textures) {
+            REQUIRE(device.images().destroy(image).has_value());
+        }
+        for (auto handle : buffers) {
+            REQUIRE(device.buffers().destroy(handle).has_value());
+        }
         harness.closeAndVerifyClean();
     }
 }

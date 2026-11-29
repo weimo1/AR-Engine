@@ -532,6 +532,12 @@ set_tests_properties(render-gpu-vs-cpu-cull-parity PROPERTIES
     LABELS "gpu" TIMEOUT 60
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
 )
+add_test(NAME render-gbuffer-input-validation COMMAND ar_render_tests "[render-gbuffer-input-validation]")
+add_test(NAME render-gbuffer-direct-indirect-parity COMMAND ar_render_tests "[render-gbuffer-direct-indirect-parity]")
+set_tests_properties(render-gbuffer-direct-indirect-parity PROPERTIES
+    LABELS "gpu" TIMEOUT 60
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
 add_test(NAME render-scene-cull-reference COMMAND ar_render_tests "[render-scene-cull-reference]")
 add_test(NAME render-display-and-overlay-set-heap-parity COMMAND ar_render_tests "[render-display-and-overlay-set-heap-parity]")
 set_tests_properties(render-display-and-overlay-set-heap-parity PROPERTIES

@@ -391,7 +391,9 @@
         "sample-four-config-benchmark-export",
         "sample-installed-package",
         "render-scene-cull-reference",
-        "render-gpu-vs-cpu-cull-parity"
+        "render-gpu-vs-cpu-cull-parity",
+        "render-gbuffer-input-validation",
+        "render-gbuffer-direct-indirect-parity"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -457,7 +459,8 @@
         "sample-skybox-and-pbr-parity",
         "sample-editor-workbench",
         "runtime-system-inspect",
-        "render-gpu-vs-cpu-cull-parity"
+        "render-gpu-vs-cpu-cull-parity",
+        "render-gbuffer-direct-indirect-parity"
       ]
     },
     {
@@ -821,7 +824,9 @@
         "sample-four-config-benchmark-export",
         "sample-installed-package",
         "render-scene-cull-reference",
-        "render-gpu-vs-cpu-cull-parity"
+        "render-gpu-vs-cpu-cull-parity",
+        "render-gbuffer-input-validation",
+        "render-gbuffer-direct-indirect-parity"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -887,7 +892,8 @@
         "sample-skybox-and-pbr-parity",
         "sample-editor-workbench",
         "runtime-system-inspect",
-        "render-gpu-vs-cpu-cull-parity"
+        "render-gpu-vs-cpu-cull-parity",
+        "render-gbuffer-direct-indirect-parity"
       ]
     },
     {

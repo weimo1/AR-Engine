@@ -106,6 +106,16 @@ AR_GPU_PUSH_STRUCT(RenderCullPushParams) {
 AR_GPU_STATIC_ASSERT(sizeof(RenderCullPushParams) == 32u, "RenderCullPushParams size");
 #endif
 
+AR_GPU_PUSH_STRUCT(RenderGeometryPushParams) {
+    ar_uint instancesSlot;
+    ar_uint materialsSlot;
+    ar_uint frameSlot;
+    ar_uint samplerSlot;
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(sizeof(RenderGeometryPushParams) == 16u, "RenderGeometryPushParams size");
+#endif
+
 AR_SHARED_NAMESPACE_END
 
 #endif // AR_SHADERS_SHARED_PUSH_CONSTANTS_H
