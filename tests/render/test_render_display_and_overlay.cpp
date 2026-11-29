@@ -1,0 +1,652 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "core/Diagnostics.h"
+#include "core/Memory.h"
+#include "render/OverlayData.h"
+#include "render/PassContext.h"
+#include "render/RenderGraph.h"
+#include "render/RenderPasses.h"
+#include "render/View.h"
+#include "rhi/Binding.h"
+#include "rhi/Buffer.h"
+#include "rhi/CommandContext.h"
+#include "rhi/Device.h"
+#include "rhi/Image.h"
+#include "rhi/Shader.h"
+
+namespace {
+
+namespace core = ar::core;
+namespace rhi = ar::rhi;
+namespace render = ar::render;
+namespace fs = std::filesystem;
+
+constexpr std::uint32_t kWidth = 8u;
+constexpr std::uint32_t kHeight = 8u;
+
+fs::path testOutputRoot() {
+    char* buffer = nullptr;
+    std::size_t size = 0u;
+    if (::_dupenv_s(&buffer, &size, "AR_TEST_OUTPUT_ROOT") == 0 && buffer != nullptr) {
+        fs::path root(buffer);
+        std::free(buffer);
+        return root;
+    }
+    return fs::current_path() / "test-output";
+}
+
+bool diagHasValidationError(const core::DiagnosticSession& diag) {
+    const auto snapshot = diag.recentEntries(core::LogLevel::Error, 0u);
+    for (const auto& entry : snapshot.entries) {
+        if (entry.eventId == "rhi.validation.error") {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::uint16_t floatToHalf(float value) noexcept {
+    std::uint32_t bits = 0u;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const std::uint32_t sign = (bits >> 16u) & 0x8000u;
+    const std::int32_t exp = static_cast<std::int32_t>((bits >> 23u) & 0xFFu) - 127 + 15;
+    const std::uint32_t mant = bits & 0x7FFFFFu;
+    if (exp <= 0) {
+        return static_cast<std::uint16_t>(sign);
+    }
+    if (exp >= 31) {
+        return static_cast<std::uint16_t>(sign | 0x7C00u);
+    }
+    return static_cast<std::uint16_t>(
+        sign | (static_cast<std::uint32_t>(exp) << 10u) | (mant >> 13u));
+}
+
+struct P4bHarness {
+    std::string runId;
+    fs::path dir;
+    std::unique_ptr<core::DiagnosticSession> diag;
+    std::unique_ptr<rhi::Device> device;
+
+    static P4bHarness open(const std::string& name, rhi::BindingBackendPreference pref) {
+        P4bHarness h;
+        h.runId = name;
+        h.dir = testOutputRoot() / "render-p4b" / name;
+        std::error_code ec;
+        fs::remove_all(h.dir, ec);
+        fs::create_directories(h.dir);
+
+        core::DiagnosticConfig dcfg{};
+        dcfg.outputRoot = h.dir;
+        dcfg.runId = name;
+        dcfg.minLevel = core::LogLevel::Info;
+
+        core::RunSummaryIdentity id{};
+        id.buildId = "render-p4b";
+        id.inputHash = "render-p4b";
+        id.configuration = "Test";
+        id.source.revision = "test";
+        id.source.dirty = false;
+
+        auto opened = core::DiagnosticSession::create(std::move(dcfg), std::move(id));
+        REQUIRE(opened.has_value());
+        h.diag = std::move(*opened);
+
+        rhi::DeviceDesc desc{};
+        desc.requestedApi = (pref == rhi::BindingBackendPreference::DescriptorSet13)
+                                ? rhi::kApiVersion1_3
+                                : rhi::kApiVersion1_4;
+        desc.bindingBackend = pref;
+        desc.maxFramesInFlight = 2u;
+        desc.enableValidation = true;
+
+        auto dev = rhi::Device::create(desc, *h.diag);
+        REQUIRE(dev.has_value());
+        h.device = std::move(*dev);
+        return h;
+    }
+
+    void closeAndCheckClean() {
+        if (device != nullptr) {
+            const rhi::CloseResult cr = device->close();
+            CHECK(cr.closed);
+            CHECK(cr.resourcesReleased);
+            CHECK(cr.residualResources.empty());
+            CHECK(cr.errors.empty());
+            device.reset();
+        }
+        if (diag != nullptr) {
+            CHECK_FALSE(diagHasValidationError(*diag));
+            core::RunSummaryInput input{};
+            input.runId = runId;
+            input.identity.buildId = "render-p4b";
+            input.identity.inputHash = "render-p4b";
+            input.identity.configuration = "Test";
+            input.identity.source.revision = "test";
+            input.identity.source.dirty = false;
+            const auto finished = diag->finish(input);
+            CHECK(finished.diagnosticsComplete);
+            diag.reset();
+        }
+    }
+};
+
+struct BackendPixels {
+    std::vector<std::uint8_t> finalEv0;
+    std::vector<std::uint8_t> finalEvPlus15;
+    std::vector<std::uint8_t> debugAlbedo;
+    std::vector<std::uint8_t> debugShadow;
+    std::vector<std::uint8_t> debugNormal;
+    std::vector<std::uint8_t> debugMaterial;
+    std::vector<std::uint8_t> debugDepth;
+    std::vector<std::uint8_t> debugEmissive;
+    std::vector<std::uint8_t> debugAo;
+    std::vector<std::uint8_t> composedOverlay;
+};
+
+BackendPixels
+runDisplayAndOverlaySuite(const std::string& runName, rhi::BindingBackendPreference pref) {
+    auto harness = P4bHarness::open(runName, pref);
+    rhi::Device& dev = *harness.device;
+
+    if (pref == rhi::BindingBackendPreference::Auto && dev.caps().descriptorHeap.has_value()) {
+        CHECK(dev.binding().backend() == rhi::BindingBackend::DescriptorHeap14);
+    } else if (pref == rhi::BindingBackendPreference::DescriptorSet13) {
+        CHECK(dev.binding().backend() == rhi::BindingBackend::DescriptorSet13);
+    }
+
+    // Prepare both autonomous passes through narrow PassPrepareContext (zero Vk* in render).
+    render::PassPrepareContext prep(dev);
+    REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+    render::DisplayPass displayPass;
+    render::OverlayPass overlayPass;
+    REQUIRE(displayPass.prepare(prep, rhi::Format::Rgba8Srgb).has_value());
+    REQUIRE(overlayPass.prepare(prep, rhi::Format::Rgba8Srgb).has_value());
+
+    auto createImage = [&](rhi::Format fmt, rhi::ImageUsage usage) {
+        rhi::ImageDesc d{};
+        d.format = fmt;
+        d.width = kWidth;
+        d.height = kHeight;
+        d.usage = usage;
+        auto res = dev.images().create(d);
+        REQUIRE(res.has_value());
+        return *res;
+    };
+    auto createBuf = [&](std::uint64_t size, rhi::BufferUsage usage, rhi::MemoryDomain mem) {
+        rhi::BufferDesc d{};
+        d.size = size;
+        d.usage = usage;
+        d.memory = mem;
+        auto res = dev.buffers().create(d);
+        REQUIRE(res.has_value());
+        return *res;
+    };
+
+    const rhi::ImageHandle hdrImg = createImage(
+        rhi::Format::Rgba16Float,
+        rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled | rhi::ImageUsage::ColorAttachment);
+    const rhi::ImageHandle albedoImg = createImage(
+        rhi::Format::Rgba8Unorm,
+        rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled | rhi::ImageUsage::ColorAttachment);
+    const rhi::ImageHandle depthImg = createImage(
+        rhi::Format::D32Sfloat,
+        rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled |
+            rhi::ImageUsage::DepthStencilAttachment);
+    const rhi::ImageHandle shadowImg = createImage(
+        rhi::Format::D32Sfloat,
+        rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled |
+            rhi::ImageUsage::DepthStencilAttachment);
+    const rhi::ImageHandle fontImg = createImage(
+        rhi::Format::Rgba8Unorm, rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled);
+    const rhi::ImageHandle panelImg = createImage(
+        rhi::Format::Rgba8Unorm, rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled);
+    const rhi::ImageHandle outSrgbImg = createImage(
+        rhi::Format::Rgba8Srgb,
+        rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc | rhi::ImageUsage::Sampled);
+
+    const std::size_t pixelCount = static_cast<std::size_t>(kWidth) * kHeight;
+    const rhi::BufferHandle hdrStage =
+        createBuf(pixelCount * 8u, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle albedoStage =
+        createBuf(pixelCount * 4u, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle depthStage =
+        createBuf(pixelCount * 4u, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle shadowStage =
+        createBuf(pixelCount * 4u, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle fontStage =
+        createBuf(pixelCount * 4u, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle panelStage =
+        createBuf(pixelCount * 4u, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle readbackBuf =
+        createBuf(pixelCount * 4u, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu);
+
+    // Populate deterministic test patterns.
+    {
+        // HDR: row 0 = pure black (0,0,0), left half = mid-gray (0.18, 0.36, 0.72), right half =
+        // bright (2.5, 1.0, 0.25)
+        std::vector<std::uint16_t> hdrHalfs(pixelCount * 4u, 0u);
+        std::vector<std::uint8_t> albedoBytes(pixelCount * 4u, 0u);
+        std::vector<float> depthFloats(pixelCount, 0.0F);
+        std::vector<float> shadowFloats(pixelCount, 1.0F);
+        std::vector<std::uint8_t> fontBytes(pixelCount * 4u, 0u);
+        std::vector<std::uint8_t> panelBytes(pixelCount * 4u, 0u);
+
+        for (std::uint32_t y = 0u; y < kHeight; ++y) {
+            for (std::uint32_t x = 0u; x < kWidth; ++x) {
+                const std::size_t idx = static_cast<std::size_t>(y) * kWidth + x;
+                float r = 0.0F, g = 0.0F, b = 0.0F;
+                if (y > 0u) {
+                    if (x < kWidth / 2u) {
+                        r = 0.18F;
+                        g = 0.36F;
+                        b = 0.72F;
+                    } else {
+                        r = 2.5F;
+                        g = 1.0F;
+                        b = 0.25F;
+                    }
+                }
+                hdrHalfs[idx * 4u + 0u] = floatToHalf(r);
+                hdrHalfs[idx * 4u + 1u] = floatToHalf(g);
+                hdrHalfs[idx * 4u + 2u] = floatToHalf(b);
+                hdrHalfs[idx * 4u + 3u] = floatToHalf(1.0F);
+
+                albedoBytes[idx * 4u + 0u] = 200u;
+                albedoBytes[idx * 4u + 1u] = 80u;
+                albedoBytes[idx * 4u + 2u] = 40u;
+                albedoBytes[idx * 4u + 3u] = 96u;
+
+                // Reverse-Z depth: row 0 is background (0.0), others foreground (0.5).
+                depthFloats[idx] = (y == 0u) ? 0.0F : 0.5F;
+                shadowFloats[idx] = (x < kWidth / 2u) ? 0.25F : 1.0F;
+
+                // Font atlas: opaque white alpha=255
+                fontBytes[idx * 4u + 0u] = 255u;
+                fontBytes[idx * 4u + 1u] = 255u;
+                fontBytes[idx * 4u + 2u] = 255u;
+                fontBytes[idx * 4u + 3u] = 255u;
+
+                // sRGB-encoded offscreen viewport panel texture (180, 120, 60, 255)
+                panelBytes[idx * 4u + 0u] = 180u;
+                panelBytes[idx * 4u + 1u] = 120u;
+                panelBytes[idx * 4u + 2u] = 60u;
+                panelBytes[idx * 4u + 3u] = 255u;
+            }
+        }
+        REQUIRE(dev.buffers().write(hdrStage, 0u, std::as_bytes(std::span{hdrHalfs})).has_value());
+        REQUIRE(dev.buffers()
+                    .write(albedoStage, 0u, std::as_bytes(std::span{albedoBytes}))
+                    .has_value());
+        REQUIRE(
+            dev.buffers().write(depthStage, 0u, std::as_bytes(std::span{depthFloats})).has_value());
+        REQUIRE(dev.buffers()
+                    .write(shadowStage, 0u, std::as_bytes(std::span{shadowFloats}))
+                    .has_value());
+        REQUIRE(
+            dev.buffers().write(fontStage, 0u, std::as_bytes(std::span{fontBytes})).has_value());
+        REQUIRE(
+            dev.buffers().write(panelStage, 0u, std::as_bytes(std::span{panelBytes})).has_value());
+    }
+
+    // Overlay geometry: 2 quads -> quad 0 covers [0..4, 0..8] with 50% alpha red (font texture,
+    // linear texel); quad 1 covers [4..8, 0..4] with opaque white (sRGB panel texture,
+    // decodeTexelSrgb=true).
+    const std::array<render::OverlayVertex, 8> overlayVerts{
+        render::OverlayVertex{0.0F, 0.0F, 0.0F, 0.0F, 0x800000FFu},
+        render::OverlayVertex{4.0F, 0.0F, 1.0F, 0.0F, 0x800000FFu},
+        render::OverlayVertex{4.0F, 8.0F, 1.0F, 1.0F, 0x800000FFu},
+        render::OverlayVertex{0.0F, 8.0F, 0.0F, 1.0F, 0x800000FFu},
+        render::OverlayVertex{4.0F, 0.0F, 0.0F, 0.0F, 0xFFFFFFFFu},
+        render::OverlayVertex{8.0F, 0.0F, 1.0F, 0.0F, 0xFFFFFFFFu},
+        render::OverlayVertex{8.0F, 4.0F, 1.0F, 1.0F, 0xFFFFFFFFu},
+        render::OverlayVertex{4.0F, 4.0F, 0.0F, 1.0F, 0xFFFFFFFFu},
+    };
+    const std::array<std::uint16_t, 12> overlayIndices{
+        0u, 1u, 2u, 0u, 2u, 3u, 4u, 5u, 6u, 4u, 6u, 7u};
+    const std::array<render::OverlayDrawCommand, 2> overlayCmds{
+        render::OverlayDrawCommand{0u, 6u, 0, 0, 0, 4u, 8u, 0u},
+        render::OverlayDrawCommand{6u, 6u, 0, 4, 0, 4u, 4u, 1u},
+    };
+
+    const rhi::BufferHandle overlayVb = createBuf(
+        sizeof(overlayVerts), rhi::BufferUsage::VertexBuffer, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle overlayIb = createBuf(
+        sizeof(overlayIndices), rhi::BufferUsage::IndexBuffer, rhi::MemoryDomain::CpuToGpu);
+    REQUIRE(dev.buffers().write(overlayVb, 0u, std::as_bytes(std::span{overlayVerts})).has_value());
+    REQUIRE(
+        dev.buffers().write(overlayIb, 0u, std::as_bytes(std::span{overlayIndices})).has_value());
+
+    auto cmdRes = dev.createCommandContext(rhi::QueueType::Graphics);
+    REQUIRE(cmdRes.has_value());
+    rhi::CommandContext& cmd = **cmdRes;
+
+    core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+    render::RenderGraph graph;
+    render::TransientBindingCache bindingCache;
+
+    // Upload all 6 input textures via a TransferPass graph.
+    {
+        REQUIRE(dev.beginFrame().has_value());
+        arena.reset();
+        graph.reset(arena);
+        auto upTex = [&](const char* name,
+                         rhi::BufferHandle srcB,
+                         rhi::ImageHandle dstI,
+                         rhi::ImageAspect asp) {
+            const auto rgB = graph.importBuffer(name, dev.buffers(), srcB);
+            const auto rgI =
+                graph.importTexture(name, dev.images(), dstI, rhi::ImageLayout::ShaderReadOnly);
+            struct D {
+                render::RgTransferBuffer s;
+                render::RgTransferTexture d;
+            };
+            graph.addTransferPass<D>(
+                name,
+                [&](render::TransferPassBuilder& b, D& d) {
+                    d.s = b.readBuffer(rgB);
+                    d.d = b.writeTexture(rgI, render::RgSubresourceRange::all(asp)).token;
+                },
+                [asp](render::TransferContext& ctx, const D& d) {
+                    const rhi::BufferImageCopyRegion reg{
+                        0u, 0u, 0u, asp, 0u, 0u, 1u, {0, 0, 0}, {kWidth, kHeight, 1u}};
+                    ctx.copyBufferToImage(d.s, d.d, std::span{&reg, 1u});
+                });
+        };
+        upTex("UpHdr", hdrStage, hdrImg, rhi::ImageAspect::Color);
+        upTex("UpAlbedo", albedoStage, albedoImg, rhi::ImageAspect::Color);
+        upTex("UpDepth", depthStage, depthImg, rhi::ImageAspect::Depth);
+        upTex("UpShadow", shadowStage, shadowImg, rhi::ImageAspect::Depth);
+        upTex("UpFont", fontStage, fontImg, rhi::ImageAspect::Color);
+        upTex("UpPanel", panelStage, panelImg, rhi::ImageAspect::Color);
+
+        REQUIRE(graph.compile().has_value());
+        const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+    }
+
+    auto captureOutput = [&](render::DebugViewMode mode,
+                             float exposureEV,
+                             bool withOverlay,
+                             bool checkDeadPassCull,
+                             bool emissiveReference = false) -> std::vector<std::uint8_t> {
+        REQUIRE(dev.beginFrame().has_value());
+        arena.reset();
+        graph.reset(arena);
+
+        const auto rgHdr = graph.importTexture("Hdr", dev.images(), hdrImg);
+        const auto rgAlbedo = graph.importTexture("Albedo", dev.images(), albedoImg);
+        // Reuse uploaded patterns as distinct semantic inputs: white normal, colored material,
+        // with non-endpoint AO in albedo alpha.
+        const auto rgNormal = graph.importTexture("Normal", dev.images(), fontImg);
+        const auto rgMaterial = graph.importTexture("Material", dev.images(), panelImg);
+        const auto rgDepth = graph.importTexture("Depth", dev.images(), depthImg);
+        const auto rgShadow = graph.importTexture("Shadow", dev.images(), shadowImg);
+        const auto rgOut = graph.importTexture(
+            "OutSrgb", dev.images(), outSrgbImg, rhi::ImageLayout::ShaderReadOnly);
+        const auto rgRb = graph.importBuffer(
+            "Readback",
+            dev.buffers(),
+            readbackBuf,
+            {},
+            render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+        // Add synthetic upstream shadow & lighting passes that Load existing uploaded textures so
+        // we verify dead-pass culling under DebugViewMode switches!
+        struct Empty {};
+        render::RgTexture shadowProduced{};
+        const auto shadowPassId = graph.addRasterPass<Empty>(
+            "UpstreamShadow",
+            [&](render::RasterPassBuilder& b, Empty&) {
+                shadowProduced = b.writeDepth(rgShadow, rhi::LoadOp::Load, rhi::StoreOp::Store);
+            },
+            [](render::RasterContext&, const Empty&) {});
+
+        render::RgTexture hdrProduced{};
+        const auto lightingPassId = graph.addRasterPass<Empty>(
+            "UpstreamLighting",
+            [&](render::RasterPassBuilder& b, Empty&) {
+                static_cast<void>(b.readTexture(shadowProduced, rhi::ImageAspect::Depth));
+                hdrProduced = b.writeColor(0u, rgHdr, rhi::LoadOp::Load, rhi::StoreOp::Store);
+            },
+            [](render::RasterContext&, const Empty&) {});
+
+        render::ViewDesc view{};
+        view.renderExtent = {kWidth, kHeight};
+        view.output.format = rhi::Format::Rgba8Srgb;
+        view.output.extent = {kWidth, kHeight};
+        view.output.isSrgbFormat = true;
+        view.config.debugView = mode;
+        view.config.exposureEV = exposureEV;
+
+        render::DisplayPassInputs dInputs{};
+        dInputs.hdr = emissiveReference ? rgAlbedo : hdrProduced;
+        dInputs.baseColor = rgAlbedo;
+        dInputs.normal = rgNormal;
+        dInputs.material = rgMaterial;
+        dInputs.emissiveAo = rgAlbedo;
+        dInputs.depth = rgDepth;
+        dInputs.shadowDepth = shadowProduced;
+
+        render::RgTexture finalColor = displayPass.addToGraph(graph, view, dInputs, rgOut);
+
+        if (withOverlay) {
+            const auto rgFont = graph.importTexture("OverlayFont", dev.images(), fontImg);
+            const auto rgPanel = graph.importTexture("OverlayPanel", dev.images(), panelImg);
+            const auto rgVb = graph.importBuffer("OverlayVB", dev.buffers(), overlayVb);
+            const auto rgIb = graph.importBuffer("OverlayIB", dev.buffers(), overlayIb);
+
+            const std::array<render::OverlayTextureBinding, 2> texBindings{
+                render::OverlayTextureBinding{rgFont, false},
+                render::OverlayTextureBinding{rgPanel, true},
+            };
+            render::OverlayPassInputs oInputs{};
+            oInputs.vertexBuffer = rgVb;
+            oInputs.indexBuffer = rgIb;
+            oInputs.textures = texBindings;
+            oInputs.drawData.displayWidth = static_cast<float>(kWidth);
+            oInputs.drawData.displayHeight = static_cast<float>(kHeight);
+            oInputs.drawData.vertices = overlayVerts;
+            oInputs.drawData.indices = overlayIndices;
+            oInputs.drawData.commands = overlayCmds;
+
+            finalColor = overlayPass.addToGraph(graph, oInputs, finalColor, false, true);
+        }
+
+        struct RbData {
+            render::RgTransferTexture src;
+            render::RgTransferBuffer dst;
+        };
+        graph.addTransferPass<RbData>(
+            "ReadbackOut",
+            [&](render::TransferPassBuilder& b, RbData& d) {
+                d.src = b.readTexture(finalColor);
+                d.dst = b.writeBuffer(rgRb).token;
+            },
+            [](render::TransferContext& ctx, const RbData& d) {
+                const rhi::BufferImageCopyRegion reg{
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {kWidth, kHeight, 1u}};
+                ctx.copyImageToBuffer(d.src, d.dst, std::span{&reg, 1u});
+            });
+
+        const auto compiled = graph.compile();
+        REQUIRE(compiled.has_value());
+
+        if (checkDeadPassCull) {
+            if (mode == render::DebugViewMode::Final) {
+                CHECK_FALSE(graph.isPassCulled(shadowPassId));
+                CHECK_FALSE(graph.isPassCulled(lightingPassId));
+            } else if (mode != render::DebugViewMode::ShadowDepth) {
+                CHECK(graph.isPassCulled(shadowPassId));
+                CHECK(graph.isPassCulled(lightingPassId));
+            } else if (mode == render::DebugViewMode::ShadowDepth) {
+                CHECK_FALSE(graph.isPassCulled(shadowPassId));
+                CHECK(graph.isPassCulled(lightingPassId));
+            }
+        }
+
+        const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+
+        REQUIRE(dev.buffers().invalidate(readbackBuf).has_value());
+        std::vector<std::uint8_t> pixels(pixelCount * 4u, 0u);
+        REQUIRE(dev.buffers()
+                    .read(readbackBuf, 0u, std::as_writable_bytes(std::span{pixels}))
+                    .has_value());
+        return pixels;
+    };
+
+    BackendPixels result{};
+    result.finalEv0 = captureOutput(render::DebugViewMode::Final, 0.0F, false, true);
+    result.finalEvPlus15 = captureOutput(render::DebugViewMode::Final, 1.5F, false, false);
+    result.debugAlbedo = captureOutput(render::DebugViewMode::BaseColor, 0.0F, false, true);
+    result.debugShadow = captureOutput(render::DebugViewMode::ShadowDepth, 0.0F, false, true);
+    result.debugNormal = captureOutput(render::DebugViewMode::ViewNormal, 0.0F, false, true);
+    result.debugMaterial =
+        captureOutput(render::DebugViewMode::MetallicRoughness, 0.0F, false, true);
+    result.debugDepth = captureOutput(render::DebugViewMode::MainDepth, 0.0F, false, true);
+    result.debugEmissive = captureOutput(render::DebugViewMode::Emissive, 0.0F, false, true);
+    result.debugAo = captureOutput(render::DebugViewMode::AmbientOcclusion, 0.0F, false, true);
+    result.composedOverlay = captureOutput(render::DebugViewMode::Final, 0.0F, true, false);
+
+    auto pxAt = [](const std::vector<std::uint8_t>& buf, std::uint32_t x, std::uint32_t y) {
+        const std::size_t off = (static_cast<std::size_t>(y) * kWidth + x) * 4u;
+        return std::array<std::uint8_t, 4>{buf[off], buf[off + 1u], buf[off + 2u], buf[off + 3u]};
+    };
+
+    // 1. Final HDR: row 0 stays black; EV +1.5 strictly brightens mid-gray pixels.
+    CHECK(pxAt(result.finalEv0, 2u, 0u) == std::array<std::uint8_t, 4>{0u, 0u, 0u, 255u});
+    const auto midEv0 = pxAt(result.finalEv0, 2u, 4u);
+    const auto midEv15 = pxAt(result.finalEvPlus15, 2u, 4u);
+    CHECK(midEv0[2] > midEv0[1]);
+    CHECK(midEv0[1] > midEv0[0]);
+    CHECK(midEv15[0] > midEv0[0]);
+    CHECK(midEv15[1] > midEv0[1]);
+
+    // 2. DebugView BaseColor: row 0 (depth==0) is black; row 4 encodes linear albedo (200/255,
+    // 80/255, 40/255) to sRGB.
+    CHECK(pxAt(result.debugAlbedo, 2u, 0u) == std::array<std::uint8_t, 4>{0u, 0u, 0u, 255u});
+    const auto albPx = pxAt(result.debugAlbedo, 2u, 4u);
+    CHECK(albPx[0] > 220u);
+    CHECK(albPx[1] > 140u);
+    CHECK(albPx[2] > 100u);
+
+    // 3. DebugView ShadowDepth: left half (sd=0.25 -> vis=0.75) much brighter than right half
+    // (sd=1.0 -> vis=0.04).
+    CHECK(pxAt(result.debugShadow, 1u, 4u)[0] > 200u);
+    CHECK(pxAt(result.debugShadow, 6u, 4u)[0] < 70u);
+
+    // Independent CPU references for linear debug values displayed on an sRGB target.
+    const auto srgbByte = [](float linear) {
+        const float encoded = linear <= 0.0031308F
+                                  ? 12.92F * linear
+                                  : 1.055F * std::pow(linear, 1.0F / 2.4F) - 0.055F;
+        return static_cast<int>(std::lround(encoded * 255.0F));
+    };
+    const auto checkRgb = [&](const std::vector<std::uint8_t>& pixels,
+                              std::array<float, 3> expected) {
+        const auto actual = pxAt(pixels, 2u, 4u);
+        for (std::size_t channel = 0u; channel < expected.size(); ++channel) {
+            CHECK(std::abs(static_cast<int>(actual[channel]) - srgbByte(expected[channel])) <= 2);
+        }
+        CHECK(actual[3] == 255u);
+        CHECK(pxAt(pixels, 2u, 0u) == std::array<std::uint8_t, 4>{0u, 0u, 0u, 255u});
+    };
+    const float normalComponent = 0.5F + 0.5F / std::sqrt(3.0F);
+    checkRgb(result.debugNormal, {normalComponent, normalComponent, normalComponent});
+    checkRgb(result.debugMaterial, {180.0F / 255.0F, 120.0F / 255.0F, 0.0F});
+    const float nearPlane = 0.1F;
+    const float farPlane = 100.0F;
+    const float linearDepth = nearPlane * farPlane / (nearPlane + 0.5F * (farPlane - nearPlane));
+    const float depthVisual =
+        1.0F - std::pow((linearDepth - nearPlane) / (farPlane - nearPlane), 0.35F);
+    checkRgb(result.debugDepth, {depthVisual, depthVisual, depthVisual});
+    checkRgb(result.debugAo, {96.0F / 255.0F, 96.0F / 255.0F, 96.0F / 255.0F});
+    // Emissive applies the same display transform as Final to the independent albedo fixture.
+    const auto emissiveReference =
+        captureOutput(render::DebugViewMode::Final, 0.0F, false, false, true);
+    CHECK(pxAt(result.debugEmissive, 2u, 4u) == pxAt(emissiveReference, 2u, 4u));
+    CHECK(pxAt(result.debugEmissive, 2u, 0u) == std::array<std::uint8_t, 4>{0u, 0u, 0u, 255u});
+
+    // 4. Composed Overlay on sRGB target:
+    //    - Bottom-right (6,6) untouched by overlay -> identical to finalEv0!
+    //    - Top-right (6,2) covered by opaque sRGB panel (180,120,60) with decodeTexelSrgb=true ->
+    //    no double-gamma!
+    //    - Bottom-left (2,6) blended with 50% red over scene -> red channel boosted over finalEv0!
+    CHECK(pxAt(result.composedOverlay, 6u, 6u) == pxAt(result.finalEv0, 6u, 6u));
+    const auto panelPx = pxAt(result.composedOverlay, 6u, 2u);
+    CHECK(std::abs(static_cast<int>(panelPx[0]) - 180) <= 2);
+    CHECK(std::abs(static_cast<int>(panelPx[1]) - 120) <= 2);
+    CHECK(std::abs(static_cast<int>(panelPx[2]) - 60) <= 2);
+    const auto blendedPx = pxAt(result.composedOverlay, 2u, 6u);
+    CHECK(blendedPx[0] > pxAt(result.finalEv0, 2u, 6u)[0] + 50u);
+
+    REQUIRE(dev.waitIdle().has_value());
+    displayPass.release(dev.binding());
+    overlayPass.release(dev.binding());
+    bindingCache.clear(dev.binding());
+    for (const auto img : {hdrImg, albedoImg, depthImg, shadowImg, fontImg, panelImg, outSrgbImg}) {
+        REQUIRE(dev.images().destroy(img).has_value());
+    }
+    for (const auto buf :
+         {hdrStage,
+          albedoStage,
+          depthStage,
+          shadowStage,
+          fontStage,
+          panelStage,
+          readbackBuf,
+          overlayVb,
+          overlayIb}) {
+        REQUIRE(dev.buffers().destroy(buf).has_value());
+    }
+    harness.closeAndCheckClean();
+    return result;
+}
+
+} // namespace
+
+TEST_CASE(
+    "Autonomous DisplayPass and OverlayPass produce byte-identical outputs across Heap 1.4 and "
+    "Set 1.3 with dead-pass culling",
+    "[render-display-and-overlay-set-heap-parity]") {
+    const BackendPixels heapPx =
+        runDisplayAndOverlaySuite("p4b-auto-heap", rhi::BindingBackendPreference::Auto);
+    const BackendPixels setPx =
+        runDisplayAndOverlaySuite("p4b-set13", rhi::BindingBackendPreference::DescriptorSet13);
+
+    CHECK(heapPx.finalEv0 == setPx.finalEv0);
+    CHECK(heapPx.finalEvPlus15 == setPx.finalEvPlus15);
+    CHECK(heapPx.debugAlbedo == setPx.debugAlbedo);
+    CHECK(heapPx.debugShadow == setPx.debugShadow);
+    CHECK(heapPx.debugNormal == setPx.debugNormal);
+    CHECK(heapPx.debugMaterial == setPx.debugMaterial);
+    CHECK(heapPx.debugDepth == setPx.debugDepth);
+    CHECK(heapPx.debugEmissive == setPx.debugEmissive);
+    CHECK(heapPx.debugAo == setPx.debugAo);
+    CHECK(heapPx.composedOverlay == setPx.composedOverlay);
+}

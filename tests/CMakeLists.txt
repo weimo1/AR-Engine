@@ -384,6 +384,12 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_runtime_environment_types.cpp
     public_headers/header_runtime_observation_settings.cpp
     public_headers/header_runtime_session.cpp
+    public_headers/header_render_graph_types.cpp
+    public_headers/header_render_pass_context.cpp
+    public_headers/header_render_graph.cpp
+    public_headers/header_render_view.cpp
+    public_headers/header_render_overlay_data.cpp
+    public_headers/header_render_passes.cpp
     public_headers/header_render_static_scene_visibility.cpp
     public_headers/header_platform_window.cpp
     public_headers/header_scene_static_scene.cpp
@@ -485,10 +491,16 @@ add_executable(ar_render_tests
     render/test_free_camera.cpp
     render/test_presentation_spec.cpp
     render/test_render_graph.cpp
+    render/test_render_graph_v2.cpp
+    render/test_render_display_and_overlay.cpp
     render/test_static_scene_draw_data.cpp
     render/test_static_scene_visibility.cpp
 )
 target_link_libraries(ar_render_tests PRIVATE ar_render ar_assets ar_scene Catch2::Catch2WithMain)
+add_dependencies(ar_render_tests ar_triangle_shaders)
+target_compile_definitions(ar_render_tests PRIVATE
+    AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
+)
 set_target_properties(ar_render_tests PROPERTIES
     FOLDER "Tests"
     VS_DEBUGGER_ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
@@ -504,6 +516,20 @@ add_test(NAME render-frame-view COMMAND ar_render_tests "[render-frame-view]")
 add_test(NAME render-free-camera COMMAND ar_render_tests "[render-free-camera]")
 add_test(NAME render-presentation-spec COMMAND ar_render_tests "[render-presentation-spec]")
 add_test(NAME render-graph-plan COMMAND ar_render_tests "[render-graph-plan]")
+add_test(NAME render-graph-dead-pass-cull COMMAND ar_render_tests "[render-graph-dead-pass-cull]")
+add_test(NAME render-graph-subresource-sync2-barriers COMMAND ar_render_tests "[render-graph-subresource-sync2-barriers]")
+add_test(NAME render-graph-cycle-and-uninit-reject COMMAND ar_render_tests "[render-graph-cycle-and-uninit-reject]")
+add_test(NAME render-graph-zero-heap-steady-state COMMAND ar_render_tests "[render-graph-zero-heap-steady-state]")
+add_test(NAME render-graph-gpu-exec-and-rollback COMMAND ar_render_tests "[render-graph-gpu-exec-and-rollback]")
+set_tests_properties(render-graph-gpu-exec-and-rollback PROPERTIES
+    LABELS "gpu" TIMEOUT 60
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
+add_test(NAME render-display-and-overlay-set-heap-parity COMMAND ar_render_tests "[render-display-and-overlay-set-heap-parity]")
+set_tests_properties(render-display-and-overlay-set-heap-parity PROPERTIES
+    LABELS "gpu" TIMEOUT 60
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
 add_test(NAME render-static-scene-draw-data COMMAND ar_render_tests "[render-static-scene-draw-data]")
 add_test(NAME render-static-scene-visibility COMMAND ar_render_tests "[render-static-scene-visibility]")
 

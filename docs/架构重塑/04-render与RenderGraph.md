@@ -33,8 +33,9 @@ engine/render/include/render/            # 公开契约（纯句柄、值快照�
 ├── SceneDelta.h                         # Extract -> Prepare 最小增量变更包（Upsert / Remove / DirtyRange）
 ├── OverlayData.h                        # 引擎无关的 UI 顶点/索引/裁剪矩形绘制列表值结构
 ├── RenderWorld.h                        # 极薄场景 GPU 镜像组合根：meshes() / materials() / instances() / lights() / env()
-├── RenderGraphTypes.h                   # RgUsage、RgImageDesc、RgBufferDesc、RgAccess、RgPassFlags
-├── RenderGraph.h                        # 动态 RenderGraph、RgBuilder、RgPassContext、compile() / execute()
+├── RenderGraphTypes.h                   # 强类型句柄（RgTexture/RgBuffer/RgBindlessGroup）、访问令牌与声明描述
+├── PassContext.h                        # PassPrepareContext 与按类型窄上下文（Raster/Compute/Transfer Builder+Context）
+├── RenderGraph.h                        # 动态 RenderGraph、TransientBindingCache、compile() / execute() / 事务提交
 ├── RenderPipeline.h                     # 可组合的帧管线配置与 Pass 开关（取代旧 QueryConfig 业务开关）
 └── Renderer.h                           # 极薄渲染执行组合根：prepareFrame() / renderView() / endFrame()
 
@@ -54,7 +55,7 @@ engine/render/src/
 │   ├── PassCommon.h                     # 轻量公共辅助（全屏三角形、Viewport 推导、共享 FrameGpu 打包）
 │   ├── GpuCullPass.h/.cpp               # Compute 视锥剔除 + IndirectCommand/Count 生成（含 CpuCullReference 独立对照）
 │   ├── CpuCullReference.h/.cpp          # 确定性 CPU 视锥剔除参考路径（复用 core::Frustum，与 GPU 剔除数值对照）
-│   ├── ShadowPass.h/.cpp                # Reverse-Z 方向光阴影（预留 CSM 级联数组）
+│   ├── ShadowPass.h/.cpp                # 标准深度方向光阴影（清值 1.0，LessOrEqual，预留 CSM）
 │   ├── GBufferPass.h/.cpp               # Direct / IndirectCount 双路径，写 Albedo/Normal/Material/EmissiveAo/Depth
 │   ├── DeferredLightingPass.h/.cpp      # 直接光 + IBL + Shadow PCF，输出线性 RGBA16F HDR
 │   ├── SkyboxPass.h/.cpp                # Reverse-Z 深度=0 背景采样环境立方图，加载已有 HDR
@@ -110,65 +111,70 @@ flowchart LR
 
 ### 4.1 为什么重写旧 `RenderGraph`？
 
-图的节点、资源访问与屏障列表优先使用绑定 `FrameLinearArena` 的 `std::pmr::vector`。预热后的堆分配预算见 §8，峰值扩容单列。
+图的节点、资源访问、回调任务与屏障列表全部运行在 `core::FrameLinearArena` 上（采用 `std::pmr` 与 Arena 放置构造回调，不依赖会触发堆分配的 `std::function`）。预热后的堆分配预算见 §8，峰值扩容单列。
 
-1. **Image 与 Buffer 一等公民**：同时追踪 `RgImageHandle`（细到 `aspect / mipRange / layerRange`）与 `RgBufferHandle`（细到 `ComputeWrite` / `IndirectRead` / `StorageRead` / `TransferSrc`），GPU-Driven 剔除与 GBuffer/Shadow 间接绘制屏障全自动生成，彻底消灭旧版手写 `planGBufferIndirectBarriers`。
-2. **导入资源 + 瞬态资源无缝共存**：
-   - 导入图像按 aspect/mip/layer 取得 RHI 已提交状态，缓冲按访问区间导入。导入包含跨队列使用点与所需最终状态。图只产生每次提交的状态差量，录制撤销或提交失败时丢弃该次差量，先前成功的提交仍有效。
-   - `createTransientImage(name, rhi::ImageDesc)` / `createTransientBuffer(name, rhi::BufferDesc)`：仅声明虚拟句柄，直到编译期确认资源存活后才向 `rhi::TransientImagePool` / `TransientBufferPool` 借用物理资源。
-3. **反向可达性死 Pass 裁剪（Dead-Pass Culling）**：
-   - 每个 Pass 声明读取（`read`）与写入（`write` / `readWrite`）哪些虚拟资源；仅标有 `SideEffect`（如写入最终 Swapchain / 视口输出 / 截图读回 / 诊断探针）的 Pass 作为根节点。
-   - 从输出及显式副作用反向追踪实际使用的资源版本。颜色附件 `Load` 消费同范围的前一版本并产生新版本，必须保留上一写者。Bindless 采样也须声明读集，可导入固定成员的版本化资源组。调试视图只声明实际读取的附件后，才可裁去无消费者的光照链。
-4. **子资源级 Synchronization2 屏障自动推导与合批**：
-   - 编译器维护每个 `(resource, mip, layer)` 的虚拟访问状态机，自动推导出精确的 `rhi::ImageBarrier` / `rhi::BufferBarrier`（含 `srcStage / srcAccess / dstStage / dstAccess / oldLayout / newLayout`），对写后读（RAW）、读后写（WAR）、写后写（WAW）与 `discardContents`（允许 `oldLayout = Undefined` 避免无谓瓦片回读）做最优合批，并在每个 Pass 前一次性提交 `cmd.barrier(...)`。
-   - **编译期错误早拦截**：若出现“读未初始化瞬态资源”、“单 Pass 内同一子资源既读写冲突”或“存在依赖环”，`compile()` 立即返回携带精确 `PassName` 与 `ResourceName` 的 `core::Error`。
+1. **Image、Buffer 与 Bindless 资源组一等公民**：
+   - 同时追踪 `RgTexture`（细到 `aspect / mipRange / layerRange`）、`RgBuffer`（细到 `ComputeWrite` / `IndirectRead` / `StorageRead` / `VertexRead` / `IndexRead` / `TransferSrc/Dst`）以及 `RgBindlessGroup`（版本化间接只读资源组，如材质贴图集与 IBL 三图）。
+   - GPU-Driven 剔除与 GBuffer/Shadow 间接绘制屏障全自动生成，彻底消灭旧版手写 `planGBufferIndirectBarriers`。
+2. **两层强类型句柄（SSA 资源句柄 + Pass 局部访问令牌），从机制上消灭“两份账”**：
+   - 跨 Pass 传递 8B 值句柄 `RgTexture` / `RgBuffer`（含 `resourceId`、`version` 与防跨帧误用的 `graphGen`），每次写入返回新版本句柄。
+   - Pass 在 Setup 阶段声明访问后，Builder 返回仅属于当前 Pass 的强类型访问令牌（`RgSampledTexture`、`RgStorageTexture`、`RgBufferRead`、`RgBufferWrite`、`RgIndirectBuffer`、`RgVertexBuffer`、`RgIndexBuffer`，绑定 `passId` + `accessIndex`）。
+   - 录制期 `ctx.sampledSlot(token)` / `ctx.storageSlot(token)` / `ctx.bufferView(token)` **仅接受本 Pass 产出的访问令牌**，未声明的资源在编译期和运行期均无法解析为 Bindless 槽或物理缓冲视图。
+3. **三类窄上下文 + Graph 接管 `ScopedRendering` / `DebugLabel` / `GpuPass`（零 `UnsafePass` 后门）**：
+   - 按操作种类拆分 `addRasterPass<Data>`、`addComputePass<Data>`、`addTransferPass<Data>`，回调分别只接收极薄的 `RasterContext`、`ComputeContext`、`TransferContext`，**禁止暴露完整 `rhi::CommandContext&`**，从编译期阻断 Pass 越权调用 `begin`/`submit`/`discard`/`barrier` 或手工开关 `beginRendering`。
+   - `RasterPass` 的 `ScopedDebugLabel`、`ScopedGpuPass`、前置屏障合批、`ScopedRendering`（根据声明的颜色/深度附件自动构建 `RenderingInfo`）以及默认 Viewport/Scissor 全部由 `RgExecutor` 统一代管。
+   - Pass 生命周期明确划分为三阶段：**`Prepare(PassPrepareContext&)`**（初始化/Resize/热重载期查询 `formatFeatures`、构建与预热 PSO、获取采样器）、**`Setup(Builder&, Data&)`**（每帧构图声明依赖与附件）、**`Record(NarrowContext&, const Data&)`**（仅存活 Pass 执行绘制/计算/传输）。
+4. **导入/导出资源 + 瞬态 `ImageUsage`/`BufferUsage` 自动反推 + 视图槽缓存**：
+   - `importTexture(name, rhi::ImageHandle, optional<ImageLayout> requiredFinalLayout)` 按 `(aspect, mip, layer)` 从 `ImageStore::snapshotStates()` 自动拉取 RHI 已提交状态；指定 `requiredFinalLayout`（如 `PresentSrc` 或离屏视口 `ShaderReadOnly`）即自动登记为 Export 根节点并生成帧尾过渡屏障。
+   - `createTexture(name, RgTextureDesc)` / `createBuffer(name, RgBufferDesc)` **无需手写 `ImageUsage`/`BufferUsage`**，由 `RgCompiler` 在死 Pass 裁剪后汇总所有存活 Pass 的访问自动反推最小物理用途；首次全覆盖写自动标记 `discardContents = true`（`oldLayout = Undefined`）。
+   - `RgExecutor` 配合 `TransientBindingCache` 按 `(ImageViewHandle, BindlessKind)` 复用瞬态子视图的 Bindless 槽（稳态帧零描述符写入、池 TTL 淘汰时由 R2 `ImageStore` 级联注销）；物理瞬态图同帧复用时自动插入覆盖前驱访问的同步屏障；提交成功才按 `SyncPoint` 归还瞬态池与发布 `ImageStateDelta`，录制中止或提交失败则 `discard()` 全量回滚、零状态污染。
+5. **反向可达性死 Pass 裁剪（Dead-Pass Culling）与子资源级 Sync2 屏障**：
+   - 从 `SideEffect` Pass 与带导出终态/外部写入目标的最终版本反向追踪实际使用的资源版本；颜色/深度附件 `LoadOp::Load` 同时消费前一版本并产生新版本，保证保留上一写者；调试视图仅声明实际读取的附件时自动裁掉无消费者的光照链。
+   - 编译器维护 `(resource, aspect, mip, layer)` 状态机，精准推导 RAW/WAR/WAW 屏障并按 Pass 合批下发；未初始化读、同 Pass 子资源读写冲突、跨帧/跨 Pass 非法令牌或依赖环在 `compile()` 期立即返回带 `PassName` 与 `ResourceName` 的 `core::Error`。
 
 ### 4.2 声明与执行 API 范式
 
 ```cpp
-// 以 SkyboxPass 为例：声明与录制完全内聚在同一文件，零修改 ar_rhi
-void SkyboxPass::addToGraph(
+// 以 SkyboxPass 为例：声明与录制内聚，零 Vk*、零手写 ScopedRendering/DebugLabel/GpuPass、零两份账
+// 绑定默认优先 Vulkan 1.4 VK_EXT_descriptor_heap，RHI 底层保留 Set 1.3 自动兜底，上层零分支
+RgTexture SkyboxPass::addToGraph(
     RenderGraph& graph,
     const ViewDesc& view,
-    RgImageHandle hdrColor,
-    RgImageHandle depth,
-    const EnvironmentBindings& env)
+    RgTexture hdrColor,
+    RgTexture depth,
+    RgTexture envCube) const
 {
     struct PassData {
-        RgImageHandle hdr;
-        RgImageHandle depth;
-        RgImageHandle environmentCube; // 该视图固定的候选已发布版本
+        RgSampledTexture depth;
+        RgSampledTexture envCube;
     };
 
-    graph.addPass<PassData>(
+    RgTexture outHdr{};
+    graph.addRasterPass<PassData>(
         core::NameId::fromLiteral("SkyboxPass"),
-        RgPassType::Graphics,
-        // 1. Setup 阶段：声明读写依赖（运行在 FrameLinearArena 上）
-        [&] (RgBuilder& builder, PassData& data) {
-            data.hdr   = builder.writeColorAttachment(hdrColor, RgLoadOp::Load, RgStoreOp::Store);
-            data.depth = builder.readSampledImage(depth, rhi::ImageAspect::Depth);
-            data.environmentCube = builder.readSampledImage(env.cube, rhi::ImageAspect::Color); // env.cube 为已导入的图句柄
+        // 1. Setup 阶段：声明附件与读写依赖（运行在 FrameLinearArena 上）
+        [&] (RasterPassBuilder& builder, PassData& data) {
+            outHdr       = builder.writeColor(0u, hdrColor, rhi::LoadOp::Load, rhi::StoreOp::Store);
+            data.depth   = builder.readTexture(depth, rhi::ImageAspect::Depth);
+            data.envCube = builder.readTexture(envCube);
         },
-        // 2. Execute 阶段：直接操作 rhi::CommandContext + RAII 守卫自主录制
-        [this, view] (const RgPassContext& ctx, const PassData& data) {
-            auto& cmd = ctx.cmd();
-            rhi::ScopedDebugLabel label(cmd, "SkyboxPass", {0.2f, 0.5f, 0.9f, 1.0f});
-            rhi::ScopedGpuPass gpuTimer(cmd, core::NameId::fromLiteral("SkyboxPass"));
+        // 2. Record 阶段：窄上下文自动包裹 DebugLabel + GpuPass + ScopedRendering + 默认 Viewport/Scissor
+        [this, view] (RasterContext& ctx, const PassData& data) {
+            SkyboxPushParams params{};
+            params.depthSlot   = ctx.sampledSlot(data.depth);   // 仅接受本 Pass 访问令牌
+            params.envCubeSlot = ctx.sampledSlot(data.envCube);
+            params.samplerSlot = m_linearSamplerSlot;           // Prepare 阶段预缓存
+            params.invViewProj = view.camera.invViewProj;
 
-            rhi::RenderingInfo ri = ctx.makeRenderingInfo({data.hdr});
-            rhi::ScopedRendering rendering(cmd, ri);
-
-            cmd.setViewport(view.viewport);
-            cmd.setScissor(view.scissor);
-            cmd.bindPipeline(m_pipeline);
-            cmd.bindGlobalResources();
-            cmd.pushConstants(buildSkyboxPushConstants(view, ctx.bindlessIndex(data.environmentCube), ctx.bindlessIndex(data.depth)));
-            cmd.draw(3, 1, 0, 0); // 全屏三角形，零顶点缓冲
+            ctx.bindPipeline(m_pipeline); // R3 已自动幂等绑定全局 Heap/Set
+            ctx.pushConstants(params);
+            ctx.draw(3u);
         });
+    return outHdr;
 }
 ```
 
-> Bloom 降采样先读有效的源 mip，再逐级读 mip i、写 mip i+1。升采样若需要累加，必须声明目标原值的读取。
+> Bloom 降采样先读有效的源 mip，再逐级读 mip `i`、写 mip `i+1`（按子资源范围分别获取对应 `RgSampledTexture` / 附件视图）。升采样若需要累加，必须声明目标原值的读取（`LoadOp::Load` 或显式 `readTexture`）。
 
 ---
 
@@ -211,7 +217,7 @@ sequenceDiagram
 
 ## 6. 自治效果 Pass 标准矩阵与规范更新
 
-本设计落位后，[渲染 Pass 设计规范](../standards/渲染Pass设计规范.md) 的第 3 层（原 `engine/rhi/src/vulkan/passes/`）将整体消亡，所有效果 Pass 按统一模板组织于 `engine/render/src/passes/`：
+效果的资源声明与命令录制统一归属 `engine/render/src/passes/`。Pass 直接调用公开 RHI；Shader 的逻辑绑定由管线布局映射到 Set 或 Heap。旧 Vulkan 效果目录按迁移进度清退。阴影的 Direct 录制示例、比较采样器、既有组合描述符适配与像素验收见[渲染 Pass 设计规范](../standards/渲染Pass设计规范.md#从现有阴影代码迁移)。
 
 | 效果 Pass | 队列/类型 | 核心输入（Read） | 核心输出（Write） | 关键实现要点 |
 | --- | --- | --- | --- | --- |
@@ -236,15 +242,16 @@ sequenceDiagram
 
 | 切片 | 内容 | 清退旧代码 | 核心验收用例 |
 | --- | --- | --- | --- |
-| **P4a：动态 `RenderGraph` 内核** | 落地 `RgResources`、`RgCompiler`（含死 Pass 裁剪、Buffer+Image 子资源 Sync2 推导）、`RgExecutor`（`FrameLinearArena` 零堆分配 + 瞬态池对接） | — | `render-graph-dead-pass-cull`、`render-graph-subresource-sync2-barriers`、`render-graph-cycle-and-uninit-reject`、`render-graph-zero-heap-steady-state` |
-| **P4b：纵切验证 `DisplayPass` + `OverlayPass`** | 打通 `Renderer` → `RenderGraph` → `rhi::CommandContext` + `PipelineCache` 全链路，在 1.3 Set 与 1.4 Heap 双路径出图 | 清退旧 `rhi/passes/DisplayPass.cpp`、`OverlayPass.cpp`、`OverlayDraw.*` | `render-display-and-overlay-set-heap-parity` |
-| **P4c：迁移核心延迟管线 Passes** | 依次迁移 `GBufferPass` → `DeferredLightingPass` → `SkyboxPass` → `ShadowPass` → `GpuCullPass` + `CpuCullReference` | **彻底删除** `engine/rhi/src/vulkan/passes/`、`rhi/PresentationGraph.h`、`PresentationPasses.cpp` | `render-deferred-pbr-ibl-shadow-pixel-parity`、`render-gpu-vs-cpu-cull-parity`、`render-new-pass-zero-rhi-edit` |
+| **P4a：动态 `RenderGraph` 内核** | 落地 `RenderGraphTypes`/`PassContext`（三类窄上下文 + 访问令牌 + `PassPrepareContext`）、`RgResources`/`RgCompiler`（死 Pass 裁剪、Usage 自动反推、Buffer+Image 子资源 Sync2 推导）、`RgExecutor`（`FrameLinearArena` 零堆分配 + 瞬态池同帧复用 + `TransientBindingCache` + 事务回滚） | — | `render-graph-dead-pass-cull`、`render-graph-subresource-sync2-barriers`、`render-graph-cycle-and-uninit-reject`、`render-graph-zero-heap-steady-state`、`render-graph-gpu-exec-and-rollback` |
+| **P4b：纵切验证 `DisplayPass` + `OverlayPass`** | 打通 `ViewDesc`/`OverlayData` → `RenderGraph` → 自治 `DisplayPass` / `OverlayPass`（R3 分离 Bindless Shader，默认优先 1.4 Heap、Set 1.3 底层静默回退） | 准备清退旧 `DisplayPass` / `OverlayPass` / `OverlayDraw`（待入口切换） | `render-display-and-overlay-set-heap-parity` |
+| **P4c：迁移核心延迟管线 Passes 并清退旧路径** | 依次迁移 `GBufferPass` → `DeferredLightingPass` → `SkyboxPass` → `ShadowPass` → `GpuCullPass` + `CpuCullReference`，新增零 RHI 修改演示 Pass，并切换展示入口清退旧代码 | **彻底删除** `engine/rhi/src/vulkan/passes/`、`rhi/PresentationGraph.h`、`PresentationPasses.cpp` | `render-deferred-pbr-ibl-shadow-pixel-parity`、`render-gpu-vs-cpu-cull-parity`、`render-new-pass-zero-rhi-edit` |
 | **P5a：迁出 `RenderWorld` 5 大子池** | 落地 `MeshPool`、`MaterialPool`、`InstanceTable`（SoA + 分帧槽局部脏上传）、`LightPool`、`EnvironmentPool` | **彻底删除** `engine/rhi/src/vulkan/resources/StaticScene*`、`GpuCull.cpp`、`ShadowIndirectBatching.h`、`ViewportResources.*` | `render-world-dirty-slot-partial-upload`、`render-world-multiframe-no-hazard`、`render-world-env-transactional-swap` |
 
 ---
 
-## 8. 需确认的局部设计点
+## 8. 确认的工程边界与绑定策略
 
-1. **稳态分配预算**：针对已预热的固定场景，单独统计建图、编译期间实际堆分配次数与 arena 峰值。首次增长和视口重建单列；零次分配属于待测目标。
-2. **分帧上传**：实例与材质按各帧槽的版本补齐；验收比较实际脏字节与全场景大小，并验证提交失败后重试和两帧可见性。
-3. **死 Pass 裁剪默认开启**：未连到任何 `SideEffect` 输出节点（Swapchain / 离屏视口 / 显式 Readback）的 Pass 默认裁剪，Debug 模式下可经 `CVar` 导出每帧编译后存活/裁剪拓扑用于诊断。
+1. **绑定路线（2026-11-29 确认）**：`ar_render` 与新版 Shader 统一消费 R3 分离 Bindless 契约（[bindless_access.glsl](../../shaders/common/bindless_access.glsl) + `shaders/shared/`），默认 `Auto` 优先启用 **Vulkan 1.4 `VK_EXT_descriptor_heap`**，`Set 1.3` 保留在 `BindingSystem` 内部作为跨设备自动回退与四配置对照基线，上层零后端分支。
+2. **稳态分配预算**：针对已预热的固定场景，单独统计建图、编译期间实际堆分配次数与 arena 峰值（含 Arena 托管回调）。首次增长和视口重建单列；稳态零堆分配通过专项测试量化验证。
+3. **分帧上传**：实例与材质按各帧槽的版本补齐；验收比较实际脏字节与全场景大小，并验证提交失败后重试和两帧可见性。
+4. **死 Pass 裁剪默认开启**：未连到任何 `SideEffect` 或带导出终态资源（Swapchain / 离屏视口 / 显式 Readback）的 Pass 默认裁剪，支持导出每帧编译后存活/裁剪拓扑摘要用于诊断。

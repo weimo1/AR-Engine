@@ -1,0 +1,147 @@
+# R4 技术方案：动态 `RenderGraph`、窄上下文门面与自治效果 Pass 迁移
+
+> 对应变更：`r4-render-graph-and-passes` · 覆盖队列：`T74`（P4a）–`T77`（P4c-2） · 上位架构：[04-render与RenderGraph](../../../docs/架构重塑/04-render与RenderGraph.md) · Pass 边界规范：[渲染 Pass 设计规范](../../../docs/standards/渲染Pass设计规范.md)
+
+## 1. 模块边界与依赖图
+
+```mermaid
+flowchart TD
+    PASS["engine/render/src/passes/*\n(自治效果 Pass：Prepare / Setup / Record)"]
+    VIEW["render/View.h & OverlayData.h"]
+    RG["render/RenderGraph\n(RgResources / RgCompiler / RgExecutor)"]
+    CTX["render/PassContext.h\n(PassPrepareContext + 3 窄 Builder/Context)"]
+    CORE["ar_core\n(FrameLinearArena / NameId / Error / Math)"]
+    RHI["ar_rhi 公开头\n(Device / CommandContext / BindingSystem / TransientPool / PipelineCache)"]
+    SH["shaders/shared/* + bindless_access.glsl\n(统一分离 Bindless，默认优先 Heap 1.4)"]
+
+    PASS --> VIEW
+    PASS --> CTX
+    PASS --> RG
+    PASS --> SH
+    RG --> CTX
+    RG --> CORE
+    RG --> RHI
+    CTX --> RHI
+```
+
+- **硬约束**：`engine/render/` 严禁 `#include <vulkan/vulkan.h>`、`vk_mem_alloc.h`、任何 `rhi/src/vulkan/` 私有头、EnTT 或 ImGui 头；效果 Pass 仅接触 `PassPrepareContext` 与 3 类窄上下文，**拿不到 `rhi::CommandContext&`**。
+- **绑定策略**：默认 `BindingBackendPreference::Auto` 在 Vulkan 1.4 支持 `VK_EXT_descriptor_heap` 时优先走纯双堆 + Push Data 路径，`Set 1.3` 保留于 `BindingSystem` 私有层静默回退；上层 Pass 与 Shader 零后端分支。
+
+## 2. 核心类型与所有权设计
+
+```mermaid
+classDiagram
+    class RenderGraph {
+        +reset(arena)
+        +createTexture(name, RgTextureDesc) RgTexture
+        +createBuffer(name, RgBufferDesc) RgBuffer
+        +importTexture(name, ImageHandle, finalLayout) RgTexture
+        +importBuffer(name, BufferHandle, initialAccess, finalAccess) RgBuffer
+        +importBindlessGroup(name, images, stage) RgBindlessGroup
+        +addRasterPass~Data~(name, setup, record, flags)
+        +addComputePass~Data~(name, setup, record, flags)
+        +addTransferPass~Data~(name, setup, record, flags)
+        +compile() expected~RgCompileStats, Error~
+        +executeAndSubmit(device, cmd, cache, waits, swapchain) expected~SyncPoint, Error~
+    }
+    class TransientBindingCache {
+        +resolveSampled(device, view) expected~uint32, Error~
+        +resolveStorage(device, view) expected~uint32, Error~
+        +pruneInvalid(images)
+        +clear(binding)
+    }
+    class RasterPassBuilder {
+        +writeColor(slot, tex, loadOp, storeOp, clear, range) RgTexture
+        +writeDepth(tex, loadOp, storeOp, clear, range) RgTexture
+        +readDepthAttachment(tex, range) RgTexture
+        +readTexture(tex, aspect, range) RgSampledTexture
+        +readBuffer(buf, stage) RgBufferRead
+        +useVertexBuffer(buf) RgVertexBuffer
+        +useIndexBuffer(buf) RgIndexBuffer
+        +useIndirectBuffer(buf) RgIndirectBuffer
+        +readBindlessGroup(group)
+    }
+    class RasterContext {
+        +bindPipeline(PipelineHandle)
+        +pushConstants~T~(value, offset)
+        +setViewport(Viewport)
+        +setScissor(Rect2D)
+        +setDepthBias(c, clamp, slope)
+        +bindVertexBuffer(slot, RgVertexBuffer, offset)
+        +bindIndexBuffer(RgIndexBuffer, offset, indexType)
+        +draw(...) / drawIndexed(...) / drawIndexedIndirectCount(...)
+        +sampledSlot(RgSampledTexture) uint32
+        +bufferView(RgBufferRead) BufferView
+        +deviceAddress(RgBufferRead) uint64
+        +renderExtent() Extent2D
+    }
+    RenderGraph --> RasterPassBuilder : Setup 期借用
+    RenderGraph --> RasterContext : Record 期借用
+    RenderGraph ..> TransientBindingCache : 稳态复用视图槽
+```
+
+### 2.1 两层强类型句柄（根治“两份账”）
+
+1. **跨 Pass 资源句柄（8B 值类型）**：
+   - `RgTexture{ uint16_t id; uint16_t version; uint32_t graphGen; }`
+   - `RgBuffer{ uint16_t id; uint16_t version; uint32_t graphGen; }`
+   - `RgBindlessGroup{ uint16_t id; uint16_t reserved; uint32_t graphGen; }`
+   - 每次写入递增 `version` 并返回新句柄；使用过期 `graphGen` 或已覆盖的非法句柄在编译期/构图期直接报错。
+2. **Pass 局部访问令牌（仅私有友元可构造）**：
+   - `RgSampledTexture`、`RgStorageTexture`、`RgBufferRead`、`RgBufferWrite`、`RgIndirectBuffer`、`RgVertexBuffer`、`RgIndexBuffer` 内部携带 `{ uint16_t passId; uint16_t accessIndex; uint32_t graphGen; }`，构造函数仅向 `RenderGraph` / Builder 开放。
+   - `RasterContext`/`ComputeContext`/`TransferContext` 的解析方法严格校验 `token.graphGen == currentGraphGen && token.passId == currentPassId`，确保 Pass 只能解析本 Pass Setup 明确声明过的资源。
+
+### 2.2 编译器 5 步流水线（`RgCompiler.cpp`）
+
+1. **输入与句柄校验**：检查越界 ID、过期 `graphGen`、重复或非法颜色附件槽（>=8）、附件尺寸不一致、跨 Pass 访问令牌、单 Pass 内同一子资源（`(aspect, mip, layer)`）读写/双写冲突、以及对未初始化瞬态资源的首次读取。
+2. **子资源依赖 DAG 与环检测**：为每个图像按 `mipLevels * arrayLayers`（支持每 mip/layer 独立状态，导入图按 `snapshotStates()` 初始化，离线编译可显式传入初始子资源状态表）追踪写者与读者；检测依赖环并返回包含精确 `PassName` 与 `ResourceName` 的 `core::Error`。
+3. **反向可达性死 Pass 裁剪**：
+   - 根节点 = 标有 `RgPassFlags::SideEffect` 的 Pass + 写入任何导出外部资源（带 `requiredFinalLayout` / `requiredFinalAccess` 或显式 `export`）最终版本的 Pass。
+   - `LoadOp::Load` 附件写与 `ReadWrite` 访问同时依赖前驱写者并产生新版本，保证不误裁前驱。
+4. **Usage 自动反推与物理生命周期区间**：
+   - 对每张存活瞬态图/缓冲汇总所有存活 Pass 的访问，自动 OR 推导出最小 `rhi::ImageUsage` / `rhi::BufferUsage`（同时保留必要 `Sampled`/`Storage`/`ColorAttachment`/`DepthStencilAttachment`/`TransferSrc`/`TransferDst`/`IndirectBuffer`/`VertexBuffer`/`IndexBuffer` 位）。
+   - 记录 `[firstAlivePass, lastAlivePass]` 区间；首次全覆盖写（非 `Load`、非 `ReadWrite`）标记 `discardContents = true`（`oldLayout = Undefined`）。
+5. **子资源级 Sync2 屏障推导与合批**：
+   - 按拓扑序维护 `(resource, aspect, mip, layer)` 与 `Buffer` 状态机，精确生成 `srcStage`/`srcAccess`/`dstStage`/`dstAccess`/`oldLayout`/`newLayout`；连续只读且布局一致时不发冗余屏障；相同布局的 WAW/RAW/WAR 发精确内存/执行屏障；按 Pass 合批为连续切片；帧尾对需要终态过渡的导入资源生成 `epilogueBarriers`。
+
+### 2.3 执行器、瞬态复用同步防护与零污染回滚（`RgExecutor.cpp`）
+
+```mermaid
+sequenceDiagram
+    participant App as Caller / Renderer
+    participant RG as RenderGraph
+    participant Pool as rhi::TransientPools
+    participant Cache as TransientBindingCache
+    participant Cmd as rhi::CommandContext
+
+    App->>RG: compile()
+    App->>RG: executeAndSubmit(device, cmd, cache)
+    RG->>Cmd: begin()
+    loop 按存活拓扑序遍历 Pass i
+        RG->>Pool: acquire(firstAlivePass == i 的瞬态资源)
+        Note over RG: 若同帧复用了旧物理图，强制把前驱物理终态合并到首次 ImageBarrier 的 srcStage/srcAccess！
+        RG->>Cache: 按 (ImageViewHandle, BindlessKind) 获取或缓存 Bindless 槽
+        RG->>Cmd: barrier(passBufBarriers, passImgBarriers)
+        RG->>Cmd: ScopedDebugLabel + ScopedGpuPass + (Raster 时自动 ScopedRendering + 默认 Viewport/Scissor)
+        RG->>RG: 调用 Arena 托管的 Pass Record 回调(窄上下文, PassData)
+        RG->>Pool: release(lastAlivePass == i 的物理资源, SyncPoint{}) 开放同帧后续复用
+    end
+    RG->>Cmd: barrier(epilogueBufBarriers, epilogueImgBarriers)
+    RG->>Cmd: submit(waits, presentSwapchain)
+    alt submit 成功返回 SyncPoint
+        RG->>Pool: 对本帧全部唯一物理瞬态句柄调用 release(h, submitPoint) 写入真实 inUseUntil
+    else 录制失败或 submit 失败
+        RG->>Cmd: discard()（自动丢弃 pendingImageDeltas 与释放 Pin）
+        RG->>Pool: 对所有未归还借用调用 release(h, SyncPoint{})
+    end
+```
+
+- **稳态零堆分配**：`RenderGraph` 全部节点、访问列表、子资源表、屏障列表与 `ArenaCallable` 回调均从 `core::FrameLinearArena` 分配；`TransientBindingCache` 在预热稳态帧仅做哈希查找零插入、零描述符更新。
+- **物理同帧复用防冒险**：`RgExecutor` 记录本帧刚归还并被再次 `acquire` 复用的物理 `ImageHandle` / `BufferHandle` 的最后物理 `(stage, access, layout)`，当新虚拟资源首次写入该复用物理句柄时，即使 `oldLayout = Undefined` 也会保留前驱 `srcStage`/`srcAccess`，杜绝 Vulkan Sync Validation 的 WAR/WAW 假阴性或竞争错误。
+
+## 3. 纵切迁移与清退计划
+
+1. **T74（P4a）**：完整交付动态 `RenderGraph` 内核、3 类窄上下文、`PassPrepareContext`、`TransientBindingCache` 与 5 项验收用例（4 纯 CPU + 1 真机 GPU），零破坏既有 152 项回归。
+2. **T75（P4b）**：交付 `View.h`、`OverlayData.h` 与新版自治 `DisplayPass` + `OverlayPass`（新 R3 分离 Bindless Shader），通过 `render-display-and-overlay-set-heap-parity`。
+3. **T76（P4c-1）**：逐一交付自治 `GpuCullPass` + `CpuCullReference`、`ShadowPass`、`GBufferPass`、`DeferredLightingPass`、`SkyboxPass` 与一个多级 Mip 演示 Pass，通过 3 项 GPU 验收用例。
+4. **T77（P4c-2）**：将产品运行入口切到新 `render::Renderer` / `RenderPipeline`，复核展示室、漫游阴影、编辑器离屏视口、便携包与四配置基准全绿后彻底删除 `engine/rhi/src/vulkan/passes/`、旧 `PresentationGraph` 与旧 `planRenderGraph` 兼容段，执行全量双配置门禁与 DSH 独立评审。

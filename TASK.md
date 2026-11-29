@@ -278,6 +278,24 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 目标：落地候选 SPIR-V 与候选 PSO 事务构建，失败回滚保旧、成功帧边界切换并将旧对象交 `RetireQueue` 等在途两帧完成回收。
   - 验收：CTest `rhi-pipeline-hot-reload-retire-safety`、全量双配置门禁零警告与 DSH 独立评审 `PASS`。
 
+### R4：全引擎架构重塑 Phase 4（动态 `RenderGraph`、窄上下文与自治效果 Pass 迁移）
+
+参见 [R4 提案](openspec/changes/r4-render-graph-and-passes/proposal.md)、[R4 技术方案](openspec/changes/r4-render-graph-and-passes/design.md)、[04 render 与 RenderGraph](docs/架构重塑/04-render与RenderGraph.md) 与 [渲染 Pass 设计规范](docs/standards/渲染Pass设计规范.md)。在 R3 冻结基线（`e6f0552`）之上落地每帧动态 `RenderGraph`（两层强类型句柄/访问令牌、三类窄录制上下文、Usage 自动反推、视图 Bindless 槽缓存与 `FrameLinearArena` 稳态零堆分配），并按纵切绞杀者路线把效果 Pass 迁回 `engine/render/src/passes/`（统一消费 R3 分离 Bindless 契约，默认优先 Vulkan 1.4 `VK_EXT_descriptor_heap`，RHI 底层静默保留 `Set 1.3` 自动回退），最终彻底清退 `engine/rhi/src/vulkan/passes/` 与旧 `PresentationGraph`。
+
+- [x] T74 P4a：动态 `RenderGraph` 内核、三类窄上下文门面、`PassPrepareContext` 与事务执行器
+  - 目标：新增 `RenderGraphTypes.h`、`PassContext.h`、升级 `RenderGraph.h` 及 `engine/render/src/graph/{RgInternal.h,RgResources.cpp,RgCompiler.cpp,RgExecutor.cpp}`，落地 SSA 资源句柄 + Pass 局部访问令牌、三类窄上下文（Graph 自动代管 `ScopedRendering`/`DebugLabel`/`GpuPass`）、子资源级 Sync2 屏障与死 Pass 裁剪、`ImageUsage`/`BufferUsage` 自动反推、`TransientBindingCache`、物理瞬态同帧复用同步防护、`FrameLinearArena` 稳态零堆分配及失败/丢弃零污染回滚。
+  - 验收：CTest `render-graph-dead-pass-cull`、`render-graph-subresource-sync2-barriers`、`render-graph-cycle-and-uninit-reject`、`render-graph-zero-heap-steady-state`、`render-graph-gpu-exec-and-rollback`（`gpu`）与 `public-headers` 全绿，增量构建零警告。
+- [x] T75 P4b：纵切验证 `ViewDesc`/`OverlayData` + 自治 `DisplayPass` 与 `OverlayPass`（Set/Heap 双路径出图）
+  - 目标：落地 `View.h`、`OverlayData.h` 及基于 R3 分离 Bindless 与新 `RenderGraph` 窄上下文的 `DisplayPass`（HDR→ACES sRGB、曝光 EV、8 通道 DebugView 自动裁剪无用分支）与 `OverlayPass`（多纹理 UI 合成，零 ImGui 头）。
+  - 验收：CTest `render-display-and-overlay-set-heap-parity`（`gpu`，Heap 1.4 默认与 Set 1.3 逐字节等价，Sync Validation 零错误）全绿。
+  - 修复复核：补齐 Normal、MetallicRoughness、MainDepth、Emissive、AO 的像素与裁剪断言及 Set/Heap 对照，双配置增量复核各 11 项通过，随后完整干净门禁两配置各 158/158（63 项 GPU）零警告、输入身份复核通过，DSH 独立评审树 b739e3d4 PASS（独立抽样 3/3 通过，部分大文件与 Shader 为抽样覆盖）。
+- [ ] T76 P4c-1：核心延迟管线 Passes 自治实现与零 RHI 修改扩展验证
+  - 目标：在 `engine/render/src/passes/` 落地 `GpuCullPass` + `CpuCullReference`、`ShadowPass`（标准深度、清值 1.0 + 白边 `ClampToBorder`/`LessOrEqual`）、`GBufferPass`（Direct/IndirectCount 双路径 4 附件+深度）、`DeferredLightingPass`（完整 PBR+IBL+3×3 PCF）、`SkyboxPass`（`LoadOp::Load` 仅覆盖 `depth == 0`）与独立多级 Mip 后处理演示 Pass（零修改 `ar_rhi`）。
+  - 验收：CTest `render-deferred-pbr-ibl-shadow-pixel-parity`、`render-gpu-vs-cpu-cull-parity`、`render-new-pass-zero-rhi-edit`（均为 `gpu`）全绿，Debug Sync Validation 零错误。
+- [ ] T77 P4c-2：产品入口切换至新 `render::Renderer` 与彻底清退 `engine/rhi/src/vulkan/passes/`
+  - 目标：组合 `render::Renderer` / `RenderPipeline` 接入运行入口，完成展示室/阴影漫游/离屏视口/安装包/四配置基准回归对照后，彻底删除 `engine/rhi/src/vulkan/passes/`、旧 `PresentationGraph` 与旧 `planRenderGraph` 兼容壳。
+  - 验收：全量双配置干净门禁（Debug / RelWithDebInfo 零警告、CTest 全绿）与 DSH 独立代码审查 `PASS`。
+
 ## 人工待办（不阻塞队列）
 
 - 云端 “Engine CPU build and test” 使用 `--no-gpu`，已配置自动触发与 vcpkg 二进制缓存。后续通过对应提交的 GitHub Actions 日志核对 Windows runner 与缓存命中。

@@ -41,6 +41,12 @@ EXPECTED_STEMS = (
     "header_rhi_verification",
     "header_runtime_config",
     "header_runtime_session",
+    "header_render_graph_types",
+    "header_render_pass_context",
+    "header_render_graph",
+    "header_render_view",
+    "header_render_overlay_data",
+    "header_render_passes",
     "header_platform_window",
 )
 

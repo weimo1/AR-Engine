@@ -1,0 +1,240 @@
+#include "render/RenderPasses.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <utility>
+
+#include "PushConstants.h"
+#include "core/Uuid.h"
+#include "rhi/Pipeline.h"
+#include "rhi/Sampler.h"
+#include "rhi/Shader.h"
+
+namespace ar::render {
+
+std::expected<void, core::Error>
+OverlayPass::prepare(PassPrepareContext& ctx, rhi::Format outputFormat) {
+    if (outputFormat == rhi::Format::Undefined) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "OverlayPass::prepare requires a valid output color format"});
+    }
+
+    if (!m_linearSamplerBinding.valid()) {
+        const rhi::SamplerHandle linearSampler =
+            ctx.samplers().preset(rhi::SamplerPreset::LinearClamp);
+        if (!linearSampler.valid()) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InitializationFailed,
+                    core::ErrorStage::Capability,
+                    "OverlayPass::prepare failed to acquire LinearClamp sampler preset"});
+        }
+        auto reg = ctx.binding().registerSampler(linearSampler);
+        if (!reg) {
+            return std::unexpected(std::move(reg.error()));
+        }
+        m_linearSamplerBinding = reg->handle;
+        m_linearSamplerSlot = reg->shaderIndex;
+    }
+
+    if (m_pipeline.valid() && m_preparedFormat == outputFormat) {
+        return {};
+    }
+
+    auto vert = ctx.shaders().getOrLoad(core::NameId::fromLiteral("render_overlay.vert"));
+    if (!vert) {
+        return std::unexpected(std::move(vert.error()));
+    }
+    auto frag = ctx.shaders().getOrLoad(core::NameId::fromLiteral("render_overlay.frag"));
+    if (!frag) {
+        return std::unexpected(std::move(frag.error()));
+    }
+
+    rhi::GraphicsPipelineDesc desc{};
+    desc.vertexShader = *vert;
+    desc.fragmentShader = *frag;
+    desc.vertexInput.bindings = {rhi::VertexBindingDesc{
+        0u, static_cast<std::uint32_t>(sizeof(OverlayVertex)), rhi::VertexInputRate::PerVertex}};
+    desc.vertexInput.attributes = {
+        rhi::VertexAttributeDesc{
+            0u, 0u, rhi::Format::Rg32Float, static_cast<std::uint32_t>(offsetof(OverlayVertex, x))},
+        rhi::VertexAttributeDesc{
+            1u, 0u, rhi::Format::Rg32Float, static_cast<std::uint32_t>(offsetof(OverlayVertex, u))},
+        rhi::VertexAttributeDesc{
+            2u,
+            0u,
+            rhi::Format::Rgba8Unorm,
+            static_cast<std::uint32_t>(offsetof(OverlayVertex, rgba8))}};
+    desc.raster.cullMode = rhi::CullMode::None;
+    desc.depthStencil.depthTestEnable = false;
+    desc.depthStencil.depthWriteEnable = false;
+    desc.colorFormats[0] = outputFormat;
+    desc.colorFormatCount = 1u;
+    desc.colorBlends[0].enable = true;
+    desc.colorBlends[0].srcColor = rhi::BlendFactor::SrcAlpha;
+    desc.colorBlends[0].dstColor = rhi::BlendFactor::OneMinusSrcAlpha;
+    desc.colorBlends[0].colorOp = rhi::BlendOp::Add;
+    desc.colorBlends[0].srcAlpha = rhi::BlendFactor::One;
+    desc.colorBlends[0].dstAlpha = rhi::BlendFactor::OneMinusSrcAlpha;
+    desc.colorBlends[0].alphaOp = rhi::BlendOp::Add;
+    desc.colorBlends[0].colorWriteMask = 0xFu;
+    desc.debugName = "OverlayPassPSO";
+
+    auto pso = ctx.pipelines().getOrCreateGraphicsPipeline(desc);
+    if (!pso) {
+        return std::unexpected(std::move(pso.error()));
+    }
+
+    m_pipeline = *pso;
+    m_preparedFormat = outputFormat;
+    return {};
+}
+
+RgTexture OverlayPass::addToGraph(
+    RenderGraph& graph,
+    const OverlayPassInputs& inputs,
+    RgTexture outputTarget,
+    bool clearOutput,
+    bool targetIsSrgb) const {
+    struct PassData {
+        RgVertexBuffer vertexBuf{};
+        RgIndexBuffer indexBuf{};
+        bool hasGeometry = false;
+        std::uint32_t textureCount = 0u;
+        std::array<RgSampledTexture, kMaxOverlayPassTextures> textureTokens{};
+        std::array<bool, kMaxOverlayPassTextures> decodeTexelSrgb{};
+    };
+
+    const OverlayDrawData drawData = inputs.drawData;
+    const bool hasDraws = !drawData.commands.empty() && !drawData.vertices.empty() &&
+                          !drawData.indices.empty() && drawData.displayWidth > 0.0F &&
+                          drawData.displayHeight > 0.0F && inputs.vertexBuffer.valid() &&
+                          inputs.indexBuffer.valid();
+    const rhi::PipelineHandle pso = m_pipeline;
+    const std::uint32_t samplerSlot = m_linearSamplerSlot;
+
+    RgTexture outTex{};
+    static_cast<void>(graph.addRasterPass<PassData>(
+        RgName{"OverlayPass"},
+        [&](RasterPassBuilder& b, PassData& d) {
+            b.setDebugColor({0.30F, 0.78F, 0.72F, 1.0F});
+            const rhi::LoadOp loadOp = clearOutput ? rhi::LoadOp::Clear : rhi::LoadOp::Load;
+            outTex = b.writeColor(
+                0u,
+                outputTarget,
+                loadOp,
+                rhi::StoreOp::Store,
+                rhi::ClearColorValue{{0.0F, 0.0F, 0.0F, 1.0F}});
+
+            if (!hasDraws) {
+                return;
+            }
+            d.vertexBuf = b.useVertexBuffer(inputs.vertexBuffer);
+            d.indexBuf = b.useIndexBuffer(inputs.indexBuffer);
+            d.hasGeometry = true;
+
+            const std::uint32_t texCount = static_cast<std::uint32_t>(
+                (std::min)(inputs.textures.size(), std::size_t{kMaxOverlayPassTextures}));
+            d.textureCount = texCount;
+            for (std::uint32_t i = 0u; i < texCount; ++i) {
+                d.decodeTexelSrgb[i] = inputs.textures[i].decodeTexelSrgb;
+                if (inputs.textures[i].texture.valid()) {
+                    d.textureTokens[i] = b.readTexture(inputs.textures[i].texture);
+                }
+            }
+        },
+        [pso, samplerSlot, drawData, targetIsSrgb](RasterContext& ctx, const PassData& d) {
+            if (!d.hasGeometry) {
+                return;
+            }
+
+            const rhi::Extent2D ext = ctx.renderExtent();
+            if (ext.width == 0u || ext.height == 0u) {
+                return;
+            }
+
+            ctx.bindPipeline(pso);
+            ctx.bindVertexBuffer(0u, d.vertexBuf, 0u);
+            ctx.bindIndexBuffer(d.indexBuf, 0u, rhi::IndexType::Uint16);
+
+            const float scaleX = 2.0F / drawData.displayWidth;
+            const float scaleY = 2.0F / drawData.displayHeight;
+            const std::size_t indexLimit = drawData.indices.size();
+            const std::int32_t maxW = static_cast<std::int32_t>(ext.width);
+            const std::int32_t maxH = static_cast<std::int32_t>(ext.height);
+
+            std::uint32_t boundSlot = 0xFFFFFFFFu;
+            std::uint32_t boundFlags = 0xFFFFFFFFu;
+
+            for (const auto& cmd : drawData.commands) {
+                if (cmd.indexCount == 0u || cmd.indexOffset > indexLimit ||
+                    cmd.indexCount > indexLimit - cmd.indexOffset) {
+                    continue;
+                }
+                if (cmd.textureIndex >= d.textureCount ||
+                    !d.textureTokens[cmd.textureIndex].valid()) {
+                    continue;
+                }
+
+                const std::int32_t x0 = std::clamp(cmd.clipX, 0, maxW);
+                const std::int32_t y0 = std::clamp(cmd.clipY, 0, maxH);
+                const std::int64_t rawX1 =
+                    static_cast<std::int64_t>(cmd.clipX) + static_cast<std::int64_t>(cmd.clipWidth);
+                const std::int64_t rawY1 = static_cast<std::int64_t>(cmd.clipY) +
+                                           static_cast<std::int64_t>(cmd.clipHeight);
+                const std::int32_t x1 = static_cast<std::int32_t>(
+                    std::clamp<std::int64_t>(rawX1, static_cast<std::int64_t>(x0), maxW));
+                const std::int32_t y1 = static_cast<std::int32_t>(
+                    std::clamp<std::int64_t>(rawY1, static_cast<std::int64_t>(y0), maxH));
+                if (x1 <= x0 || y1 <= y0) {
+                    continue;
+                }
+
+                const std::uint32_t texSlot = ctx.sampledSlot(d.textureTokens[cmd.textureIndex]);
+                const std::uint32_t flags =
+                    (targetIsSrgb ? 1u : 0u) |
+                    ((targetIsSrgb && d.decodeTexelSrgb[cmd.textureIndex]) ? 2u : 0u);
+
+                if (texSlot != boundSlot || flags != boundFlags) {
+                    gpu::RenderOverlayPushParams push{};
+                    push.scaleX = scaleX;
+                    push.scaleY = scaleY;
+                    push.translateX = -1.0F;
+                    push.translateY = -1.0F;
+                    push.flags = flags;
+                    push.textureSlot = texSlot;
+                    push.samplerSlot = samplerSlot;
+                    ctx.pushConstants(push);
+                    boundSlot = texSlot;
+                    boundFlags = flags;
+                }
+
+                ctx.setScissor(
+                    rhi::Rect2D{
+                        {x0, y0},
+                        {static_cast<std::uint32_t>(x1 - x0),
+                         static_cast<std::uint32_t>(y1 - y0)}});
+                ctx.drawIndexed(cmd.indexCount, 1u, cmd.indexOffset, cmd.vertexOffset, 0u);
+            }
+        }));
+
+    return outTex;
+}
+
+void OverlayPass::release(rhi::BindingSystem& binding) noexcept {
+    if (m_linearSamplerBinding.valid()) {
+        if (binding.resolve(m_linearSamplerBinding).has_value()) {
+            binding.unregister(m_linearSamplerBinding);
+        }
+        m_linearSamplerBinding = {};
+        m_linearSamplerSlot = 0u;
+    }
+    m_pipeline = {};
+    m_preparedFormat = rhi::Format::Undefined;
+}
+
+} // namespace ar::render

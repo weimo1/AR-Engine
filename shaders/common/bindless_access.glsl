@@ -3,6 +3,7 @@
 #define AR_SHADERS_COMMON_BINDLESS_ACCESS_GLSL
 
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_samplerless_texture_functions : require
 
 layout(set = 0, binding = 0) uniform texture2D gBindlessTex2D[];
 layout(set = 0, binding = 0) uniform textureCube gBindlessTexCube[];
@@ -41,6 +42,10 @@ float arSampleShadow2D(uint depthSlot, uint compareSamplerSlot, vec2 uv, float r
             gBindlessTex2D[nonuniformEXT(depthSlot)],
             gBindlessShadowSamplers[nonuniformEXT(compareSamplerSlot)]),
         vec3(uv, refDepth));
+}
+
+vec4 arFetch2D(uint texSlot, ivec2 pixel, int lod) {
+    return texelFetch(gBindlessTex2D[nonuniformEXT(texSlot)], pixel, lod);
 }
 
 #endif // AR_SHADERS_COMMON_BINDLESS_ACCESS_GLSL

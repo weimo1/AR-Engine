@@ -1,0 +1,66 @@
+#pragma once
+
+#include <cstdint>
+
+#include "core/Bounds.h"
+#include "core/Math.h"
+#include "rhi/Handles.h"
+#include "rhi/Types.h"
+
+namespace ar::render {
+
+enum class DebugViewMode : std::uint32_t {
+    Final = 0u,
+    BaseColor = 1u,
+    ViewNormal = 2u,
+    MetallicRoughness = 3u,
+    MainDepth = 4u,
+    ShadowDepth = 5u,
+    Emissive = 6u,
+    AmbientOcclusion = 7u,
+};
+
+inline constexpr std::uint32_t kDebugViewModeCount = 8u;
+
+struct CameraData {
+    glm::mat4 view{1.0F};
+    glm::mat4 proj{1.0F};
+    glm::mat4 viewProj{1.0F};
+    glm::mat4 invViewProj{1.0F};
+    glm::vec3 position{0.0F, 0.0F, 0.0F};
+    float nearPlane = 0.1F;
+    float farPlane = 100.0F;
+    bool reverseZ = true;
+    core::Frustum frustum{};
+};
+
+struct RenderPipelineConfig {
+    bool enableShadows = true;
+    bool enableIbl = true;
+    bool enableSkybox = true;
+    bool enableOverlay = false;
+    bool enableGpuCull = true;
+    float exposureEV = 0.0F;
+    DebugViewMode debugView = DebugViewMode::Final;
+};
+
+struct RenderOutputTarget {
+    rhi::ImageHandle image{};
+    rhi::Format format = rhi::Format::Bgra8Srgb;
+    rhi::Extent2D extent{};
+    rhi::ImageLayout finalLayout = rhi::ImageLayout::PresentSrc;
+    bool isSrgbFormat = true;
+    bool clearBeforeOverlay = false;
+};
+
+// Multi-view rendering contract consumed by RenderGraph passes (main viewport, offscreen editor
+// viewport, thumbnail RT, or offline screenshot capture).
+struct ViewDesc {
+    std::uint32_t viewId = 0u;
+    CameraData camera{};
+    rhi::Extent2D renderExtent{};
+    RenderOutputTarget output{};
+    RenderPipelineConfig config{};
+};
+
+} // namespace ar::render

@@ -9,18 +9,25 @@ add_library(ar_render STATIC
     src/PresentationGraph.cpp
     src/PresentationSpec.cpp
     src/RenderGraph.cpp
+    src/graph/RgCompiler.cpp
+    src/graph/RgExecutor.cpp
+    src/graph/RgResources.cpp
     src/StaticSceneDrawData.cpp
     src/StaticSceneRenderer.cpp
     src/StaticSceneVisibility.cpp
     src/passes/DeferredLightingPass.cpp
     src/passes/DisplayPass.cpp
+    src/passes/DisplayPassNode.cpp
     src/passes/GBufferPass.cpp
     src/passes/OverlayPass.cpp
+    src/passes/OverlayPassNode.cpp
     src/passes/ShadowPass.cpp
     src/passes/SkyboxPass.cpp
 )
 target_include_directories(ar_render
-    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${PROJECT_SOURCE_DIR}/shaders/shared"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 target_link_libraries(ar_render

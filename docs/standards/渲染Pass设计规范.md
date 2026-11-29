@@ -1,36 +1,59 @@
 # 渲染 Pass 设计规范
 
-适用于后续新增的图形、计算和复制 Pass，以及修改既有 Pass 的任务。每个效果的算法、输入输出和执行入口都应能按效果名找到。具体格式、容量、容差与设备要求写入该批 OpenSpec。
+**效果 Pass 在 `ar_render` 中声明资源并通过公开 RHI 录制。** Vulkan 结构、命令和描述符写入由 `ar_rhi` 的 Vulkan 后端实现。GLSL 描述 GPU 上执行的算法及其输入输出。此边界适用于新 Pass 和逐个迁移的旧 Pass。2026-11-29 核对时，现有展示路径仍保留 E1a 的分拆，R2 工作区已有公开 RHI 原语；各效果切换的进度以 [TASK.md](../../TASK.md) 为准。
 
-## 从帧入口读到 Shader
+## 一次绘制的调用方向
 
-| 位置 | 职责与边界 |
-| --- | --- |
-| 帧编排（现有 `engine/render/src/PresentationGraph.cpp`） | 根据视图、功能开关与资源可用性依次声明具名 Pass。这里应能读出整帧顺序。关闭效果时明确下游继续使用哪个输出。 |
-| `engine/render/src/passes/<效果>Pass.h/.cpp` | 声明效果所需的逻辑资源、参数及产生的结果，在实现中组装 Graph 节点。仅跨翻译单元调用时提供模块私有头。只有跨模块调用方需要长期使用的值契约才进入公开头。 |
-| `engine/rhi/src/vulkan/passes/<效果>Pass.cpp` | 需要专用录制时，集中实现管线绑定、参数写入和 draw/dispatch。通过现有 RHI 值契约接收计划与已解析的帧资源，避免引入 RHI 对 render 私有头的依赖。简单的复制或全屏绘制可直接复用已有录制函数。 |
-| `shaders/` 与构建变体表 | 效果着色器按语义命名，如 `skybox.frag`。声明复用的顶点入口、阶段、宏与目标。C++ 与 GLSL 对齐描述符类型、数组范围和常量布局。跨效果真正共享的 GLSL 放入公共 include。 |
+```mermaid
+flowchart TD
+    P["render 效果 Pass"] -->|声明读写范围与附件操作| G["render RenderGraph"]
+    G -->|下发屏障并调用录制回调| E["同一效果的 record"]
+    E -->|绑定 PSO、设置参数、draw 或 dispatch| C["rhi CommandContext"]
+    P -->|准备 Shader 与管线描述| L["rhi ShaderLibrary / PipelineCache"]
+    S["GLSL → SPIR-V（构建期）"] --> L
+    L --> V["rhi 私有 Vulkan 后端"]
+    C --> V
+    V --> GPU["GPU 执行 Shader"]
+```
 
-一个效果可以展开为多个 Graph 节点。每个节点对应一次可解释的资源访问阶段。无状态声明或录制使用具名函数。需要管理管线、缓存或跨帧历史时，用类表达其创建、失效与销毁。沿用已有编排和执行入口，无需为所有 Pass 建立统一继承体系。
+| 位置 | 拥有的决定 | 调用边界 |
+| --- | --- | --- |
+| `engine/render/src/passes/<效果>Pass.cpp` | 是否启用、输入输出、格式、清除值、采样语义、Shader 变体、绘制对象与次数 | 同一效果组织声明及录制。使用 Graph 解析的视图及公开 RHI 句柄。简单效果可用函数，持有管线或历史状态时才引入对象。 |
+| `ar_render` 的 Graph | 资源版本、子资源范围、读写依赖、屏障计划、录制回调顺序 | 编译阶段依据声明生成 RHI 屏障；执行阶段解析本帧资源。通过绑定表读取的图像和缓冲也进入声明。 |
+| `shaders/` 与变体清单 | 顶点变换、深度比较采样、PCF、光照等 GPU 算法，逻辑绑定、常量与 DTO 布局 | C++ 选择变体和提供数据；GLSL 声明并消费接口。场景 Set/Heap 沿用同一 SPIR-V 的既有契约。[Shader 与 PSO 设计](../架构重塑/03-shader与PSO管理.md) |
+| `engine/rhi/include/rhi/` | 通用图像/视图、采样器、绑定、Shader/PSO 和命令录制契约 | 对调用方暴露值描述与类型化句柄。Render 选择 PSO 的状态，设备管理实际对象及其退役。 |
+| `engine/rhi/src/vulkan/` | 原生对象创建、Set 更新、Heap 偏移/编码、Dynamic Rendering、队列与销毁 | 可出现 `VkImageViewCreateInfo`、`VkSamplerCreateInfo`、`vkCmd*`。后端按资源、绑定、管线和命令组织；新增通用原语时与效果名称解耦。 |
 
-## 资源声明与寿命
+构建依赖保持 `ar_render → ar_rhi`。效果代码仅包含 RHI 公开头，禁止包含 Vulkan/VMA、RHI 私有头或调用 `impl()` 取得后端对象。上层出现 `recordShadowVulkan()` 转发或 RHI 新增 `Device::drawShadow()`，都表明效果职责仍跨越了边界。
 
-设计中为每个输入和输出写清逻辑名称、生产者、消费者、用途和有效范围。图像写明 aspect、mip、layer，缓冲写明访问用途与实际范围。附件还要写明加载已有内容、清除还是完整覆盖。通过绑定表间接读取的资源同样进入声明。Graph 据此推导屏障，RHI 负责映射成 Vulkan 同步并录制。
+## 从现有阴影代码迁移
 
-| 资源 | 持有与使用约定 |
-| --- | --- |
-| 当前帧附件 | 视口或帧槽持有。录制按实际视口代和帧槽借用，交换链输出按已取得的图像索引解析。旧附件在最后使用它的提交完成后退役。 |
-| 持久输入与历史 | 资源所有者明确初始状态、导入范围和失效条件。需要跨帧读取的结果在提交成功后更新跟踪状态。resize、相机切换或历史无效时，由效果定义首帧输入。 |
-| 专用管线和绑定 | 由 RHI 内部对象管理，记录格式或布局改变时的重建条件。Set 与 Heap 共享逻辑资源与画面语义，各自完成物理绑定。候选资源创建失败时按既有发布协议清理。 |
+这里涉及两个 Pass。**ShadowPass 写深度，DeferredLightingPass 读取深度并计算受光程度。** 当前 [render 声明](../../engine/render/src/passes/ShadowPass.cpp) 只登记写入；[旧 ShadowPass](../../engine/rhi/src/vulkan/passes/ShadowPass.cpp) 仍写固定 Heap 槽并录制深度绘制，[旧 DeferredLightingPass](../../engine/rhi/src/vulkan/passes/DeferredLightingPass.cpp) 在创建光照布局时创建采样器。迁移按下列顺序分责。
 
-## 两个例子
+1. **准备资源。** render 的阴影资源持有者按实际在途帧槽保留深度图的逻辑版本；创建或尺寸变化时通过 `ImageStore` 申请 `D32Sfloat` 深度附件兼采样图，按 depth aspect、mip 0、layer 0 取 2D 视图。身份由 `ImageViewHandle` 表达，identity swizzle 由后端填写。光照端复用同一深度版本。物理槽 `kHeapShadowImageBase + frame` 只用于读懂旧实现。[图像接口](../../engine/rhi/include/rhi/Image.h)
+2. **选择两种采样语义。** 旧光照代码中的 NEAREST + CLAMP_TO_EDGE 对应普通 GBuffer 读取，可取 `SamplerLibrary::preset(SamplerPreset::PointClamp)`。阴影比较沿用 D32 的过滤能力选择 linear 或 nearest、白色边界、ClampToBorder、LOD 0 和 LessOrEqual。当前 `ShadowCompareLinearClamp` 使用 ClampToEdge，迁移应按实际参数走 `SamplerDesc/getOrCreate`。若调用方缺格式过滤能力查询，补通用格式能力入口；每帧只借用准备好的 sampler。[原比较采样配置](../../engine/rhi/src/vulkan/PresentationUtil.h) · [RHI 采样器](../../engine/rhi/include/rhi/Sampler.h)
+3. **声明与录制。** ShadowPass 声明几何输入、Direct 或 Indirect 路径实际读取的缓冲，以及深度写入、清值 1.0、Store。深度 PSO 使用 LessOrEqual 和现有偏置。DeferredLightingPass 声明同一版本的深度采样读；Graph 安排附件写到片元读的屏障。光照 Shader 保留 3×3 PCF。关闭阴影时选择对应光照变体，移除阴影读写依赖。[阴影验收契约](../../openspec/changes/p4b-shadow-free-camera/proposal.md)
+4. **区分 Shader 逻辑绑定与后端地址。** 现有光照 Shader 的 `set=0,binding=7` 是 `sampler2DShadow`；R2 全局表公开的 sampled image 和 sampler 是两个独立类别。分别注册 view 与 sampler 并不能直接满足原来的组合绑定。迁移建议由 RHI 管线创建消费经校验的逻辑绑定布局，将同一对 view/sampler 映射到 Set 的组合描述符或 Heap 的资源与采样器；具体布局适配接口随 Phase 3 定稿。映射不兼容时在准备阶段报出 Shader、stage、set/binding，保留上一版可用绑定。以原光照 SPIR-V 实测两条路径后切换。[光照 GLSL](../../shaders/deferred_direct.frag) · [当前绑定接口](../../engine/rhi/include/rhi/Binding.h) · [P5 兼容契约](../../openspec/changes/p5-descriptor-heap-scene/proposal.md)
 
-**Skybox 体现单节点的边界。** 直接光先写入 HDR。Skybox 采样深度和环境立方图，加载已有 HDR，仅在背景处写天空。Display 读取更新后的 HDR。关闭天空时 Display 直接消费光照结果。验证应同时取背景与前景像素，以发现错误清屏或覆盖。现有实现可从[帧声明](../../engine/render/src/PresentationGraph.cpp)、[Vulkan 录制](../../engine/rhi/src/vulkan/PresentationPasses.cpp)和[片元 Shader](../../shaders/skybox.frag)对照阅读。上述目录是后续组织约定，当前录制入口仍位于 `PresentationPasses.cpp`。
+**Pass 作者看到的录制代码**如下。示例截取 Direct 分支单个 draw；参数由 Graph 回调和 Prepare 提供。所用命令来自当前 [CommandContext.h](../../engine/rhi/include/rhi/CommandContext.h)，效果迁移仍待实施。
 
-**Bloom 体现多节点的边界。** 一个 Bloom 实现负责组织降采样链、升采样链与合成。每次降采样声明读取上一级、写入本级的具体 mip。升采样若与已有内容累加，须声明保留目标及实际读取方式。关闭时下游直接取得原 HDR。设计与测试应覆盖小尺寸走到最后一级、启停和尺寸变化。
+```cpp
+// render/src/passes/ShadowPass.cpp，Direct 分支录制片段
+rhi::ScopedRendering rendering(cmd, depthOnlyRenderingInfo);
+cmd.setViewport(viewport);
+cmd.setScissor(scissor);
+cmd.bindPipeline(shadowDirectPso);
+cmd.bindVertexBuffer(0, vertices);
+cmd.bindIndexBuffer(indices);
+cmd.pushConstants(lightClipFromModel);
+cmd.drawIndexed(indexCount, 1, firstIndex, vertexOffset);
+```
 
-## 开发与评审
+Direct 的常量匹配 [shadow_direct.vert](../../shaders/shadow_direct.vert)。Indirect 变体读取实例 SSBO 并使用 `lightViewProj`，保留现有全场景投影体筛选和设备绘制数量分批规则。每个 Pass 的 PSO 和绑定在 Prepare 阶段就绪；录制只使用已解析的本帧资源。Graph 执行器统一提交，提交前的借用以及提交后的完成点覆盖图像、视图、管线和间接引用的绑定版本。候选资源准备失败延用原版本，丢弃录制不发布图像终态。
 
-每个新增 Pass 的方案记录启停条件、调用位置、文件入口、Shader 变体、资源读写与所有者，并给出能识别算法错误的像素或数值用例。实现时以效果名标记 RenderDoc 事件，多阶段效果标清阶段与 mip。适用的 Set/Heap 路径用同一输入对照，Debug 下检查同步验证。性能对比使用既有时间戳和相同配置。日常验收沿用自动化测试，遇到需要定位的画面问题再抓帧。
+## 实施顺序与验收
 
-涉及既有 Pass 时，沿本次变更边界逐步迁移。评审从帧编排追到实际 Shader，核对声明与录制是否访问同一资源及子资源，检查关闭、失败、在途和重建路径。单独把代码移入另一个文件不能替代这项核对。
+- **Display 先走通真实帧。** 先用现有 HDR 输入验证全屏绘制、动态附件、Shader/PSO 及 Set/Heap 绑定，再迁 GBuffer 的多附件与深度。保留 Skybox 的深度及环境读、已有 HDR 的 Load；Overlay 继续在最终输出合成。[04 分册实施顺序](../架构重塑/04-render与RenderGraph.md)
+- **阴影按生产者与消费者成对验收。** 固定场景和机位，以 Direct/Indirect、Set/Heap 对照受光区、遮挡区、阴影边界、视锥外投影体及关闭阴影的像素；resize 和两帧在途时核对旧绑定保活。沿用 `sample-directional-shadow-parity` 与 `sample-free-camera-shadows`，记录具体 Validation 消息与 RenderDoc 事件名。
+- **清退以真实入口为准。** 从应用帧入口追到 render 的声明和回调，再到通用 RHI 命令与 Shader。检查效果文件的 include、原生类型、固定槽算术、后端分支及构建依赖。旧路径仍有调用者时保留基线，切换并完成对照后清退对应的 `rhi/src/vulkan/passes/` 业务实现。验收应覆盖新增一个由现有原语表达的效果，改动限于 render、Shader、变体清单及相应测试。
+- **多节点效果沿用同一边界。** 例如 Bloom 由 render 声明每级 mip 的读写与累加，RHI 复用现有采样、屏障、绘制或 dispatch。以启停、尺寸变化和最后一级 mip 的结果验证声明与执行一致。

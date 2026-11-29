@@ -1,0 +1,1374 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <malloc.h>
+#include <new>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "PushConstants.h"
+#include "core/Diagnostics.h"
+#include "core/Memory.h"
+#include "core/Uuid.h"
+#include "render/PassContext.h"
+#include "render/RenderGraph.h"
+#include "render/RenderGraphTypes.h"
+#include "rhi/Binding.h"
+#include "rhi/Buffer.h"
+#include "rhi/CommandContext.h"
+#include "rhi/Device.h"
+#include "rhi/Image.h"
+#include "rhi/Pipeline.h"
+#include "rhi/Sampler.h"
+#include "rhi/Shader.h"
+
+namespace {
+
+// Thread-local allocation counter used exclusively inside [render-graph-zero-heap-steady-state].
+thread_local bool gCountHeapAllocs = false;
+thread_local std::uint64_t gHeapAllocCount = 0u;
+
+struct ScopedHeapCounter {
+    ScopedHeapCounter() noexcept {
+        gHeapAllocCount = 0u;
+        gCountHeapAllocs = true;
+    }
+    ~ScopedHeapCounter() noexcept {
+        gCountHeapAllocs = false;
+    }
+    [[nodiscard]] std::uint64_t count() const noexcept {
+        return gHeapAllocCount;
+    }
+};
+
+} // namespace
+
+void* operator new(std::size_t size) {
+    if (gCountHeapAllocs) {
+        ++gHeapAllocCount;
+    }
+    const std::size_t allocSize = size == 0u ? 1u : size;
+    if (void* p = std::malloc(allocSize)) {
+        return p;
+    }
+    throw std::bad_alloc();
+}
+
+void* operator new(std::size_t size, std::align_val_t align) {
+    if (gCountHeapAllocs) {
+        ++gHeapAllocCount;
+    }
+    const std::size_t allocSize = size == 0u ? 1u : size;
+    const std::size_t alignment = static_cast<std::size_t>(align);
+    if (void* p = _aligned_malloc(allocSize, alignment)) {
+        return p;
+    }
+    throw std::bad_alloc();
+}
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    if (gCountHeapAllocs) {
+        ++gHeapAllocCount;
+    }
+    return std::malloc(size == 0u ? 1u : size);
+}
+
+void* operator new(std::size_t size, std::align_val_t align, const std::nothrow_t&) noexcept {
+    if (gCountHeapAllocs) {
+        ++gHeapAllocCount;
+    }
+    return _aligned_malloc(size == 0u ? 1u : size, static_cast<std::size_t>(align));
+}
+
+void operator delete(void* ptr) noexcept {
+    std::free(ptr);
+}
+
+void operator delete(void* ptr, std::size_t) noexcept {
+    std::free(ptr);
+}
+
+void operator delete(void* ptr, std::align_val_t) noexcept {
+    _aligned_free(ptr);
+}
+
+void operator delete(void* ptr, std::size_t, std::align_val_t) noexcept {
+    _aligned_free(ptr);
+}
+
+namespace {
+
+namespace core = ar::core;
+namespace rhi = ar::rhi;
+namespace render = ar::render;
+namespace gpu = ar::gpu;
+namespace fs = std::filesystem;
+
+// Compile-time proofs that narrow contexts hide CommandContext lifecycle/barrier/cross-type APIs
+// and that pass-local access tokens cannot be forged by callers.
+template <typename T>
+concept HasCmdAccessor = requires(T& c) { c.cmd(); };
+template <typename T>
+concept HasBegin = requires(T& c) { c.begin(); };
+template <typename T>
+concept HasSubmit = requires(T& c) { c.submit(); };
+template <typename T>
+concept HasDiscard = requires(T& c) { c.discard(); };
+template <typename T>
+concept HasBarrier = requires(T& c) {
+    c.barrier(std::span<const rhi::BufferBarrier>{}, std::span<const rhi::ImageBarrier>{});
+};
+template <typename T>
+concept HasBeginRendering = requires(T& c, const rhi::RenderingInfo& ri) { c.beginRendering(ri); };
+template <typename T>
+concept HasDraw = requires(T& c) { c.draw(3u); };
+template <typename T>
+concept HasDispatch = requires(T& c) { c.dispatch(1u); };
+
+static_assert(!HasCmdAccessor<render::RasterContext>);
+static_assert(!HasBegin<render::RasterContext>);
+static_assert(!HasSubmit<render::RasterContext>);
+static_assert(!HasDiscard<render::RasterContext>);
+static_assert(!HasBarrier<render::RasterContext>);
+static_assert(!HasBeginRendering<render::RasterContext>);
+static_assert(!HasDispatch<render::RasterContext>);
+
+static_assert(!HasCmdAccessor<render::ComputeContext>);
+static_assert(!HasBegin<render::ComputeContext>);
+static_assert(!HasSubmit<render::ComputeContext>);
+static_assert(!HasDiscard<render::ComputeContext>);
+static_assert(!HasBarrier<render::ComputeContext>);
+static_assert(!HasBeginRendering<render::ComputeContext>);
+static_assert(!HasDraw<render::ComputeContext>);
+
+static_assert(!HasCmdAccessor<render::TransferContext>);
+static_assert(!HasBegin<render::TransferContext>);
+static_assert(!HasSubmit<render::TransferContext>);
+static_assert(!HasDiscard<render::TransferContext>);
+static_assert(!HasBarrier<render::TransferContext>);
+static_assert(!HasBeginRendering<render::TransferContext>);
+static_assert(!HasDraw<render::TransferContext>);
+static_assert(!HasDispatch<render::TransferContext>);
+
+static_assert(
+    !std::
+        is_constructible_v<render::RgSampledTexture, std::uint16_t, std::uint16_t, std::uint32_t>);
+static_assert(
+    !std::
+        is_constructible_v<render::RgStorageTexture, std::uint16_t, std::uint16_t, std::uint32_t>);
+static_assert(
+    !std::is_constructible_v<render::RgBufferRead, std::uint16_t, std::uint16_t, std::uint32_t>);
+
+render::RgTextureDesc makeColor2D(std::uint32_t w, std::uint32_t h, std::uint32_t mips = 1u) {
+    render::RgTextureDesc d{};
+    d.type = rhi::ImageType::Image2D;
+    d.format = rhi::Format::Rgba16Float;
+    d.width = w;
+    d.height = h;
+    d.mipLevels = mips;
+    return d;
+}
+
+render::RgTextureDesc makeDepth2D(std::uint32_t w, std::uint32_t h) {
+    render::RgTextureDesc d{};
+    d.type = rhi::ImageType::Image2D;
+    d.format = rhi::Format::D32Sfloat;
+    d.width = w;
+    d.height = h;
+    return d;
+}
+
+fs::path testOutputRoot() {
+    char* buffer = nullptr;
+    std::size_t size = 0u;
+    if (::_dupenv_s(&buffer, &size, "AR_TEST_OUTPUT_ROOT") == 0 && buffer != nullptr) {
+        fs::path root(buffer);
+        std::free(buffer);
+        return root;
+    }
+    return fs::current_path() / "test-output";
+}
+
+bool diagHasValidationError(const core::DiagnosticSession& diag) {
+    const auto snapshot = diag.recentEntries(core::LogLevel::Error, 0u);
+    for (const auto& entry : snapshot.entries) {
+        if (entry.eventId == "rhi.validation.error") {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct RgGpuHarness {
+    std::string runId;
+    fs::path dir;
+    std::unique_ptr<core::DiagnosticSession> diag;
+    std::unique_ptr<rhi::Device> device;
+
+    static RgGpuHarness open(const std::string& runName, rhi::BindingBackendPreference pref) {
+        RgGpuHarness h;
+        h.runId = runName;
+        h.dir = testOutputRoot() / "render-graph-v2" / runName;
+        std::error_code ec;
+        fs::remove_all(h.dir, ec);
+        fs::create_directories(h.dir);
+
+        core::DiagnosticConfig dcfg{};
+        dcfg.outputRoot = h.dir;
+        dcfg.runId = runName;
+        dcfg.minLevel = core::LogLevel::Info;
+
+        core::RunSummaryIdentity id{};
+        id.buildId = "render-graph-v2";
+        id.inputHash = "render-graph-v2";
+        id.configuration = "Test";
+        id.source.revision = "test";
+        id.source.dirty = false;
+
+        auto opened = core::DiagnosticSession::create(std::move(dcfg), std::move(id));
+        REQUIRE(opened.has_value());
+        h.diag = std::move(*opened);
+
+        rhi::DeviceDesc desc{};
+        desc.requestedApi = (pref == rhi::BindingBackendPreference::DescriptorSet13)
+                                ? rhi::kApiVersion1_3
+                                : rhi::kApiVersion1_4;
+        desc.bindingBackend = pref;
+        desc.maxFramesInFlight = 2u;
+        desc.enableValidation = true;
+
+        auto dev = rhi::Device::create(desc, *h.diag);
+        REQUIRE(dev.has_value());
+        h.device = std::move(*dev);
+        return h;
+    }
+
+    void closeAndVerifyClean() {
+        if (device != nullptr) {
+            const rhi::CloseResult cr = device->close();
+            CHECK(cr.closed);
+            CHECK(cr.resourcesReleased);
+            CHECK(cr.residualResources.empty());
+            CHECK(cr.errors.empty());
+            device.reset();
+        }
+        if (diag != nullptr) {
+            CHECK_FALSE(diagHasValidationError(*diag));
+            core::RunSummaryInput input{};
+            input.runId = runId;
+            input.identity.buildId = "render-graph-v2";
+            input.identity.inputHash = "render-graph-v2";
+            input.identity.configuration = "Test";
+            input.identity.source.revision = "test";
+            input.identity.source.dirty = false;
+            const auto finished = diag->finish(input);
+            CHECK(finished.diagnosticsComplete);
+            diag.reset();
+        }
+    }
+};
+
+struct ParityComputePush {
+    std::uint32_t sampledImageSlot = 0u;
+    std::uint32_t storageImageSlot = 0u;
+    std::uint32_t storageBufferSlot = 0u;
+    std::uint32_t uniformBufferSlot = 0u;
+    std::uint32_t samplerSlot = 0u;
+    std::uint32_t outputIndex = 0u;
+    float uvX = 0.5F;
+    float uvY = 0.5F;
+};
+static_assert(sizeof(ParityComputePush) == 32u);
+
+struct ParityUniform {
+    std::array<float, 4> tint{1.0F, 1.0F, 1.0F, 1.0F};
+    std::array<float, 4> bias{0.0F, 0.0F, 0.0F, 0.0F};
+};
+static_assert(sizeof(ParityUniform) == 32u);
+
+} // namespace
+
+TEST_CASE(
+    "Dynamic RenderGraph performs reverse dead-pass culling, Load preservation, and usage "
+    "inference",
+    "[render-graph-dead-pass-cull]") {
+    core::FrameLinearArena arena;
+    render::RenderGraph graph;
+
+    // Scenario A: Normal Deferred + Shadow + Skybox (LoadOp::Load) -> Display -> Exported Swapchain
+    {
+        arena.reset();
+        graph.reset(arena);
+
+        const auto shadow =
+            graph.createTexture(core::NameId::fromLiteral("ShadowDepth"), makeDepth2D(512u, 512u));
+        const auto albedo = graph.createTexture(
+            core::NameId::fromLiteral("GBufferAlbedo"), makeColor2D(256u, 256u));
+        const auto depth =
+            graph.createTexture(core::NameId::fromLiteral("MainDepth"), makeDepth2D(256u, 256u));
+        const auto hdr =
+            graph.createTexture(core::NameId::fromLiteral("HdrColor"), makeColor2D(256u, 256u));
+        const auto unusedAux =
+            graph.createTexture(core::NameId::fromLiteral("UnusedAux"), makeColor2D(64u, 64u));
+
+        const rhi::ImageHandle fakeSwapchain = rhi::ImageHandle::make(1u, 1u);
+        const rhi::SubresourceStateSpan swapInit{
+            rhi::SubresourceRange{rhi::ImageAspect::Color, 0u, 1u, 0u, 1u},
+            rhi::SubresourceState{rhi::ImageLayout::Undefined}};
+        const auto swapTex = graph.importTexture(
+            core::NameId::fromLiteral("Swapchain"),
+            makeColor2D(256u, 256u),
+            fakeSwapchain,
+            std::span{&swapInit, 1u},
+            rhi::ImageLayout::PresentSrc);
+
+        struct EmptyData {};
+        struct LightingData {
+            render::RgSampledTexture albedo;
+            render::RgSampledTexture depth;
+            render::RgSampledTexture shadow;
+        };
+        struct SkyboxData {
+            render::RgSampledTexture depth;
+        };
+        struct DisplayData {
+            render::RgSampledTexture hdr;
+        };
+
+        render::RgTexture shadowOut{};
+        const auto shadowPass = graph.addRasterPass<EmptyData>(
+            core::NameId::fromLiteral("ShadowPass"),
+            [&](render::RasterPassBuilder& b, EmptyData&) {
+                shadowOut = b.writeDepth(shadow, rhi::LoadOp::Clear, rhi::StoreOp::Store);
+            },
+            [](render::RasterContext&, const EmptyData&) {});
+
+        render::RgTexture albedoOut{};
+        render::RgTexture depthOut{};
+        const auto gbufferPass = graph.addRasterPass<EmptyData>(
+            core::NameId::fromLiteral("GBufferPass"),
+            [&](render::RasterPassBuilder& b, EmptyData&) {
+                albedoOut = b.writeColor(0u, albedo, rhi::LoadOp::Clear, rhi::StoreOp::Store);
+                depthOut = b.writeDepth(depth, rhi::LoadOp::Clear, rhi::StoreOp::Store);
+            },
+            [](render::RasterContext&, const EmptyData&) {});
+
+        // Unreferenced orphan pass that should be culled.
+        const auto orphanPass = graph.addRasterPass<EmptyData>(
+            core::NameId::fromLiteral("OrphanPass"),
+            [&](render::RasterPassBuilder& b, EmptyData&) {
+                static_cast<void>(
+                    b.writeColor(0u, unusedAux, rhi::LoadOp::Clear, rhi::StoreOp::Store));
+            },
+            [](render::RasterContext&, const EmptyData&) {});
+
+        render::RgTexture hdrLit{};
+        const auto lightingPass = graph.addRasterPass<LightingData>(
+            core::NameId::fromLiteral("DeferredLightingPass"),
+            [&](render::RasterPassBuilder& b, LightingData& d) {
+                d.albedo = b.readTexture(albedoOut);
+                d.depth = b.readTexture(depthOut, rhi::ImageAspect::Depth);
+                d.shadow = b.readTexture(shadowOut, rhi::ImageAspect::Depth);
+                hdrLit = b.writeColor(0u, hdr, rhi::LoadOp::Clear, rhi::StoreOp::Store);
+            },
+            [](render::RasterContext&, const LightingData&) {});
+
+        // Skybox uses LoadOp::Load on hdrLit, which MUST keep lightingPass alive.
+        render::RgTexture hdrWithSky{};
+        const auto skyboxPass = graph.addRasterPass<SkyboxData>(
+            core::NameId::fromLiteral("SkyboxPass"),
+            [&](render::RasterPassBuilder& b, SkyboxData& d) {
+                hdrWithSky = b.writeColor(0u, hdrLit, rhi::LoadOp::Load, rhi::StoreOp::Store);
+                d.depth = b.readTexture(depthOut, rhi::ImageAspect::Depth);
+            },
+            [](render::RasterContext&, const SkyboxData&) {});
+
+        const auto displayPass = graph.addRasterPass<DisplayData>(
+            core::NameId::fromLiteral("DisplayPass"),
+            [&](render::RasterPassBuilder& b, DisplayData& d) {
+                d.hdr = b.readTexture(hdrWithSky);
+                static_cast<void>(
+                    b.writeColor(0u, swapTex, rhi::LoadOp::Clear, rhi::StoreOp::Store));
+            },
+            [](render::RasterContext&, const DisplayData&) {});
+
+        const auto compiled = graph.compile();
+        REQUIRE(compiled.has_value());
+        CHECK(compiled->totalPasses == 6u);
+        CHECK(compiled->alivePasses == 5u);
+        CHECK(compiled->culledPasses == 1u);
+        CHECK_FALSE(graph.isPassCulled(shadowPass));
+        CHECK_FALSE(graph.isPassCulled(gbufferPass));
+        CHECK(graph.isPassCulled(orphanPass));
+        CHECK_FALSE(graph.isPassCulled(lightingPass));
+        CHECK_FALSE(graph.isPassCulled(skyboxPass));
+        CHECK_FALSE(graph.isPassCulled(displayPass));
+
+        // Usage inference verification: only surviving accesses contribute to physical ImageUsage.
+        CHECK(
+            graph.inferredImageUsage(albedo) ==
+            (rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::Sampled));
+        CHECK(
+            graph.inferredImageUsage(shadow) ==
+            (rhi::ImageUsage::DepthStencilAttachment | rhi::ImageUsage::Sampled));
+        CHECK(graph.inferredImageUsage(unusedAux) == rhi::ImageUsage::None);
+        CHECK_FALSE(graph.textureLifetime(unusedAux).alive);
+
+        // Exported Swapchain gets an epilogue PresentSrc transition barrier.
+        REQUIRE(graph.epilogueImageBarriers().size() == 1u);
+        CHECK(graph.epilogueImageBarriers()[0].newLayout == rhi::ImageLayout::PresentSrc);
+    }
+
+    // Scenario B: DebugView=Albedo -> Display reads only Albedo -> Shadow, Lighting, Skybox culled!
+    {
+        arena.reset();
+        graph.reset(arena);
+
+        const auto shadow =
+            graph.createTexture(core::NameId::fromLiteral("ShadowDepth"), makeDepth2D(512u, 512u));
+        const auto albedo = graph.createTexture(
+            core::NameId::fromLiteral("GBufferAlbedo"), makeColor2D(256u, 256u));
+        const auto depth =
+            graph.createTexture(core::NameId::fromLiteral("MainDepth"), makeDepth2D(256u, 256u));
+        const auto hdr =
+            graph.createTexture(core::NameId::fromLiteral("HdrColor"), makeColor2D(256u, 256u));
+
+        const rhi::ImageHandle fakeSwapchain = rhi::ImageHandle::make(2u, 1u);
+        const rhi::SubresourceStateSpan swapInit{
+            rhi::SubresourceRange{rhi::ImageAspect::Color, 0u, 1u, 0u, 1u},
+            rhi::SubresourceState{rhi::ImageLayout::Undefined}};
+        const auto swapTex = graph.importTexture(
+            core::NameId::fromLiteral("Swapchain"),
+            makeColor2D(256u, 256u),
+            fakeSwapchain,
+            std::span{&swapInit, 1u},
+            rhi::ImageLayout::PresentSrc);
+
+        struct EmptyData {};
+        struct LightingData {
+            render::RgSampledTexture albedo;
+            render::RgSampledTexture depth;
+            render::RgSampledTexture shadow;
+        };
+        struct DisplayData {
+            render::RgSampledTexture albedo;
+        };
+
+        render::RgTexture shadowOut{};
+        const auto shadowPass = graph.addRasterPass<EmptyData>(
+            core::NameId::fromLiteral("ShadowPass"),
+            [&](render::RasterPassBuilder& b, EmptyData&) { shadowOut = b.writeDepth(shadow); },
+            [](render::RasterContext&, const EmptyData&) {});
+
+        render::RgTexture albedoOut{};
+        render::RgTexture depthOut{};
+        const auto gbufferPass = graph.addRasterPass<EmptyData>(
+            core::NameId::fromLiteral("GBufferPass"),
+            [&](render::RasterPassBuilder& b, EmptyData&) {
+                albedoOut = b.writeColor(0u, albedo);
+                depthOut = b.writeDepth(depth);
+            },
+            [](render::RasterContext&, const EmptyData&) {});
+
+        render::RgTexture hdrLit{};
+        const auto lightingPass = graph.addRasterPass<LightingData>(
+            core::NameId::fromLiteral("DeferredLightingPass"),
+            [&](render::RasterPassBuilder& b, LightingData& d) {
+                d.albedo = b.readTexture(albedoOut);
+                d.depth = b.readTexture(depthOut, rhi::ImageAspect::Depth);
+                d.shadow = b.readTexture(shadowOut, rhi::ImageAspect::Depth);
+                hdrLit = b.writeColor(0u, hdr);
+            },
+            [](render::RasterContext&, const LightingData&) {});
+
+        const auto skyboxPass = graph.addRasterPass<EmptyData>(
+            core::NameId::fromLiteral("SkyboxPass"),
+            [&](render::RasterPassBuilder& b, EmptyData&) {
+                static_cast<void>(b.writeColor(0u, hdrLit, rhi::LoadOp::Load, rhi::StoreOp::Store));
+            },
+            [](render::RasterContext&, const EmptyData&) {});
+
+        const auto displayPass = graph.addRasterPass<DisplayData>(
+            core::NameId::fromLiteral("DisplayDebugAlbedo"),
+            [&](render::RasterPassBuilder& b, DisplayData& d) {
+                d.albedo = b.readTexture(albedoOut);
+                static_cast<void>(b.writeColor(0u, swapTex));
+            },
+            [](render::RasterContext&, const DisplayData&) {});
+
+        // Side-effect diagnostic probe pass stays alive even without exported outputs.
+        const auto sideEffectPass = graph.addComputePass<EmptyData>(
+            core::NameId::fromLiteral("DiagSideEffect"),
+            [](render::ComputePassBuilder& b, EmptyData&) { b.markSideEffect(); },
+            [](render::ComputeContext&, const EmptyData&) {});
+
+        const auto compiled = graph.compile();
+        REQUIRE(compiled.has_value());
+        CHECK(compiled->alivePasses == 3u);
+        CHECK(compiled->culledPasses == 3u);
+        CHECK(graph.isPassCulled(shadowPass));
+        CHECK_FALSE(graph.isPassCulled(gbufferPass));
+        CHECK(graph.isPassCulled(lightingPass));
+        CHECK(graph.isPassCulled(skyboxPass));
+        CHECK_FALSE(graph.isPassCulled(displayPass));
+        CHECK_FALSE(graph.isPassCulled(sideEffectPass));
+        // Depth is never read by surviving passes, so inferred usage drops Sampled!
+        CHECK(graph.inferredImageUsage(depth) == rhi::ImageUsage::DepthStencilAttachment);
+    }
+}
+
+TEST_CASE(
+    "Dynamic RenderGraph emits exact subresource Sync2 barriers for mixed-mip imports, buffers, "
+    "and consecutive read coalescing",
+    "[render-graph-subresource-sync2-barriers]") {
+    core::FrameLinearArena arena;
+    render::RenderGraph graph;
+    graph.reset(arena);
+
+    // Import a 3-mip texture where mip 0 starts in ColorAttachment and mip 1 starts in
+    // ShaderReadOnly, while mip 2 starts Undefined.
+    const rhi::ImageHandle importedMipImg = rhi::ImageHandle::make(10u, 1u);
+    const std::array<rhi::SubresourceStateSpan, 2> initSpans{
+        rhi::SubresourceStateSpan{
+            rhi::SubresourceRange{rhi::ImageAspect::Color, 0u, 1u, 0u, 1u},
+            rhi::SubresourceState{
+                rhi::ImageLayout::ColorAttachment,
+                rhi::PipelineStage::ColorAttachmentOutput,
+                rhi::AccessFlags::ColorAttachmentWrite}},
+        rhi::SubresourceStateSpan{
+            rhi::SubresourceRange{rhi::ImageAspect::Color, 1u, 1u, 0u, 1u},
+            rhi::SubresourceState{
+                rhi::ImageLayout::ShaderReadOnly,
+                rhi::PipelineStage::FragmentShader,
+                rhi::AccessFlags::ShaderSampledRead}}};
+
+    const auto bloomTex = graph.importTexture(
+        core::NameId::fromLiteral("BloomChain"),
+        makeColor2D(128u, 128u, 3u),
+        importedMipImg,
+        initSpans,
+        rhi::ImageLayout::ShaderReadOnly);
+
+    const auto indirectBuf = graph.createBuffer(
+        core::NameId::fromLiteral("IndirectDrawBuf"), render::RgBufferDesc{1024u});
+
+    struct CullData {
+        render::RgBufferWrite indirect;
+    };
+    struct DownsampleData {
+        render::RgSampledTexture srcMip;
+        render::RgIndirectBuffer indirect;
+    };
+    struct SampleMip1Data {
+        render::RgSampledTexture mip1A;
+    };
+
+    // Pass 0 (Compute): writes IndirectDrawBuf.
+    render::RgBuffer indirectAfterCull{};
+    const auto cullPass = graph.addComputePass<CullData>(
+        core::NameId::fromLiteral("GpuCull"),
+        [&](render::ComputePassBuilder& b, CullData& d) {
+            auto res = b.writeBuffer(indirectBuf);
+            indirectAfterCull = res.buffer;
+            d.indirect = res.token;
+        },
+        [](render::ComputeContext&, const CullData&) {});
+
+    // Pass 1 (Raster): reads mip 0 (ColorAttachment -> ShaderReadOnly RAW), writes mip 2
+    // (Undefined -> ColorAttachment discard), and consumes indirectBuf (ComputeWrite ->
+    // DrawIndirect).
+    render::RgTexture bloomAfterMip2{};
+    const auto mip2Pass = graph.addRasterPass<DownsampleData>(
+        core::NameId::fromLiteral("DownsampleMip0To2"),
+        [&](render::RasterPassBuilder& b, DownsampleData& d) {
+            d.srcMip = b.readTexture(
+                bloomTex, rhi::ImageAspect::Color, render::RgSubresourceRange::mip(0u));
+            d.indirect = b.useIndirectBuffer(indirectAfterCull);
+            bloomAfterMip2 = b.writeColor(
+                0u,
+                bloomTex,
+                rhi::LoadOp::Clear,
+                rhi::StoreOp::Store,
+                {},
+                render::RgSubresourceRange::mip(2u));
+        },
+        [](render::RasterContext&, const DownsampleData&) {});
+
+    // Pass 2 (Raster SideEffect): reads mip 1 (already ShaderReadOnly -> ZERO barrier!) and mip 2
+    // (ColorAttachment -> ShaderReadOnly RAW).
+    const auto reader1Pass = graph.addRasterPass<SampleMip1Data>(
+        core::NameId::fromLiteral("ReadMip1And2"),
+        [&](render::RasterPassBuilder& b, SampleMip1Data& d) {
+            d.mip1A = b.readTexture(
+                bloomAfterMip2, rhi::ImageAspect::Color, render::RgSubresourceRange::mip(1u));
+            static_cast<void>(b.readTexture(
+                bloomAfterMip2, rhi::ImageAspect::Color, render::RgSubresourceRange::mip(2u)));
+            b.markSideEffect();
+        },
+        [](render::RasterContext&, const SampleMip1Data&) {});
+
+    // Pass 3 (Compute SideEffect): reads mip 2 again in ShaderReadOnly -> consecutive read, ZERO
+    // barrier!
+    const auto reader2Pass = graph.addComputePass<SampleMip1Data>(
+        core::NameId::fromLiteral("ComputeReadMip2Again"),
+        [&](render::ComputePassBuilder& b, SampleMip1Data& d) {
+            d.mip1A = b.readTexture(
+                bloomAfterMip2, rhi::ImageAspect::Color, render::RgSubresourceRange::mip(2u));
+            b.markSideEffect();
+        },
+        [](render::ComputeContext&, const SampleMip1Data&) {});
+
+    const auto compiled = graph.compile();
+    REQUIRE(compiled.has_value());
+    CHECK(compiled->alivePasses == 4u);
+    CHECK(
+        graph.inferredBufferUsage(indirectBuf) ==
+        (rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::IndirectBuffer));
+
+    // Pass 0 has no prior barriers.
+    CHECK(graph.passImageBarriers(cullPass).empty());
+    CHECK(graph.passBufferBarriers(cullPass).empty());
+
+    // Pass 1 must emit:
+    // - 1 BufferBarrier: ComputeShader/ShaderStorageWrite -> DrawIndirect/IndirectCommandRead
+    // - 2 ImageBarriers: mip 0 (ColorAttachment -> ShaderReadOnly, RAW) and mip 2 (Undefined ->
+    // ColorAttachment, discard=true)
+    const auto p1BufBars = graph.passBufferBarriers(mip2Pass);
+    REQUIRE(p1BufBars.size() == 1u);
+    CHECK(p1BufBars[0].srcStage == rhi::PipelineStage::ComputeShader);
+    CHECK(p1BufBars[0].srcAccess == rhi::AccessFlags::ShaderStorageWrite);
+    CHECK(p1BufBars[0].dstStage == rhi::PipelineStage::DrawIndirect);
+    CHECK(p1BufBars[0].dstAccess == rhi::AccessFlags::IndirectCommandRead);
+
+    const auto p1ImgBars = graph.passImageBarriers(mip2Pass);
+    REQUIRE(p1ImgBars.size() == 2u);
+    CHECK(p1ImgBars[0].range.baseMipLevel == 0u);
+    CHECK(p1ImgBars[0].oldLayout == rhi::ImageLayout::ColorAttachment);
+    CHECK(p1ImgBars[0].newLayout == rhi::ImageLayout::ShaderReadOnly);
+    CHECK_FALSE(p1ImgBars[0].discardContents);
+
+    CHECK(p1ImgBars[1].range.baseMipLevel == 2u);
+    CHECK(p1ImgBars[1].oldLayout == rhi::ImageLayout::Undefined);
+    CHECK(p1ImgBars[1].newLayout == rhi::ImageLayout::ColorAttachment);
+    CHECK(p1ImgBars[1].discardContents);
+
+    // Pass 2: mip 1 was ALREADY ShaderReadOnly -> only mip 2 transitions!
+    const auto p2ImgBars = graph.passImageBarriers(reader1Pass);
+    REQUIRE(p2ImgBars.size() == 1u);
+    CHECK(p2ImgBars[0].range.baseMipLevel == 2u);
+    CHECK(p2ImgBars[0].oldLayout == rhi::ImageLayout::ColorAttachment);
+    CHECK(p2ImgBars[0].newLayout == rhi::ImageLayout::ShaderReadOnly);
+
+    // Pass 3: consecutive ShaderReadOnly on mip 2 -> ZERO redundant barriers!
+    CHECK(graph.passImageBarriers(reader2Pass).empty());
+
+    // Epilogue: all 3 mips are already in ShaderReadOnly -> ZERO epilogue barriers!
+    CHECK(graph.epilogueImageBarriers().empty());
+}
+
+TEST_CASE(
+    "Dynamic RenderGraph rejects uninitialized reads, intra-pass conflicts, stale handles, and "
+    "dependency cycles",
+    "[render-graph-cycle-and-uninit-reject]") {
+    core::FrameLinearArena arena;
+    render::RenderGraph graph;
+    struct Empty {};
+
+    // 1. Uninitialized transient texture read
+    {
+        arena.reset();
+        graph.reset(arena);
+        const auto tex =
+            graph.createTexture(core::NameId::fromLiteral("UninitTex"), makeColor2D(64u, 64u));
+        graph.addRasterPass<Empty>(
+            core::NameId::fromLiteral("BadReader"),
+            [&](render::RasterPassBuilder& b, Empty&) {
+                static_cast<void>(b.readTexture(tex));
+                b.markSideEffect();
+            },
+            [](render::RasterContext&, const Empty&) {});
+        const auto res = graph.compile();
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().category == core::ErrorCategory::InvalidState);
+    }
+
+    // 2. Uninitialized transient buffer read
+    {
+        arena.reset();
+        graph.reset(arena);
+        const auto buf =
+            graph.createBuffer(core::NameId::fromLiteral("UninitBuf"), render::RgBufferDesc{256u});
+        graph.addComputePass<Empty>(
+            core::NameId::fromLiteral("BadBufReader"),
+            [&](render::ComputePassBuilder& b, Empty&) {
+                static_cast<void>(b.readBuffer(buf));
+                b.markSideEffect();
+            },
+            [](render::ComputeContext&, const Empty&) {});
+        const auto res = graph.compile();
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().category == core::ErrorCategory::InvalidState);
+    }
+
+    // 3. Intra-pass read/write conflict on overlapping subresource
+    {
+        arena.reset();
+        graph.reset(arena);
+        const auto tex =
+            graph.createTexture(core::NameId::fromLiteral("ConflictTex"), makeColor2D(64u, 64u));
+        render::RgTexture written{};
+        graph.addRasterPass<Empty>(
+            core::NameId::fromLiteral("Init"),
+            [&](render::RasterPassBuilder& b, Empty&) { written = b.writeColor(0u, tex); },
+            [](render::RasterContext&, const Empty&) {});
+        graph.addRasterPass<Empty>(
+            core::NameId::fromLiteral("SelfConflict"),
+            [&](render::RasterPassBuilder& b, Empty&) {
+                static_cast<void>(b.readTexture(written));
+                static_cast<void>(b.writeColor(0u, written));
+                b.markSideEffect();
+            },
+            [](render::RasterContext&, const Empty&) {});
+        const auto res = graph.compile();
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().category == core::ErrorCategory::InvalidArguments);
+    }
+
+    // 4. Stale handle from prior frame generation rejected
+    {
+        arena.reset();
+        graph.reset(arena);
+        const auto oldFrameTex =
+            graph.createTexture(core::NameId::fromLiteral("OldTex"), makeColor2D(64u, 64u));
+        arena.reset();
+        graph.reset(arena);
+        graph.addRasterPass<Empty>(
+            core::NameId::fromLiteral("UseStale"),
+            [&](render::RasterPassBuilder& b, Empty&) {
+                static_cast<void>(b.writeColor(0u, oldFrameTex));
+                b.markSideEffect();
+            },
+            [](render::RasterContext&, const Empty&) {});
+        const auto res = graph.compile();
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().category == core::ErrorCategory::InvalidArguments);
+    }
+
+    // 5. Dependency cycle rejected with InvalidState
+    {
+        arena.reset();
+        graph.reset(arena);
+        const auto pA = graph.addComputePass<Empty>(
+            core::NameId::fromLiteral("PassA"),
+            [](render::ComputePassBuilder& b, Empty&) { b.markSideEffect(); },
+            [](render::ComputeContext&, const Empty&) {});
+        const auto pB = graph.addComputePass<Empty>(
+            core::NameId::fromLiteral("PassB"),
+            [](render::ComputePassBuilder& b, Empty&) { b.markSideEffect(); },
+            [](render::ComputeContext&, const Empty&) {});
+        graph.addDependency(pA, pB);
+        graph.addDependency(pB, pA);
+        const auto res = graph.compile();
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().category == core::ErrorCategory::InvalidState);
+    }
+}
+
+TEST_CASE(
+    "Dynamic RenderGraph performs zero global heap allocations during steady-state build and "
+    "compile",
+    "[render-graph-zero-heap-steady-state]") {
+    core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+    render::RenderGraph graph;
+
+    auto buildAndCompileFrame = [&]() {
+        arena.reset();
+        graph.reset(arena);
+
+        const auto shadow =
+            graph.createTexture(core::NameId::fromLiteral("Shadow"), makeDepth2D(1024u, 1024u));
+        const auto albedo =
+            graph.createTexture(core::NameId::fromLiteral("Albedo"), makeColor2D(1280u, 720u));
+        const auto normal =
+            graph.createTexture(core::NameId::fromLiteral("Normal"), makeColor2D(1280u, 720u));
+        const auto depth =
+            graph.createTexture(core::NameId::fromLiteral("Depth"), makeDepth2D(1280u, 720u));
+        const auto hdr =
+            graph.createTexture(core::NameId::fromLiteral("Hdr"), makeColor2D(1280u, 720u));
+        const auto indirect =
+            graph.createBuffer(core::NameId::fromLiteral("Indirect"), render::RgBufferDesc{4096u});
+
+        const rhi::ImageHandle fakeOut = rhi::ImageHandle::make(77u, 1u);
+        const rhi::SubresourceStateSpan initSpan{
+            rhi::SubresourceRange{rhi::ImageAspect::Color, 0u, 1u, 0u, 1u},
+            rhi::SubresourceState{rhi::ImageLayout::Undefined}};
+        const auto outTex = graph.importTexture(
+            core::NameId::fromLiteral("Swapchain"),
+            makeColor2D(1280u, 720u),
+            fakeOut,
+            std::span{&initSpan, 1u},
+            rhi::ImageLayout::PresentSrc);
+
+        // Intentionally capture >64 bytes in a lambda to verify Arena-hosted closures never fall
+        // back to std::function heap allocations.
+        std::array<float, 24> largeCapture{};
+        largeCapture[0] = 1.25F;
+
+        struct CullD {
+            render::RgBufferWrite out;
+        };
+        struct GBufferD {
+            render::RgIndirectBuffer ind;
+        };
+        struct LightD {
+            render::RgSampledTexture a;
+            render::RgSampledTexture n;
+            render::RgSampledTexture d;
+            render::RgSampledTexture s;
+        };
+        struct DispD {
+            render::RgSampledTexture hdr;
+        };
+
+        render::RgBuffer indV{};
+        graph.addComputePass<CullD>(
+            core::NameId::fromLiteral("Cull"),
+            [&](render::ComputePassBuilder& b, CullD& d) {
+                auto r = b.writeBuffer(indirect);
+                indV = r.buffer;
+                d.out = r.token;
+            },
+            [largeCapture](render::ComputeContext&, const CullD&) {
+                static_cast<void>(largeCapture[0]);
+            });
+
+        render::RgTexture shV{};
+        graph.addRasterPass<GBufferD>(
+            core::NameId::fromLiteral("Shadow"),
+            [&](render::RasterPassBuilder& b, GBufferD& d) {
+                d.ind = b.useIndirectBuffer(indV);
+                shV = b.writeDepth(shadow);
+            },
+            [largeCapture](render::RasterContext&, const GBufferD&) {
+                static_cast<void>(largeCapture[0]);
+            });
+
+        render::RgTexture albV{}, nrmV{}, depV{};
+        graph.addRasterPass<GBufferD>(
+            core::NameId::fromLiteral("GBuffer"),
+            [&](render::RasterPassBuilder& b, GBufferD& d) {
+                d.ind = b.useIndirectBuffer(indV);
+                albV = b.writeColor(0u, albedo);
+                nrmV = b.writeColor(1u, normal);
+                depV = b.writeDepth(depth);
+            },
+            [largeCapture](render::RasterContext&, const GBufferD&) {
+                static_cast<void>(largeCapture[0]);
+            });
+
+        render::RgTexture hdrV{};
+        graph.addRasterPass<LightD>(
+            core::NameId::fromLiteral("Lighting"),
+            [&](render::RasterPassBuilder& b, LightD& d) {
+                d.a = b.readTexture(albV);
+                d.n = b.readTexture(nrmV);
+                d.d = b.readTexture(depV, rhi::ImageAspect::Depth);
+                d.s = b.readTexture(shV, rhi::ImageAspect::Depth);
+                hdrV = b.writeColor(0u, hdr);
+            },
+            [largeCapture](render::RasterContext&, const LightD&) {
+                static_cast<void>(largeCapture[0]);
+            });
+
+        graph.addRasterPass<DispD>(
+            core::NameId::fromLiteral("Display"),
+            [&](render::RasterPassBuilder& b, DispD& d) {
+                d.hdr = b.readTexture(hdrV);
+                static_cast<void>(b.writeColor(0u, outTex));
+            },
+            [largeCapture](render::RasterContext&, const DispD&) {
+                static_cast<void>(largeCapture[0]);
+            });
+
+        return graph.compile();
+    };
+
+    // Warmup frame 0 initializes arena resident page.
+    const auto warmup = buildAndCompileFrame();
+    REQUIRE(warmup.has_value());
+    const std::size_t warmedCapacity = arena.capacityBytes();
+    REQUIRE(warmedCapacity > 0u);
+
+    // Steady-state 100 frames MUST allocate zero global heap blocks and zero new arena pages.
+    std::uint64_t steadyAllocs = 0u;
+    {
+        ScopedHeapCounter counter;
+        for (int frame = 0; frame < 100; ++frame) {
+            const auto res = buildAndCompileFrame();
+            if (!res.has_value() || res->alivePasses != 5u) {
+                steadyAllocs = 999999u;
+                break;
+            }
+        }
+        steadyAllocs = counter.count();
+    }
+    CHECK(steadyAllocs == 0u);
+    CHECK(arena.capacityBytes() == warmedCapacity);
+}
+
+TEST_CASE(
+    "Dynamic RenderGraph executes Compute -> Raster -> Same-Frame Reuse -> Transfer Readback on "
+    "Heap 1.4 and Set 1.3 with clean rollback",
+    "[render-graph-gpu-exec-and-rollback]") {
+    auto runBackendCheck = [](const std::string& runName,
+                              rhi::BindingBackendPreference pref,
+                              std::array<std::uint8_t, 4>& outPixel,
+                              std::array<float, 4>& outBufVec) {
+        auto harness = RgGpuHarness::open(runName, pref);
+        rhi::Device& dev = *harness.device;
+
+        // Default Auto on Vulkan 1.4 GPU prefers VK_EXT_descriptor_heap.
+        if (pref == rhi::BindingBackendPreference::Auto && dev.caps().descriptorHeap.has_value()) {
+            CHECK(dev.binding().backend() == rhi::BindingBackend::DescriptorHeap14);
+        } else if (pref == rhi::BindingBackendPreference::DescriptorSet13) {
+            CHECK(dev.binding().backend() == rhi::BindingBackend::DescriptorSet13);
+        }
+
+        // Prepare stage through narrow PassPrepareContext.
+        render::PassPrepareContext prep(dev);
+        REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        const auto compShader =
+            prep.shaders().getOrLoad(core::NameId::fromLiteral("rhi_bindless_parity.comp"));
+        const auto vertShader =
+            prep.shaders().getOrLoad(core::NameId::fromLiteral("rhi_offscreen_quad.vert"));
+        const auto fragShader =
+            prep.shaders().getOrLoad(core::NameId::fromLiteral("rhi_display_parity.frag"));
+        REQUIRE(compShader.has_value());
+        REQUIRE(vertShader.has_value());
+        REQUIRE(fragShader.has_value());
+
+        rhi::ComputePipelineDesc cpd{};
+        cpd.computeShader = *compShader;
+        const auto compPso = prep.pipelines().getOrCreateComputePipeline(cpd);
+        REQUIRE(compPso.has_value());
+
+        rhi::GraphicsPipelineDesc gpd{};
+        gpd.vertexShader = *vertShader;
+        gpd.fragmentShader = *fragShader;
+        gpd.colorFormats[0] = rhi::Format::Rgba8Unorm;
+        gpd.colorFormatCount = 1u;
+        gpd.raster.cullMode = rhi::CullMode::None;
+        gpd.depthStencil.depthTestEnable = false;
+        gpd.depthStencil.depthWriteEnable = false;
+        const auto dispPso = prep.pipelines().getOrCreateGraphicsPipeline(gpd);
+        REQUIRE(dispPso.has_value());
+
+        const rhi::SamplerHandle linearSampler =
+            prep.samplers().preset(rhi::SamplerPreset::LinearClamp);
+        REQUIRE(linearSampler.valid());
+        const auto linearSamplerReg = prep.binding().registerSampler(linearSampler);
+        REQUIRE(linearSamplerReg.has_value());
+        const std::uint32_t samplerSlot = linearSamplerReg->shaderIndex;
+
+        // Persistent inputs: 1x1 RGBA8 source texture (0.5, 0.25, 0.75, 1.0) + UBO + GpuToCpu
+        // readbacks.
+        rhi::ImageDesc srcImgDesc{};
+        srcImgDesc.format = rhi::Format::Rgba8Unorm;
+        srcImgDesc.width = 4u;
+        srcImgDesc.height = 4u;
+        srcImgDesc.usage = rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled;
+        const auto srcImg = dev.images().create(srcImgDesc);
+        REQUIRE(srcImg.has_value());
+
+        rhi::BufferDesc uploadBufDesc{};
+        uploadBufDesc.size = 4u * 4u * 4u;
+        uploadBufDesc.usage = rhi::BufferUsage::TransferSrc;
+        uploadBufDesc.memory = rhi::MemoryDomain::CpuToGpu;
+        const auto srcUploadBuf = dev.buffers().create(uploadBufDesc);
+        REQUIRE(srcUploadBuf.has_value());
+        std::array<std::uint8_t, 64> srcPixels{};
+        for (std::size_t i = 0u; i < 16u; ++i) {
+            srcPixels[i * 4u + 0u] = 128u;
+            srcPixels[i * 4u + 1u] = 64u;
+            srcPixels[i * 4u + 2u] = 192u;
+            srcPixels[i * 4u + 3u] = 255u;
+        }
+        REQUIRE(dev.buffers()
+                    .write(*srcUploadBuf, 0u, std::as_bytes(std::span{srcPixels}))
+                    .has_value());
+
+        rhi::BufferDesc uboDesc{};
+        uboDesc.size = sizeof(ParityUniform);
+        uboDesc.usage = rhi::BufferUsage::UniformBuffer;
+        uboDesc.memory = rhi::MemoryDomain::CpuToGpu;
+        const auto uboBuf = dev.buffers().create(uboDesc);
+        REQUIRE(uboBuf.has_value());
+        const ParityUniform uboVal{{0.8F, 1.0F, 0.5F, 1.0F}, {0.1F, 0.2F, 0.05F, 0.0F}};
+        REQUIRE(
+            dev.buffers().write(*uboBuf, 0u, std::as_bytes(std::span{&uboVal, 1u})).has_value());
+
+        rhi::BufferDesc rbImgDesc{};
+        rbImgDesc.size = 4u * 4u * 4u;
+        rbImgDesc.usage = rhi::BufferUsage::TransferDst;
+        rbImgDesc.memory = rhi::MemoryDomain::GpuToCpu;
+        const auto rbImgBuf = dev.buffers().create(rbImgDesc);
+        REQUIRE(rbImgBuf.has_value());
+
+        rhi::BufferDesc rbVecDesc{};
+        rbVecDesc.size = 16u;
+        rbVecDesc.usage = rhi::BufferUsage::TransferDst;
+        rbVecDesc.memory = rhi::MemoryDomain::GpuToCpu;
+        const auto rbVecBuf = dev.buffers().create(rbVecDesc);
+        REQUIRE(rbVecBuf.has_value());
+
+        // External target image to verify submitted-state publication & rollback preservation.
+        rhi::ImageDesc extImgDesc{};
+        extImgDesc.format = rhi::Format::Rgba8Unorm;
+        extImgDesc.width = 4u;
+        extImgDesc.height = 4u;
+        extImgDesc.usage = rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::Sampled |
+                           rhi::ImageUsage::TransferSrc;
+        const auto extOutImg = dev.images().create(extImgDesc);
+        REQUIRE(extOutImg.has_value());
+
+        auto cmdRes = dev.createCommandContext(rhi::QueueType::Graphics);
+        REQUIRE(cmdRes.has_value());
+        rhi::CommandContext& cmd = **cmdRes;
+
+        // Upload initial source image via a single setup transfer graph.
+        core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        render::TransientBindingCache bindingCache;
+
+        {
+            REQUIRE(dev.beginFrame().has_value());
+            arena.reset();
+            graph.reset(arena);
+            const auto rgUpload = graph.importBuffer(
+                core::NameId::fromLiteral("SrcUpload"), dev.buffers(), *srcUploadBuf);
+            const auto rgSrc = graph.importTexture(
+                core::NameId::fromLiteral("SrcTex"),
+                dev.images(),
+                *srcImg,
+                rhi::ImageLayout::ShaderReadOnly);
+
+            struct UpData {
+                render::RgTransferBuffer src;
+                render::RgTransferTexture dst;
+            };
+            graph.addTransferPass<UpData>(
+                core::NameId::fromLiteral("UploadSrc"),
+                [&](render::TransferPassBuilder& b, UpData& d) {
+                    d.src = b.readBuffer(rgUpload);
+                    d.dst = b.writeTexture(rgSrc).token;
+                },
+                [](render::TransferContext& ctx, const UpData& d) {
+                    const rhi::BufferImageCopyRegion region{
+                        0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {4u, 4u, 1u}};
+                    ctx.copyBufferToImage(d.src, d.dst, std::span{&region, 1u});
+                });
+            REQUIRE(graph.compile().has_value());
+            const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+            REQUIRE(sp.has_value());
+            dev.endFrame(*sp);
+            REQUIRE(dev.queues().wait(*sp).has_value());
+        }
+
+        // Run 3 steady frames: Compute -> Raster (writes transient) -> Raster (same-frame reuse of
+        // identical spec transient!) -> Transfer Readback.
+        std::uint64_t cacheMissesAfterFrame0 = 0u;
+        for (int frame = 0; frame < 3; ++frame) {
+            REQUIRE(dev.beginFrame().has_value());
+            arena.reset();
+            graph.reset(arena);
+
+            const auto rgSrc =
+                graph.importTexture(core::NameId::fromLiteral("SrcTex"), dev.images(), *srcImg);
+            const auto rgUbo =
+                graph.importBuffer(core::NameId::fromLiteral("ParityUbo"), dev.buffers(), *uboBuf);
+            const auto rgExtOut = graph.importTexture(
+                core::NameId::fromLiteral("ExtOut"),
+                dev.images(),
+                *extOutImg,
+                rhi::ImageLayout::ShaderReadOnly);
+            const auto rgRbImg = graph.importBuffer(
+                core::NameId::fromLiteral("RbImg"),
+                dev.buffers(),
+                *rbImgBuf,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            const auto rgRbVec = graph.importBuffer(
+                core::NameId::fromLiteral("RbVec"),
+                dev.buffers(),
+                *rbVecBuf,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+            render::RgTextureDesc smallRgba{};
+            smallRgba.format = rhi::Format::Rgba8Unorm;
+            smallRgba.width = 4u;
+            smallRgba.height = 4u;
+
+            const auto compStorageImg =
+                graph.createTexture(core::NameId::fromLiteral("CompOutImg"), smallRgba);
+            const auto compStorageBuf = graph.createBuffer(
+                core::NameId::fromLiteral("CompOutBuf"), render::RgBufferDesc{16u});
+            // Two identical-spec transients with disjoint lifetimes to exercise same-frame reuse.
+            const auto tmpColorA =
+                graph.createTexture(core::NameId::fromLiteral("TmpColorA"), smallRgba);
+            const auto tmpColorB =
+                graph.createTexture(core::NameId::fromLiteral("TmpColorB"), smallRgba);
+
+            struct CompD {
+                render::RgSampledTexture src;
+                render::RgStorageTexture dstImg;
+                render::RgBufferWrite dstBuf;
+                render::RgBufferRead ubo;
+            };
+            render::RgTexture compImgOut{};
+            render::RgBuffer compBufOut{};
+            graph.addComputePass<CompD>(
+                core::NameId::fromLiteral("ComputeShade"),
+                [&](render::ComputePassBuilder& b, CompD& d) {
+                    d.src = b.readTexture(rgSrc);
+                    d.ubo = b.readBuffer(rgUbo, true);
+                    auto iw = b.writeStorageTexture(compStorageImg);
+                    compImgOut = iw.texture;
+                    d.dstImg = iw.token;
+                    auto bw = b.writeBuffer(compStorageBuf);
+                    compBufOut = bw.buffer;
+                    d.dstBuf = bw.token;
+                },
+                [compPso = *compPso, samplerSlot](render::ComputeContext& ctx, const CompD& d) {
+                    ParityComputePush pc{};
+                    pc.sampledImageSlot = ctx.sampledSlot(d.src);
+                    pc.storageImageSlot = ctx.storageSlot(d.dstImg);
+                    pc.storageBufferSlot = ctx.bufferSlot(d.dstBuf);
+                    pc.uniformBufferSlot = ctx.bufferSlot(d.ubo);
+                    pc.samplerSlot = samplerSlot;
+                    pc.outputIndex = 0u;
+                    pc.uvX = 0.5F;
+                    pc.uvY = 0.5F;
+                    ctx.bindPipeline(compPso);
+                    ctx.pushConstants(pc);
+                    ctx.dispatch(1u, 1u, 1u);
+                });
+
+            struct DispD {
+                render::RgSampledTexture inTex;
+            };
+            render::RgTexture tmpAOut{};
+            graph.addRasterPass<DispD>(
+                core::NameId::fromLiteral("RasterStage1"),
+                [&](render::RasterPassBuilder& b, DispD& d) {
+                    d.inTex = b.readTexture(compImgOut);
+                    tmpAOut = b.writeColor(0u, tmpColorA);
+                },
+                [dispPso = *dispPso, samplerSlot](render::RasterContext& ctx, const DispD& d) {
+                    gpu::DisplayPushParams pc{};
+                    pc.hdrImageSlot = ctx.sampledSlot(d.inTex);
+                    pc.linearSamplerSlot = samplerSlot;
+                    pc.exposureScale = 1.0F;
+                    pc.gamma = 0.0F;
+                    ctx.bindPipeline(dispPso);
+                    ctx.pushConstants(pc);
+                    ctx.draw(3u);
+                });
+
+            render::RgTexture extWritten{};
+            graph.addRasterPass<DispD>(
+                core::NameId::fromLiteral("RasterStage2"),
+                [&](render::RasterPassBuilder& b, DispD& d) {
+                    d.inTex = b.readTexture(tmpAOut);
+                    extWritten = b.writeColor(0u, rgExtOut);
+                },
+                [dispPso = *dispPso, samplerSlot](render::RasterContext& ctx, const DispD& d) {
+                    gpu::DisplayPushParams pc{};
+                    pc.hdrImageSlot = ctx.sampledSlot(d.inTex);
+                    pc.linearSamplerSlot = samplerSlot;
+                    pc.exposureScale = 1.0F;
+                    pc.gamma = 0.0F;
+                    ctx.bindPipeline(dispPso);
+                    ctx.pushConstants(pc);
+                    ctx.draw(3u);
+                });
+
+            // Disjoint pass using tmpColorB (identical usage & desc to tmpColorA, reuses pool
+            // slot).
+            render::RgTexture tmpBOut{};
+            graph.addRasterPass<DispD>(
+                core::NameId::fromLiteral("RasterReuseSameFrame"),
+                [&](render::RasterPassBuilder& b, DispD& d) {
+                    d.inTex = b.readTexture(extWritten);
+                    tmpBOut = b.writeColor(0u, tmpColorB);
+                },
+                [dispPso = *dispPso, samplerSlot](render::RasterContext& ctx, const DispD& d) {
+                    gpu::DisplayPushParams pc{};
+                    pc.hdrImageSlot = ctx.sampledSlot(d.inTex);
+                    pc.linearSamplerSlot = samplerSlot;
+                    pc.exposureScale = 1.0F;
+                    pc.gamma = 0.0F;
+                    ctx.bindPipeline(dispPso);
+                    ctx.pushConstants(pc);
+                    ctx.draw(3u);
+                });
+
+            struct ReadbackD {
+                render::RgTransferTexture srcImg;
+                render::RgTransferBuffer dstImgBuf;
+                render::RgTransferBuffer srcVecBuf;
+                render::RgTransferBuffer dstVecBuf;
+            };
+            graph.addTransferPass<ReadbackD>(
+                core::NameId::fromLiteral("ReadbackOutputs"),
+                [&](render::TransferPassBuilder& b, ReadbackD& d) {
+                    d.srcImg = b.readTexture(tmpBOut);
+                    d.dstImgBuf = b.writeBuffer(rgRbImg).token;
+                    d.srcVecBuf = b.readBuffer(compBufOut);
+                    d.dstVecBuf = b.writeBuffer(rgRbVec).token;
+                },
+                [](render::TransferContext& ctx, const ReadbackD& d) {
+                    const rhi::BufferImageCopyRegion imgReg{
+                        0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {4u, 4u, 1u}};
+                    ctx.copyImageToBuffer(d.srcImg, d.dstImgBuf, std::span{&imgReg, 1u});
+                    const rhi::BufferCopyRegion bufReg{0u, 0u, 16u};
+                    ctx.copyBuffer(d.srcVecBuf, d.dstVecBuf, std::span{&bufReg, 1u});
+                });
+
+            const auto compiled = graph.compile();
+            REQUIRE(compiled.has_value());
+            CHECK(compiled->alivePasses == 5u);
+
+            const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+            REQUIRE(sp.has_value());
+            dev.endFrame(*sp);
+            REQUIRE(dev.queues().wait(*sp).has_value());
+
+            if (frame == 0) {
+                cacheMissesAfterFrame0 = bindingCache.cacheMisses();
+            } else {
+                // Steady frames reuse cached transient views & slots with zero new registrations.
+                CHECK(bindingCache.cacheMisses() == cacheMissesAfterFrame0);
+                CHECK(bindingCache.cacheHits() > 0u);
+            }
+            CHECK(dev.transientImages().activeCheckoutCount() == 0u);
+            CHECK(dev.transientBuffers().activeCheckoutCount() == 0u);
+        }
+
+        // Verify readback outputs.
+        REQUIRE(dev.buffers().invalidate(*rbImgBuf).has_value());
+        REQUIRE(dev.buffers().invalidate(*rbVecBuf).has_value());
+        std::array<std::uint8_t, 64> imgOut{};
+        REQUIRE(dev.buffers()
+                    .read(*rbImgBuf, 0u, std::as_writable_bytes(std::span{imgOut}))
+                    .has_value());
+        outPixel = {imgOut[0], imgOut[1], imgOut[2], imgOut[3]};
+        REQUIRE(dev.buffers()
+                    .read(*rbVecBuf, 0u, std::as_writable_bytes(std::span{outBufVec}))
+                    .has_value());
+        CHECK(std::fabs(outBufVec[0] - (0.50196F * 0.8F + 0.1F)) < 0.02F);
+        CHECK(std::fabs(outBufVec[1] - (0.25098F * 1.0F + 0.2F)) < 0.02F);
+        CHECK(std::fabs(outBufVec[2] - (0.75294F * 0.5F + 0.05F)) < 0.02F);
+        CHECK(outPixel[0] > 20u);
+        CHECK(outPixel[3] == 255u);
+
+        // Verify committed external image state is ShaderReadOnly after frame 2.
+        const auto preRollbackState =
+            dev.images().querySubresourceState(*extOutImg, rhi::ImageAspect::Color, 0u, 0u);
+        REQUIRE(preRollbackState.has_value());
+        CHECK(preRollbackState->layout == rhi::ImageLayout::ShaderReadOnly);
+
+        // Rollback test: inject a cross-pass token misuse during Record -> executeAndSubmit MUST
+        // fail cleanly, discard uncommitted ImageStateDeltas, and return all transient checkouts.
+        {
+            REQUIRE(dev.beginFrame().has_value());
+            arena.reset();
+            graph.reset(arena);
+
+            const auto rgExt = graph.importTexture(
+                core::NameId::fromLiteral("ExtOut"),
+                dev.images(),
+                *extOutImg,
+                rhi::ImageLayout::ColorAttachment);
+            render::RgTextureDesc smallDesc{};
+            smallDesc.format = rhi::Format::Rgba8Unorm;
+            smallDesc.width = 4u;
+            smallDesc.height = 4u;
+            const auto tmpTex =
+                graph.createTexture(core::NameId::fromLiteral("TmpRollback"), smallDesc);
+
+            render::RgSampledTexture stolenToken{};
+            struct DummyD {};
+            render::RgTexture tmpWritten{};
+            graph.addRasterPass<DummyD>(
+                core::NameId::fromLiteral("Pass1Init"),
+                [&](render::RasterPassBuilder& b, DummyD&) {
+                    tmpWritten = b.writeColor(0u, tmpTex);
+                    stolenToken = b.readTexture(rgExt);
+                },
+                [](render::RasterContext&, const DummyD&) {});
+
+            graph.addRasterPass<DummyD>(
+                core::NameId::fromLiteral("Pass2CrossPassToken"),
+                [&](render::RasterPassBuilder& b, DummyD&) {
+                    static_cast<void>(b.readTexture(tmpWritten));
+                    static_cast<void>(b.writeColor(0u, rgExt));
+                },
+                [stolenToken](render::RasterContext& ctx, const DummyD&) {
+                    // Deliberately pass Pass1's token into Pass2's context!
+                    static_cast<void>(ctx.sampledSlot(stolenToken));
+                });
+
+            REQUIRE(graph.compile().has_value());
+            const auto failed = graph.executeAndSubmit(dev, cmd, bindingCache);
+            REQUIRE_FALSE(failed.has_value());
+            CHECK(failed.error().category == core::ErrorCategory::InvalidArguments);
+            CHECK_FALSE(cmd.isRecording());
+            CHECK(dev.transientImages().activeCheckoutCount() == 0u);
+            CHECK(dev.transientBuffers().activeCheckoutCount() == 0u);
+
+            // External image state MUST remain ShaderReadOnly (uncommitted transition discarded).
+            const auto postRollbackState =
+                dev.images().querySubresourceState(*extOutImg, rhi::ImageAspect::Color, 0u, 0u);
+            REQUIRE(postRollbackState.has_value());
+            CHECK(postRollbackState->layout == rhi::ImageLayout::ShaderReadOnly);
+        }
+
+        REQUIRE(dev.waitIdle().has_value());
+        bindingCache.clear(dev.binding());
+        dev.binding().unregister(linearSamplerReg->handle);
+        REQUIRE(dev.images().destroy(*srcImg).has_value());
+        REQUIRE(dev.images().destroy(*extOutImg).has_value());
+        REQUIRE(dev.buffers().destroy(*srcUploadBuf).has_value());
+        REQUIRE(dev.buffers().destroy(*uboBuf).has_value());
+        REQUIRE(dev.buffers().destroy(*rbImgBuf).has_value());
+        REQUIRE(dev.buffers().destroy(*rbVecBuf).has_value());
+        harness.closeAndVerifyClean();
+    };
+
+    std::array<std::uint8_t, 4> heapPixel{};
+    std::array<float, 4> heapVec{};
+    runBackendCheck("rg-v2-auto-heap", rhi::BindingBackendPreference::Auto, heapPixel, heapVec);
+
+    std::array<std::uint8_t, 4> setPixel{};
+    std::array<float, 4> setVec{};
+    runBackendCheck(
+        "rg-v2-set13", rhi::BindingBackendPreference::DescriptorSet13, setPixel, setVec);
+
+    // Byte-for-byte parity between Vulkan 1.4 Descriptor Heap (Auto default) and Vulkan 1.3 Set!
+    CHECK(heapPixel == setPixel);
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        CHECK(std::fabs(heapVec[i] - setVec[i]) < 1e-5F);
+    }
+}
