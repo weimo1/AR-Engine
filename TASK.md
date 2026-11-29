@@ -262,6 +262,21 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - [x] T68 P2e：薄 `CommandContext`（+ RAII 守卫）、纯 WSI `Swapchain`、动态命名 `GpuTimings` 与离屏冒烟：落地薄录制器与三守卫、`generateMipmaps`、纯 WSI `Swapchain`（含 Present Fence 与 10 轮缩放零泄漏）及动态命名 `GpuTimestampPool`，31/31 公开头探针与双配置 141/141 零警告全过，DSH 独立评审 `PASS`。
   - 目标：落地薄命令录制器与 `ScopedRendering`/`ScopedGpuPass`/`ScopedDebugLabel`、`dispatchThreads`、`generateMipmaps`、纯 WSI `Swapchain`（含 Present Fence）、动态命名 `GpuPassTiming`/`GpuTimingFrame` 及最小前向兼容 `Shader`/`Pipeline` 入口。
   - 验收：CTest `rhi-cmd-offscreen-compute-and-graphics`、`rhi-gpu-timings-dynamic-passes`、`rhi-swapchain-resize-no-leak`、公开头探针与全量双配置门禁（141/141 零警告）+ DSH 独立评审 `PASS`。
+- [x] T69 P3a：RHI 边界收口 + `shaders/shared/` 单一真源 DTO + 离线 `ar_shader_reflect`（Khronos SPIRV-Reflect）：落地 `FormatFeatures`/`queryImageFormatSupport`（前置 Vulkan 确定性规则）、15 个公开头 `impl()` 收口至 `detail::RhiAccess`、`DeviceChildRegistry` 子对象安全关闭、`StagedBufferSlice<T>`/`FrameDataSlice<T>` 权威分离、双编译 `shaders/shared/*.h` 与离线 `ar_shader_reflect`（含 `-O` 下 `--dto-spv` 伴生校验）；双配置 152/152 零警告 + 阻断修复后双配置增量 3/3 复核通过，DSH 独立评审 `653b1c02` PASS。
+  - 目标：补齐 `Device::formatFeatures()`/`queryImageFormatSupport()`、收回公开 `impl()` 至 `detail::RhiAccess`、`Device` 统一关闭顺序守卫与 `FrameDataSlice<T>`；落地 `shaders/shared/*.h` 双编译 DTO 与离线 `ar_shader_reflect` 接入 `compile_shader.py`/`ArShaders.cmake` 产出 `.armeta`。
+  - 验收：CTest `shader-shared-dto-layout-parity`、`shader-reflect-rejects-offset-drift`、`shader-reflect-rejects-push-overflow`、`rhi-format-features-and-access` 全绿，增量构建零警告。
+- [x] T70 P3b：完整 `rhi::ShaderLibrary`（清单 + `.armeta`）+ `ShaderValidator` + Display 与 Shadow/Cube 双后端验证：实现清单/反射加载与 `content_hash64` 核验、`ShaderValidator`（set/binding/类型、固定数组容量、Push 预算、附件数、顶点输入 location/数值类型/位宽/分量校验）、`CommandContext::bindPipeline()` 自动幂等全局绑定，Display 与 Shadow（白边 `ClampToBorder`+`LessOrEqual`）+Cube 同 `.spv` 在 Set 1.3/Heap 1.4 208 项断言全过，DSH 独立评审 `653b1c02` PASS。
+  - 目标：扩展 `ShaderLibrary` 支持 `loadManifest`/`getOrLoad` 与完整反射签名；新增 `ShaderValidator` 前置拦截不兼容布局/Push/颜色输出；以同份 SPIR-V 实测 Display 参数与分离 `texture2D`/`textureCube` + `samplerShadow`（白边 `ClampToBorder` + `LessOrEqual`）在 1.3 Set 与 1.4 Heap 等价。
+  - 验收：CTest `rhi-shader-library-load-and-route`、`rhi-shader-validator-mismatch-reject` 全绿，Debug Validation + Sync Validation 零错误。
+- [x] T71 P3c：拆分 `PipelineKey` + 完整 `PipelineCache`（`prewarm`、防碰撞与动态状态零重建）：拆出 `PipelineKey.h/.cpp` 实施逐字段规范化哈希（排序特化/顶点布局、`-0.0f`、动态深度偏置隔离）与严格等价比较，新增 `PipelineCache::prewarm()` 与命中统计，多帧动态 viewport/scissor/clear 零重建通过，DSH 独立评审 `653b1c02` PASS。
+  - 目标：拆分 `PipelineKey.h/.cpp` 实施逐字段规范化哈希与严格等价比较；补齐 `PipelineCache::prewarm()` 与动态 viewport/scissor/depthBias 零重建验证。
+  - 验收：CTest `rhi-pipeline-key-dedup-and-collision`、`rhi-pipeline-dynamic-viewport-no-rebuild` 全绿。
+- [x] T72 P3d：持久化磁盘 `DriverPipelineCache`：落地 56B 头部（`ARPC`/schema/后端/硬件 UUID/驱动/`payloadSize`/`payloadHash64`）校验、4 种损坏/错配安全降级空缓存并记 `rhi.pipeline_cache.fallback` 及仅正常 `Device::close()` 时同目录 `MoveFileExW` 原子落盘，读写往返与降级用例双配置全绿，DSH 独立评审 `653b1c02` PASS。
+  - 目标：落地 56B 头部（`ARPC`/版本/后端/硬件 UUID/驱动/PayloadHash64）校验与损坏错配降级，仅在正常 `Device::close()` 原子落盘。
+  - 验收：CTest `rhi-driver-cache-roundtrip`、`rhi-driver-cache-corrupt-and-mismatch-fallback` 全绿。
+- [x] T73 P3e：开发期事务式热重载闭环：实现 `Device::reloadShader`/`reloadShaderFromFiles` 先建候选模块与全部关联候选管线、3 类坏候选回滚保旧、两帧在途时原子切换并将旧 `VkPipeline`/`VkShaderModule` 经 `RetireQueue` 延迟安全回收，双配置 152/152（0 warnings）+ 阻断修复后增量复核全过，DSH 独立评审 `653b1c02` PASS。
+  - 目标：落地候选 SPIR-V 与候选 PSO 事务构建，失败回滚保旧、成功帧边界切换并将旧对象交 `RetireQueue` 等在途两帧完成回收。
+  - 验收：CTest `rhi-pipeline-hot-reload-retire-safety`、全量双配置门禁零警告与 DSH 独立评审 `PASS`。
 
 ## 人工待办（不阻塞队列）
 
@@ -270,6 +285,8 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - 首次使用自动循环前：修正 Codex CLI 的默认模型（见 [自动运行](docs/workflow/自动运行.md) 的注意事项），设置 `CLAUDE_CODE_GIT_BASH_PATH`，然后用 `--max-tasks 1` 试跑 T01。
 
 ## 待办池（建议级，不阻塞）
+
+- T69–T73（R3）DSH 评审观察：`Device::reloadShader` 后续可将 `commitShaderReload` 与 `commitCandidate` 合并为不可失败的一次性提交（或提交前断言目标句柄仍有效）；若后续将 `R16Float`/`Rg16Float`/`Rgba16Float` 用于 16-bit 顶点属性输入需按 Vulkan 规则复核 `ShaderValidator::describeRhiVertexFormat`；在文档/CMake 提示中固化 `VULKAN_SDK/Source/SPIRV-Reflect`（或 `AR_SPIRV_REFLECT_DIR`）路径依赖；按需量化 `-O` 下 `--dto-spv` 伴生编译构建开销及补齐微基准、云端 `--no-gpu` CI 与 RenderDoc 抓帧。
 
 - T64–T68（R2）DSH 评审观察与后续约束（C-22）：门禁证据须在最终暂存树生成且源码 mtime 早于证据（C-22）；`Swapchain::frameSyncs` 可按 `imageCount` 收缩闲置槽；`Device::close()` 依赖逆序应在 `DeviceInternal.h` 注释固化防后续插入新 Store 破坏顺序；Phase 3 扩展 `PipelineCache` 时补齐逐字段键等价性/防碰撞单测；另云端 `--no-gpu` CI、RenderDoc 抓帧与独立 1.3 物理机实跑按后续里程碑补录。
 

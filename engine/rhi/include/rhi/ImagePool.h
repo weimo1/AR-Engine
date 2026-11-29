@@ -13,6 +13,10 @@
 
 namespace ar::rhi {
 
+namespace detail {
+struct RhiAccess;
+}
+
 struct TransientImageRequest {
     ImageDesc desc{};
     bool allowSameFrameReuse = true;
@@ -47,11 +51,13 @@ public:
     [[nodiscard]] std::uint64_t cacheMisses() const noexcept;
     [[nodiscard]] std::uint64_t evictedCount() const noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
 
-private:
     std::unique_ptr<Impl> m_impl;
 };
 

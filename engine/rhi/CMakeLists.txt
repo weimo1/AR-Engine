@@ -1,5 +1,6 @@
 find_package(volk CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 
 add_library(ar_rhi STATIC
     src/vulkan/core/Device.cpp
@@ -29,8 +30,11 @@ add_library(ar_rhi STATIC
     src/vulkan/execution/CommandContext.cpp
     src/vulkan/execution/GpuTimestampPool.cpp
     src/vulkan/execution/Swapchain.cpp
+    src/vulkan/pipeline/DriverPipelineCache.cpp
     src/vulkan/pipeline/PipelineCache.cpp
+    src/vulkan/pipeline/PipelineKey.cpp
     src/vulkan/pipeline/ShaderLibrary.cpp
+    src/vulkan/pipeline/ShaderValidator.cpp
     src/vulkan/resources/AsyncUploader.cpp
     src/vulkan/resources/BufferStore.cpp
     src/vulkan/resources/FrameStagingRing.cpp
@@ -73,6 +77,7 @@ target_link_libraries(ar_rhi
     PRIVATE
         volk::volk
         GPUOpen::VulkanMemoryAllocator
+        nlohmann_json::nlohmann_json
 )
 
 set_target_properties(ar_rhi PROPERTIES FOLDER "Engine")

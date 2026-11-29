@@ -3,6 +3,7 @@
 #include "rhi/Device.h"
 #include "rhi/Image.h"
 #include "rhi/Sampler.h"
+#include "vulkan/core/RhiAccess.h"
 #include "vulkan/resources/ImageStore.h"
 
 #include <array>
@@ -240,7 +241,7 @@ TEST_CASE(
             rhi::ImageLayout::Undefined);
 
         // Now publish via internal submission path (as QueueScheduler::submit() does)
-        images.impl().publishSubmittedStates(deltas);
+        ar::rhi::detail::RhiAccess::impl(images).publishSubmittedStates(deltas);
         CHECK(
             images.querySubresourceState(*mipImg, rhi::ImageAspect::Color, 0u, 0u)->layout ==
             rhi::ImageLayout::ShaderReadOnly);
@@ -312,7 +313,7 @@ TEST_CASE(
                     rhi::AccessFlags::ShaderSampledRead,
                     dev->caps().graphicsQueueFamily,
                     sp1}}};
-            images.impl().publishSubmittedStates(depthOnlyDelta);
+            ar::rhi::detail::RhiAccess::impl(images).publishSubmittedStates(depthOnlyDelta);
             CHECK(
                 images.querySubresourceState(*dsImg, rhi::ImageAspect::Depth, 0u, 0u)->layout ==
                 rhi::ImageLayout::DepthStencilReadOnly);
@@ -480,8 +481,8 @@ TEST_CASE(
     CHECK(images.liveViewCount() == baseViews + 4u);
 
     // Pin parent image & default view as if referenced by an active command recording
-    const auto resolvedImg = images.impl().resolveImage(*img);
-    const auto resolvedDef = images.impl().resolveView(*vDef);
+    const auto resolvedImg = ar::rhi::detail::RhiAccess::impl(images).resolveImage(*img);
+    const auto resolvedDef = ar::rhi::detail::RhiAccess::impl(images).resolveView(*vDef);
     REQUIRE(resolvedImg.has_value());
     REQUIRE(resolvedDef.has_value());
     rq.pinForRecording(resolvedImg->retireId);

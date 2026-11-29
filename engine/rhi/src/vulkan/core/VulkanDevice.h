@@ -65,6 +65,9 @@ public:
 
     [[nodiscard]] CloseResult close(bool deviceLost) noexcept;
 
+    [[nodiscard]] std::expected<ImageFormatSupport, core::Error>
+    queryImageFormatSupport(const ImageFormatQuery& query) const;
+
     void setObjectName(
         VkObjectType objectType, std::uint64_t objectHandle, std::string_view name) const noexcept;
 

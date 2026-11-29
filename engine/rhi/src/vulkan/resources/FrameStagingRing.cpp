@@ -7,6 +7,7 @@
 
 #include "vulkan/VulkanResult.h"
 #include "vulkan/core/QueueScheduler.h"
+#include "vulkan/core/RhiAccess.h"
 #include "vulkan/resources/BufferStore.h"
 
 namespace ar::rhi {
@@ -278,7 +279,7 @@ std::expected<SyncPoint, core::Error> FrameStagingRing::flushCopies() {
     }
     Impl::CmdSlot* slot = *slotRes;
 
-    const auto srcResolved = m_impl->buffers->impl().resolve(m_impl->ringBuffer);
+    const auto srcResolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(m_impl->ringBuffer);
     if (!srcResolved.has_value()) {
         return std::unexpected(stagingError(
             core::ErrorCategory::InvalidState,
@@ -300,7 +301,7 @@ std::expected<SyncPoint, core::Error> FrameStagingRing::flushCopies() {
     std::vector<RetireRecordId> usedDestinations;
     usedDestinations.reserve(m_impl->pendingCopies.size());
     for (const auto& copy : m_impl->pendingCopies) {
-        const auto dstResolved = m_impl->buffers->impl().resolve(copy.dstBuffer);
+        const auto dstResolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(copy.dstBuffer);
         if (!dstResolved.has_value()) {
             continue;
         }
@@ -336,8 +337,8 @@ std::expected<SyncPoint, core::Error> FrameStagingRing::flushCopies() {
 
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = slot->cmd;
-    auto submitted =
-        m_impl->queues->impl().submitCommands(QueueType::Graphics, std::span{&cbi, 1u});
+    auto submitted = detail::RhiAccess::impl(*m_impl->queues)
+                         .submitCommands(QueueType::Graphics, std::span{&cbi, 1u});
     if (!submitted) {
         return std::unexpected(std::move(submitted.error()));
     }

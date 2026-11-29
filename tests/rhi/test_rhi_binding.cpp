@@ -24,6 +24,7 @@
 #include "vulkan/binding/BindingSystem.h"
 #include "vulkan/core/DeviceInternal.h"
 #include "vulkan/core/QueueScheduler.h"
+#include "vulkan/core/RhiAccess.h"
 #include "vulkan/pipeline/PipelineCache.h"
 #include "vulkan/resources/BufferStore.h"
 #include "vulkan/resources/ImageStore.h"
@@ -157,7 +158,7 @@ struct OneShotCmd {
 
     void begin(Device& device) {
         reset();
-        vulkan = &device.impl().vulkan;
+        vulkan = &ar::rhi::detail::RhiAccess::impl(device).vulkan;
         const QueueInfo gi = device.queues().queueInfo(QueueType::Graphics);
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
@@ -182,8 +183,8 @@ struct OneShotCmd {
         REQUIRE(vulkan->table().vkEndCommandBuffer(cmd) == VK_SUCCESS);
         VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         cbi.commandBuffer = cmd;
-        auto sp =
-            device.queues().impl().submitCommands(QueueType::Graphics, std::span{&cbi, 1u}, waits);
+        auto sp = ar::rhi::detail::RhiAccess::impl(device.queues())
+                      .submitCommands(QueueType::Graphics, std::span{&cbi, 1u}, waits);
         REQUIRE(sp.has_value());
         return *sp;
     }
@@ -218,7 +219,7 @@ void uploadRgbaImage(
 }
 
 void transitionStorageImageToGeneral(Device& device, ImageHandle img) {
-    const auto resolved = device.images().impl().resolveImage(img);
+    const auto resolved = ar::rhi::detail::RhiAccess::impl(device.images()).resolveImage(img);
     REQUIRE(resolved.has_value());
     OneShotCmd rec;
     rec.begin(device);
@@ -236,7 +237,7 @@ void transitionStorageImageToGeneral(Device& device, ImageHandle img) {
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep.imageMemoryBarrierCount = 1u;
     dep.pImageMemoryBarriers = &bar;
-    device.impl().vulkan.table().vkCmdPipelineBarrier2(rec.cmd, &dep);
+    ar::rhi::detail::RhiAccess::impl(device).vulkan.table().vkCmdPipelineBarrier2(rec.cmd, &dep);
     const SyncPoint sp = rec.submitGraphics(device);
     REQUIRE(device.queues().wait(sp).has_value());
     const QueueInfo gi = device.queues().queueInfo(QueueType::Graphics);
@@ -249,7 +250,7 @@ void transitionStorageImageToGeneral(Device& device, ImageHandle img) {
             AccessFlags::ShaderStorageWrite,
             gi.familyIndex,
             sp}};
-    device.images().impl().publishSubmittedStates(std::span{&delta, 1u});
+    ar::rhi::detail::RhiAccess::impl(device.images()).publishSubmittedStates(std::span{&delta, 1u});
 }
 
 ParityOutputs runBindlessParityBackend(BindingBackendPreference pref, const char* tag) {
@@ -386,19 +387,22 @@ ParityOutputs runBindlessParityBackend(BindingBackendPreference pref, const char
     REQUIRE(sampBind->shaderIndex >= 1u);
 
     // Dispatch 4 queries exercising all 5 kinds + slot 0 default fallback
-    const auto resolvedPipe = device->pipelines().impl().resolve(*pipe);
+    const auto resolvedPipe = ar::rhi::detail::RhiAccess::impl(device->pipelines()).resolve(*pipe);
     REQUIRE(resolvedPipe.has_value());
-    const auto resolvedSsbo = device->buffers().impl().resolve(*ssbo);
-    const auto resolvedStorageImg = device->images().impl().resolveImage(*storageImg);
+    const auto resolvedSsbo = ar::rhi::detail::RhiAccess::impl(device->buffers()).resolve(*ssbo);
+    const auto resolvedStorageImg =
+        ar::rhi::detail::RhiAccess::impl(device->images()).resolveImage(*storageImg);
     REQUIRE(resolvedSsbo.has_value());
     REQUIRE(resolvedStorageImg.has_value());
 
     OneShotCmd rec;
     rec.begin(*device);
-    const std::uint64_t recToken = device->binding().impl().beginGlobalRecordingUse();
-    const auto& tbl = device->impl().vulkan.table();
+    const std::uint64_t recToken =
+        ar::rhi::detail::RhiAccess::impl(device->binding()).beginGlobalRecordingUse();
+    const auto& tbl = ar::rhi::detail::RhiAccess::impl(*device).vulkan.table();
     tbl.vkCmdBindPipeline(rec.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, resolvedPipe->pipeline);
-    device->binding().impl().bindGlobalResources(rec.cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
+    ar::rhi::detail::RhiAccess::impl(device->binding())
+        .bindGlobalResources(rec.cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
 
     const std::array<ParityPushData, 4> queries{{
         // Query 0: Red texel * uboA.tint + uboA.bias = (0.75, 0.0, 0.0, 1.0)
@@ -441,7 +445,8 @@ ParityOutputs runBindlessParityBackend(BindingBackendPreference pref, const char
     }};
 
     for (const auto& q : queries) {
-        device->binding().impl().pushConstants(rec.cmd, std::as_bytes(std::span{&q, 1u}), 0u);
+        ar::rhi::detail::RhiAccess::impl(device->binding())
+            .pushConstants(rec.cmd, std::as_bytes(std::span{&q, 1u}), 0u);
         tbl.vkCmdDispatch(rec.cmd, 1u, 1u, 1u);
     }
 
@@ -477,7 +482,7 @@ ParityOutputs runBindlessParityBackend(BindingBackendPreference pref, const char
     tbl.vkCmdPipelineBarrier2(rec.cmd, &dep);
 
     const SyncPoint dispPt = rec.submitGraphics(*device);
-    device->binding().impl().endGlobalRecordingUse(recToken, dispPt);
+    ar::rhi::detail::RhiAccess::impl(device->binding()).endGlobalRecordingUse(recToken, dispPt);
     REQUIRE(device->queues().wait(dispPt).has_value());
 
     // Readback SSBO + StorageImage
@@ -552,7 +557,7 @@ void runRetireNoHazardBackend(BindingBackendPreference pref, const char* tag) {
     pdesc.computeShader = *shader;
     auto pipe = device->pipelines().getOrCreateComputePipeline(pdesc);
     REQUIRE(pipe.has_value());
-    const auto resolvedPipe = device->pipelines().impl().resolve(*pipe);
+    const auto resolvedPipe = ar::rhi::detail::RhiAccess::impl(device->pipelines()).resolve(*pipe);
     REQUIRE(resolvedPipe.has_value());
 
     // Shared output SSBO + identity UBO (tint=1, bias=0)
@@ -620,16 +625,20 @@ void runRetireNoHazardBackend(BindingBackendPreference pref, const char* tag) {
 
         OneShotCmd rec;
         rec.begin(*device);
-        const std::uint64_t tok = device->binding().impl().beginGlobalRecordingUse();
-        const auto& tbl = device->impl().vulkan.table();
+        const std::uint64_t tok =
+            ar::rhi::detail::RhiAccess::impl(device->binding()).beginGlobalRecordingUse();
+        const auto& tbl = ar::rhi::detail::RhiAccess::impl(*device).vulkan.table();
         tbl.vkCmdBindPipeline(rec.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, resolvedPipe->pipeline);
-        device->binding().impl().bindGlobalResources(rec.cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
+        ar::rhi::detail::RhiAccess::impl(device->binding())
+            .bindGlobalResources(rec.cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
         const ParityPushData pushA{
             slotA, 0u, ssboBind->shaderIndex, uboBind->shaderIndex, 0u, 0u, 0.5F, 0.5F};
-        device->binding().impl().pushConstants(rec.cmd, std::as_bytes(std::span{&pushA, 1u}), 0u);
+        ar::rhi::detail::RhiAccess::impl(device->binding())
+            .pushConstants(rec.cmd, std::as_bytes(std::span{&pushA, 1u}), 0u);
         tbl.vkCmdDispatch(rec.cmd, 1u, 1u, 1u);
 
-        const auto resolvedSsbo = device->buffers().impl().resolve(*ssbo);
+        const auto resolvedSsbo =
+            ar::rhi::detail::RhiAccess::impl(device->buffers()).resolve(*ssbo);
         REQUIRE(resolvedSsbo.has_value());
         VkBufferMemoryBarrier2 ssboBar{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
         ssboBar.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -668,7 +677,7 @@ void runRetireNoHazardBackend(BindingBackendPreference pref, const char* tag) {
 
         // Now submit the recorded command buffer using slotA!
         const SyncPoint sp = rec.submitGraphics(*device);
-        device->binding().impl().endGlobalRecordingUse(tok, sp);
+        ar::rhi::detail::RhiAccess::impl(device->binding()).endGlobalRecordingUse(tok, sp);
         REQUIRE(device->queues().wait(sp).has_value());
         rec.reset();
 
@@ -685,17 +694,19 @@ void runRetireNoHazardBackend(BindingBackendPreference pref, const char* tag) {
 
         // Dispatch sampling the now-retired slotA BEFORE reuse must yield default white (1,1,1,1)!
         rec.begin(*device);
-        const std::uint64_t tok2 = device->binding().impl().beginGlobalRecordingUse();
+        const std::uint64_t tok2 =
+            ar::rhi::detail::RhiAccess::impl(device->binding()).beginGlobalRecordingUse();
         tbl.vkCmdBindPipeline(rec.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, resolvedPipe->pipeline);
-        device->binding().impl().bindGlobalResources(rec.cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
+        ar::rhi::detail::RhiAccess::impl(device->binding())
+            .bindGlobalResources(rec.cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
         const ParityPushData pushDefault{
             slotA, 0u, ssboBind->shaderIndex, uboBind->shaderIndex, 0u, 1u, 0.5F, 0.5F};
-        device->binding().impl().pushConstants(
-            rec.cmd, std::as_bytes(std::span{&pushDefault, 1u}), 0u);
+        ar::rhi::detail::RhiAccess::impl(device->binding())
+            .pushConstants(rec.cmd, std::as_bytes(std::span{&pushDefault, 1u}), 0u);
         tbl.vkCmdDispatch(rec.cmd, 1u, 1u, 1u);
         tbl.vkCmdPipelineBarrier2(rec.cmd, &dep);
         const SyncPoint sp2 = rec.submitGraphics(*device);
-        device->binding().impl().endGlobalRecordingUse(tok2, sp2);
+        ar::rhi::detail::RhiAccess::impl(device->binding()).endGlobalRecordingUse(tok2, sp2);
         REQUIRE(device->queues().wait(sp2).has_value());
         rec.reset();
 
@@ -728,7 +739,8 @@ void runRetireNoHazardBackend(BindingBackendPreference pref, const char* tag) {
         auto bindD = device->binding().registerSampledImage(*viewD);
         REQUIRE(bindD.has_value());
 
-        const std::uint64_t tok = device->binding().impl().beginGlobalRecordingUse();
+        const std::uint64_t tok =
+            ar::rhi::detail::RhiAccess::impl(device->binding()).beginGlobalRecordingUse();
         // Cascade destroy directly via ImageStore without calling unregister manually!
         REQUIRE(device->images().destroy(imgD).has_value());
         REQUIRE_FALSE(device->binding().resolve(bindD->handle).has_value());
@@ -737,7 +749,8 @@ void runRetireNoHazardBackend(BindingBackendPreference pref, const char* tag) {
         REQUIRE(device->retireQueue().reclaim(device->queues().completedValues()) == 0u);
 
         // Discard recording -> unpins immediately -> reclaim frees slot + view + image!
-        device->binding().impl().endGlobalRecordingUse(tok, std::nullopt);
+        ar::rhi::detail::RhiAccess::impl(device->binding())
+            .endGlobalRecordingUse(tok, std::nullopt);
         REQUIRE(device->retireQueue().reclaim(device->queues().completedValues()) >= 3u);
         REQUIRE(device->binding().retiredPendingCount(BindlessKind::SampledImage) == 0u);
     }

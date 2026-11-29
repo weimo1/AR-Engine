@@ -9,6 +9,7 @@
 
 #include "vulkan/VulkanResult.h"
 #include "vulkan/core/QueueScheduler.h"
+#include "vulkan/core/RhiAccess.h"
 #include "vulkan/resources/BufferStore.h"
 #include "vulkan/resources/ImageStore.h"
 #include "vulkan/resources/VulkanFormat.h"
@@ -565,7 +566,7 @@ std::expected<AsyncUploadBatch, core::Error> AsyncUploader::flush() {
             batch.usedDynamicStaging = true;
         }
         if (!item.isImage) {
-            const auto dst = m_impl->buffers->impl().resolve(item.dstBuffer);
+            const auto dst = detail::RhiAccess::impl(*m_impl->buffers).resolve(item.dstBuffer);
             if (!dst.has_value()) {
                 return std::unexpected(uploadError(
                     core::ErrorCategory::InvalidArguments,
@@ -590,7 +591,7 @@ std::expected<AsyncUploadBatch, core::Error> AsyncUploader::flush() {
                     item.dstStage,
                     item.dstAccess});
         } else {
-            const auto dst = m_impl->images->impl().resolveImage(item.dstImage);
+            const auto dst = detail::RhiAccess::impl(*m_impl->images).resolveImage(item.dstImage);
             if (!dst.has_value()) {
                 return std::unexpected(uploadError(
                     core::ErrorCategory::InvalidArguments,
@@ -793,7 +794,7 @@ std::expected<AsyncUploadBatch, core::Error> AsyncUploader::flush() {
         std::vector<VkBufferMemoryBarrier2> postBuffers;
         postBuffers.reserve(batch.bufferTransfers.size());
         for (const auto& t : batch.bufferTransfers) {
-            const auto resolved = m_impl->buffers->impl().resolve(t.buffer);
+            const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(t.buffer);
             VkBufferMemoryBarrier2 bb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
             bb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
             bb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -817,7 +818,7 @@ std::expected<AsyncUploadBatch, core::Error> AsyncUploader::flush() {
         std::vector<VkImageMemoryBarrier2> postImages;
         postImages.reserve(batch.imageTransfers.size());
         for (const auto& t : batch.imageTransfers) {
-            const auto resolved = m_impl->images->impl().resolveImage(t.image);
+            const auto resolved = detail::RhiAccess::impl(*m_impl->images).resolveImage(t.image);
             VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
             ib.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
             ib.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -864,8 +865,8 @@ std::expected<AsyncUploadBatch, core::Error> AsyncUploader::flush() {
 
         VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         cbi.commandBuffer = slot->cmd;
-        auto submitted =
-            m_impl->queues->impl().submitCommands(QueueType::AsyncTransfer, std::span{&cbi, 1u});
+        auto submitted = detail::RhiAccess::impl(*m_impl->queues)
+                             .submitCommands(QueueType::AsyncTransfer, std::span{&cbi, 1u});
         if (!submitted) {
             return std::unexpected(std::move(submitted.error()));
         }
@@ -997,8 +998,8 @@ std::expected<AsyncUploadBatch, core::Error> AsyncUploader::flush() {
 
         VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         cbi.commandBuffer = slot->cmd;
-        auto submitted =
-            m_impl->queues->impl().submitCommands(QueueType::Graphics, std::span{&cbi, 1u});
+        auto submitted = detail::RhiAccess::impl(*m_impl->queues)
+                             .submitCommands(QueueType::Graphics, std::span{&cbi, 1u});
         if (!submitted) {
             if (batch.transferPoint.valid()) {
                 guard.commit(batch.transferPoint, SyncPoint{}, committedDynamics);
@@ -1035,14 +1036,14 @@ std::expected<AsyncUploadBatch, core::Error> AsyncUploader::flush() {
 
     // Publish states for work already landed on Graphics queue
     if (!graphicsPublishedStates.empty()) {
-        m_impl->images->impl().publishSubmittedStates(graphicsPublishedStates);
+        detail::RhiAccess::impl(*m_impl->images).publishSubmittedStates(graphicsPublishedStates);
     }
     if (!batch.needsQueueFamilyAcquire && batch.transferPoint.valid() &&
         !batch.pendingImageStates.empty()) {
         for (auto& d : batch.pendingImageStates) {
             d.finalState.lastUse = batch.transferPoint;
         }
-        m_impl->images->impl().publishSubmittedStates(batch.pendingImageStates);
+        detail::RhiAccess::impl(*m_impl->images).publishSubmittedStates(batch.pendingImageStates);
     }
 
     return batch;
@@ -1084,7 +1085,7 @@ AsyncUploader::acquireOnGraphics(const AsyncUploadBatch& batch) {
     // Generate Acquire barriers from the EXACT SAME immutable handoff records as Release!
     bufAcquire.reserve(batch.bufferTransfers.size());
     for (const BufferOwnershipTransfer& t : batch.bufferTransfers) {
-        const auto resolved = m_impl->buffers->impl().resolve(t.buffer);
+        const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(t.buffer);
         if (!resolved.has_value()) {
             continue;
         }
@@ -1104,7 +1105,7 @@ AsyncUploader::acquireOnGraphics(const AsyncUploadBatch& batch) {
 
     imgAcquire.reserve(batch.imageTransfers.size());
     for (const ImageOwnershipTransfer& t : batch.imageTransfers) {
-        const auto resolved = m_impl->images->impl().resolveImage(t.image);
+        const auto resolved = detail::RhiAccess::impl(*m_impl->images).resolveImage(t.image);
         if (!resolved.has_value()) {
             continue;
         }
@@ -1149,8 +1150,9 @@ AsyncUploader::acquireOnGraphics(const AsyncUploadBatch& batch) {
     const QueueWait waitTransfer{batch.transferPoint, PipelineStage::AllCommands};
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = slot->cmd;
-    auto submitted = m_impl->queues->impl().submitCommands(
-        QueueType::Graphics, std::span{&cbi, 1u}, std::span{&waitTransfer, 1u});
+    auto submitted =
+        detail::RhiAccess::impl(*m_impl->queues)
+            .submitCommands(QueueType::Graphics, std::span{&cbi, 1u}, std::span{&waitTransfer, 1u});
     if (!submitted) {
         return std::unexpected(std::move(submitted.error()));
     }
@@ -1167,7 +1169,7 @@ AsyncUploader::acquireOnGraphics(const AsyncUploadBatch& batch) {
             d.finalState.lastUse = *submitted;
             d.finalState.queueFamily = graphicsInfo.familyIndex;
         }
-        m_impl->images->impl().publishSubmittedStates(published);
+        detail::RhiAccess::impl(*m_impl->images).publishSubmittedStates(published);
     }
 
     return *submitted;

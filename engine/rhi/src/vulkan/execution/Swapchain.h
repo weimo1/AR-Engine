@@ -10,6 +10,7 @@
 #include "core/ThreadAffinity.h"
 #include "rhi/Queue.h"
 #include "rhi/Swapchain.h"
+#include "vulkan/core/DeviceChildRegistry.h"
 #include "vulkan/core/VulkanDevice.h"
 #include "vulkan/resources/ImageStore.h"
 
@@ -31,6 +32,7 @@ struct Swapchain::Impl {
     };
 
     core::ThreadOwnerGuard ownerThread;
+    detail::DeviceChildRegistry* childRegistry = nullptr;
     const detail::VulkanDevice* vulkan = nullptr;
     QueueScheduler* queues = nullptr;
     RetireQueue* retireQueue = nullptr;
@@ -65,6 +67,7 @@ struct Swapchain::Impl {
     [[nodiscard]] std::expected<SwapchainStatus, core::Error> recreate(Extent2D requestedExtent);
     void releaseImportedImages() noexcept;
     void closeInternal(bool deviceLost) noexcept;
+    static void closeFromDevice(void* raw, bool deviceLost) noexcept;
 
     // Hooks used by CommandContext::submit(..., Swapchain*)
     [[nodiscard]] bool hasAcquiredImage() const noexcept {

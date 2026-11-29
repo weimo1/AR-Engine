@@ -12,6 +12,7 @@
 
 #include "binding/DescriptorHeapLayout.h"
 #include "vulkan/VulkanResult.h"
+#include "vulkan/resources/VulkanFormat.h"
 
 namespace ar::rhi::detail {
 
@@ -89,6 +90,41 @@ bool hasExtensionName(const std::vector<VkExtensionProperties>& exts, const char
     return std::ranges::any_of(exts, [name](const VkExtensionProperties& prop) {
         return std::string_view(prop.extensionName) == std::string_view(name);
     });
+}
+
+FormatFeatures mapVkFormatFeatures(VkFormatFeatureFlags flags) noexcept {
+    FormatFeatures out = FormatFeatures::None;
+    if ((flags & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0u) {
+        out |= FormatFeatures::Sampled;
+    }
+    if ((flags & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0u) {
+        out |= FormatFeatures::SampledLinearFilter;
+    }
+    if ((flags & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0u) {
+        out |= FormatFeatures::StorageImage;
+    }
+    if ((flags & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0u) {
+        out |= FormatFeatures::ColorAttachment;
+    }
+    if ((flags & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0u) {
+        out |= FormatFeatures::ColorAttachmentBlend;
+    }
+    if ((flags & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0u) {
+        out |= FormatFeatures::DepthStencilAttachment;
+    }
+    if ((flags & VK_FORMAT_FEATURE_BLIT_SRC_BIT) != 0u) {
+        out |= FormatFeatures::BlitSrc;
+    }
+    if ((flags & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0u) {
+        out |= FormatFeatures::BlitDst;
+    }
+    if ((flags & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != 0u) {
+        out |= FormatFeatures::TransferSrc;
+    }
+    if ((flags & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0u) {
+        out |= FormatFeatures::TransferDst;
+    }
+    return out;
 }
 
 std::optional<core::Error> validateDeviceDesc(const DeviceDesc& desc) {
@@ -192,9 +228,9 @@ std::expected<PhysicalCandidate, core::Error> inspectPhysicalDevice(
     }
 
     const bool has14 = compatApiVersion(cand.properties.apiVersion) >= VK_API_VERSION_1_4;
-    const bool hasHeapExt = hasExtensionName(cand.extensions, VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME) &&
-                            hasExtensionName(
-                                cand.extensions, VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME);
+    const bool hasHeapExt =
+        hasExtensionName(cand.extensions, VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME) &&
+        hasExtensionName(cand.extensions, VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME);
     const bool hasSwapMaint1Ext =
         hasExtensionName(cand.extensions, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
 
@@ -217,7 +253,8 @@ std::expected<PhysicalCandidate, core::Error> inspectPhysicalDevice(
     dispatch.getPhysicalDeviceFeatures2(physical, &features2);
     cand.features10 = features2.features;
 
-    if (cand.features13.dynamicRendering != VK_TRUE || cand.features13.synchronization2 != VK_TRUE) {
+    if (cand.features13.dynamicRendering != VK_TRUE ||
+        cand.features13.synchronization2 != VK_TRUE) {
         return std::unexpected(makeDeviceError(
             core::ErrorCategory::QueryFailed,
             core::ErrorStage::Capability,
@@ -235,7 +272,8 @@ std::expected<PhysicalCandidate, core::Error> inspectPhysicalDevice(
     dispatch.getPhysicalDeviceQueueFamilyProperties(physical, &qCount, nullptr);
     cand.queueFamilies.resize(qCount);
     if (qCount > 0u) {
-        dispatch.getPhysicalDeviceQueueFamilyProperties(physical, &qCount, cand.queueFamilies.data());
+        dispatch.getPhysicalDeviceQueueFamilyProperties(
+            physical, &qCount, cand.queueFamilies.data());
     }
     for (std::uint32_t i = 0u; i < qCount; ++i) {
         const auto& q = cand.queueFamilies[i];
@@ -247,7 +285,8 @@ std::expected<PhysicalCandidate, core::Error> inspectPhysicalDevice(
         const bool t = (q.queueFlags & VK_QUEUE_TRANSFER_BIT) != 0u;
         if (g) {
             if (cand.graphicsFamily == UINT32_MAX ||
-                ((cand.queueFamilies[cand.graphicsFamily].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0u &&
+                ((cand.queueFamilies[cand.graphicsFamily].queueFlags & VK_QUEUE_COMPUTE_BIT) ==
+                     0u &&
                  c)) {
                 cand.graphicsFamily = i;
             }
@@ -296,7 +335,8 @@ std::expected<PhysicalCandidate, core::Error> inspectPhysicalDevice(
         }
     }
 
-    if (desc.bindingBackend == BindingBackendPreference::DescriptorHeap14 && !cand.hasHeapCandidate) {
+    if (desc.bindingBackend == BindingBackendPreference::DescriptorHeap14 &&
+        !cand.hasHeapCandidate) {
         return std::unexpected(makeDeviceError(
             core::ErrorCategory::RequestedApiUnsupported,
             core::ErrorStage::Capability,
@@ -313,7 +353,8 @@ std::expected<PhysicalCandidate, core::Error> inspectPhysicalDevice(
             "DescriptorSet13 requires shaderSampledImageArrayNonUniformIndexing and "
             "runtimeDescriptorArray"));
     }
-    if (desc.enableSwapchain && !hasExtensionName(cand.extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+    if (desc.enableSwapchain &&
+        !hasExtensionName(cand.extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
         return std::unexpected(makeDeviceError(
             core::ErrorCategory::RequestedApiUnsupported,
             core::ErrorStage::Capability,
@@ -373,8 +414,7 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
 
     const auto failWithRollback = [&](core::Error primary) -> DeviceCreateFailure {
         const CloseResult cleaned = result.close(false);
-        return DeviceCreateFailure{
-            std::move(primary), cleaned.errors, cleaned.residualResources};
+        return DeviceCreateFailure{std::move(primary), cleaned.errors, cleaned.residualResources};
     };
 
     auto loaded = VulkanLoader::load(desc.loader);
@@ -454,7 +494,8 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
         instInfo.ppEnabledLayerNames = &kValidationLayer;
     }
 
-    VkResult vkRes = result.m_loader.dispatch().createInstance(&instInfo, nullptr, &result.m_instance);
+    VkResult vkRes =
+        result.m_loader.dispatch().createInstance(&instInfo, nullptr, &result.m_instance);
     if (vkRes != VK_SUCCESS) {
         result.m_instance = VK_NULL_HANDLE;
         const bool incompatible = (vkRes == VK_ERROR_INCOMPATIBLE_DRIVER);
@@ -743,22 +784,19 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
 
     // Resolve optional DebugUtils device entry points
     if (enableValidation) {
-        result.m_debugDispatch.setObjectName =
-            reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
-                resolveDev("vkSetDebugUtilsObjectNameEXT"));
-        result.m_debugDispatch.cmdBeginLabel =
-            reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(
-                resolveDev("vkCmdBeginDebugUtilsLabelEXT"));
-        result.m_debugDispatch.cmdEndLabel =
-            reinterpret_cast<PFN_vkCmdEndDebugUtilsLabelEXT>(
-                resolveDev("vkCmdEndDebugUtilsLabelEXT"));
-        result.m_debugDispatch.cmdInsertLabel =
-            reinterpret_cast<PFN_vkCmdInsertDebugUtilsLabelEXT>(
-                resolveDev("vkCmdInsertDebugUtilsLabelEXT"));
+        result.m_debugDispatch.setObjectName = reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
+            resolveDev("vkSetDebugUtilsObjectNameEXT"));
+        result.m_debugDispatch.cmdBeginLabel = reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(
+            resolveDev("vkCmdBeginDebugUtilsLabelEXT"));
+        result.m_debugDispatch.cmdEndLabel = reinterpret_cast<PFN_vkCmdEndDebugUtilsLabelEXT>(
+            resolveDev("vkCmdEndDebugUtilsLabelEXT"));
+        result.m_debugDispatch.cmdInsertLabel = reinterpret_cast<PFN_vkCmdInsertDebugUtilsLabelEXT>(
+            resolveDev("vkCmdInsertDebugUtilsLabelEXT"));
     }
 
     // Resolve physical queues & logical-to-physical topology (transparent single-queue fallback)
-    auto addPhysicalQueue = [&](std::uint32_t family) -> std::expected<PhysicalQueueId, core::Error> {
+    auto addPhysicalQueue =
+        [&](std::uint32_t family) -> std::expected<PhysicalQueueId, core::Error> {
         VkQueue q = VK_NULL_HANDLE;
         result.m_table.vkGetDeviceQueue(result.m_device, family, 0u, &q);
         if (q == VK_NULL_HANDLE) {
@@ -803,7 +841,8 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
         result.m_topology.dedicatedAsyncTransfer = false;
     }
 
-    // Create VMA allocator using explicit instance/device proc resolvers (zero global volk reliance)
+    // Create VMA allocator using explicit instance/device proc resolvers (zero global volk
+    // reliance)
     VmaVulkanFunctions vmaFuncs{};
     vmaFuncs.vkGetInstanceProcAddr = idisp.getInstanceProcAddr;
     vmaFuncs.vkGetDeviceProcAddr = idisp.getDeviceProcAddr;
@@ -897,6 +936,18 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
         idisp.getPhysicalDeviceProperties2(sel.physical, &props2);
         if (props13.maxBufferSize > 0u) {
             caps.maxBufferSize = props13.maxBufferSize;
+        }
+    }
+
+    // Cache optimal-tiling format capabilities once at startup for O(1) runtime queries.
+    if (idisp.getPhysicalDeviceFormatProperties != nullptr) {
+        for (std::size_t idx = 1u; idx < kFormatCount; ++idx) {
+            const VkFormat vkFmt = toVkFormat(static_cast<Format>(idx));
+            if (vkFmt != VK_FORMAT_UNDEFINED) {
+                VkFormatProperties fp{};
+                idisp.getPhysicalDeviceFormatProperties(sel.physical, vkFmt, &fp);
+                caps.formatFeatures[idx] = mapVkFormatFeatures(fp.optimalTilingFeatures);
+            }
         }
     }
 
@@ -1013,6 +1064,91 @@ void VulkanDevice::setObjectName(
     info.objectHandle = objectHandle;
     info.pObjectName = nulTerminated.c_str();
     static_cast<void>(m_debugDispatch.setObjectName(m_device, &info));
+}
+
+std::expected<ImageFormatSupport, core::Error>
+VulkanDevice::queryImageFormatSupport(const ImageFormatQuery& query) const {
+    if (m_physicalDevice == VK_NULL_HANDLE) {
+        return std::unexpected(makeDeviceError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "queryImageFormatSupport called on an uninitialized or closed device"));
+    }
+    const VkFormat vkFmt = toVkFormat(query.format);
+    if (vkFmt == VK_FORMAT_UNDEFINED) {
+        return std::unexpected(makeDeviceError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "queryImageFormatSupport requires a concrete Format (not Format::Undefined)"));
+    }
+    const VkImageUsageFlags vkUsage = toVkImageUsage(query.usage);
+    if (vkUsage == 0u) {
+        return std::unexpected(makeDeviceError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "queryImageFormatSupport requires at least one concrete ImageUsage bit"));
+    }
+    const auto& idisp = m_loader.dispatch();
+    if (idisp.getPhysicalDeviceImageFormatProperties == nullptr) {
+        return std::unexpected(makeDeviceError(
+            core::ErrorCategory::LoaderSymbolMissing,
+            core::ErrorStage::Capability,
+            "vkGetPhysicalDeviceImageFormatProperties entry point unavailable"));
+    }
+
+    // Deterministic Vulkan image-creation constraints (checked before driver query so drivers that
+    // report permissive raw format properties cannot advertise spec-illegal image descriptions):
+    //   - Depth/stencil formats cannot be used as ColorAttachment; color formats cannot be used as
+    //     DepthStencilAttachment.
+    //   - VK_IMAGE_TYPE_3D forbids depth/stencil formats (VUID-VkImageCreateInfo-imageType-00961)
+    //     and multisampling (VUID-VkImageCreateInfo-imageType-00956).
+    //   - Linear tiling forbids multisampling (VUID-VkImageCreateInfo-tiling-04121).
+    const bool depthFmt = isDepthFormat(query.format);
+    if ((depthFmt && core::hasAny(query.usage, ImageUsage::ColorAttachment)) ||
+        (!depthFmt && core::hasAny(query.usage, ImageUsage::DepthStencilAttachment)) ||
+        (query.type == ImageType::Image3D && (depthFmt || query.samples != SampleCount::Count1)) ||
+        (query.linearTiling && query.samples != SampleCount::Count1)) {
+        return ImageFormatSupport{.supported = false};
+    }
+
+    VkImageCreateFlags vkFlags = 0u;
+    if (query.type == ImageType::ImageCube) {
+        vkFlags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    }
+    if (core::hasAny(query.usage, ImageUsage::MutableFormat)) {
+        vkFlags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    }
+
+    VkImageFormatProperties props{};
+    const VkResult res = idisp.getPhysicalDeviceImageFormatProperties(
+        m_physicalDevice,
+        vkFmt,
+        toVkImageType(query.type),
+        query.linearTiling ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL,
+        vkUsage,
+        vkFlags,
+        &props);
+    if (res == VK_ERROR_FORMAT_NOT_SUPPORTED) {
+        return ImageFormatSupport{.supported = false};
+    }
+    if (res != VK_SUCCESS) {
+        return std::unexpected(makeDeviceError(
+            core::ErrorCategory::QueryFailed,
+            core::ErrorStage::Capability,
+            "vkGetPhysicalDeviceImageFormatProperties failed: " + vkResultName(res),
+            vkOrigin(res)));
+    }
+
+    const VkSampleCountFlags requestedSampleBit =
+        static_cast<VkSampleCountFlags>(toVkSampleCount(query.samples));
+    ImageFormatSupport out{};
+    out.supported = (props.sampleCounts & requestedSampleBit) != 0u;
+    out.maxExtent = Extent3D{props.maxExtent.width, props.maxExtent.height, props.maxExtent.depth};
+    out.maxMipLevels = props.maxMipLevels;
+    out.maxArrayLayers = props.maxArrayLayers;
+    out.supportedSampleCounts = static_cast<std::uint32_t>(props.sampleCounts);
+    out.maxResourceSize = props.maxResourceSize;
+    return out;
 }
 
 } // namespace ar::rhi::detail

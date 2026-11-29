@@ -7,6 +7,7 @@
 #include "rhi/Readback.h"
 #include "rhi/SpanAllocator.h"
 #include "rhi/Uploader.h"
+#include "vulkan/core/RhiAccess.h"
 #include "vulkan/resources/AsyncUploader.h"
 
 #include <algorithm>
@@ -603,7 +604,7 @@ TEST_CASE(
     CHECK(uploader.activeDynamicStagingCount() == 1u);
     CHECK(uploader.staticRingUsedBytes() >= slicePatch.size());
 
-    uploader.impl().failNextFlushSubmitOnce = true;
+    ar::rhi::detail::RhiAccess::impl(uploader).failNextFlushSubmitOnce = true;
     auto failedBatch = uploader.flush();
     REQUIRE_FALSE(failedBatch);
     CHECK(uploader.activeDynamicStagingCount() == 0u);

@@ -5,6 +5,7 @@
 
 #include "vulkan/VulkanResult.h"
 #include "vulkan/core/QueueScheduler.h"
+#include "vulkan/core/RhiAccess.h"
 #include "vulkan/resources/BufferStore.h"
 #include "vulkan/resources/ImageStore.h"
 
@@ -127,7 +128,7 @@ std::expected<ReadbackHandle, core::Error> ReadbackChannel::readbackBuffer(
     std::uint64_t size,
     std::span<const QueueWait> waits) {
     m_impl->ownerThread.assertOwnerThread();
-    const auto srcResolved = m_impl->buffers->impl().resolve(srcBuffer);
+    const auto srcResolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(srcBuffer);
     if (!srcResolved.has_value()) {
         return std::unexpected(readbackError(
             core::ErrorCategory::InvalidArguments,
@@ -150,7 +151,7 @@ std::expected<ReadbackHandle, core::Error> ReadbackChannel::readbackBuffer(
     if (!dstHandle) {
         return std::unexpected(std::move(dstHandle.error()));
     }
-    const auto dstResolved = m_impl->buffers->impl().resolve(*dstHandle);
+    const auto dstResolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(*dstHandle);
 
     auto slotRes = m_impl->acquireCmdSlot();
     if (!slotRes) {
@@ -210,8 +211,8 @@ std::expected<ReadbackHandle, core::Error> ReadbackChannel::readbackBuffer(
 
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = slot->cmd;
-    auto submitted =
-        m_impl->queues->impl().submitCommands(QueueType::Graphics, std::span{&cbi, 1u}, waits);
+    auto submitted = detail::RhiAccess::impl(*m_impl->queues)
+                         .submitCommands(QueueType::Graphics, std::span{&cbi, 1u}, waits);
     if (!submitted) {
         static_cast<void>(m_impl->buffers->destroy(*dstHandle));
         return std::unexpected(std::move(submitted.error()));
@@ -235,7 +236,7 @@ std::expected<ReadbackHandle, core::Error> ReadbackChannel::readbackBuffer(
 std::expected<ReadbackHandle, core::Error> ReadbackChannel::readbackImage(
     ImageHandle srcImage, const ImageReadbackDesc& desc, std::span<const QueueWait> waits) {
     m_impl->ownerThread.assertOwnerThread();
-    const auto srcResolved = m_impl->images->impl().resolveImage(srcImage);
+    const auto srcResolved = detail::RhiAccess::impl(*m_impl->images).resolveImage(srcImage);
     if (!srcResolved.has_value()) {
         return std::unexpected(readbackError(
             core::ErrorCategory::InvalidArguments,
@@ -295,7 +296,7 @@ std::expected<ReadbackHandle, core::Error> ReadbackChannel::readbackImage(
     if (!dstHandle) {
         return std::unexpected(std::move(dstHandle.error()));
     }
-    const auto dstResolved = m_impl->buffers->impl().resolve(*dstHandle);
+    const auto dstResolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(*dstHandle);
 
     auto slotRes = m_impl->acquireCmdSlot();
     if (!slotRes) {
@@ -398,8 +399,8 @@ std::expected<ReadbackHandle, core::Error> ReadbackChannel::readbackImage(
 
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = slot->cmd;
-    auto submitted =
-        m_impl->queues->impl().submitCommands(QueueType::Graphics, std::span{&cbi, 1u}, waits);
+    auto submitted = detail::RhiAccess::impl(*m_impl->queues)
+                         .submitCommands(QueueType::Graphics, std::span{&cbi, 1u}, waits);
     if (!submitted) {
         static_cast<void>(m_impl->buffers->destroy(*dstHandle));
         return std::unexpected(std::move(submitted.error()));

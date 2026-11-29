@@ -10,6 +10,7 @@
 #include "vulkan/VulkanResult.h"
 #include "vulkan/binding/BindingSystem.h"
 #include "vulkan/core/QueueScheduler.h"
+#include "vulkan/core/RhiAccess.h"
 #include "vulkan/execution/Swapchain.h"
 #include "vulkan/pipeline/PipelineCache.h"
 #include "vulkan/resources/BufferStore.h"
@@ -132,11 +133,33 @@ std::expected<std::unique_ptr<CommandContext>, core::Error> CommandContext::Impl
 }
 
 CommandContext::Impl::~Impl() {
+    if (childRegistry != nullptr) {
+        childRegistry->unregisterChild(this);
+        childRegistry = nullptr;
+    }
     if (recording) {
         releaseRecordingState(std::nullopt);
     }
     const bool lost = queues != nullptr && queues->isDeviceLost();
     destroyPools(lost);
+}
+
+void CommandContext::Impl::closeFromDevice(void* raw, bool deviceLost) noexcept {
+    auto* self = static_cast<CommandContext::Impl*>(raw);
+    self->childRegistry = nullptr;
+    if (self->recording) {
+        self->releaseRecordingState(std::nullopt);
+    }
+    self->destroyPools(deviceLost);
+    self->vulkan = nullptr;
+    self->queues = nullptr;
+    self->frameClock = nullptr;
+    self->retireQueue = nullptr;
+    self->buffers = nullptr;
+    self->images = nullptr;
+    self->binding = nullptr;
+    self->pipelines = nullptr;
+    self->timestamps = nullptr;
 }
 
 void CommandContext::Impl::pin(RetireRecordId id) {
@@ -154,17 +177,17 @@ void CommandContext::Impl::ensureGlobalBoundFor(VkPipelineBindPoint bindPoint) {
         return;
     }
     if (!globalRecordingToken.has_value()) {
-        globalRecordingToken = binding->impl().beginGlobalRecordingUse();
+        globalRecordingToken = detail::RhiAccess::impl(*binding).beginGlobalRecordingUse();
     }
     if (binding->backend() == BindingBackend::DescriptorHeap14) {
         if ((globalBoundMask & 1u) == 0u) {
-            binding->impl().bindGlobalResources(currentCmd(), bindPoint);
+            detail::RhiAccess::impl(*binding).bindGlobalResources(currentCmd(), bindPoint);
             globalBoundMask |= 1u;
         }
     } else {
         const std::uint8_t bit = (bindPoint == VK_PIPELINE_BIND_POINT_COMPUTE) ? 4u : 2u;
         if ((globalBoundMask & bit) == 0u) {
-            binding->impl().bindGlobalResources(currentCmd(), bindPoint);
+            detail::RhiAccess::impl(*binding).bindGlobalResources(currentCmd(), bindPoint);
             globalBoundMask |= bit;
         }
     }
@@ -176,13 +199,14 @@ void CommandContext::Impl::releaseRecordingState(std::optional<SyncPoint> submit
             retireQueue->unpinAndRecordUse(id, *submittedPoint);
         }
         if (globalRecordingToken.has_value()) {
-            binding->impl().endGlobalRecordingUse(*globalRecordingToken, *submittedPoint);
+            detail::RhiAccess::impl(*binding).endGlobalRecordingUse(
+                *globalRecordingToken, *submittedPoint);
         }
         if (!pendingImageDeltas.empty()) {
             for (auto& d : pendingImageDeltas) {
                 d.finalState.lastUse = *submittedPoint;
             }
-            images->impl().publishSubmittedStates(pendingImageDeltas);
+            detail::RhiAccess::impl(*images).publishSubmittedStates(pendingImageDeltas);
         }
         if (tsRecording.has_value()) {
             timestamps->commitRecording(
@@ -193,7 +217,8 @@ void CommandContext::Impl::releaseRecordingState(std::optional<SyncPoint> submit
             retireQueue->unpinWithoutSubmit(id);
         }
         if (globalRecordingToken.has_value()) {
-            binding->impl().endGlobalRecordingUse(*globalRecordingToken, std::nullopt);
+            detail::RhiAccess::impl(*binding).endGlobalRecordingUse(
+                *globalRecordingToken, std::nullopt);
         }
         if (tsRecording.has_value()) {
             timestamps->discardRecording(std::move(*tsRecording));
@@ -257,6 +282,12 @@ bool CommandContext::isRecording() const noexcept {
 }
 
 std::expected<void, core::Error> CommandContext::begin() {
+    if (m_impl->destroyed || m_impl->vulkan == nullptr || m_impl->queues == nullptr) {
+        return std::unexpected(cmdError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Output,
+            "CommandContext::begin called after parent Device was closed"));
+    }
     if (m_impl->recording) {
         return std::unexpected(cmdError(
             core::ErrorCategory::InvalidState,
@@ -363,19 +394,22 @@ CommandContext::submit(std::span<const QueueWait> waits, Swapchain* presentSwapc
     std::vector<VkSemaphoreSubmitInfo> extraWaits;
     std::vector<VkSemaphoreSubmitInfo> extraSignals;
     if (presentSwapchain != nullptr) {
-        if (!presentSwapchain->impl().hasAcquiredImage()) {
+        if (!detail::RhiAccess::impl(*presentSwapchain).hasAcquiredImage()) {
             m_impl->releaseRecordingState(std::nullopt);
             return std::unexpected(cmdError(
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "CommandContext::submit passed a Swapchain without an active acquired image"));
         }
-        extraWaits.push_back(presentSwapchain->impl().pendingAcquireWaitInfo());
-        extraSignals.push_back(presentSwapchain->impl().pendingRenderFinishedSignalInfo());
+        extraWaits.push_back(detail::RhiAccess::impl(*presentSwapchain).pendingAcquireWaitInfo());
+        extraSignals.push_back(
+            detail::RhiAccess::impl(*presentSwapchain).pendingRenderFinishedSignalInfo());
     }
 
-    auto submitted = m_impl->queues->impl().submitCommands(
-        m_impl->queueType, std::span{&cbi, 1u}, waits, extraWaits, extraSignals);
+    auto submitted =
+        detail::RhiAccess::impl(*m_impl->queues)
+            .submitCommands(
+                m_impl->queueType, std::span{&cbi, 1u}, waits, extraWaits, extraSignals);
     if (!submitted) {
         m_impl->releaseRecordingState(std::nullopt);
         return std::unexpected(std::move(submitted.error()));
@@ -383,7 +417,7 @@ CommandContext::submit(std::span<const QueueWait> waits, Swapchain* presentSwapc
 
     m_impl->slots[m_impl->activeSlot].inUseUntil = *submitted;
     if (presentSwapchain != nullptr) {
-        presentSwapchain->impl().markSubmitted(*submitted);
+        detail::RhiAccess::impl(*presentSwapchain).markSubmitted(*submitted);
     }
     m_impl->releaseRecordingState(*submitted);
     return *submitted;
@@ -407,7 +441,7 @@ void CommandContext::barrier(
     std::vector<VkBufferMemoryBarrier2> vkBufs;
     vkBufs.reserve(bufferBarriers.size());
     for (const auto& b : bufferBarriers) {
-        const auto resolved = m_impl->buffers->impl().resolve(b.buffer);
+        const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(b.buffer);
         if (!resolved) {
             continue;
         }
@@ -430,7 +464,7 @@ void CommandContext::barrier(
     std::vector<VkImageMemoryBarrier2> vkImgs;
     vkImgs.reserve(imageBarriers.size());
     for (const auto& b : imageBarriers) {
-        const auto resolved = m_impl->images->impl().resolveImage(b.image);
+        const auto resolved = detail::RhiAccess::impl(*m_impl->images).resolveImage(b.image);
         if (!resolved) {
             continue;
         }
@@ -494,13 +528,14 @@ void CommandContext::beginRendering(const RenderingInfo& info) {
     std::vector<VkRenderingAttachmentInfo> colorAtts;
     colorAtts.reserve(info.colorAttachments.size());
     for (const auto& ca : info.colorAttachments) {
-        const auto view = m_impl->images->impl().resolveView(ca.view);
+        const auto view = detail::RhiAccess::impl(*m_impl->images).resolveView(ca.view);
         AR_ASSERT(view.has_value(), "ColorAttachmentInfo has invalid ImageViewHandle");
         if (!view) {
             return;
         }
         m_impl->pin(view->retireId);
-        if (const auto parent = m_impl->images->impl().resolveImage(view->parentImage)) {
+        if (const auto parent =
+                detail::RhiAccess::impl(*m_impl->images).resolveImage(view->parentImage)) {
             m_impl->pin(parent->retireId);
         }
         VkRenderingAttachmentInfo att{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -518,11 +553,13 @@ void CommandContext::beginRendering(const RenderingInfo& info) {
     VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     const VkRenderingAttachmentInfo* pDepth = nullptr;
     if (info.depthAttachment.has_value()) {
-        const auto view = m_impl->images->impl().resolveView(info.depthAttachment->view);
+        const auto view =
+            detail::RhiAccess::impl(*m_impl->images).resolveView(info.depthAttachment->view);
         AR_ASSERT(view.has_value(), "DepthAttachmentInfo has invalid ImageViewHandle");
         if (view) {
             m_impl->pin(view->retireId);
-            if (const auto parent = m_impl->images->impl().resolveImage(view->parentImage)) {
+            if (const auto parent =
+                    detail::RhiAccess::impl(*m_impl->images).resolveImage(view->parentImage)) {
                 m_impl->pin(parent->retireId);
             }
             depthAtt.imageView = view->view;
@@ -538,10 +575,12 @@ void CommandContext::beginRendering(const RenderingInfo& info) {
     VkRenderingAttachmentInfo stencilAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     const VkRenderingAttachmentInfo* pStencil = nullptr;
     if (info.stencilAttachment.has_value()) {
-        const auto view = m_impl->images->impl().resolveView(info.stencilAttachment->view);
+        const auto view =
+            detail::RhiAccess::impl(*m_impl->images).resolveView(info.stencilAttachment->view);
         if (view) {
             m_impl->pin(view->retireId);
-            if (const auto parent = m_impl->images->impl().resolveImage(view->parentImage)) {
+            if (const auto parent =
+                    detail::RhiAccess::impl(*m_impl->images).resolveImage(view->parentImage)) {
                 m_impl->pin(parent->retireId);
             }
             stencilAtt.imageView = view->view;
@@ -583,7 +622,7 @@ void CommandContext::bindPipeline(PipelineHandle pipeline) {
     if (m_impl->hasBoundPipeline && m_impl->boundPipeline == pipeline) {
         return;
     }
-    const auto resolved = m_impl->pipelines->impl().resolve(pipeline);
+    const auto resolved = detail::RhiAccess::impl(*m_impl->pipelines).resolve(pipeline);
     AR_ASSERT(resolved.has_value(), "CommandContext::bindPipeline called with invalid handle");
     if (!resolved) {
         return;
@@ -594,9 +633,8 @@ void CommandContext::bindPipeline(PipelineHandle pipeline) {
     m_impl->boundPipeline = pipeline;
     m_impl->boundBindPoint = resolved->bindPoint;
     m_impl->hasBoundPipeline = true;
-    if (m_impl->wantsGlobalBind) {
-        m_impl->ensureGlobalBoundFor(resolved->bindPoint);
-    }
+    m_impl->wantsGlobalBind = true;
+    m_impl->ensureGlobalBoundFor(resolved->bindPoint);
 }
 
 void CommandContext::bindGlobalResources() {
@@ -617,7 +655,7 @@ void CommandContext::pushConstants(std::span<const std::byte> bytes, std::uint32
     if (bytes.empty()) {
         return;
     }
-    m_impl->binding->impl().pushConstants(m_impl->currentCmd(), bytes, offset);
+    detail::RhiAccess::impl(*m_impl->binding).pushConstants(m_impl->currentCmd(), bytes, offset);
 }
 
 void CommandContext::setViewport(const Viewport& viewport) {
@@ -648,7 +686,7 @@ void CommandContext::setDepthBias(float constantFactor, float clamp, float slope
 void CommandContext::bindVertexBuffer(
     std::uint32_t binding, BufferHandle buffer, std::uint64_t offset) {
     AR_ASSERT(m_impl->recording, "CommandContext::bindVertexBuffer requires active recording");
-    const auto resolved = m_impl->buffers->impl().resolve(buffer);
+    const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(buffer);
     AR_ASSERT(resolved.has_value(), "bindVertexBuffer called with invalid BufferHandle");
     if (!resolved) {
         return;
@@ -666,7 +704,7 @@ void CommandContext::bindIndexBuffer(
         m_impl->boundIndexType == indexType) {
         return;
     }
-    const auto resolved = m_impl->buffers->impl().resolve(buffer);
+    const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(buffer);
     AR_ASSERT(resolved.has_value(), "bindIndexBuffer called with invalid BufferHandle");
     if (!resolved) {
         return;
@@ -706,7 +744,7 @@ void CommandContext::drawIndexed(
 void CommandContext::drawIndirect(
     BufferHandle buffer, std::uint64_t offset, std::uint32_t drawCount, std::uint32_t stride) {
     AR_ASSERT(m_impl->recording, "CommandContext::drawIndirect requires active recording");
-    const auto resolved = m_impl->buffers->impl().resolve(buffer);
+    const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(buffer);
     if (!resolved) {
         return;
     }
@@ -718,7 +756,7 @@ void CommandContext::drawIndirect(
 void CommandContext::drawIndexedIndirect(
     BufferHandle buffer, std::uint64_t offset, std::uint32_t drawCount, std::uint32_t stride) {
     AR_ASSERT(m_impl->recording, "CommandContext::drawIndexedIndirect requires active recording");
-    const auto resolved = m_impl->buffers->impl().resolve(buffer);
+    const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(buffer);
     if (!resolved) {
         return;
     }
@@ -736,8 +774,8 @@ void CommandContext::drawIndexedIndirectCount(
     std::uint32_t stride) {
     AR_ASSERT(
         m_impl->recording, "CommandContext::drawIndexedIndirectCount requires active recording");
-    const auto drawRes = m_impl->buffers->impl().resolve(buffer);
-    const auto cntRes = m_impl->buffers->impl().resolve(countBuffer);
+    const auto drawRes = detail::RhiAccess::impl(*m_impl->buffers).resolve(buffer);
+    const auto cntRes = detail::RhiAccess::impl(*m_impl->buffers).resolve(countBuffer);
     if (!drawRes || !cntRes) {
         return;
     }
@@ -781,7 +819,7 @@ void CommandContext::dispatchThreads(
 
 void CommandContext::dispatchIndirect(BufferHandle buffer, std::uint64_t offset) {
     AR_ASSERT(m_impl->recording, "CommandContext::dispatchIndirect requires active recording");
-    const auto resolved = m_impl->buffers->impl().resolve(buffer);
+    const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(buffer);
     if (!resolved) {
         return;
     }
@@ -795,8 +833,8 @@ void CommandContext::copyBuffer(
     if (regions.empty()) {
         return;
     }
-    const auto srcRes = m_impl->buffers->impl().resolve(src);
-    const auto dstRes = m_impl->buffers->impl().resolve(dst);
+    const auto srcRes = detail::RhiAccess::impl(*m_impl->buffers).resolve(src);
+    const auto dstRes = detail::RhiAccess::impl(*m_impl->buffers).resolve(dst);
     if (!srcRes || !dstRes) {
         return;
     }
@@ -829,8 +867,8 @@ void CommandContext::copyBufferToImage(
     if (regions.empty()) {
         return;
     }
-    const auto srcRes = m_impl->buffers->impl().resolve(src);
-    const auto dstRes = m_impl->images->impl().resolveImage(dst);
+    const auto srcRes = detail::RhiAccess::impl(*m_impl->buffers).resolve(src);
+    const auto dstRes = detail::RhiAccess::impl(*m_impl->images).resolveImage(dst);
     if (!srcRes || !dstRes) {
         return;
     }
@@ -868,8 +906,8 @@ void CommandContext::copyImageToBuffer(
     if (regions.empty()) {
         return;
     }
-    const auto srcRes = m_impl->images->impl().resolveImage(src);
-    const auto dstRes = m_impl->buffers->impl().resolve(dst);
+    const auto srcRes = detail::RhiAccess::impl(*m_impl->images).resolveImage(src);
+    const auto dstRes = detail::RhiAccess::impl(*m_impl->buffers).resolve(dst);
     if (!srcRes || !dstRes) {
         return;
     }
@@ -908,8 +946,8 @@ void CommandContext::copyImage(
     if (regions.empty()) {
         return;
     }
-    const auto srcRes = m_impl->images->impl().resolveImage(src);
-    const auto dstRes = m_impl->images->impl().resolveImage(dst);
+    const auto srcRes = detail::RhiAccess::impl(*m_impl->images).resolveImage(src);
+    const auto dstRes = detail::RhiAccess::impl(*m_impl->images).resolveImage(dst);
     if (!srcRes || !dstRes) {
         return;
     }
@@ -956,8 +994,8 @@ void CommandContext::blitImage(
     if (regions.empty()) {
         return;
     }
-    const auto srcRes = m_impl->images->impl().resolveImage(src);
-    const auto dstRes = m_impl->images->impl().resolveImage(dst);
+    const auto srcRes = detail::RhiAccess::impl(*m_impl->images).resolveImage(src);
+    const auto dstRes = detail::RhiAccess::impl(*m_impl->images).resolveImage(dst);
     if (!srcRes || !dstRes) {
         return;
     }
@@ -998,7 +1036,7 @@ void CommandContext::blitImage(
 void CommandContext::fillBuffer(
     BufferHandle dst, std::uint64_t offset, std::uint64_t size, std::uint32_t data) {
     AR_ASSERT(m_impl->recording, "CommandContext::fillBuffer requires active recording");
-    const auto dstRes = m_impl->buffers->impl().resolve(dst);
+    const auto dstRes = detail::RhiAccess::impl(*m_impl->buffers).resolve(dst);
     if (!dstRes) {
         return;
     }
@@ -1017,7 +1055,7 @@ void CommandContext::clearColorImage(
     const ClearColorValue& color,
     const SubresourceRange& range) {
     AR_ASSERT(m_impl->recording, "CommandContext::clearColorImage requires active recording");
-    const auto dstRes = m_impl->images->impl().resolveImage(dst);
+    const auto dstRes = detail::RhiAccess::impl(*m_impl->images).resolveImage(dst);
     if (!dstRes) {
         return;
     }
@@ -1035,7 +1073,7 @@ void CommandContext::clearColorImage(
 void CommandContext::generateMipmaps(
     ImageHandle image, ImageLayout currentMip0Layout, ImageLayout finalLayout) {
     AR_ASSERT(m_impl->recording, "CommandContext::generateMipmaps requires active recording");
-    const auto res = m_impl->images->impl().resolveImage(image);
+    const auto res = detail::RhiAccess::impl(*m_impl->images).resolveImage(image);
     if (!res || res->info.mipLevels == 0u) {
         return;
     }

@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "core/Hash.h"
+#include "vulkan/core/RhiAccess.h"
 #include "vulkan/resources/ImageStore.h"
 
 namespace ar::rhi {
@@ -105,7 +106,7 @@ TransientImagePool::acquire(const TransientImageRequest& request) {
     entry.lastUsedFrame = m_impl->currentFrame;
     entry.checkedOut = true;
     entry.usedInCurrentFrame = true;
-    if (const auto resolved = m_impl->images->impl().resolveImage(*created);
+    if (const auto resolved = detail::RhiAccess::impl(*m_impl->images).resolveImage(*created);
         resolved.has_value() && m_impl->vulkan->table().vkGetImageMemoryRequirements != nullptr) {
         m_impl->vulkan->table().vkGetImageMemoryRequirements(
             m_impl->vulkan->vkDevice(), resolved->image, &entry.memoryRequirements);

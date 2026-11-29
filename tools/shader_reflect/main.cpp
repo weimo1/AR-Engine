@@ -1,0 +1,756 @@
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+#include <spirv_reflect.h>
+
+#include "BindlessSlots.h"
+#include "FrameGpu.h"
+#include "InstanceGpu.h"
+#include "LightGpu.h"
+#include "MaterialGpu.h"
+#include "PushConstants.h"
+#include "core/Hash.h"
+
+namespace {
+
+constexpr const char* kToolVersion = "ar_shader_reflect 1.1 (Khronos SPIRV-Reflect)";
+
+struct ExpectedField {
+    const char* name = nullptr;
+    std::uint32_t offset = 0u;
+    std::uint32_t size = 0u;
+    std::uint32_t matrixStride = 0u; // non-zero for mat4 fields
+};
+
+struct ExpectedDto {
+    const char* name = nullptr;
+    std::uint32_t totalSize = 0u;
+    std::vector<ExpectedField> fields;
+};
+
+#define AR_FIELD(Struct, Member)                                                                   \
+    ExpectedField{                                                                                 \
+        #Member,                                                                                   \
+        static_cast<std::uint32_t>(offsetof(Struct, Member)),                                      \
+        static_cast<std::uint32_t>(sizeof(Struct::Member)),                                        \
+        0u}
+
+#define AR_MAT4_FIELD(Struct, Member)                                                              \
+    ExpectedField{                                                                                 \
+        #Member,                                                                                   \
+        static_cast<std::uint32_t>(offsetof(Struct, Member)),                                      \
+        static_cast<std::uint32_t>(sizeof(Struct::Member)),                                        \
+        16u}
+
+std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
+    using namespace ar::gpu;
+    std::unordered_map<std::string, ExpectedDto> reg;
+
+    reg["FrameGpu"] = ExpectedDto{
+        "FrameGpu",
+        static_cast<std::uint32_t>(sizeof(FrameGpu)),
+        {
+            AR_MAT4_FIELD(FrameGpu, view),
+            AR_MAT4_FIELD(FrameGpu, proj),
+            AR_MAT4_FIELD(FrameGpu, viewProj),
+            AR_MAT4_FIELD(FrameGpu, invViewProj),
+            AR_FIELD(FrameGpu, cameraPosAndTime),
+            AR_FIELD(FrameGpu, viewportAndInvExtent),
+            AR_FIELD(FrameGpu, nearFarAndFlags),
+            AR_FIELD(FrameGpu, frameMeta),
+        }};
+
+    reg["InstanceGpu"] = ExpectedDto{
+        "InstanceGpu",
+        static_cast<std::uint32_t>(sizeof(InstanceGpu)),
+        {
+            AR_MAT4_FIELD(InstanceGpu, modelMatrix),
+            AR_FIELD(InstanceGpu, normalColumn0),
+            AR_FIELD(InstanceGpu, normalColumn1),
+            AR_FIELD(InstanceGpu, normalColumn2),
+            AR_FIELD(InstanceGpu, boundsMin),
+            AR_FIELD(InstanceGpu, boundsMax),
+            AR_FIELD(InstanceGpu, firstIndex),
+            AR_FIELD(InstanceGpu, indexCount),
+            AR_FIELD(InstanceGpu, vertexOffset),
+            AR_FIELD(InstanceGpu, materialIndex),
+        }};
+
+    reg["MaterialGpu"] = ExpectedDto{
+        "MaterialGpu",
+        static_cast<std::uint32_t>(sizeof(MaterialGpu)),
+        {
+            AR_FIELD(MaterialGpu, baseColorFactor),
+            AR_FIELD(MaterialGpu, emissiveFactorAndNormalScale),
+            AR_FIELD(MaterialGpu, metallicRoughnessAoCutoff),
+            AR_FIELD(MaterialGpu, uvScaleOffset),
+            AR_FIELD(MaterialGpu, textureSlots0),
+            AR_FIELD(MaterialGpu, textureSlots1),
+            AR_FIELD(MaterialGpu, flagsAndMeta),
+            AR_FIELD(MaterialGpu, reserved),
+        }};
+
+    reg["LightGpu"] = ExpectedDto{
+        "LightGpu",
+        static_cast<std::uint32_t>(sizeof(LightGpu)),
+        {
+            AR_FIELD(LightGpu, directionAndIntensity),
+            AR_FIELD(LightGpu, colorAndShadowBias),
+            AR_MAT4_FIELD(LightGpu, lightViewProj),
+            AR_FIELD(LightGpu, shadowAndEnvSlots),
+            AR_FIELD(LightGpu, envParams),
+        }};
+
+    reg["DisplayPushParams"] = ExpectedDto{
+        "DisplayPushParams",
+        static_cast<std::uint32_t>(sizeof(DisplayPushParams)),
+        {
+            AR_FIELD(DisplayPushParams, hdrImageSlot),
+            AR_FIELD(DisplayPushParams, linearSamplerSlot),
+            AR_FIELD(DisplayPushParams, debugMode),
+            AR_FIELD(DisplayPushParams, flags),
+            AR_FIELD(DisplayPushParams, exposureScale),
+            AR_FIELD(DisplayPushParams, gamma),
+            AR_FIELD(DisplayPushParams, pad0),
+            AR_FIELD(DisplayPushParams, pad1),
+        }};
+
+    reg["ShadowCubePushParams"] = ExpectedDto{
+        "ShadowCubePushParams",
+        static_cast<std::uint32_t>(sizeof(ShadowCubePushParams)),
+        {
+            AR_FIELD(ShadowCubePushParams, shadowDepthSlot),
+            AR_FIELD(ShadowCubePushParams, shadowSamplerSlot),
+            AR_FIELD(ShadowCubePushParams, envCubeSlot),
+            AR_FIELD(ShadowCubePushParams, envSamplerSlot),
+            AR_FIELD(ShadowCubePushParams, refDepth),
+            AR_FIELD(ShadowCubePushParams, envMip),
+            AR_FIELD(ShadowCubePushParams, shadowWeight),
+            AR_FIELD(ShadowCubePushParams, pad0),
+            AR_FIELD(ShadowCubePushParams, sampleDirAndPad),
+        }};
+
+    return reg;
+}
+
+#undef AR_FIELD
+#undef AR_MAT4_FIELD
+
+std::string stageName(SpvReflectShaderStageFlagBits stage) {
+    switch (stage) {
+    case SPV_REFLECT_SHADER_STAGE_VERTEX_BIT:
+        return "vertex";
+    case SPV_REFLECT_SHADER_STAGE_FRAGMENT_BIT:
+        return "fragment";
+    case SPV_REFLECT_SHADER_STAGE_COMPUTE_BIT:
+        return "compute";
+    default:
+        return "unknown";
+    }
+}
+
+std::string descriptorTypeName(SpvReflectDescriptorType type) {
+    switch (type) {
+    case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER:
+        return "sampler";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+        return "combined_image_sampler";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+        return "sampled_image";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+        return "storage_image";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+        return "uniform_texel_buffer";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+        return "storage_texel_buffer";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+        return "uniform_buffer";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+        return "storage_buffer";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+        return "uniform_buffer_dynamic";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+        return "storage_buffer_dynamic";
+    case SPV_REFLECT_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
+        return "input_attachment";
+    default:
+        return "unknown";
+    }
+}
+
+std::string scalarTypeName(const SpvReflectNumericTraits& num) {
+    if (num.scalar.width == 0u) {
+        return "unknown";
+    }
+    if (num.scalar.signedness == 0u && num.scalar.width == 32u) {
+        return "float_or_uint";
+    }
+    return num.scalar.signedness != 0u ? "int" : "uint";
+}
+
+std::string formatHex64(std::uint64_t val) {
+    return std::format("0x{:016x}", val);
+}
+
+void verifyDtoBlockRecursive(
+    const SpvReflectBlockVariable& var,
+    const std::unordered_map<std::string, ExpectedDto>& registry,
+    std::vector<std::string>& errors,
+    std::vector<nlohmann::json>& checkedDtos) {
+    const char* typeName =
+        (var.type_description != nullptr && var.type_description->type_name != nullptr)
+            ? var.type_description->type_name
+            : nullptr;
+
+    // Also inspect struct_type_description when var is an array of structs (e.g., InstanceGpu[]).
+    if (typeName == nullptr && var.type_description != nullptr &&
+        var.type_description->struct_type_description != nullptr &&
+        var.type_description->struct_type_description->type_name != nullptr) {
+        typeName = var.type_description->struct_type_description->type_name;
+    }
+
+    if (typeName != nullptr) {
+        if (const auto it = registry.find(typeName); it != registry.end()) {
+            const ExpectedDto& expected = it->second;
+            const bool isArray = var.array.dims_count > 0u;
+            const std::uint32_t elemStride =
+                isArray ? var.array.stride : (var.padded_size != 0u ? var.padded_size : var.size);
+
+            bool ok = true;
+            if (isArray && elemStride != expected.totalSize) {
+                errors.push_back(
+                    std::format(
+                        "DTO '{}' array stride mismatch: SPIR-V={} vs C++ sizeof={}",
+                        expected.name,
+                        elemStride,
+                        expected.totalSize));
+                ok = false;
+            } else if (
+                !isArray && var.padded_size != 0u && var.padded_size != expected.totalSize &&
+                var.size != expected.totalSize) {
+                errors.push_back(
+                    std::format(
+                        "DTO '{}' size mismatch: SPIR-V size={} padded={} vs C++ sizeof={}",
+                        expected.name,
+                        var.size,
+                        var.padded_size,
+                        expected.totalSize));
+                ok = false;
+            }
+
+            if (var.member_count != expected.fields.size()) {
+                errors.push_back(
+                    std::format(
+                        "DTO '{}' member count mismatch: SPIR-V={} vs C++={}",
+                        expected.name,
+                        var.member_count,
+                        expected.fields.size()));
+                ok = false;
+            } else {
+                for (std::uint32_t i = 0u; i < var.member_count; ++i) {
+                    const SpvReflectBlockVariable& m = var.members[i];
+                    const ExpectedField& ef = expected.fields[i];
+                    const std::uint32_t relOffset = m.offset;
+                    if (relOffset != ef.offset) {
+                        errors.push_back(
+                            std::format(
+                                "DTO '{}' member '{}' offset drift: SPIR-V={} vs C++={}",
+                                expected.name,
+                                ef.name,
+                                relOffset,
+                                ef.offset));
+                        ok = false;
+                    }
+                    if (m.size != ef.size) {
+                        errors.push_back(
+                            std::format(
+                                "DTO '{}' member '{}' size mismatch: SPIR-V={} vs C++={}",
+                                expected.name,
+                                ef.name,
+                                m.size,
+                                ef.size));
+                        ok = false;
+                    }
+                    if (ef.matrixStride != 0u && m.numeric.matrix.stride != 0u &&
+                        m.numeric.matrix.stride != ef.matrixStride) {
+                        errors.push_back(
+                            std::format(
+                                "DTO '{}' matrix member '{}' stride mismatch: SPIR-V={} vs "
+                                "expected={}",
+                                expected.name,
+                                ef.name,
+                                m.numeric.matrix.stride,
+                                ef.matrixStride));
+                        ok = false;
+                    }
+                }
+            }
+
+            checkedDtos.push_back(
+                nlohmann::json{
+                    {"name", expected.name},
+                    {"expected_size", expected.totalSize},
+                    {"actual_stride", elemStride},
+                    {"member_count", var.member_count},
+                    {"matched", ok},
+                });
+            return;
+        }
+    }
+
+    // Recurse into child members (e.g., SSBO wrapper block containing `InstanceGpu items[]` or
+    // PushConstant wrapper containing `DisplayPushParams params`).
+    for (std::uint32_t i = 0u; i < var.member_count; ++i) {
+        verifyDtoBlockRecursive(var.members[i], registry, errors, checkedDtos);
+    }
+}
+
+struct BindingRecord {
+    std::uint32_t set = 0u;
+    std::uint32_t binding = 0u;
+    std::uint32_t descriptorType = 0u;
+    std::string typeName;
+    std::uint32_t count = 0u;
+    bool runtimeArray = false;
+    bool accessed = false;
+    std::string name;
+};
+
+struct VertexInputRecord {
+    std::uint32_t location = 0u;
+    std::uint32_t format = 0u;
+    std::string name;
+};
+
+struct FragmentOutputRecord {
+    std::uint32_t location = 0u;
+    std::uint32_t format = 0u;
+    std::string scalarType;
+    std::string name;
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::filesystem::path spvPath;
+    std::filesystem::path dtoSpvPath;
+    std::filesystem::path outMetaPath;
+    std::string shaderId;
+    std::uint32_t maxPushBytes = ar::gpu::kMaxPushConstantsBytes;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--version") {
+            std::cout << kToolVersion << '\n';
+            return 0;
+        }
+        if (arg == "--spv" && i + 1 < argc) {
+            spvPath = argv[++i];
+        } else if (arg == "--dto-spv" && i + 1 < argc) {
+            dtoSpvPath = argv[++i];
+        } else if (arg == "--out-meta" && i + 1 < argc) {
+            outMetaPath = argv[++i];
+        } else if (arg == "--id" && i + 1 < argc) {
+            shaderId = argv[++i];
+        } else if (arg == "--max-push-bytes" && i + 1 < argc) {
+            maxPushBytes = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+        } else {
+            std::cerr << "ar_shader_reflect: unknown argument: " << arg << '\n';
+            return 2;
+        }
+    }
+
+    if (spvPath.empty()) {
+        std::cerr << "ar_shader_reflect: missing required --spv <path>\n";
+        return 2;
+    }
+    if (shaderId.empty()) {
+        shaderId = spvPath.stem().string();
+    }
+
+    std::ifstream file(spvPath, std::ios::binary | std::ios::ate);
+    if (!file) {
+        std::cerr << "ar_shader_reflect: failed to open SPIR-V file: " << spvPath.string() << '\n';
+        return 1;
+    }
+    const std::streamsize byteSize = file.tellg();
+    if (byteSize <= 0 || (byteSize % 4) != 0) {
+        std::cerr << "ar_shader_reflect: invalid SPIR-V size (" << byteSize
+                  << " bytes): " << spvPath.string() << '\n';
+        return 1;
+    }
+    file.seekg(0, std::ios::beg);
+    std::vector<std::byte> bytes(static_cast<std::size_t>(byteSize));
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), byteSize)) {
+        std::cerr << "ar_shader_reflect: failed to read SPIR-V file: " << spvPath.string() << '\n';
+        return 1;
+    }
+
+    SpvReflectShaderModule mod{};
+    SpvReflectResult r = spvReflectCreateShaderModule(bytes.size(), bytes.data(), &mod);
+    if (r != SPV_REFLECT_RESULT_SUCCESS) {
+        std::cerr << "ar_shader_reflect: spvReflectCreateShaderModule failed ("
+                  << static_cast<int>(r) << ") for " << shaderId << '\n';
+        return 1;
+    }
+    struct ModuleGuard {
+        SpvReflectShaderModule* m = nullptr;
+        ~ModuleGuard() {
+            if (m != nullptr) {
+                spvReflectDestroyShaderModule(m);
+            }
+        }
+    } modGuard{&mod};
+
+    const auto dtoRegistry = buildSharedDtoRegistry();
+    std::vector<std::string> errors;
+    std::vector<nlohmann::json> checkedDtos;
+
+    const std::string stage = stageName(mod.shader_stage);
+    const std::string entry = mod.entry_point_name != nullptr ? mod.entry_point_name : "main";
+    std::array<std::uint32_t, 3> localSize{0u, 0u, 0u};
+    if (mod.shader_stage == SPV_REFLECT_SHADER_STAGE_COMPUTE_BIT && mod.entry_point_count > 0u) {
+        localSize = {
+            mod.entry_points[0].local_size.x,
+            mod.entry_points[0].local_size.y,
+            mod.entry_points[0].local_size.z};
+    }
+
+    // 1. Descriptor bindings + shared DTO checks
+    std::uint32_t bindCount = 0u;
+    r = spvReflectEnumerateDescriptorBindings(&mod, &bindCount, nullptr);
+    if (r != SPV_REFLECT_RESULT_SUCCESS) {
+        std::cerr << "ar_shader_reflect: enumerate bindings failed\n";
+        return 1;
+    }
+    std::vector<SpvReflectDescriptorBinding*> rawBindings(bindCount);
+    if (bindCount > 0u) {
+        r = spvReflectEnumerateDescriptorBindings(&mod, &bindCount, rawBindings.data());
+        if (r != SPV_REFLECT_RESULT_SUCCESS) {
+            std::cerr << "ar_shader_reflect: enumerate bindings data failed\n";
+            return 1;
+        }
+    }
+
+    std::vector<BindingRecord> bindings;
+    bindings.reserve(rawBindings.size());
+    for (const SpvReflectDescriptorBinding* b : rawBindings) {
+        if (b == nullptr) {
+            continue;
+        }
+        bool isRuntime = false;
+        if (b->array.dims_count > 0u && b->array.dims[0] == SPV_REFLECT_ARRAY_DIM_RUNTIME) {
+            isRuntime = true;
+        }
+        bindings.push_back(
+            BindingRecord{
+                b->set,
+                b->binding,
+                static_cast<std::uint32_t>(b->descriptor_type),
+                descriptorTypeName(b->descriptor_type),
+                b->count,
+                isRuntime,
+                b->accessed != 0u,
+                b->name != nullptr ? b->name : ""});
+
+        if (b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+            b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+            verifyDtoBlockRecursive(b->block, dtoRegistry, errors, checkedDtos);
+        }
+    }
+    std::ranges::sort(bindings, [](const BindingRecord& a, const BindingRecord& b) {
+        if (a.set != b.set) {
+            return a.set < b.set;
+        }
+        if (a.binding != b.binding) {
+            return a.binding < b.binding;
+        }
+        return a.descriptorType < b.descriptorType;
+    });
+
+    // 2. Push constants + 128B guard + DTO check
+    std::uint32_t pushCount = 0u;
+    r = spvReflectEnumeratePushConstantBlocks(&mod, &pushCount, nullptr);
+    if (r != SPV_REFLECT_RESULT_SUCCESS) {
+        std::cerr << "ar_shader_reflect: enumerate push constants failed\n";
+        return 1;
+    }
+    std::vector<SpvReflectBlockVariable*> rawPush(pushCount);
+    if (pushCount > 0u) {
+        r = spvReflectEnumeratePushConstantBlocks(&mod, &pushCount, rawPush.data());
+        if (r != SPV_REFLECT_RESULT_SUCCESS) {
+            std::cerr << "ar_shader_reflect: enumerate push constants data failed\n";
+            return 1;
+        }
+    }
+    std::uint32_t pushBytes = 0u;
+    for (const SpvReflectBlockVariable* p : rawPush) {
+        if (p == nullptr) {
+            continue;
+        }
+        const std::uint32_t blockSize = p->padded_size != 0u ? p->padded_size : p->size;
+        const std::uint32_t endByte = p->offset + blockSize;
+        pushBytes = (std::max)(pushBytes, endByte);
+        verifyDtoBlockRecursive(*p, dtoRegistry, errors, checkedDtos);
+    }
+    if (pushBytes > maxPushBytes) {
+        errors.push_back(
+            std::format(
+                "shader '{}' push constant range ({} bytes) exceeds budget ({} bytes)",
+                shaderId,
+                pushBytes,
+                maxPushBytes));
+    }
+
+    // 2b. Optional debug-info SPIR-V companion for optimized (-O) builds whose OpName instructions
+    //     were stripped by spirv-opt: ensures shared DTO offset/stride checks run identically in
+    //     Debug and RelWithDebInfo without bloating shipped -O SPIR-V binaries.
+    if (!dtoSpvPath.empty()) {
+        std::ifstream dtoFile(dtoSpvPath, std::ios::binary | std::ios::ate);
+        if (!dtoFile) {
+            std::cerr << "ar_shader_reflect: failed to open --dto-spv file: " << dtoSpvPath.string()
+                      << '\n';
+            return 1;
+        }
+        const std::streamsize dtoSize = dtoFile.tellg();
+        if (dtoSize <= 0 || (dtoSize % 4) != 0) {
+            std::cerr << "ar_shader_reflect: invalid --dto-spv size: " << dtoSpvPath.string()
+                      << '\n';
+            return 1;
+        }
+        dtoFile.seekg(0, std::ios::beg);
+        std::vector<std::byte> dtoBytes(static_cast<std::size_t>(dtoSize));
+        if (!dtoFile.read(reinterpret_cast<char*>(dtoBytes.data()), dtoSize)) {
+            std::cerr << "ar_shader_reflect: failed reading --dto-spv file: " << dtoSpvPath.string()
+                      << '\n';
+            return 1;
+        }
+        SpvReflectShaderModule dtoMod{};
+        const SpvReflectResult dr =
+            spvReflectCreateShaderModule(dtoBytes.size(), dtoBytes.data(), &dtoMod);
+        if (dr != SPV_REFLECT_RESULT_SUCCESS) {
+            std::cerr << "ar_shader_reflect: spvReflectCreateShaderModule(--dto-spv) failed\n";
+            return 1;
+        }
+        ModuleGuard dtoGuard{&dtoMod};
+        checkedDtos.clear();
+
+        std::uint32_t dBindCount = 0u;
+        if (spvReflectEnumerateDescriptorBindings(&dtoMod, &dBindCount, nullptr) ==
+                SPV_REFLECT_RESULT_SUCCESS &&
+            dBindCount > 0u) {
+            std::vector<SpvReflectDescriptorBinding*> dBinds(dBindCount);
+            if (spvReflectEnumerateDescriptorBindings(&dtoMod, &dBindCount, dBinds.data()) ==
+                SPV_REFLECT_RESULT_SUCCESS) {
+                for (const SpvReflectDescriptorBinding* b : dBinds) {
+                    if (b == nullptr) {
+                        continue;
+                    }
+                    if (b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+                        b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+                        verifyDtoBlockRecursive(b->block, dtoRegistry, errors, checkedDtos);
+                    }
+                }
+            }
+        }
+        std::uint32_t dPushCount = 0u;
+        if (spvReflectEnumeratePushConstantBlocks(&dtoMod, &dPushCount, nullptr) ==
+                SPV_REFLECT_RESULT_SUCCESS &&
+            dPushCount > 0u) {
+            std::vector<SpvReflectBlockVariable*> dPush(dPushCount);
+            if (spvReflectEnumeratePushConstantBlocks(&dtoMod, &dPushCount, dPush.data()) ==
+                SPV_REFLECT_RESULT_SUCCESS) {
+                for (const SpvReflectBlockVariable* p : dPush) {
+                    if (p != nullptr) {
+                        verifyDtoBlockRecursive(*p, dtoRegistry, errors, checkedDtos);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Stage inputs (Vertex)
+    std::vector<VertexInputRecord> vertexInputs;
+    if (mod.shader_stage == SPV_REFLECT_SHADER_STAGE_VERTEX_BIT) {
+        std::uint32_t inCount = 0u;
+        if (spvReflectEnumerateInputVariables(&mod, &inCount, nullptr) ==
+                SPV_REFLECT_RESULT_SUCCESS &&
+            inCount > 0u) {
+            std::vector<SpvReflectInterfaceVariable*> rawIn(inCount);
+            if (spvReflectEnumerateInputVariables(&mod, &inCount, rawIn.data()) ==
+                SPV_REFLECT_RESULT_SUCCESS) {
+                for (const SpvReflectInterfaceVariable* v : rawIn) {
+                    if (v != nullptr && v->built_in < 0) {
+                        vertexInputs.push_back(
+                            VertexInputRecord{
+                                v->location,
+                                static_cast<std::uint32_t>(v->format),
+                                v->name != nullptr ? v->name : ""});
+                    }
+                }
+            }
+        }
+        std::ranges::sort(vertexInputs, {}, &VertexInputRecord::location);
+    }
+
+    // 4. Stage outputs (Fragment)
+    std::vector<FragmentOutputRecord> fragmentOutputs;
+    if (mod.shader_stage == SPV_REFLECT_SHADER_STAGE_FRAGMENT_BIT) {
+        std::uint32_t outCount = 0u;
+        if (spvReflectEnumerateOutputVariables(&mod, &outCount, nullptr) ==
+                SPV_REFLECT_RESULT_SUCCESS &&
+            outCount > 0u) {
+            std::vector<SpvReflectInterfaceVariable*> rawOut(outCount);
+            if (spvReflectEnumerateOutputVariables(&mod, &outCount, rawOut.data()) ==
+                SPV_REFLECT_RESULT_SUCCESS) {
+                for (const SpvReflectInterfaceVariable* v : rawOut) {
+                    if (v != nullptr && v->built_in < 0) {
+                        fragmentOutputs.push_back(
+                            FragmentOutputRecord{
+                                v->location,
+                                static_cast<std::uint32_t>(v->format),
+                                scalarTypeName(v->numeric),
+                                v->name != nullptr ? v->name : ""});
+                    }
+                }
+            }
+        }
+        std::ranges::sort(fragmentOutputs, {}, &FragmentOutputRecord::location);
+    }
+
+    // 5. Specialization constants
+    std::vector<std::uint32_t> specConstantIds;
+    {
+        std::uint32_t specCount = 0u;
+        if (spvReflectEnumerateSpecializationConstants(&mod, &specCount, nullptr) ==
+                SPV_REFLECT_RESULT_SUCCESS &&
+            specCount > 0u) {
+            std::vector<SpvReflectSpecializationConstant*> rawSpecs(specCount);
+            if (spvReflectEnumerateSpecializationConstants(&mod, &specCount, rawSpecs.data()) ==
+                SPV_REFLECT_RESULT_SUCCESS) {
+                for (const SpvReflectSpecializationConstant* sc : rawSpecs) {
+                    if (sc != nullptr) {
+                        specConstantIds.push_back(sc->constant_id);
+                    }
+                }
+            }
+        }
+        std::ranges::sort(specConstantIds);
+        const auto dup = std::ranges::unique(specConstantIds);
+        specConstantIds.erase(dup.begin(), dup.end());
+    }
+
+    if (!errors.empty()) {
+        for (const auto& msg : errors) {
+            std::cerr << "ar_shader_reflect: ERROR: " << msg << '\n';
+        }
+        return 1;
+    }
+
+    // 6. Compute canonical interfaceHash64 & contentHash64
+    const std::uint64_t spirvHash64 = ar::core::hashBytes(bytes);
+    ar::core::HashBuilder ih;
+    ih.appendString(stage);
+    ih.appendString(entry);
+    ih.append(pushBytes);
+    ih.append(static_cast<std::uint32_t>(fragmentOutputs.size()));
+    ih.append(localSize[0]);
+    ih.append(localSize[1]);
+    ih.append(localSize[2]);
+    ih.append(static_cast<std::uint32_t>(bindings.size()));
+    for (const auto& b : bindings) {
+        ih.append(b.set);
+        ih.append(b.binding);
+        ih.append(b.descriptorType);
+        ih.append(b.count);
+        ih.append(static_cast<std::uint8_t>(b.runtimeArray));
+    }
+    ih.append(static_cast<std::uint32_t>(specConstantIds.size()));
+    for (const std::uint32_t cid : specConstantIds) {
+        ih.append(cid);
+    }
+    ih.append(static_cast<std::uint32_t>(vertexInputs.size()));
+    for (const auto& vi : vertexInputs) {
+        ih.append(vi.location);
+        ih.append(vi.format);
+    }
+    const std::uint64_t interfaceHash64 = ih.finish();
+
+    nlohmann::json jBindings = nlohmann::json::array();
+    for (const auto& b : bindings) {
+        jBindings.push_back({
+            {"set", b.set},
+            {"binding", b.binding},
+            {"type", b.typeName},
+            {"vk_descriptor_type", b.descriptorType},
+            {"count", b.count},
+            {"runtime_array", b.runtimeArray},
+            {"accessed", b.accessed},
+            {"name", b.name},
+        });
+    }
+    nlohmann::json jInputs = nlohmann::json::array();
+    for (const auto& vi : vertexInputs) {
+        jInputs.push_back({{"location", vi.location}, {"format", vi.format}, {"name", vi.name}});
+    }
+    nlohmann::json jOutputs = nlohmann::json::array();
+    for (const auto& fo : fragmentOutputs) {
+        jOutputs.push_back({
+            {"location", fo.location},
+            {"format", fo.format},
+            {"scalar_type", fo.scalarType},
+            {"name", fo.name},
+        });
+    }
+
+    nlohmann::json meta{
+        {"schema_version", 1},
+        {"id", shaderId},
+        {"stage", stage},
+        {"entry", entry},
+        {"content_hash64", formatHex64(spirvHash64)},
+        {"interface_hash64", formatHex64(interfaceHash64)},
+        {"push_constant_bytes", pushBytes},
+        {"color_output_count", static_cast<std::uint32_t>(fragmentOutputs.size())},
+        {"local_size", localSize},
+        {"spec_constant_ids", specConstantIds},
+        {"bindings", jBindings},
+        {"vertex_inputs", jInputs},
+        {"fragment_outputs", jOutputs},
+        {"dto_checks", checkedDtos},
+    };
+
+    const std::string dumped = meta.dump(2) + "\n";
+    if (!outMetaPath.empty()) {
+        std::filesystem::create_directories(outMetaPath.parent_path());
+        std::ofstream out(outMetaPath, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            std::cerr << "ar_shader_reflect: failed to open output .armeta: "
+                      << outMetaPath.string() << '\n';
+            return 1;
+        }
+        out.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
+        if (!out) {
+            std::cerr << "ar_shader_reflect: failed writing output .armeta: "
+                      << outMetaPath.string() << '\n';
+            return 1;
+        }
+    } else {
+        std::cout << dumped;
+    }
+    return 0;
+}

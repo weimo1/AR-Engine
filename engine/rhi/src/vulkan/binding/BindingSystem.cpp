@@ -9,6 +9,7 @@
 #include "vulkan/binding/DescriptorHeapBackend.h"
 #include "vulkan/binding/SetBindingBackend.h"
 #include "vulkan/core/QueueScheduler.h"
+#include "vulkan/core/RhiAccess.h"
 
 namespace ar::rhi {
 
@@ -33,8 +34,8 @@ std::expected<void, core::Error> initializeDefaultImages(
     ImageStore& images,
     ImageHandle defaultSampled,
     ImageHandle defaultStorage) {
-    const auto sampledRes = images.impl().resolveImage(defaultSampled);
-    const auto storageRes = images.impl().resolveImage(defaultStorage);
+    const auto sampledRes = detail::RhiAccess::impl(images).resolveImage(defaultSampled);
+    const auto storageRes = detail::RhiAccess::impl(images).resolveImage(defaultStorage);
     if (!sampledRes || !storageRes) {
         return std::unexpected(bindError(
             core::ErrorCategory::InternalError,
@@ -56,7 +57,7 @@ std::expected<void, core::Error> initializeDefaultImages(
         static_cast<void>(buffers.destroy(*staging));
         return std::unexpected(std::move(wrote.error()));
     }
-    const auto stagingRes = buffers.impl().resolve(*staging);
+    const auto stagingRes = detail::RhiAccess::impl(buffers).resolve(*staging);
 
     const QueueInfo graphicsInfo = queues.queueInfo(QueueType::Graphics);
     const auto& tbl = vulkan.table();
@@ -201,7 +202,8 @@ std::expected<void, core::Error> initializeDefaultImages(
 
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = cmd;
-    auto submitted = queues.impl().submitCommands(QueueType::Graphics, std::span{&cbi, 1u});
+    auto submitted =
+        detail::RhiAccess::impl(queues).submitCommands(QueueType::Graphics, std::span{&cbi, 1u});
     if (!submitted) {
         cleanupPool();
         static_cast<void>(buffers.destroy(*staging));
@@ -235,7 +237,7 @@ std::expected<void, core::Error> initializeDefaultImages(
                 graphicsInfo.familyIndex,
                 *submitted}},
     }};
-    images.impl().publishSubmittedStates(deltas);
+    detail::RhiAccess::impl(images).publishSubmittedStates(deltas);
     return {};
 }
 
@@ -354,10 +356,10 @@ std::expected<std::unique_ptr<BindingSystem>, core::Error> BindingSystem::Impl::
 
     impl->defaultSampler = samplers.preset(SamplerPreset::LinearRepeat);
 
-    const auto rSampled = images.impl().resolveView(impl->defaultSampledView);
-    const auto rStorage = images.impl().resolveView(impl->defaultStorageView);
-    const auto rBuf = buffers.impl().resolve(impl->defaultBuffer);
-    const auto rSamp = samplers.impl().resolve(impl->defaultSampler);
+    const auto rSampled = detail::RhiAccess::impl(images).resolveView(impl->defaultSampledView);
+    const auto rStorage = detail::RhiAccess::impl(images).resolveView(impl->defaultStorageView);
+    const auto rBuf = detail::RhiAccess::impl(buffers).resolve(impl->defaultBuffer);
+    const auto rSamp = detail::RhiAccess::impl(samplers).resolve(impl->defaultSampler);
     if (!rSampled || !rStorage || !rBuf || !rSamp) {
         impl->releaseDefaultResources();
         impl->shutdownBackend(false);
@@ -406,7 +408,7 @@ std::expected<std::unique_ptr<BindingSystem>, core::Error> BindingSystem::Impl::
     Impl* rawImpl = impl.get();
     std::weak_ptr<AliveState> weakAlive = impl->aliveState;
 
-    images.impl().registerImageDestroyHook(
+    detail::RhiAccess::impl(images).registerImageDestroyHook(
         [rawImpl, weakAlive](ImageHandle img, std::span<const ImageViewHandle> /*views*/) {
             auto alive = weakAlive.lock();
             if (!alive || !alive->alive) {
@@ -422,22 +424,23 @@ std::expected<std::unique_ptr<BindingSystem>, core::Error> BindingSystem::Impl::
             }
         });
 
-    images.impl().registerViewDestroyHook([rawImpl, weakAlive](ImageViewHandle view) {
-        auto alive = weakAlive.lock();
-        if (!alive || !alive->alive) {
-            return;
-        }
-        const auto it = rawImpl->viewToHandles.find(view.raw);
-        if (it == rawImpl->viewToHandles.end()) {
-            return;
-        }
-        const std::vector<BindlessHandle> handles = it->second;
-        for (const BindlessHandle h : handles) {
-            rawImpl->unregisterHandleInternal(h);
-        }
-    });
+    detail::RhiAccess::impl(images).registerViewDestroyHook(
+        [rawImpl, weakAlive](ImageViewHandle view) {
+            auto alive = weakAlive.lock();
+            if (!alive || !alive->alive) {
+                return;
+            }
+            const auto it = rawImpl->viewToHandles.find(view.raw);
+            if (it == rawImpl->viewToHandles.end()) {
+                return;
+            }
+            const std::vector<BindlessHandle> handles = it->second;
+            for (const BindlessHandle h : handles) {
+                rawImpl->unregisterHandleInternal(h);
+            }
+        });
 
-    buffers.impl().registerDestroyHook([rawImpl, weakAlive](BufferHandle buf) {
+    detail::RhiAccess::impl(buffers).registerDestroyHook([rawImpl, weakAlive](BufferHandle buf) {
         auto alive = weakAlive.lock();
         if (!alive || !alive->alive) {
             return;
@@ -679,14 +682,15 @@ const BindingPoolLimits& BindingSystem::limits() const noexcept {
 
 std::expected<BindingInfo, core::Error> BindingSystem::registerSampledImage(ImageViewHandle view) {
     m_impl->ownerThread.assertOwnerThread();
-    const auto resolvedView = m_impl->images->impl().resolveView(view);
+    const auto resolvedView = detail::RhiAccess::impl(*m_impl->images).resolveView(view);
     if (!resolvedView) {
         return std::unexpected(bindError(
             core::ErrorCategory::InvalidArguments,
             core::ErrorStage::Validation,
             "registerSampledImage called with invalid ImageViewHandle"));
     }
-    const auto resolvedImg = m_impl->images->impl().resolveImage(resolvedView->parentImage);
+    const auto resolvedImg =
+        detail::RhiAccess::impl(*m_impl->images).resolveImage(resolvedView->parentImage);
     if (!resolvedImg || !core::hasAny(resolvedImg->info.usage, ImageUsage::Sampled)) {
         return std::unexpected(bindError(
             core::ErrorCategory::InvalidArguments,
@@ -748,14 +752,15 @@ std::expected<BindingInfo, core::Error> BindingSystem::registerSampledImage(Imag
 
 std::expected<BindingInfo, core::Error> BindingSystem::registerStorageImage(ImageViewHandle view) {
     m_impl->ownerThread.assertOwnerThread();
-    const auto resolvedView = m_impl->images->impl().resolveView(view);
+    const auto resolvedView = detail::RhiAccess::impl(*m_impl->images).resolveView(view);
     if (!resolvedView) {
         return std::unexpected(bindError(
             core::ErrorCategory::InvalidArguments,
             core::ErrorStage::Validation,
             "registerStorageImage called with invalid ImageViewHandle"));
     }
-    const auto resolvedImg = m_impl->images->impl().resolveImage(resolvedView->parentImage);
+    const auto resolvedImg =
+        detail::RhiAccess::impl(*m_impl->images).resolveImage(resolvedView->parentImage);
     if (!resolvedImg || !core::hasAny(resolvedImg->info.usage, ImageUsage::Storage)) {
         return std::unexpected(bindError(
             core::ErrorCategory::InvalidArguments,
@@ -818,7 +823,7 @@ std::expected<BindingInfo, core::Error> BindingSystem::registerStorageImage(Imag
 std::expected<BindingInfo, core::Error> BindingSystem::registerStorageBuffer(
     BufferHandle buffer, std::uint64_t offset, std::uint64_t size) {
     m_impl->ownerThread.assertOwnerThread();
-    const auto resolved = m_impl->buffers->impl().resolve(buffer);
+    const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(buffer);
     if (!resolved || !core::hasAny(resolved->info.usage, BufferUsage::StorageBuffer)) {
         return std::unexpected(bindError(
             core::ErrorCategory::InvalidArguments,
@@ -900,7 +905,7 @@ std::expected<BindingInfo, core::Error> BindingSystem::registerStorageBuffer(
 std::expected<BindingInfo, core::Error> BindingSystem::registerUniformBuffer(
     BufferHandle buffer, std::uint64_t offset, std::uint64_t size) {
     m_impl->ownerThread.assertOwnerThread();
-    const auto resolved = m_impl->buffers->impl().resolve(buffer);
+    const auto resolved = detail::RhiAccess::impl(*m_impl->buffers).resolve(buffer);
     if (!resolved || !core::hasAny(resolved->info.usage, BufferUsage::UniformBuffer)) {
         return std::unexpected(bindError(
             core::ErrorCategory::InvalidArguments,
@@ -981,7 +986,7 @@ std::expected<BindingInfo, core::Error> BindingSystem::registerUniformBuffer(
 
 std::expected<BindingInfo, core::Error> BindingSystem::registerSampler(SamplerHandle sampler) {
     m_impl->ownerThread.assertOwnerThread();
-    const auto resolved = m_impl->samplers->impl().resolve(sampler);
+    const auto resolved = detail::RhiAccess::impl(*m_impl->samplers).resolve(sampler);
     if (!resolved) {
         return std::unexpected(bindError(
             core::ErrorCategory::InvalidArguments,

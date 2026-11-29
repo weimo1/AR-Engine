@@ -11,6 +11,10 @@
 
 namespace ar::rhi {
 
+namespace detail {
+struct RhiAccess;
+}
+
 struct SwapchainDesc {
     NativeWindowHandle window{};
     Extent2D extent{};
@@ -68,15 +72,17 @@ public:
 
     void close() noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
+    explicit Swapchain(std::unique_ptr<Impl> impl) noexcept;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
     [[nodiscard]] const Impl& impl() const noexcept {
         return *m_impl;
     }
-
-private:
-    explicit Swapchain(std::unique_ptr<Impl> impl) noexcept;
 
     std::unique_ptr<Impl> m_impl;
 };

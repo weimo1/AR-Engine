@@ -300,6 +300,36 @@
       "defines": {},
       "extra_flags": [],
       "product": false
+    },
+    {
+      "id": "rhi_shared_dto_probe.comp",
+      "source": "rhi_shared_dto_probe.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
+    },
+    {
+      "id": "rhi_display_parity.frag",
+      "source": "rhi_display_parity.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
+    },
+    {
+      "id": "rhi_shadow_and_cube_parity.frag",
+      "source": "rhi_shadow_and_cube_parity.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
     }
   ]
 }

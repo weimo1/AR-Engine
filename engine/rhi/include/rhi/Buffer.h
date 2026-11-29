@@ -14,6 +14,10 @@
 
 namespace ar::rhi {
 
+namespace detail {
+struct RhiAccess;
+}
+
 struct BufferDesc {
     std::uint64_t size = 0u;
     BufferUsage usage = BufferUsage::None;
@@ -71,6 +75,9 @@ public:
     void setDebugName(BufferHandle handle, std::string_view name) const noexcept;
     [[nodiscard]] std::size_t liveCount() const noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
@@ -78,7 +85,6 @@ public:
         return *m_impl;
     }
 
-private:
     std::unique_ptr<Impl> m_impl;
 };
 

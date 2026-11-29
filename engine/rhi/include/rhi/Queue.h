@@ -47,7 +47,8 @@ inline constexpr RetireRecordId kInvalidRetireRecordId = 0u;
 
 namespace detail {
 struct RetireQueueShutdownAccess;
-}
+struct RhiAccess;
+} // namespace detail
 
 class Device;
 
@@ -163,6 +164,9 @@ public:
     [[nodiscard]] std::expected<void, core::Error> waitIdle();
     [[nodiscard]] bool isDeviceLost() const noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
@@ -170,7 +174,6 @@ public:
         return *m_impl;
     }
 
-private:
     std::unique_ptr<Impl> m_impl;
 };
 

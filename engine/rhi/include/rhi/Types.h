@@ -81,6 +81,8 @@ enum class Format : std::uint16_t {
     D32SfloatS8Uint,
 };
 
+inline constexpr std::size_t kFormatCount = static_cast<std::size_t>(Format::D32SfloatS8Uint) + 1u;
+
 [[nodiscard]] constexpr bool isDepthFormat(Format format) noexcept {
     return format == Format::D16Unorm || format == Format::D32Sfloat ||
            format == Format::D24UnormS8Uint || format == Format::D32SfloatS8Uint;

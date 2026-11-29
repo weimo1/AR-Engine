@@ -15,6 +15,7 @@
 #include "rhi/Image.h"
 #include "rhi/Pipeline.h"
 #include "rhi/Queue.h"
+#include "vulkan/core/DeviceChildRegistry.h"
 #include "vulkan/core/VulkanDevice.h"
 #include "vulkan/execution/GpuTimestampPool.h"
 
@@ -27,6 +28,7 @@ struct CommandContext::Impl {
         SyncPoint inUseUntil{};
     };
 
+    detail::DeviceChildRegistry* childRegistry = nullptr;
     const detail::VulkanDevice* vulkan = nullptr;
     QueueScheduler* queues = nullptr;
     FrameClock* frameClock = nullptr;
@@ -85,6 +87,7 @@ struct CommandContext::Impl {
     void ensureGlobalBoundFor(VkPipelineBindPoint bindPoint);
     void releaseRecordingState(std::optional<SyncPoint> submittedPoint) noexcept;
     void destroyPools(bool deviceLost) noexcept;
+    static void closeFromDevice(void* raw, bool deviceLost) noexcept;
 
     [[nodiscard]] VkCommandBuffer currentCmd() const noexcept {
         return slots[activeSlot].cmd;

@@ -15,6 +15,10 @@
 
 namespace ar::rhi {
 
+namespace detail {
+struct RhiAccess;
+}
+
 inline constexpr std::uint64_t kDefaultStagingRingBytes = 32ull * 1024ull * 1024ull;
 inline constexpr std::uint64_t kDefaultAsyncUploadStaticRingBytes = 16ull * 1024ull * 1024ull;
 
@@ -94,11 +98,13 @@ public:
     [[nodiscard]] std::uint64_t wrapCount() const noexcept;
     [[nodiscard]] std::size_t pendingCopyCount() const noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
 
-private:
     std::unique_ptr<Impl> m_impl;
 };
 
@@ -163,11 +169,13 @@ public:
     [[nodiscard]] std::uint64_t activeDynamicStagingCount() const noexcept;
     [[nodiscard]] std::size_t queuedUploadCount() const noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
 
-private:
     std::unique_ptr<Impl> m_impl;
 };
 

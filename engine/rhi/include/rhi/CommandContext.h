@@ -18,6 +18,10 @@
 
 namespace ar::rhi {
 
+namespace detail {
+struct RhiAccess;
+}
+
 class Swapchain;
 
 struct ColorAttachmentInfo {
@@ -221,15 +225,17 @@ public:
     void beginGpuPass(core::NameId passName, std::string_view debugName = {});
     void endGpuPass();
 
+private:
+    friend struct detail::RhiAccess;
+
+    explicit CommandContext(std::unique_ptr<Impl> impl) noexcept;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
     [[nodiscard]] const Impl& impl() const noexcept {
         return *m_impl;
     }
-
-private:
-    explicit CommandContext(std::unique_ptr<Impl> impl) noexcept;
 
     std::unique_ptr<Impl> m_impl;
 };

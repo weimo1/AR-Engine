@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.2)
 
-project(ArEngine VERSION 0.1.0 LANGUAGES CXX)
+project(ArEngine VERSION 0.1.0 LANGUAGES C CXX)
 
 # Group the generated Visual Studio solution. Every target assigns a FOLDER; see the per-module
 # CMakeLists.txt files (Engine) and tests/CMakeLists.txt (Tests, TestSupport).
@@ -91,6 +91,7 @@ include(ArBuildIdentity)
 ar_require_cxx23_preview()
 
 add_subdirectory(engine/core)
+add_subdirectory(tools/shader_reflect)
 add_subdirectory(engine/assets)
 add_subdirectory(engine/platform)
 add_subdirectory(engine/rhi)

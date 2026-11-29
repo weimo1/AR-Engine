@@ -12,6 +12,10 @@
 
 namespace ar::rhi {
 
+namespace detail {
+struct RhiAccess;
+}
+
 inline constexpr std::uint32_t kTransientTtlFrames = 8u;
 
 struct TransientBufferRequest {
@@ -49,11 +53,13 @@ public:
     [[nodiscard]] std::uint64_t cacheMisses() const noexcept;
     [[nodiscard]] std::uint64_t evictedCount() const noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
 
-private:
     std::unique_ptr<Impl> m_impl;
 };
 

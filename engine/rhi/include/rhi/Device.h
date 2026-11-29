@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "rhi/BufferPool.h"
 #include "rhi/Capabilities.h"
 #include "rhi/CommandContext.h"
+#include "rhi/FrameData.h"
 #include "rhi/GpuTimings.h"
 #include "rhi/Handles.h"
 #include "rhi/Image.h"
@@ -43,12 +45,23 @@ struct DeviceDesc {
     bool enableSwapchain = false;
     std::vector<std::string> requiredInstanceExtensions;
     std::vector<std::string> requiredDeviceExtensions;
+    // Optional directory for persistent VkPipelineCache storage (empty disables disk persistence).
+    std::filesystem::path pipelineCacheDirectory;
 };
+
+namespace detail {
+struct RhiAccess;
+}
 
 struct DeviceCreateFailure {
     core::Error error;
     std::vector<core::Error> cleanupErrors;
     std::vector<core::ResidualResource> residualResources;
+};
+
+struct ShaderReloadResult {
+    std::size_t rebuiltPipelineCount = 0u;
+    std::uint64_t newContentHash64 = 0u;
 };
 
 // Thin composition root for the 6-layer Vulkan 1.3/1.4 hardware RHI.
@@ -70,6 +83,9 @@ public:
     Device& operator=(Device&&) = delete;
 
     [[nodiscard]] const DeviceCaps& caps() const noexcept;
+    [[nodiscard]] FormatFeatures formatFeatures(Format format) const noexcept;
+    [[nodiscard]] std::expected<ImageFormatSupport, core::Error>
+    queryImageFormatSupport(const ImageFormatQuery& query) const;
     [[nodiscard]] QueueScheduler& queues() noexcept;
     [[nodiscard]] const QueueScheduler& queues() const noexcept;
     [[nodiscard]] FrameClock& frameClock() noexcept;
@@ -108,6 +124,18 @@ public:
     [[nodiscard]] const GpuTimingFrame& lastGpuTimings() const noexcept;
     [[nodiscard]] const GpuTimingFrame& harvestGpuTimings();
 
+    // Transactional development-time hot reload: validates candidate SPIR-V + reflection metadata
+    // and builds candidate VkShaderModule + all dependent candidate VkPipelines BEFORE modifying
+    // any live handle. On failure, destroys candidates and preserves existing handles unchanged; on
+    // success, atomically swaps handles and retires old GPU objects via RetireQueue.
+    [[nodiscard]] std::expected<ShaderReloadResult, core::Error> reloadShader(
+        ShaderHandle target, std::span<const std::uint32_t> newSpirv, const ShaderMeta& newMeta);
+
+    [[nodiscard]] std::expected<ShaderReloadResult, core::Error> reloadShaderFromFiles(
+        ShaderHandle target,
+        const std::filesystem::path& spvPath,
+        const std::filesystem::path& metaPath = {});
+
     // Refreshes queue timeline progress, throttles in-flight frames via FrameClock (without
     // vkDeviceWaitIdle), and reclaims eligible RetireQueue entries in dependency reverse order.
     [[nodiscard]] std::expected<std::uint64_t, core::Error> beginFrame();
@@ -122,15 +150,17 @@ public:
     // Idempotent deterministic teardown. Repeated calls return the cached CloseResult.
     CloseResult close();
 
+private:
+    friend struct detail::RhiAccess;
+
+    explicit Device(std::unique_ptr<Impl> impl) noexcept;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
     [[nodiscard]] const Impl& impl() const noexcept {
         return *m_impl;
     }
-
-private:
-    explicit Device(std::unique_ptr<Impl> impl) noexcept;
 
     std::unique_ptr<Impl> m_impl;
 };

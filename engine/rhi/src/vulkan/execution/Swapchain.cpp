@@ -12,6 +12,7 @@
 
 #include "vulkan/VulkanResult.h"
 #include "vulkan/core/QueueScheduler.h"
+#include "vulkan/core/RhiAccess.h"
 #include "vulkan/resources/VulkanFormat.h"
 
 namespace ar::rhi {
@@ -183,7 +184,7 @@ void Swapchain::Impl::releaseImportedImages() noexcept {
     if (images != nullptr) {
         for (auto& img : swapImages) {
             if (img.imageHandle.valid()) {
-                images->impl().removeExternalImage(img.imageHandle);
+                detail::RhiAccess::impl(*images).removeExternalImage(img.imageHandle);
             }
         }
     }
@@ -411,7 +412,7 @@ std::expected<SwapchainStatus, core::Error> Swapchain::Impl::recreate(Extent2D r
         info.usage = finalUsage;
         info.external = true;
 
-        auto imported = images->impl().importExternalImage(
+        auto imported = detail::RhiAccess::impl(*images).importExternalImage(
             vkImgs[i], info, "rhi.swapchain.image." + std::to_string(i));
         if (!imported) {
             releaseImportedImages();
@@ -449,7 +450,17 @@ void Swapchain::Impl::markSubmitted(SyncPoint point) noexcept {
     }
 }
 
+void Swapchain::Impl::closeFromDevice(void* raw, bool deviceLost) noexcept {
+    auto* self = static_cast<Swapchain::Impl*>(raw);
+    self->childRegistry = nullptr;
+    self->closeInternal(deviceLost);
+}
+
 void Swapchain::Impl::closeInternal(bool deviceLost) noexcept {
+    if (childRegistry != nullptr) {
+        childRegistry->unregisterChild(this);
+        childRegistry = nullptr;
+    }
     if (closed) {
         return;
     }
@@ -497,6 +508,10 @@ void Swapchain::Impl::closeInternal(bool deviceLost) noexcept {
     }
     surface = VK_NULL_HANDLE;
     extent = {0u, 0u};
+    vulkan = nullptr;
+    queues = nullptr;
+    retireQueue = nullptr;
+    images = nullptr;
 }
 
 Swapchain::Swapchain(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
@@ -639,6 +654,12 @@ std::expected<SwapchainStatus, core::Error> Swapchain::present(std::uint32_t ima
 }
 
 std::expected<SwapchainStatus, core::Error> Swapchain::resize(Extent2D newExtent) {
+    if (m_impl->closed) {
+        return std::unexpected(swapError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Output,
+            "Swapchain::resize called after close()"));
+    }
     return m_impl->recreate(newExtent);
 }
 

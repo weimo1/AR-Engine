@@ -120,6 +120,15 @@ set(AR_REQUIRED_RHI_CASES
     rhi-cmd-offscreen-compute-and-graphics
     rhi-gpu-timings-dynamic-passes
     rhi-swapchain-resize-no-leak
+    shader-shared-dto-layout-parity
+    rhi-format-features-and-access
+    rhi-shader-library-load-and-route
+    rhi-shader-validator-mismatch-reject
+    rhi-pipeline-key-dedup-and-collision
+    rhi-pipeline-dynamic-viewport-no-rebuild
+    rhi-driver-cache-roundtrip
+    rhi-driver-cache-corrupt-and-mismatch-fallback
+    rhi-pipeline-hot-reload-retire-safety
 )
 
 # A stub loader, so loader/instance/enumeration/cleanup branches run without a GPU.
@@ -141,15 +150,19 @@ add_executable(ar_rhi_tests
     rhi/test_rhi_pools_and_uploads.cpp
     rhi/test_rhi_binding.cpp
     rhi/test_rhi_execution.cpp
+    rhi/test_rhi_shader_and_pipeline.cpp
 )
 target_link_libraries(ar_rhi_tests
     PRIVATE
         ar_rhi
         ar_platform
+        nlohmann_json::nlohmann_json
         Catch2::Catch2WithMain
 )
 target_include_directories(ar_rhi_tests
-    PRIVATE "${PROJECT_SOURCE_DIR}/engine/rhi/src"
+    PRIVATE
+        "${PROJECT_SOURCE_DIR}/engine/rhi/src"
+        "${PROJECT_SOURCE_DIR}/shaders/shared"
 )
 target_compile_definitions(ar_rhi_tests PRIVATE AR_ENABLE_TEST_HOOKS=1)
 add_dependencies(ar_rhi_tests ar_rhi_fixture)
@@ -162,7 +175,7 @@ endforeach()
 
 set_tests_properties(rhi-device-create rhi-device-vulkan14-heap rhi-vma-buffer rhi-vma-image-view
     PROPERTIES LABELS gpu TIMEOUT 30)
-set_tests_properties(rhi-upload-readback rhi-upload-retirement rhi-set-binding-device rhi-gpu-culling-reference rhi-descriptor-heap-readback rhi-descriptor-heap-retirement rhi-device-caps-immutable rhi-queue-timeline-sync-point rhi-resource-multimip-and-view-cache rhi-sampler-presets-dedup rhi-image-destroy-cascade-views rhi-transient-pool-reuse-and-ttl rhi-staging-ring-wrap rhi-async-uploader-cross-queue-sync rhi-readback-async-poll rhi-binding-set-and-heap-parity rhi-binding-slot-retire-no-hazard rhi-cmd-offscreen-compute-and-graphics rhi-gpu-timings-dynamic-passes rhi-swapchain-resize-no-leak PROPERTIES LABELS gpu TIMEOUT 45
+set_tests_properties(rhi-upload-readback rhi-upload-retirement rhi-set-binding-device rhi-gpu-culling-reference rhi-descriptor-heap-readback rhi-descriptor-heap-retirement rhi-device-caps-immutable rhi-queue-timeline-sync-point rhi-resource-multimip-and-view-cache rhi-sampler-presets-dedup rhi-image-destroy-cascade-views rhi-transient-pool-reuse-and-ttl rhi-staging-ring-wrap rhi-async-uploader-cross-queue-sync rhi-readback-async-poll rhi-binding-set-and-heap-parity rhi-binding-slot-retire-no-hazard rhi-cmd-offscreen-compute-and-graphics rhi-gpu-timings-dynamic-passes rhi-swapchain-resize-no-leak rhi-format-features-and-access rhi-shader-library-load-and-route rhi-shader-validator-mismatch-reject rhi-pipeline-dynamic-viewport-no-rebuild rhi-driver-cache-roundtrip rhi-driver-cache-corrupt-and-mismatch-fallback rhi-pipeline-hot-reload-retire-safety PROPERTIES LABELS gpu TIMEOUT 45
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 set(AR_REQUIRED_RUNTIME_CASES
@@ -295,6 +308,28 @@ add_test(NAME shader-build-pipeline
         --built-manifest "${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/shader-manifest.json"
         --config "$<CONFIG>"
 )
+add_test(NAME shader-reflect-rejects-offset-drift
+    COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_SOURCE_DIR}/triangle/check_shader_reflect.py"
+        --mode offset-drift
+        --compiler "${PROJECT_SOURCE_DIR}/scripts/compile_shader.py"
+        --glslc "${AR_GLSLC}"
+        --spirv-val "${AR_SPIRV_VAL}"
+        --reflector "$<TARGET_FILE:ar_shader_reflect>"
+        --shader-root "${PROJECT_SOURCE_DIR}/shaders"
+        --output-root "${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
+        --config "$<CONFIG>"
+)
+add_test(NAME shader-reflect-rejects-push-overflow
+    COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_SOURCE_DIR}/triangle/check_shader_reflect.py"
+        --mode push-overflow
+        --compiler "${PROJECT_SOURCE_DIR}/scripts/compile_shader.py"
+        --glslc "${AR_GLSLC}"
+        --spirv-val "${AR_SPIRV_VAL}"
+        --reflector "$<TARGET_FILE:ar_shader_reflect>"
+        --shader-root "${PROJECT_SOURCE_DIR}/shaders"
+        --output-root "${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
+        --config "$<CONFIG>"
+)
 set_tests_properties(sample-clear-frames sample-triangle-frames sample-triangle-screenshot sample-set-binding-pixels sample-set-binding-retirement sample-gpu-driven-pixels PROPERTIES
     LABELS gpu TIMEOUT 50 ENVIRONMENT "VK_VALIDATION_VALIDATE_SYNC=1"
 )
@@ -327,6 +362,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_rhi_device.cpp
     public_headers/header_rhi_buffer.cpp
     public_headers/header_rhi_buffer_pool.cpp
+    public_headers/header_rhi_frame_data.cpp
     public_headers/header_rhi_frame_timings.cpp
     public_headers/header_rhi_image.cpp
     public_headers/header_rhi_image_pool.cpp
@@ -498,6 +534,7 @@ set_tests_properties(scene-static-roundtrip scene-hierarchy-and-migration PROPER
 target_link_libraries(ar_rhi_tests PRIVATE ar_render)
 add_dependencies(ar_rhi_tests ar_triangle_shaders)
 target_compile_definitions(ar_rhi_tests PRIVATE
+    AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
     AR_GPU_CULL_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/gpu_cull.comp.spv"
     AR_HEAP_PROBE_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/heap_probe.comp.spv"
     AR_BINDLESS_PARITY_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/rhi_bindless_parity.comp.spv"

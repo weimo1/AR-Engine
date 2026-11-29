@@ -12,6 +12,10 @@
 
 namespace ar::rhi {
 
+namespace detail {
+struct RhiAccess;
+}
+
 struct SamplerDesc {
     Filter magFilter = Filter::Linear;
     Filter minFilter = Filter::Linear;
@@ -63,6 +67,9 @@ public:
     [[nodiscard]] std::optional<SamplerDesc> desc(SamplerHandle handle) const noexcept;
     [[nodiscard]] std::size_t liveCount() const noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
@@ -70,7 +77,6 @@ public:
         return *m_impl;
     }
 
-private:
     std::unique_ptr<Impl> m_impl;
 };
 

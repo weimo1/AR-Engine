@@ -23,6 +23,7 @@ EXPECTED_STEMS = (
     "header_rhi_device",
     "header_rhi_buffer",
     "header_rhi_buffer_pool",
+    "header_rhi_frame_data",
     "header_rhi_image",
     "header_rhi_image_pool",
     "header_rhi_sampler",

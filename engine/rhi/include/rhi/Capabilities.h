@@ -8,7 +8,9 @@
 #include <string>
 #include <vector>
 
+#include "core/BitFlags.h"
 #include "core/Error.h"
+#include "rhi/Types.h"
 
 namespace ar::rhi {
 
@@ -149,6 +151,41 @@ enum class BindingBackendPreference : std::uint8_t {
     DescriptorHeap14 = 2u,
 };
 
+enum class FormatFeatures : std::uint32_t {
+    None = 0u,
+    Sampled = 1u << 0u,
+    SampledLinearFilter = 1u << 1u,
+    StorageImage = 1u << 2u,
+    ColorAttachment = 1u << 3u,
+    ColorAttachmentBlend = 1u << 4u,
+    DepthStencilAttachment = 1u << 5u,
+    BlitSrc = 1u << 6u,
+    BlitDst = 1u << 7u,
+    TransferSrc = 1u << 8u,
+    TransferDst = 1u << 9u,
+};
+
+struct ImageFormatQuery {
+    ImageType type = ImageType::Image2D;
+    Format format = Format::Undefined;
+    ImageUsage usage = ImageUsage::Sampled;
+    SampleCount samples = SampleCount::Count1;
+    bool linearTiling = false;
+};
+
+// Combined deterministic Vulkan image-creation validity + physical-device
+// vkGetPhysicalDeviceImageFormatProperties result. `supported == true` guarantees the requested
+// (type, format, usage, samples, tiling) combination passes both Vulkan image-creation rules (e.g.
+// no 3D depth/MSAA, no linear MSAA, no color/depth attachment mismatch) and driver limits.
+struct ImageFormatSupport {
+    bool supported = false;
+    Extent3D maxExtent{};
+    std::uint32_t maxMipLevels = 0u;
+    std::uint32_t maxArrayLayers = 0u;
+    std::uint32_t supportedSampleCounts = 0u;
+    std::uint64_t maxResourceSize = 0u;
+};
+
 // Materialized once during Device::create() and immutable for the lifetime of the device.
 struct DeviceCaps {
     std::uint32_t apiVersion = 0u;
@@ -201,7 +238,10 @@ struct DeviceCaps {
     bool supportsStorageBufferUpdateAfterBind = false;
     bool supportsUniformBufferUpdateAfterBind = false;
 
+    std::array<FormatFeatures, kFormatCount> formatFeatures{};
     std::optional<DescriptorHeapLimits> descriptorHeap;
 };
 
 } // namespace ar::rhi
+
+AR_ENABLE_BITMASK_OPERATORS(ar::rhi::FormatFeatures)

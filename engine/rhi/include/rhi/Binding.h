@@ -13,6 +13,10 @@
 
 namespace ar::rhi {
 
+namespace detail {
+struct RhiAccess;
+}
+
 // Pure hardware descriptor categories managed dynamically by BindingSystem.
 enum class BindlessKind : std::uint8_t {
     SampledImage = 0u,
@@ -97,15 +101,17 @@ public:
     [[nodiscard]] std::uint32_t activeSlotCount(BindlessKind kind) const noexcept;
     [[nodiscard]] std::uint32_t retiredPendingCount(BindlessKind kind) const noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
+    explicit BindingSystem(std::unique_ptr<Impl> impl) noexcept;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
     [[nodiscard]] const Impl& impl() const noexcept {
         return *m_impl;
     }
-
-private:
-    explicit BindingSystem(std::unique_ptr<Impl> impl) noexcept;
 
     std::unique_ptr<Impl> m_impl;
 };

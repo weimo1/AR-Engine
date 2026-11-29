@@ -1,0 +1,43 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+
+#include "shared/BindlessSlots.h"
+#include "shared/FrameGpu.h"
+#include "shared/InstanceGpu.h"
+#include "shared/LightGpu.h"
+#include "shared/MaterialGpu.h"
+#include "shared/PushConstants.h"
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 3) uniform FrameBlock {
+    FrameGpu frame;
+} gFrames[];
+
+layout(set = 0, binding = 2, std430) readonly buffer InstanceBlock {
+    InstanceGpu instances[];
+} gInstances[];
+
+layout(set = 0, binding = 2, std430) buffer MaterialBlock {
+    MaterialGpu materials[];
+} gMaterials[];
+
+layout(set = 0, binding = 2, std430) readonly buffer LightBlock {
+    LightGpu lights[];
+} gLights[];
+
+layout(push_constant) uniform ProbePush {
+    DisplayPushParams params;
+} pc;
+
+void main() {
+    uint fSlot = nonuniformEXT(pc.params.hdrImageSlot);
+    uint iSlot = nonuniformEXT(pc.params.linearSamplerSlot);
+    uint mSlot = nonuniformEXT(pc.params.debugMode);
+    uint lSlot = nonuniformEXT(pc.params.flags);
+
+    vec4 fAcc = gFrames[fSlot].frame.cameraPosAndTime + gFrames[fSlot].frame.nearFarAndFlags;
+    vec4 iAcc = gInstances[iSlot].instances[0].boundsMin + gInstances[iSlot].instances[0].boundsMax;
+    vec4 lAcc = gLights[lSlot].lights[0].directionAndIntensity + gLights[lSlot].lights[0].colorAndShadowBias;
+    gMaterials[mSlot].materials[0].baseColorFactor = (fAcc + iAcc + lAcc) * pc.params.exposureScale;
+}

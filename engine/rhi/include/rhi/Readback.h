@@ -16,6 +16,10 @@
 
 namespace ar::rhi {
 
+namespace detail {
+struct RhiAccess;
+}
+
 struct ImageReadbackDesc {
     ImageAspect aspect = ImageAspect::Color;
     std::uint32_t mipLevel = 0u;
@@ -65,11 +69,13 @@ public:
     [[nodiscard]] bool isPending(ReadbackHandle handle) const noexcept;
     [[nodiscard]] std::size_t pendingCount() const noexcept;
 
+private:
+    friend struct detail::RhiAccess;
+
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
     }
 
-private:
     std::unique_ptr<Impl> m_impl;
 };
 

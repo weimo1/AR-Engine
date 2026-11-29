@@ -84,12 +84,43 @@ def resolve_include(shader_root: Path, current_file: Path, target: str) -> Path:
         current_file.parent / rel,
         shader_root / rel,
         shader_root / "common" / rel,
+        shader_root / "shared" / rel,
     ]
     for candidate in candidates:
         resolved = within(shader_root, candidate)
         if resolved.is_file():
             return resolved
     raise ValueError(f"missing #include {target!r} referenced from {current_file}")
+
+
+def strip_cplusplus_blocks(text: str) -> str:
+    """Drop #ifdef __cplusplus / #if defined(__cplusplus) branches so GLSL include tracking
+    ignores C++-only headers (e.g. core/Math.h in dual-compiled shaders/shared/*.h)."""
+    out_lines: list[str] = []
+    # Stack entries: ("cpp_skip" | "cpp_else" | "other")
+    stack: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if re.match(r"^#\s*(?:ifdef\s+__cplusplus\b|if\s+defined\s*\(\s*__cplusplus\s*\))", stripped):
+            stack.append("cpp_skip")
+            out_lines.append("")
+            continue
+        if re.match(r"^#\s*if(?:def|ndef)?\b", stripped):
+            stack.append("other")
+            out_lines.append("" if "cpp_skip" in stack else line)
+            continue
+        if re.match(r"^#\s*else\b", stripped):
+            if stack and stack[-1] == "cpp_skip":
+                stack[-1] = "cpp_else"
+            out_lines.append("" if "cpp_skip" in stack else line)
+            continue
+        if re.match(r"^#\s*endif\b", stripped):
+            if stack:
+                stack.pop()
+            out_lines.append("" if "cpp_skip" in stack else line)
+            continue
+        out_lines.append("" if "cpp_skip" in stack else line)
+    return "\n".join(out_lines)
 
 
 def collect_transitive_includes(shader_root: Path, source_path: Path) -> list[dict[str, str]]:
@@ -107,7 +138,7 @@ def collect_transitive_includes(shader_root: Path, source_path: Path) -> list[di
         stack.append(resolved)
         try:
             text = resolved.read_text(encoding="utf-8")
-            cleaned = strip_comments_keep_lines(text)
+            cleaned = strip_cplusplus_blocks(strip_comments_keep_lines(text))
             for match in INCLUDE_RE.finditer(cleaned):
                 inc_target = match.group(1)
                 inc_path = resolve_include(root_resolved, resolved, inc_target)
@@ -264,9 +295,11 @@ def compile_one(
     profile_flags: list[str],
     glslc: str,
     spirv_val: str,
+    reflector: str | None,
     temp_suffix: str,
-) -> tuple[Path, str]:
+) -> tuple[Path, str, Path | None, dict | None]:
     tmp_path = output_dir / f"{spec['id']}.{temp_suffix}.tmp.spv"
+    tmp_meta = output_dir / f"{spec['id']}.{temp_suffix}.tmp.armeta"
     cmd = [
         glslc,
         f"-fshader-stage={VALID_STAGES[spec['stage']]}",
@@ -277,6 +310,8 @@ def compile_one(
         str(shader_root),
         "-I",
         str(shader_root / "common"),
+        "-I",
+        str(shader_root / "shared"),
         *[f"-D{k}={v}" for k, v in spec["defines"].items()],
         str(spec["source_path"]),
         "-o",
@@ -310,7 +345,89 @@ def compile_one(
         raise RuntimeError(
             f"spirv-val failed for {spec['id']} ({spec['target_env']}):\n{val.stdout}{val.stderr}".strip()
         )
-    return tmp_path, sha256_file(tmp_path)
+
+    meta_info: dict | None = None
+    out_meta_tmp: Path | None = None
+    if reflector:
+        dto_spv_tmp: Path | None = None
+        try:
+            reflect_cmd = [
+                reflector,
+                "--spv",
+                str(tmp_path),
+                "--out-meta",
+                str(tmp_meta),
+                "--id",
+                spec["id"],
+            ]
+            # In optimized (-O) builds, spirv-opt strips OpName instructions; compile a temporary
+            # debug-symbol SPIR-V companion strictly for build-time DTO offset/stride reflection,
+            # leaving the shipped -O SPIR-V binary untouched and fully stripped.
+            if "-g" not in profile_flags:
+                dto_spv_tmp = output_dir / f"{spec['id']}.{temp_suffix}.dto.tmp.spv"
+                dto_cmd = [
+                    glslc,
+                    f"-fshader-stage={VALID_STAGES[spec['stage']]}",
+                    f"--target-env={spec['target_env']}",
+                    "-g",
+                    *spec["extra_flags"],
+                    "-I",
+                    str(shader_root),
+                    "-I",
+                    str(shader_root / "common"),
+                    "-I",
+                    str(shader_root / "shared"),
+                    *[f"-D{k}={v}" for k, v in spec["defines"].items()],
+                    str(spec["source_path"]),
+                    "-o",
+                    str(dto_spv_tmp),
+                ]
+                dto_comp = subprocess.run(
+                    dto_cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=60,
+                )
+                if dto_comp.returncode != 0:
+                    with suppress(OSError):
+                        tmp_path.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f"glslc(-g dto companion) failed for {spec['id']}:\n"
+                        f"{dto_comp.stdout}{dto_comp.stderr}".strip()
+                    )
+                reflect_cmd.extend(["--dto-spv", str(dto_spv_tmp)])
+
+            ref = subprocess.run(
+                reflect_cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            if ref.returncode != 0:
+                with suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+                    tmp_meta.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f"ar_shader_reflect failed for {spec['id']}:\n{ref.stdout}{ref.stderr}".strip()
+                )
+            meta_doc = json.loads(tmp_meta.read_text(encoding="utf-8"))
+            meta_info = {
+                "meta_sha256": sha256_file(tmp_meta),
+                "content_hash64": meta_doc.get("content_hash64", ""),
+                "interface_hash64": meta_doc.get("interface_hash64", ""),
+                "push_constant_bytes": meta_doc.get("push_constant_bytes", 0),
+            }
+            out_meta_tmp = tmp_meta
+        finally:
+            if dto_spv_tmp is not None:
+                with suppress(OSError):
+                    dto_spv_tmp.unlink(missing_ok=True)
+
+    return tmp_path, sha256_file(tmp_path), out_meta_tmp, meta_info
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -345,6 +462,7 @@ def build_shaders(args: argparse.Namespace) -> int:
     profile_flags = ["-g"] if profile == "debug" else ["-O"]
     glslc_version = query_tool_version(args.glslc)
     spirv_val_version = query_tool_version(args.spirv_val)
+    reflector_version = query_tool_version(args.reflector) if args.reflector else ""
 
     manifest_out_path = output_dir / "shader-manifest.json"
     prev_entries: dict[str, dict] = {}
@@ -362,7 +480,7 @@ def build_shaders(args: argparse.Namespace) -> int:
 
     dirty_indices: list[int] = []
     fingerprints: list[str] = []
-    reused_hashes: dict[int, str] = {}
+    reused_hashes: dict[int, tuple[str, dict | None]] = {}
     for idx, spec in enumerate(specs):
         fp = canonical_hash(
             {
@@ -372,25 +490,45 @@ def build_shaders(args: argparse.Namespace) -> int:
                 "profile_flags": profile_flags,
                 "glslc_version": glslc_version,
                 "spirv_val_version": spirv_val_version,
+                "reflector_version": reflector_version,
                 "source_sha256": spec["source_sha256"],
                 "includes": spec["includes"],
             }
         )
         fingerprints.append(fp)
         spv_path = output_dir / f"{spec['id']}.spv"
+        meta_path = output_dir / f"{spec['id']}.armeta"
         prev = prev_entries.get(spec["id"])
+        meta_ok = True
+        if args.reflector:
+            meta_ok = (
+                prev is not None
+                and meta_path.is_file()
+                and sha256_file(meta_path) == prev.get("meta_sha256")
+            )
         if (
             prev is not None
             and prev.get("input_fingerprint") == fp
             and spv_path.is_file()
             and sha256_file(spv_path) == prev.get("spirv_sha256")
+            and meta_ok
         ):
-            reused_hashes[idx] = prev["spirv_sha256"]
+            reused_meta = (
+                {
+                    "meta_sha256": prev.get("meta_sha256", ""),
+                    "content_hash64": prev.get("content_hash64", ""),
+                    "interface_hash64": prev.get("interface_hash64", ""),
+                    "push_constant_bytes": prev.get("push_constant_bytes", 0),
+                }
+                if args.reflector
+                else None
+            )
+            reused_hashes[idx] = (prev["spirv_sha256"], reused_meta)
         else:
             dirty_indices.append(idx)
 
-    # Transactional compile + validate: stage all temp outputs first; only publish if ALL pass.
-    staged_tmps: dict[int, tuple[Path, str]] = {}
+    # Transactional compile + validate + reflect: stage all temp outputs first; only publish if ALL pass.
+    staged_tmps: dict[int, tuple[Path, str, Path | None, dict | None]] = {}
     errors: list[str] = []
     pid = os.getpid()
     if dirty_indices:
@@ -405,6 +543,7 @@ def build_shaders(args: argparse.Namespace) -> int:
                     profile_flags=profile_flags,
                     glslc=args.glslc,
                     spirv_val=args.spirv_val,
+                    reflector=args.reflector,
                     temp_suffix=f"{pid}.{idx}",
                 ): idx
                 for idx in dirty_indices
@@ -416,46 +555,56 @@ def build_shaders(args: argparse.Namespace) -> int:
                     errors.append(str(exc))
 
     if errors:
-        for tmp_path, _ in staged_tmps.values():
+        for tmp_path, _, tmp_meta, _ in staged_tmps.values():
             with suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
+                if tmp_meta is not None:
+                    tmp_meta.unlink(missing_ok=True)
         for msg in errors:
             print(f"compile_shader: ERROR: {msg}", file=sys.stderr)
         return 1
 
-    # Commit every validated SPIR-V atomically, then atomically publish shader-manifest.json.
+    # Commit every validated SPIR-V + .armeta atomically, then atomically publish shader-manifest.json.
     manifest_entries: list[dict] = []
     for idx, spec in enumerate(specs):
         final_spv = output_dir / f"{spec['id']}.spv"
+        final_meta = output_dir / f"{spec['id']}.armeta"
         if idx in staged_tmps:
-            tmp_path, spirv_hash = staged_tmps[idx]
+            tmp_path, spirv_hash, tmp_meta, meta_info = staged_tmps[idx]
             os.replace(tmp_path, final_spv)
+            if tmp_meta is not None:
+                os.replace(tmp_meta, final_meta)
         else:
-            spirv_hash = reused_hashes[idx]
+            spirv_hash, meta_info = reused_hashes[idx]
         artifact_identity = canonical_hash(
             {
                 "input_fingerprint": fingerprints[idx],
                 "spirv_sha256": spirv_hash,
             }
         )
-        manifest_entries.append(
-            {
-                "id": spec["id"],
-                "source": spec["source"],
-                "source_sha256": spec["source_sha256"],
-                "stage": spec["stage"],
-                "entry": spec["entry"],
-                "target_env": spec["target_env"],
-                "defines": spec["defines"],
-                "extra_flags": spec["extra_flags"],
-                "product": spec["product"],
-                "includes": spec["includes"],
-                "logical_variant_id": spec["logical_variant_id"],
-                "input_fingerprint": fingerprints[idx],
-                "spirv_sha256": spirv_hash,
-                "artifact_identity": artifact_identity,
-            }
-        )
+        entry_doc = {
+            "id": spec["id"],
+            "source": spec["source"],
+            "source_sha256": spec["source_sha256"],
+            "stage": spec["stage"],
+            "entry": spec["entry"],
+            "target_env": spec["target_env"],
+            "defines": spec["defines"],
+            "extra_flags": spec["extra_flags"],
+            "product": spec["product"],
+            "includes": spec["includes"],
+            "logical_variant_id": spec["logical_variant_id"],
+            "input_fingerprint": fingerprints[idx],
+            "spirv_sha256": spirv_hash,
+            "artifact_identity": artifact_identity,
+        }
+        if meta_info is not None:
+            entry_doc["meta_file"] = f"{spec['id']}.armeta"
+            entry_doc["meta_sha256"] = meta_info["meta_sha256"]
+            entry_doc["content_hash64"] = meta_info["content_hash64"]
+            entry_doc["interface_hash64"] = meta_info["interface_hash64"]
+            entry_doc["push_constant_bytes"] = meta_info["push_constant_bytes"]
+        manifest_entries.append(entry_doc)
 
     manifest_doc = {
         "schema_version": 1,
@@ -464,6 +613,7 @@ def build_shaders(args: argparse.Namespace) -> int:
         "profile_flags": profile_flags,
         "glslc_version": glslc_version,
         "spirv_val_version": spirv_val_version,
+        "reflector_version": reflector_version,
         "shaders": manifest_entries,
     }
     manifest_bytes = (json.dumps(manifest_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -476,6 +626,9 @@ def build_shaders(args: argparse.Namespace) -> int:
         for entry in manifest_entries:
             spv_name = f"{entry['id']}.spv"
             sync_file_if_changed(output_dir / spv_name, deploy_dir / spv_name)
+            if args.reflector:
+                meta_name = f"{entry['id']}.armeta"
+                sync_file_if_changed(output_dir / meta_name, deploy_dir / meta_name)
         sync_file_if_changed(manifest_out_path, deploy_dir / "shader-manifest.json")
 
     return 0
@@ -489,6 +642,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--glslc", required=True)
     parser.add_argument("--spirv-val", required=True)
+    parser.add_argument("--reflector", default=None)
     parser.add_argument("--binding-limits", type=Path, default=None)
     parser.add_argument("--deploy-dir", type=Path, default=None)
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))

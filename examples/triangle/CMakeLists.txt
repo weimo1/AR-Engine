@@ -9,6 +9,7 @@ ar_configure_shaders(
     MANIFEST "${PROJECT_SOURCE_DIR}/shaders/shaders.json"
     SHADER_ROOT "${PROJECT_SOURCE_DIR}/shaders"
     BINDING_LIMITS "${PROJECT_SOURCE_DIR}/engine/rhi/src/vulkan/binding/SetBindingLimits.h"
+    REFLECT_TARGET ar_shader_reflect
     DEPLOY_DIR "${triangle_runtime_shader_dir}"
     FOLDER "Examples"
 )

@@ -1,9 +1,11 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -12,6 +14,10 @@
 #include "rhi/Types.h"
 
 namespace ar::rhi {
+
+namespace detail {
+struct RhiAccess;
+}
 
 struct SpecializationEntry {
     std::uint32_t constantId = 0u;
@@ -113,8 +119,16 @@ struct ComputePipelineDesc {
     std::string_view debugName;
 };
 
+struct DriverCacheStatus {
+    bool persistenceEnabled = false;
+    bool loadedFromDisk = false;
+    bool fellBackToEmpty = false;
+    std::size_t loadedPayloadBytes = 0u;
+};
+
 // Device-owned value-keyed PSO cache supporting both Vulkan 1.3 Descriptor Set and Vulkan 1.4
-// Descriptor Heap pipelines from identical SPIR-V modules.
+// Descriptor Heap pipelines from identical SPIR-V modules, backed by optional persistent disk
+// VkPipelineCache.
 // Threading: device owner thread only.
 class PipelineCache {
 public:
@@ -133,9 +147,22 @@ public:
     [[nodiscard]] std::expected<PipelineHandle, core::Error>
     getOrCreateComputePipeline(const ComputePipelineDesc& desc);
 
+    // Pre-warms a batch of graphics and compute pipelines, returning total newly compiled PSOs.
+    [[nodiscard]] std::expected<std::size_t, core::Error> prewarm(
+        std::span<const GraphicsPipelineDesc> graphicsDescs,
+        std::span<const ComputePipelineDesc> computeDescs = {});
+
     void destroy(PipelineHandle handle);
 
     [[nodiscard]] std::size_t cachedPipelineCount() const noexcept;
+    [[nodiscard]] std::uint64_t cacheHits() const noexcept;
+    [[nodiscard]] std::uint64_t cacheMisses() const noexcept;
+    [[nodiscard]] DriverCacheStatus driverCacheStatus() const noexcept;
+
+private:
+    friend struct detail::RhiAccess;
+
+    explicit PipelineCache(std::unique_ptr<Impl> impl) noexcept;
 
     [[nodiscard]] Impl& impl() noexcept {
         return *m_impl;
@@ -143,9 +170,6 @@ public:
     [[nodiscard]] const Impl& impl() const noexcept {
         return *m_impl;
     }
-
-private:
-    explicit PipelineCache(std::unique_ptr<Impl> impl) noexcept;
 
     std::unique_ptr<Impl> m_impl;
 };

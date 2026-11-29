@@ -3,7 +3,7 @@
 
 function(ar_configure_shaders)
     set(options)
-    set(oneValueArgs TARGET MANIFEST SHADER_ROOT BINDING_LIMITS DEPLOY_DIR FOLDER)
+    set(oneValueArgs TARGET MANIFEST SHADER_ROOT BINDING_LIMITS DEPLOY_DIR FOLDER REFLECT_TARGET)
     set(multiValueArgs)
     cmake_parse_arguments(ARG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
@@ -54,6 +54,9 @@ function(ar_configure_shaders)
         --spirv-val "${AR_SPIRV_VAL}"
         --binding-limits "${ARG_BINDING_LIMITS}"
     )
+    if(ARG_REFLECT_TARGET)
+        list(APPEND _cmd --reflector "$<TARGET_FILE:${ARG_REFLECT_TARGET}>")
+    endif()
     if(ARG_DEPLOY_DIR)
         list(APPEND _cmd --deploy-dir "${ARG_DEPLOY_DIR}")
     endif()
@@ -63,6 +66,9 @@ function(ar_configure_shaders)
         COMMENT "Building and validating AR Engine shaders ($<CONFIG>)"
         VERBATIM
     )
+    if(ARG_REFLECT_TARGET)
+        add_dependencies("${ARG_TARGET}" "${ARG_REFLECT_TARGET}")
+    endif()
     if(ARG_FOLDER)
         set_target_properties("${ARG_TARGET}" PROPERTIES FOLDER "${ARG_FOLDER}")
     endif()
