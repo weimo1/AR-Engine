@@ -52,7 +52,7 @@ editor/                             # 【Phase 6 迁离 examples/triangle/editor
 │   ├── EditorSelection.h/.cpp      # 仅维护稳定 scene::NodeId 选中集合与焦点版本
 │   └── ViewportController.h/.cpp   # 视口防抖缩放、输入捕获分流、FreeCamera、ImGuizmo 与拾取调度
 └── panels/                         # 一面板一文件，只读快照 + 发显式命令
-    ├── ViewportPanel.h/.cpp        # 离屏视口显示（BindlessHandle）、Gizmo 叠层与像素/射线拾取
+    ├── ViewportPanel.h/.cpp        # 离屏视口显示（OverlayTextureId）、Gizmo 叠层与像素/射线拾取
     ├── SceneHierarchyPanel.h/.cpp  # 场景大纲（仅在 sceneVersion 变化时刷新）、拖拽 Reparent、显隐开关
     ├── InspectorPanel.h/.cpp       # 节点变换/材质因子/贴图槽替换/灯光属性编辑
     ├── ContentBrowserPanel.h/.cpp  # [E4] 显式资产根目录浏览、缩略图预览（复用 render::ViewDesc）与拖拽导入

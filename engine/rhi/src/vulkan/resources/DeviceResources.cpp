@@ -151,7 +151,8 @@ VkDeviceSize DeviceResources::bufferSizeLimit() {
     return m_maxBufferSize;
 }
 
-std::expected<BufferHandle, core::Error> DeviceResources::createBuffer(BufferDesc desc) {
+std::expected<LegacyBufferHandle, core::Error>
+DeviceResources::createBuffer(LegacyBufferDesc desc) {
     if (!desc.bytes ||
         (desc.memory != BufferMemory::HostVisible && desc.memory != BufferMemory::DeviceLocal)) {
         return std::unexpected(invalid("buffer requires a positive size and a valid memory class"));
@@ -172,11 +173,11 @@ std::expected<BufferHandle, core::Error> DeviceResources::createBuffer(BufferDes
     }
     created->lifetime.generation = nextGeneration++;
     m_buffers[*index] = *created;
-    return BufferHandle{*index, created->lifetime.generation};
+    return LegacyBufferHandle{*index, created->lifetime.generation};
 }
 
 std::expected<DeviceResources::BufferSlot, core::Error>
-DeviceResources::allocateBuffer(BufferDesc desc, VkBufferUsageFlags extraUsage) {
+DeviceResources::allocateBuffer(LegacyBufferDesc desc, VkBufferUsageFlags extraUsage) {
     VkBufferCreateInfo buffer{};
     buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     buffer.size = desc.bytes;
@@ -221,8 +222,8 @@ void DeviceResources::collectRetired() noexcept {
     }
 }
 
-std::expected<DeviceResources::BufferSlot*, core::Error>
-DeviceResources::validateAccess(BufferHandle handle, std::uint64_t offset, std::size_t bytes) {
+std::expected<DeviceResources::BufferSlot*, core::Error> DeviceResources::validateAccess(
+    LegacyBufferHandle handle, std::uint64_t offset, std::size_t bytes) {
     auto* slot = findSlot(m_buffers, handle);
     if (!slot) {
         return std::unexpected(invalid("buffer handle is invalid or expired"));
@@ -240,7 +241,7 @@ DeviceResources::validateAccess(BufferHandle handle, std::uint64_t offset, std::
 }
 
 std::expected<void, core::Error> DeviceResources::writeBuffer(
-    BufferHandle handle, std::uint64_t offset, std::span<const std::byte> bytes) {
+    LegacyBufferHandle handle, std::uint64_t offset, std::span<const std::byte> bytes) {
     auto slot = validateAccess(handle, offset, bytes.size());
     if (!slot) {
         return std::unexpected(std::move(slot.error()));
@@ -267,8 +268,8 @@ std::expected<void, core::Error> DeviceResources::writeAllocation(
     return {};
 }
 
-std::expected<void, core::Error>
-DeviceResources::readBuffer(BufferHandle handle, std::uint64_t offset, std::span<std::byte> bytes) {
+std::expected<void, core::Error> DeviceResources::readBuffer(
+    LegacyBufferHandle handle, std::uint64_t offset, std::span<std::byte> bytes) {
     auto slot = validateAccess(handle, offset, bytes.size());
     if (!slot) {
         return std::unexpected(std::move(slot.error()));
@@ -297,7 +298,7 @@ std::expected<void, core::Error> DeviceResources::readAllocation(
     return {};
 }
 
-std::expected<void, core::Error> DeviceResources::destroyBuffer(BufferHandle handle) {
+std::expected<void, core::Error> DeviceResources::destroyBuffer(LegacyBufferHandle handle) {
     auto* slot = findSlot(m_buffers, handle);
     if (!slot) {
         return std::unexpected(invalid("buffer handle is invalid or expired"));
@@ -307,8 +308,8 @@ std::expected<void, core::Error> DeviceResources::destroyBuffer(BufferHandle han
     return {};
 }
 
-std::expected<ImageHandle, core::Error>
-DeviceResources::createImage(ImageDesc desc, bool mutableSrgb) {
+std::expected<LegacyImageHandle, core::Error>
+DeviceResources::createImage(LegacyImageDesc desc, bool mutableSrgb) {
     if (!desc.width || !desc.height) {
         return std::unexpected(invalid("image dimensions must be positive"));
     }
@@ -386,11 +387,11 @@ DeviceResources::createImage(ImageDesc desc, bool mutableSrgb) {
     created.desc = desc;
     created.mutableSrgb = mutableSrgb;
     m_images[*index] = created;
-    return ImageHandle{*index, created.lifetime.generation};
+    return LegacyImageHandle{*index, created.lifetime.generation};
 }
 
-std::expected<ImageViewHandle, core::Error>
-DeviceResources::createImageView(ImageHandle image, VkFormat formatOverride) {
+std::expected<LegacyImageViewHandle, core::Error>
+DeviceResources::createImageView(LegacyImageHandle image, VkFormat formatOverride) {
     const auto* source = findSlot(m_images, image);
     if (!source) {
         return std::unexpected(invalid("image handle is invalid or expired"));
@@ -420,11 +421,11 @@ DeviceResources::createImageView(ImageHandle image, VkFormat formatOverride) {
     created.image = image;
     created.lifetime.generation = nextGeneration++;
     m_views[*index] = created;
-    return ImageViewHandle{*index, created.lifetime.generation};
+    return LegacyImageViewHandle{*index, created.lifetime.generation};
 }
 
-std::expected<ImageHandle, core::Error> DeviceResources::createSampledImage(
-    ImageDesc desc, std::span<const std::byte> pixels, bool mutableSrgb) {
+std::expected<LegacyImageHandle, core::Error> DeviceResources::createSampledImage(
+    LegacyImageDesc desc, std::span<const std::byte> pixels, bool mutableSrgb) {
     if (static_cast<std::uint64_t>(desc.width) * desc.height != pixels.size() / 4 ||
         pixels.size() % 4 != 0) {
         return std::unexpected(invalid("sampled upload requires the full RGBA8 byte count"));
@@ -451,7 +452,8 @@ std::expected<ImageHandle, core::Error> DeviceResources::createSampledImage(
     return *image;
 }
 
-std::expected<VkImageView, core::Error> DeviceResources::retainSampledView(ImageViewHandle handle) {
+std::expected<VkImageView, core::Error>
+DeviceResources::retainSampledView(LegacyImageViewHandle handle) {
     auto* view = findSlot(m_views, handle);
     if (!view) {
         return std::unexpected(invalid("image view handle is invalid or expired"));
@@ -474,7 +476,7 @@ void DeviceResources::releaseSampledView(VkImageView handle) noexcept {
     }
 }
 
-std::expected<VkImage, core::Error> DeviceResources::retainSampledImage(ImageHandle handle) {
+std::expected<VkImage, core::Error> DeviceResources::retainSampledImage(LegacyImageHandle handle) {
     auto* image = findSlot(m_images, handle);
     if (!image) {
         return std::unexpected(invalid("image handle is invalid or expired"));
@@ -486,14 +488,14 @@ std::expected<VkImage, core::Error> DeviceResources::retainSampledImage(ImageHan
     return image->image;
 }
 
-void DeviceResources::releaseSampledImage(ImageHandle handle) noexcept {
+void DeviceResources::releaseSampledImage(LegacyImageHandle handle) noexcept {
     auto* image = findSlot(m_images, handle);
     if (image && image->bindingReferences != 0) {
         --image->bindingReferences;
     }
 }
 
-std::expected<void, core::Error> DeviceResources::destroyImageView(ImageViewHandle handle) {
+std::expected<void, core::Error> DeviceResources::destroyImageView(LegacyImageViewHandle handle) {
     auto* slot = findSlot(m_views, handle);
     if (!slot) {
         return std::unexpected(invalid("image view handle is invalid or expired"));
@@ -511,7 +513,7 @@ std::expected<void, core::Error> DeviceResources::destroyImageView(ImageViewHand
     return {};
 }
 
-std::expected<void, core::Error> DeviceResources::destroyImage(ImageHandle handle) {
+std::expected<void, core::Error> DeviceResources::destroyImage(LegacyImageHandle handle) {
     auto* slot = findSlot(m_images, handle);
     if (!slot) {
         return std::unexpected(invalid("image handle is invalid or expired"));
@@ -539,7 +541,7 @@ std::expected<void, core::Error> DeviceResources::destroyImage(ImageHandle handl
 }
 
 std::expected<TransferToken, core::Error>
-DeviceResources::uploadBuffer(BufferHandle handle, std::span<const std::byte> bytes) {
+DeviceResources::uploadBuffer(LegacyBufferHandle handle, std::span<const std::byte> bytes) {
     const auto* slot = findSlot(m_buffers, handle);
     if (!slot || bytes.size() != slot->desc.bytes) {
         return std::unexpected(invalid("upload requires a live buffer and its full byte count"));
@@ -553,7 +555,7 @@ DeviceResources::uploadBuffer(BufferHandle handle, std::span<const std::byte> by
 }
 
 std::expected<void, core::Error>
-DeviceResources::readbackBuffer(BufferHandle handle, std::span<std::byte> bytes) {
+DeviceResources::readbackBuffer(LegacyBufferHandle handle, std::span<std::byte> bytes) {
     const auto* slot = findSlot(m_buffers, handle);
     if (!slot || !slot->uploaded || bytes.size() != slot->desc.bytes) {
         return std::unexpected(
@@ -566,14 +568,14 @@ DeviceResources::readbackBuffer(BufferHandle handle, std::span<std::byte> bytes)
 }
 
 namespace {
-bool matchesImageSize(ImageDesc desc, std::size_t bytes) {
+bool matchesImageSize(LegacyImageDesc desc, std::size_t bytes) {
     const auto pixels = static_cast<std::uint64_t>(desc.width) * desc.height;
     return pixels <= std::numeric_limits<std::uint64_t>::max() / 4 && bytes == pixels * 4;
 }
 } // namespace
 
 std::expected<TransferToken, core::Error>
-DeviceResources::uploadImage(ImageHandle handle, std::span<const std::byte> bytes) {
+DeviceResources::uploadImage(LegacyImageHandle handle, std::span<const std::byte> bytes) {
     auto* slot = findSlot(m_images, handle);
     if (slot && slot->bindingReferences != 0) {
         return std::unexpected(
@@ -591,7 +593,7 @@ DeviceResources::uploadImage(ImageHandle handle, std::span<const std::byte> byte
 }
 
 std::expected<void, core::Error>
-DeviceResources::readbackImage(ImageHandle handle, std::span<std::byte> bytes) {
+DeviceResources::readbackImage(LegacyImageHandle handle, std::span<std::byte> bytes) {
     auto* slot = findSlot(m_images, handle);
     if (slot && slot->bindingReferences != 0) {
         return std::unexpected(

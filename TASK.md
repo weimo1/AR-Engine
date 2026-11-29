@@ -8,7 +8,7 @@
 
 P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视口与停靠式编辑器工作台）、E1a（HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质与按效果 Pass 拆分）均已收口通过双配置门禁与 DSH 独立评审（122/122 零警告），作为后续重构的回归安全网。
 
-**路线调整（2026-11-28 已确认）**：E1b（透明与多光源）、E1c（后处理）、E3（拾取/Gizmo/Undo）、E4 与 E5 **暂挂顺延**，当前优先执行[全引擎架构重塑总方案](docs/架构重塑/全引擎架构重塑总方案.md)的 Phase 1–5（`core` → 6 层 `rhi` → Shader/PSO → 动态 `RenderGraph` 与自治 Pass → `RenderWorld` / 新 `scene`/`assets`/`runtime` 解耦），完成后于 Phase 6 在洁净底座上恢复上述特性开发。**R1（Phase 1，`ar_core` 基础原语，T61–T63）已收口通过双配置 125/125 零警告门禁与 DSH 独立评审 `PASS`（`17e009da`）**，下一步启动 **Phase 2（`ar_rhi` 六层底座重构）**。
+**路线调整（2026-11-28 已确认）**：E1b（透明与多光源）、E1c（后处理）、E3（拾取/Gizmo/Undo）、E4 与 E5 **暂挂顺延**，当前优先执行[全引擎架构重塑总方案](docs/架构重塑/全引擎架构重塑总方案.md)的 Phase 1–5（`core` → 6 层 `rhi` → Shader/PSO → 动态 `RenderGraph` 与自治 Pass → `RenderWorld` / 新 `scene`/`assets`/`runtime` 解耦），完成后于 Phase 6 在洁净底座上恢复上述特性开发。**R1（Phase 1，`ar_core` 基础原语，T61–T63）**与 **R2（Phase 2，`ar_rhi` 六层 Vulkan 1.3/1.4 硬件底座，T64–T68）**均已收口通过双配置零警告全量门禁与 DSH 独立评审 `PASS`（R2 门禁 141/141，冻结树 `2389d1ab` / `f8940199`）；当前活跃推进 **R3（Phase 3：Shader 工程、单一真源 DTO 与 PSO 管线缓存，见 [03-shader与PSO管理](docs/架构重塑/03-shader与PSO管理.md)）**。
 
 ## 任务队列
 
@@ -243,6 +243,26 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 目标：保留既有 `JobSystem` 兼容接口，扩展双车道（`Frame`/`Background`）、`WorkStealingRange`、Frame 车道 `Help-While-Waiting` 防嵌套死锁、`TaskOutcome<T>`/`TaskHandle<T>`、DAG `prerequisites` 失败传播（`JobStatus::Failed` + `PropagateFailure`/`RunAlways`）及 `MainThreadInbox<T>`。
   - 验收：CTest `core-job-system-v2` 与既有 `core-job-system-and-log-ring` 全绿，增量构建零警告。
 
+### R2：全引擎架构重塑 Phase 2（`ar_rhi` 六层 Vulkan 1.3/1.4 硬件底座）
+
+参见 [R2 提案](openspec/changes/r2-rhi-foundation/proposal.md)、[R2 设计](openspec/changes/r2-rhi-foundation/design.md) 与 [02 rhi 六层架构](docs/架构重塑/02-rhi六层架构.md)。采用绞杀者模式并行构建彻底去业务化的 6 层硬件底座，保留既有 `RhiSession` 与 125 项回归零破坏。
+
+- [x] T64 P2a：收口 C-21（`SlotPool::clear` 防 ABA）并落地 `Device`、不可变 `DeviceCaps`、多队列 `QueueScheduler`/`FrameClock` 与跨队列 `RetireQueue`：`SlotPool`/`DenseSlotMap::clear()` 保留每槽代际历史（5,000 次抗 ABA 回归通过），独立 `Device`/`VulkanLoader`/`VulkanDevice`/`QueueScheduler`/`RetireQueue` 通过 RTX 4060 Debug + RelWithDebInfo 双配置 141/141 零警告门禁与 DSH 独立评审 `PASS`。
+  - 目标：修正 `SlotPool`/`DenseSlotMap::clear()` 推进池盐基准；落地 `Handles.h`/`Types.h`/`Capabilities.h`/`Queue.h`/`Device.h` 与私有 `VulkanLoader`/`VulkanDevice`/`QueueScheduler`/`RetireQueue`，支持逻辑三队列与单队列透明回退、`SyncPointSet` 退役及录制借用保活/弃录释放。
+  - 验收：CTest `core-handle-and-memory`、`rhi-device-caps-immutable`、`rhi-queue-timeline-sync-point`、`rhi-retire-queue-deferred-reclaim` 全绿，公开头探针零泄漏，增量构建零警告。
+- [x] T65 P2b：`ResourceStore`（`BufferStore`/`ImageStore`/`ViewCache`/`TrackedResourceState`）与 `SamplerLibrary`：机械隔离遗留句柄为 `Legacy*`，落地多 mip/layer/cube/depth `BufferStore`/`ImageStore`（内部提交后发布状态 + 从属视图级联退役）与 8 预设去重 `SamplerLibrary`，双配置 141/141 零警告与 DSH 评审 `PASS`。
+  - 目标：机械隔离既有 `RhiSession` 遗留句柄命名，落地规范 `Buffer.h`/`Image.h`/`Sampler.h` 与实现；支持多 mip/layer/cube/depth/HDR 资源、`ViewCache` 父销毁级联退役、持久图像按 `(aspect, mip, layer)` 跟踪状态且仅在 `submit()` 成功后发布，以及 8 个 `SamplerPreset` 哈希去重。
+  - 验收：CTest `rhi-resource-multimip-and-view-cache`、`rhi-sampler-presets-dedup`、`rhi-image-destroy-cascade-views` 全绿，Debug Validation + Sync Validation 零错误。
+- [x] T66 P2c：`TransientPool`、`SpanAllocator`、双轨上传（`FrameStagingRing` + `AsyncUploader`）与 `ReadbackChannel`：落地 8 帧 TTL 瞬态池、区间合并分配器、确定性回绕 `FrameStagingRing`、带不可变 QFOT 移交记录与局部图保留及半提交零泄漏回滚的 `AsyncUploader` 与有界异步 `ReadbackChannel`，双配置 141/141 零警告与 DSH 评审 `PASS`。
+  - 目标：落地瞬态缓冲/图像池（Hash64 分桶复用 + 8 帧 TTL 淘汰）、合并区间 `SpanAllocator`、32 MiB `FrameStagingRing`、多线程双轨 `AsyncUploader`（16 MiB `StaticRing` + `DynamicStaging` + 跨队列 `SyncPoint`）与非阻塞 `ReadbackChannel`。
+  - 验收：CTest `rhi-transient-pool-reuse-and-ttl`、`rhi-staging-ring-wrap`、`rhi-async-uploader-cross-queue-sync`、`rhi-span-allocator-coalesce`、`rhi-readback-async-poll` 全绿，Debug Validation + Sync Validation 零错误。
+- [x] T67 P2d：统一 `BindingSystem`（动态 Bindless 槽池 + 1.3 Set / 1.4 Heap 共享 SPIR-V 同构）：落地零硬编码业务偏移 5 类动态 Bindless 槽池、槽 0 默认占位与录制/跨队列安全退役，1.3 Set 与 1.4 Heap 共用同一 `rhi_bindless_parity.comp` SPIR-V 逐字节一致，双配置 141/141 零警告与 DSH 评审 `PASS`。
+  - 目标：落地无硬编码业务偏移的动态 Bindless 槽池（`SampledImage`/`StorageImage`/`UniformBuffer`/`StorageBuffer`/`Sampler`）与槽 `0` 默认兜底，遵循 P5 契约在 1.3 Set 与 1.4 Heap 路径复用同一份 SPIR-V（含逐帧 UBO）并接入 `RetireQueue` 安全退役。
+  - 验收：CTest `rhi-binding-set-and-heap-parity`、`rhi-binding-slot-retire-no-hazard` 全绿，双路径逐字节等价，Debug Validation + Sync Validation 零错误。
+- [x] T68 P2e：薄 `CommandContext`（+ RAII 守卫）、纯 WSI `Swapchain`、动态命名 `GpuTimings` 与离屏冒烟：落地薄录制器与三守卫、`generateMipmaps`、纯 WSI `Swapchain`（含 Present Fence 与 10 轮缩放零泄漏）及动态命名 `GpuTimestampPool`，31/31 公开头探针与双配置 141/141 零警告全过，DSH 独立评审 `PASS`。
+  - 目标：落地薄命令录制器与 `ScopedRendering`/`ScopedGpuPass`/`ScopedDebugLabel`、`dispatchThreads`、`generateMipmaps`、纯 WSI `Swapchain`（含 Present Fence）、动态命名 `GpuPassTiming`/`GpuTimingFrame` 及最小前向兼容 `Shader`/`Pipeline` 入口。
+  - 验收：CTest `rhi-cmd-offscreen-compute-and-graphics`、`rhi-gpu-timings-dynamic-passes`、`rhi-swapchain-resize-no-leak`、公开头探针与全量双配置门禁（141/141 零警告）+ DSH 独立评审 `PASS`。
+
 ## 人工待办（不阻塞队列）
 
 - 云端 “Engine CPU build and test” 使用 `--no-gpu`，已配置自动触发与 vcpkg 二进制缓存。后续通过对应提交的 GitHub Actions 日志核对 Windows runner 与缓存命中。
@@ -250,6 +270,8 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - 首次使用自动循环前：修正 Codex CLI 的默认模型（见 [自动运行](docs/workflow/自动运行.md) 的注意事项），设置 `CLAUDE_CODE_GIT_BASH_PATH`，然后用 `--max-tasks 1` 试跑 T01。
 
 ## 待办池（建议级，不阻塞）
+
+- T64–T68（R2）DSH 评审观察与后续约束（C-22）：门禁证据须在最终暂存树生成且源码 mtime 早于证据（C-22）；`Swapchain::frameSyncs` 可按 `imageCount` 收缩闲置槽；`Device::close()` 依赖逆序应在 `DeviceInternal.h` 注释固化防后续插入新 Store 破坏顺序；Phase 3 扩展 `PipelineCache` 时补齐逐字段键等价性/防碰撞单测；另云端 `--no-gpu` CI、RenderDoc 抓帧与独立 1.3 物理机实跑按后续里程碑补录。
 
 - T61–T63（R1）评审观察与后续约束（C-20/C-21）：`JobSystem` 带 `prerequisites` 节点在 `dispatchReadyNode` 就绪入队时补齐 `maxQueuedJobs` 背压策略或明确契约（C-20），并补齐 `maxQueuedJobs` 拒绝、shutdown 队列取消与 hybrid（`workerCount=0` + `backgroundWorkerCount>0`）边界用例；`SlotPool`/`DenseSlotMap::clear()` 须推进池盐/代数使既有句柄失效并补测（C-21，Phase 2 RHI Store 接入前收口），另补 20-bit 世代耗尽边界测试；`FrameLinearArena` 明确非 2 次幂对齐策略、`decomposeTrs` 文档注明仅限非退化 TRS；Phase 2/5 集成时补 JobSystem/Arena/SlotPool 负载基准；`05`/`06` 实施前统一收紧 `AssetId` 单一身份规则并与 R1 `Handle` 退役失效语义对齐。
 

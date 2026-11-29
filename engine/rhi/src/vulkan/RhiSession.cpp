@@ -522,7 +522,7 @@ struct RhiSession::Impl {
     std::optional<detail::SetBindingTable> setBinding;
     std::optional<detail::DescriptorHeapTable> descriptorHeap;
     detail::DescriptorHeapDispatch heapDispatch{};
-    ImageHandle retirementImage;
+    LegacyImageHandle retirementImage;
     VkImageView replacementView = VK_NULL_HANDLE;
     unsigned retirementFrame = 0;
     std::size_t bindingPublications = 0;
@@ -1472,7 +1472,7 @@ struct RhiSession::Impl {
             constexpr std::array white{
                 std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
             const auto makeBoundView =
-                [owner](ImageHandle image) -> std::expected<VkImageView, core::Error> {
+                [owner](LegacyImageHandle image) -> std::expected<VkImageView, core::Error> {
                 auto handle = (*owner)->createImageView(image);
                 if (!handle) {
                     return std::unexpected(std::move(handle.error()));
@@ -2773,7 +2773,7 @@ SkySettings RhiSession::activeSkySettings() const noexcept {
     return m_impl->presenter->activeSkySettings();
 }
 
-std::expected<BufferHandle, core::Error> RhiSession::createBuffer(BufferDesc desc) {
+std::expected<LegacyBufferHandle, core::Error> RhiSession::createBuffer(LegacyBufferDesc desc) {
     auto resources = m_impl->resourcesForCreation();
     if (!resources) {
         return std::unexpected(std::move(resources.error()));
@@ -2782,7 +2782,7 @@ std::expected<BufferHandle, core::Error> RhiSession::createBuffer(BufferDesc des
 }
 
 std::expected<void, core::Error> RhiSession::writeBuffer(
-    BufferHandle handle, std::uint64_t offset, std::span<const std::byte> bytes) {
+    LegacyBufferHandle handle, std::uint64_t offset, std::span<const std::byte> bytes) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -2792,8 +2792,8 @@ std::expected<void, core::Error> RhiSession::writeBuffer(
     return m_impl->resources->writeBuffer(handle, offset, bytes);
 }
 
-std::expected<void, core::Error>
-RhiSession::readBuffer(BufferHandle handle, std::uint64_t offset, std::span<std::byte> bytes) {
+std::expected<void, core::Error> RhiSession::readBuffer(
+    LegacyBufferHandle handle, std::uint64_t offset, std::span<std::byte> bytes) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -2803,7 +2803,7 @@ RhiSession::readBuffer(BufferHandle handle, std::uint64_t offset, std::span<std:
     return m_impl->resources->readBuffer(handle, offset, bytes);
 }
 
-std::expected<void, core::Error> RhiSession::destroyBuffer(BufferHandle handle) {
+std::expected<void, core::Error> RhiSession::destroyBuffer(LegacyBufferHandle handle) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -2813,7 +2813,7 @@ std::expected<void, core::Error> RhiSession::destroyBuffer(BufferHandle handle) 
     return m_impl->resources->destroyBuffer(handle);
 }
 
-std::expected<ImageHandle, core::Error> RhiSession::createImage(ImageDesc desc) {
+std::expected<LegacyImageHandle, core::Error> RhiSession::createImage(LegacyImageDesc desc) {
     auto resources = m_impl->resourcesForCreation();
     if (!resources) {
         return std::unexpected(std::move(resources.error()));
@@ -2821,7 +2821,8 @@ std::expected<ImageHandle, core::Error> RhiSession::createImage(ImageDesc desc) 
     return (*resources)->createImage(desc);
 }
 
-std::expected<ImageViewHandle, core::Error> RhiSession::createImageView(ImageHandle image) {
+std::expected<LegacyImageViewHandle, core::Error>
+RhiSession::createImageView(LegacyImageHandle image) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -2831,7 +2832,7 @@ std::expected<ImageViewHandle, core::Error> RhiSession::createImageView(ImageHan
     return m_impl->resources->createImageView(image);
 }
 
-std::expected<void, core::Error> RhiSession::destroyImageView(ImageViewHandle handle) {
+std::expected<void, core::Error> RhiSession::destroyImageView(LegacyImageViewHandle handle) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -2841,7 +2842,7 @@ std::expected<void, core::Error> RhiSession::destroyImageView(ImageViewHandle ha
     return m_impl->resources->destroyImageView(handle);
 }
 
-std::expected<void, core::Error> RhiSession::destroyImage(ImageHandle handle) {
+std::expected<void, core::Error> RhiSession::destroyImage(LegacyImageHandle handle) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -2852,7 +2853,7 @@ std::expected<void, core::Error> RhiSession::destroyImage(ImageHandle handle) {
 }
 
 std::expected<TransferToken, core::Error>
-RhiSession::uploadBuffer(BufferHandle handle, std::span<const std::byte> bytes) {
+RhiSession::uploadBuffer(LegacyBufferHandle handle, std::span<const std::byte> bytes) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -2863,7 +2864,7 @@ RhiSession::uploadBuffer(BufferHandle handle, std::span<const std::byte> bytes) 
 }
 
 std::expected<TransferToken, core::Error>
-RhiSession::uploadImage(ImageHandle handle, std::span<const std::byte> bytes) {
+RhiSession::uploadImage(LegacyImageHandle handle, std::span<const std::byte> bytes) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -2874,7 +2875,7 @@ RhiSession::uploadImage(ImageHandle handle, std::span<const std::byte> bytes) {
 }
 
 std::expected<void, core::Error>
-RhiSession::readbackBuffer(BufferHandle handle, std::span<std::byte> bytes) {
+RhiSession::readbackBuffer(LegacyBufferHandle handle, std::span<std::byte> bytes) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -2885,7 +2886,7 @@ RhiSession::readbackBuffer(BufferHandle handle, std::span<std::byte> bytes) {
 }
 
 std::expected<void, core::Error>
-RhiSession::readbackImage(ImageHandle handle, std::span<std::byte> bytes) {
+RhiSession::readbackImage(LegacyImageHandle handle, std::span<std::byte> bytes) {
     if (!m_impl->resources) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,

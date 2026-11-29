@@ -104,6 +104,22 @@ set(AR_REQUIRED_RHI_CASES
     rhi-repeat-close
     rhi-report-after-close
     rhi-quarantine-reopen
+    rhi-device-caps-immutable
+    rhi-queue-timeline-sync-point
+    rhi-retire-queue-deferred-reclaim
+    rhi-resource-multimip-and-view-cache
+    rhi-sampler-presets-dedup
+    rhi-image-destroy-cascade-views
+    rhi-transient-pool-reuse-and-ttl
+    rhi-staging-ring-wrap
+    rhi-async-uploader-cross-queue-sync
+    rhi-span-allocator-coalesce
+    rhi-readback-async-poll
+    rhi-binding-set-and-heap-parity
+    rhi-binding-slot-retire-no-hazard
+    rhi-cmd-offscreen-compute-and-graphics
+    rhi-gpu-timings-dynamic-passes
+    rhi-swapchain-resize-no-leak
 )
 
 # A stub loader, so loader/instance/enumeration/cleanup branches run without a GPU.
@@ -120,10 +136,16 @@ set_target_properties(ar_rhi_fixture PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
 add_executable(ar_rhi_tests
     rhi/test_rhi_session.cpp
+    rhi/test_rhi_device_and_queue.cpp
+    rhi/test_rhi_resources.cpp
+    rhi/test_rhi_pools_and_uploads.cpp
+    rhi/test_rhi_binding.cpp
+    rhi/test_rhi_execution.cpp
 )
 target_link_libraries(ar_rhi_tests
     PRIVATE
         ar_rhi
+        ar_platform
         Catch2::Catch2WithMain
 )
 target_include_directories(ar_rhi_tests
@@ -140,7 +162,7 @@ endforeach()
 
 set_tests_properties(rhi-device-create rhi-device-vulkan14-heap rhi-vma-buffer rhi-vma-image-view
     PROPERTIES LABELS gpu TIMEOUT 30)
-set_tests_properties(rhi-upload-readback rhi-upload-retirement rhi-set-binding-device rhi-gpu-culling-reference rhi-descriptor-heap-readback rhi-descriptor-heap-retirement PROPERTIES LABELS gpu TIMEOUT 30
+set_tests_properties(rhi-upload-readback rhi-upload-retirement rhi-set-binding-device rhi-gpu-culling-reference rhi-descriptor-heap-readback rhi-descriptor-heap-retirement rhi-device-caps-immutable rhi-queue-timeline-sync-point rhi-resource-multimip-and-view-cache rhi-sampler-presets-dedup rhi-image-destroy-cascade-views rhi-transient-pool-reuse-and-ttl rhi-staging-ring-wrap rhi-async-uploader-cross-queue-sync rhi-readback-async-poll rhi-binding-set-and-heap-parity rhi-binding-slot-retire-no-hazard rhi-cmd-offscreen-compute-and-graphics rhi-gpu-timings-dynamic-passes rhi-swapchain-resize-no-leak PROPERTIES LABELS gpu TIMEOUT 45
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 set(AR_REQUIRED_RUNTIME_CASES
@@ -299,9 +321,25 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_core_memory.cpp
     public_headers/header_rhi_loader_source.cpp
     public_headers/header_rhi_capabilities.cpp
+    public_headers/header_rhi_handles.cpp
+    public_headers/header_rhi_types.cpp
+    public_headers/header_rhi_queue.cpp
+    public_headers/header_rhi_device.cpp
     public_headers/header_rhi_buffer.cpp
+    public_headers/header_rhi_buffer_pool.cpp
     public_headers/header_rhi_frame_timings.cpp
     public_headers/header_rhi_image.cpp
+    public_headers/header_rhi_image_pool.cpp
+    public_headers/header_rhi_sampler.cpp
+    public_headers/header_rhi_span_allocator.cpp
+    public_headers/header_rhi_uploader.cpp
+    public_headers/header_rhi_readback.cpp
+    public_headers/header_rhi_binding.cpp
+    public_headers/header_rhi_shader.cpp
+    public_headers/header_rhi_pipeline.cpp
+    public_headers/header_rhi_command_context.cpp
+    public_headers/header_rhi_swapchain.cpp
+    public_headers/header_rhi_gpu_timings.cpp
     public_headers/header_rhi_overlay.cpp
     public_headers/header_rhi_presentation_spec.cpp
     public_headers/header_rhi_session.cpp
@@ -461,7 +499,10 @@ target_link_libraries(ar_rhi_tests PRIVATE ar_render)
 add_dependencies(ar_rhi_tests ar_triangle_shaders)
 target_compile_definitions(ar_rhi_tests PRIVATE
     AR_GPU_CULL_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/gpu_cull.comp.spv"
-    AR_HEAP_PROBE_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/heap_probe.comp.spv")
+    AR_HEAP_PROBE_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/heap_probe.comp.spv"
+    AR_BINDLESS_PARITY_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/rhi_bindless_parity.comp.spv"
+    AR_OFFSCREEN_QUAD_VERT_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/rhi_offscreen_quad.vert.spv"
+    AR_OFFSCREEN_QUAD_FRAG_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/rhi_offscreen_quad.frag.spv")
 
 find_package(imgui CONFIG REQUIRED)
 add_executable(ar_app_tests

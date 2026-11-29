@@ -8,8 +8,6 @@
 #include <volk.h>
 
 #include "core/Error.h"
-#include "rhi/Buffer.h"
-#include "rhi/Image.h"
 #include "rhi/RhiSession.h"
 #include "ResourceLifetime.h"
 
@@ -49,21 +47,22 @@ public:
         std::span<const std::uint32_t> shader,
         std::span<std::uint32_t> ids,
         std::span<std::array<std::uint32_t, 4>> commands);
-    std::expected<BufferHandle, core::Error> createBuffer(BufferDesc desc);
+    std::expected<LegacyBufferHandle, core::Error> createBuffer(LegacyBufferDesc desc);
     std::expected<void, core::Error>
-    writeBuffer(BufferHandle handle, std::uint64_t offset, std::span<const std::byte> bytes);
+    writeBuffer(LegacyBufferHandle handle, std::uint64_t offset, std::span<const std::byte> bytes);
     std::expected<void, core::Error>
-    readBuffer(BufferHandle handle, std::uint64_t offset, std::span<std::byte> bytes);
-    std::expected<void, core::Error> destroyBuffer(BufferHandle handle);
-    std::expected<ImageHandle, core::Error> createImage(ImageDesc desc, bool mutableSrgb = false);
-    std::expected<ImageViewHandle, core::Error>
-    createImageView(ImageHandle image, VkFormat formatOverride = VK_FORMAT_UNDEFINED);
-    std::expected<ImageHandle, core::Error>
-    createSampledImage(ImageDesc desc, std::span<const std::byte> pixels, bool mutableSrgb = false);
-    std::expected<VkImageView, core::Error> retainSampledView(ImageViewHandle view);
+    readBuffer(LegacyBufferHandle handle, std::uint64_t offset, std::span<std::byte> bytes);
+    std::expected<void, core::Error> destroyBuffer(LegacyBufferHandle handle);
+    std::expected<LegacyImageHandle, core::Error>
+    createImage(LegacyImageDesc desc, bool mutableSrgb = false);
+    std::expected<LegacyImageViewHandle, core::Error>
+    createImageView(LegacyImageHandle image, VkFormat formatOverride = VK_FORMAT_UNDEFINED);
+    std::expected<LegacyImageHandle, core::Error> createSampledImage(
+        LegacyImageDesc desc, std::span<const std::byte> pixels, bool mutableSrgb = false);
+    std::expected<VkImageView, core::Error> retainSampledView(LegacyImageViewHandle view);
     void releaseSampledView(VkImageView view) noexcept;
-    std::expected<VkImage, core::Error> retainSampledImage(ImageHandle handle);
-    void releaseSampledImage(ImageHandle handle) noexcept;
+    std::expected<VkImage, core::Error> retainSampledImage(LegacyImageHandle handle);
+    void releaseSampledImage(LegacyImageHandle handle) noexcept;
     struct Attachment {
         VkImage image = VK_NULL_HANDLE;
         VmaAllocation_T* allocation = nullptr;
@@ -103,13 +102,14 @@ public:
     void markExternalPending() noexcept {
         m_pendingTransfer = true;
     }
-    std::expected<void, core::Error> destroyImageView(ImageViewHandle handle);
-    std::expected<void, core::Error> destroyImage(ImageHandle handle);
+    std::expected<void, core::Error> destroyImageView(LegacyImageViewHandle handle);
+    std::expected<void, core::Error> destroyImage(LegacyImageHandle handle);
     std::expected<TransferToken, core::Error>
-        uploadBuffer(BufferHandle, std::span<const std::byte>);
-    std::expected<TransferToken, core::Error> uploadImage(ImageHandle, std::span<const std::byte>);
-    std::expected<void, core::Error> readbackBuffer(BufferHandle, std::span<std::byte>);
-    std::expected<void, core::Error> readbackImage(ImageHandle, std::span<std::byte>);
+        uploadBuffer(LegacyBufferHandle, std::span<const std::byte>);
+    std::expected<TransferToken, core::Error>
+        uploadImage(LegacyImageHandle, std::span<const std::byte>);
+    std::expected<void, core::Error> readbackBuffer(LegacyBufferHandle, std::span<std::byte>);
+    std::expected<void, core::Error> readbackImage(LegacyImageHandle, std::span<std::byte>);
     std::expected<bool, core::Error> pollTransfer(TransferToken);
     std::expected<void, core::Error> waitTransfer(TransferToken);
     std::expected<bool, core::Error> settleTransfer(bool wait);
@@ -128,7 +128,7 @@ private:
     struct BufferSlot {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation_T* allocation = nullptr;
-        BufferDesc desc{};
+        LegacyBufferDesc desc{};
         ResourceLifetime lifetime;
         bool uploaded = false;
     };
@@ -137,7 +137,7 @@ private:
         VkImage image = VK_NULL_HANDLE;
         VmaAllocation_T* allocation = nullptr;
         ResourceLifetime lifetime;
-        ImageDesc desc{};
+        LegacyImageDesc desc{};
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         std::size_t bindingReferences = 0;
         bool mutableSrgb = false;
@@ -145,7 +145,7 @@ private:
 
     struct ViewSlot {
         VkImageView view = VK_NULL_HANDLE;
-        ImageHandle image{};
+        LegacyImageHandle image{};
         std::size_t bindingReferences = 0;
         ResourceLifetime lifetime;
     };
@@ -153,7 +153,7 @@ private:
     std::expected<void, core::Error> ensureAllocator();
     VkDeviceSize bufferSizeLimit();
     std::expected<BufferSlot, core::Error>
-    allocateBuffer(BufferDesc desc, VkBufferUsageFlags extraUsage = 0);
+    allocateBuffer(LegacyBufferDesc desc, VkBufferUsageFlags extraUsage = 0);
     void freeStaging() noexcept;
     void collectRetired() noexcept;
     std::expected<void, core::Error>
@@ -170,7 +170,7 @@ private:
         VkImageLayout finalImageLayout = VK_IMAGE_LAYOUT_UNDEFINED,
         std::span<const VkBufferImageCopy> uploadRegions = {});
     std::expected<BufferSlot*, core::Error>
-    validateAccess(BufferHandle handle, std::uint64_t offset, std::size_t bytes);
+    validateAccess(LegacyBufferHandle handle, std::uint64_t offset, std::size_t bytes);
 
     void clearCullResources() noexcept;
     std::array<BufferSlot, 5> m_cullBuffers{};

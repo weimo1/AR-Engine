@@ -124,9 +124,29 @@ public:
     }
 
     void clear() noexcept {
-        m_slots.clear();
         m_freeHead = kInvalidFreeIndex;
         m_liveCount = 0u;
+        // Preserve per-slot generation history across clear() so no pre-clear handle can ever
+        // ABA-collide even after >4095 clears; exhausted slots stay permanently retired.
+        for (std::size_t idx = m_slots.size(); idx > 0u; --idx) {
+            const std::uint32_t i = static_cast<std::uint32_t>(idx - 1u);
+            Slot& slot = m_slots[i];
+            if (slot.value.has_value()) {
+                slot.value.reset();
+                if ((slot.generation & detail::kSlotLocalGenerationMask) <
+                    detail::kSlotLocalGenerationMask) {
+                    ++slot.generation;
+                } else {
+                    slot.generation = 0u;
+                }
+            }
+            if (slot.generation != 0u) {
+                slot.nextFree = m_freeHead;
+                m_freeHead = i;
+            } else {
+                slot.nextFree = kInvalidFreeIndex;
+            }
+        }
     }
 
     [[nodiscard]] std::size_t size() const noexcept {
@@ -248,8 +268,29 @@ public:
     void clear() noexcept {
         m_denseValues.clear();
         m_denseHandles.clear();
-        m_sparse.clear();
         m_freeHead = kInvalidIndex;
+        // Preserve per-slot generation history across clear() so no pre-clear handle can ever
+        // ABA-collide even after >4095 clears; exhausted slots stay permanently retired.
+        for (std::size_t idx = m_sparse.size(); idx > 0u; --idx) {
+            const std::uint32_t i = static_cast<std::uint32_t>(idx - 1u);
+            SparseSlot& entry = m_sparse[i];
+            if (entry.alive) {
+                entry.alive = false;
+                entry.denseIndex = kInvalidIndex;
+                if ((entry.generation & detail::kSlotLocalGenerationMask) <
+                    detail::kSlotLocalGenerationMask) {
+                    ++entry.generation;
+                } else {
+                    entry.generation = 0u;
+                }
+            }
+            if (entry.generation != 0u) {
+                entry.nextFree = m_freeHead;
+                m_freeHead = i;
+            } else {
+                entry.nextFree = kInvalidIndex;
+            }
+        }
     }
 
     [[nodiscard]] std::span<T> values() noexcept {

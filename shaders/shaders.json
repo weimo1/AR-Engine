@@ -270,6 +270,36 @@
       "defines": {},
       "extra_flags": [],
       "product": true
+    },
+    {
+      "id": "rhi_bindless_parity.comp",
+      "source": "rhi_bindless_parity.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
+    },
+    {
+      "id": "rhi_offscreen_quad.vert",
+      "source": "rhi_offscreen_quad.vert",
+      "stage": "vertex",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
+    },
+    {
+      "id": "rhi_offscreen_quad.frag",
+      "source": "rhi_offscreen_quad.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
     }
   ]
 }

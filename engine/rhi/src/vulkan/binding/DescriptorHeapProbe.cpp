@@ -135,8 +135,8 @@ public:
     HeapProbeRunner(const HeapProbeRunner&) = delete;
     HeapProbeRunner& operator=(const HeapProbeRunner&) = delete;
 
-    [[nodiscard]] std::expected<ImageHandle, core::Error>
-    createOwnedImage(ImageDesc desc, std::span<const std::byte> pixels) {
+    [[nodiscard]] std::expected<LegacyImageHandle, core::Error>
+    createOwnedImage(LegacyImageDesc desc, std::span<const std::byte> pixels) {
         auto created = m_resources->createSampledImage(desc, pixels);
         if (!created) {
             return std::unexpected(std::move(created.error()));
@@ -145,7 +145,7 @@ public:
         return *created;
     }
 
-    [[nodiscard]] std::expected<void, core::Error> destroyOwnedImage(ImageHandle handle) {
+    [[nodiscard]] std::expected<void, core::Error> destroyOwnedImage(LegacyImageHandle handle) {
         auto destroyed = m_resources->destroyImage(handle);
         if (!destroyed) {
             return destroyed;
@@ -158,7 +158,7 @@ public:
         VkPhysicalDevice physical,
         const DescriptorHeapLimits& limits,
         DescriptorHeapCapacity capacity,
-        ImageHandle defaultImage,
+        LegacyImageHandle defaultImage,
         const VkSamplerCreateInfo& defaultSampler) {
         return m_table.open(
             physical,
@@ -527,7 +527,7 @@ private:
     bool m_inFlight = false;
     bool m_fenceUsed = false;
     DescriptorHeapTable m_table;
-    std::vector<ImageHandle> m_ownedImages;
+    std::vector<LegacyImageHandle> m_ownedImages;
 };
 
 } // namespace

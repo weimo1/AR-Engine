@@ -253,7 +253,7 @@ sequenceDiagram
 | --- | --- | --- | --- | --- | --- |
 | `scene::Scene`（含私有 `entt::registry`、`DirtyTracker`） | 仅主线程 | 仅主线程（Extract 产出值快照 `SceneChangeBatch`） | 每帧 Extract 边界消费脏集 | `AR_ASSERT_MAIN_THREAD()` | `Scene` 销毁或重新加载时 `sceneGeneration++` |
 | `assets::AssetManager` / `AssetStore` | 仅主线程（发布/取消/卸载） | 主线程经 `AssetHandle<T>` 只读借用；已发布不可变载荷可供上传阶段安全只读 | 每帧 `pumpPublished(currentSceneGen)` | 主线程独占表管理 + `MainThreadInbox` MPSC 交接 + `sceneGeneration` 过滤 | 卸载且确认无在途引用后释放，旧 `AssetHandle` 因 `generation` 失效 |
-| `SharedLoadJob` 后台解码输入/输出 | Background Worker 独占值所有权 | 仅该 Worker，完成后 move 进 `MainThreadInbox` | 任务结束入箱 | 值所有权隔离（不共享可变对象）+ 原子 `CancelToken` | 取消或 `sceneGeneration` 过期后丢弃 |
+| `SharedLoadJob` 后台解码输入/输出 | Background Worker 独占值所有权 | 仅该 Worker，完成后 move 进 `MainThreadInbox` | 任务结束入箱 | 值所有权隔离（不共享可变对象）+ 原子 `CancelToken` | 产出可共享发布，投递时逐订阅者核验 `subscriberSceneGen` 与 `slotEditSeq`，全部订阅者取消时触发取消 |
 
 ---
 

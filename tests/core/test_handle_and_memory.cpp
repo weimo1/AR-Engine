@@ -104,6 +104,55 @@ TEST_CASE(
     REQUIRE(dense.size() == 2u);
     REQUIRE(*dense.tryGet(d0) == 100);
     REQUIRE(*dense.tryGet(d3) == 400);
+
+    // C-21: clear() must advance pool salt so stale handles cannot match post-clear objects (ABA).
+    poolA.clear();
+    REQUIRE(poolA.empty());
+    REQUIRE(poolA.tryGet(a2) == nullptr);
+    REQUIRE(poolA.tryGet(a3) == nullptr);
+    const auto postClearA = poolA.create("fresh_after_clear");
+    REQUIRE(postClearA.valid());
+    REQUIRE(postClearA.index() == 1u);
+    REQUIRE(postClearA != a1);
+    REQUIRE(postClearA != a3);
+    REQUIRE(poolA.tryGet(a1) == nullptr);
+    REQUIRE(poolA.tryGet(a3) == nullptr);
+    REQUIRE_FALSE(poolA.destroy(a1));
+    REQUIRE_FALSE(poolA.destroy(a3));
+    REQUIRE(*poolA.tryGet(postClearA) == "fresh_after_clear");
+
+    dense.clear();
+    REQUIRE(dense.empty());
+    REQUIRE(dense.tryGet(d0) == nullptr);
+    REQUIRE(dense.tryGet(d3) == nullptr);
+    const auto postClearD = dense.create(999);
+    REQUIRE(postClearD.valid());
+    REQUIRE(postClearD.index() == 1u);
+    REQUIRE(postClearD != d0);
+    REQUIRE(dense.tryGet(d0) == nullptr);
+    REQUIRE_FALSE(dense.destroy(d0));
+    REQUIRE(*dense.tryGet(postClearD) == 999);
+
+    // Beyond 4095 clears (12-bit pool salt period): per-slot generation history must prevent any
+    // wrap-around ABA collision on both SlotPool and DenseSlotMap.
+    for (int iter = 0; iter < 5000; ++iter) {
+        poolA.clear();
+        const auto clearedHandle = poolA.create("loop_slot");
+        REQUIRE(clearedHandle.valid());
+        REQUIRE(clearedHandle != a1);
+        REQUIRE(clearedHandle != a3);
+        REQUIRE(clearedHandle != postClearA);
+        REQUIRE(poolA.tryGet(a1) == nullptr);
+        REQUIRE_FALSE(poolA.destroy(a1));
+
+        dense.clear();
+        const auto dh = dense.create(iter);
+        REQUIRE(dh.valid());
+        REQUIRE(dh != d0);
+        REQUIRE(dh != postClearD);
+        REQUIRE(dense.tryGet(d0) == nullptr);
+        REQUIRE_FALSE(dense.destroy(d0));
+    }
 }
 
 TEST_CASE(

@@ -14,16 +14,15 @@
 
 #include "core/Diagnostics.h"
 #include "core/Error.h"
-#include "rhi/Buffer.h"
 #include "rhi/Capabilities.h"
 #include "rhi/EnvironmentUpload.h"
 #include "rhi/FrameTimings.h"
-#include "rhi/Image.h"
 #include "rhi/LoaderSource.h"
 #include "rhi/Overlay.h"
 #include "rhi/PresentationGraph.h"
 #include "rhi/PresentationSpec.h"
 #include "rhi/StaticSceneDraw.h"
+#include "rhi/Types.h"
 
 namespace ar::rhi {
 
@@ -35,22 +34,36 @@ struct TransferToken {
     std::uint64_t value = 0;
 };
 
-inline constexpr std::uint32_t
-makeApiVersion(std::uint32_t major, std::uint32_t minor, std::uint32_t patch = 0) noexcept {
-    return (major << 22) | (minor << 12) | patch;
-}
+enum class BufferMemory { HostVisible, DeviceLocal };
 
-inline constexpr std::uint32_t kApiVersion1_4 = makeApiVersion(1, 4);
-
-// Picks the first enumerated device for queries, or the first compatible graphics device.
-struct FirstEnumerated {};
-
-// Picks one enumerated index; an out-of-range index is invalid_arguments and never falls back.
-struct ExplicitDeviceIndex {
-    std::uint32_t index = 0;
+struct LegacyBufferDesc {
+    std::uint64_t bytes = 0;
+    BufferMemory memory = BufferMemory::DeviceLocal;
 };
 
-using DeviceSelection = std::variant<FirstEnumerated, ExplicitDeviceIndex>;
+struct LegacyBufferHandle {
+    std::uint32_t slot = 0;
+    std::uint64_t generation = 0;
+    bool operator==(const LegacyBufferHandle&) const = default;
+};
+
+// A single-mip, single-layer RGBA8 UNORM image for the legacy RhiSession path.
+struct LegacyImageDesc {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+struct LegacyImageHandle {
+    std::uint32_t slot = 0;
+    std::uint64_t generation = 0;
+    bool operator==(const LegacyImageHandle&) const = default;
+};
+
+struct LegacyImageViewHandle {
+    std::uint32_t slot = 0;
+    std::uint64_t generation = 0;
+    bool operator==(const LegacyImageViewHandle&) const = default;
+};
 
 struct TriangleShaders {
     std::vector<std::uint32_t> vertex;
@@ -114,8 +127,6 @@ struct FrameScreenshot {
 
 enum class PresentStatus { Presented, Retry };
 
-enum class PresentMode { Fifo, Mailbox, Immediate };
-
 struct Win32Presentation {
     // Borrowed HWND. Keep the window alive through close, or until process exit if
     // close reports a retained Presentation.
@@ -161,22 +172,6 @@ struct QueryConfig {
     std::optional<OverlayShaders> overlayShaders;
 };
 
-struct DescriptorHeapLimits {
-    std::uint64_t samplerHeapAlignment = 0;
-    std::uint64_t resourceHeapAlignment = 0;
-    std::uint64_t maxSamplerHeapSize = 0;
-    std::uint64_t maxResourceHeapSize = 0;
-    std::uint64_t minSamplerHeapReservedRange = 0;
-    std::uint64_t minResourceHeapReservedRange = 0;
-    std::uint64_t samplerDescriptorSize = 0;
-    std::uint64_t samplerDescriptorAlignment = 0;
-    std::uint64_t imageDescriptorSize = 0;
-    std::uint64_t imageDescriptorAlignment = 0;
-    std::uint64_t bufferDescriptorSize = 0;
-    std::uint64_t bufferDescriptorAlignment = 0;
-    std::uint64_t maxPushDataSize = 0;
-};
-
 struct GraphicsDeviceInfo {
     std::uint32_t graphicsQueueFamily = 0;
     bool validationEnabled = false;
@@ -192,13 +187,6 @@ struct QueryFailure {
     std::vector<core::Error> cleanupErrors;
     std::vector<core::ResidualResource> residualResources;
     CapabilityReport report;
-};
-
-struct CloseResult {
-    bool closed = false;
-    bool resourcesReleased = true;
-    std::vector<core::ResidualResource> residualResources;
-    std::vector<core::Error> errors;
 };
 
 // Owns the Vulkan loader, instance and optional graphics device. One live session per process;
@@ -263,27 +251,29 @@ public:
     [[nodiscard]] std::expected<void, core::Error> setSkySettings(const SkySettings& settings);
     [[nodiscard]] SkySettings activeSkySettings() const noexcept;
 
-    [[nodiscard]] std::expected<BufferHandle, core::Error> createBuffer(BufferDesc desc);
+    [[nodiscard]] std::expected<LegacyBufferHandle, core::Error>
+    createBuffer(LegacyBufferDesc desc);
     // Byte offsets refer to the logical size. Only HostVisible buffers allow direct CPU access.
     [[nodiscard]] std::expected<void, core::Error>
-    writeBuffer(BufferHandle handle, std::uint64_t offset, std::span<const std::byte> bytes);
+    writeBuffer(LegacyBufferHandle handle, std::uint64_t offset, std::span<const std::byte> bytes);
     [[nodiscard]] std::expected<void, core::Error>
-    readBuffer(BufferHandle handle, std::uint64_t offset, std::span<std::byte> bytes);
-    [[nodiscard]] std::expected<void, core::Error> destroyBuffer(BufferHandle handle);
+    readBuffer(LegacyBufferHandle handle, std::uint64_t offset, std::span<std::byte> bytes);
+    [[nodiscard]] std::expected<void, core::Error> destroyBuffer(LegacyBufferHandle handle);
 
-    [[nodiscard]] std::expected<ImageHandle, core::Error> createImage(ImageDesc desc);
-    [[nodiscard]] std::expected<ImageViewHandle, core::Error> createImageView(ImageHandle image);
-    [[nodiscard]] std::expected<void, core::Error> destroyImageView(ImageViewHandle handle);
-    [[nodiscard]] std::expected<void, core::Error> destroyImage(ImageHandle handle);
+    [[nodiscard]] std::expected<LegacyImageHandle, core::Error> createImage(LegacyImageDesc desc);
+    [[nodiscard]] std::expected<LegacyImageViewHandle, core::Error>
+    createImageView(LegacyImageHandle image);
+    [[nodiscard]] std::expected<void, core::Error> destroyImageView(LegacyImageViewHandle handle);
+    [[nodiscard]] std::expected<void, core::Error> destroyImage(LegacyImageHandle handle);
 
     [[nodiscard]] std::expected<TransferToken, core::Error>
-    uploadBuffer(BufferHandle handle, std::span<const std::byte> bytes);
+    uploadBuffer(LegacyBufferHandle handle, std::span<const std::byte> bytes);
     [[nodiscard]] std::expected<TransferToken, core::Error>
-    uploadImage(ImageHandle handle, std::span<const std::byte> bytes);
+    uploadImage(LegacyImageHandle handle, std::span<const std::byte> bytes);
     [[nodiscard]] std::expected<void, core::Error>
-    readbackBuffer(BufferHandle handle, std::span<std::byte> bytes);
+    readbackBuffer(LegacyBufferHandle handle, std::span<std::byte> bytes);
     [[nodiscard]] std::expected<void, core::Error>
-    readbackImage(ImageHandle handle, std::span<std::byte> bytes);
+    readbackImage(LegacyImageHandle handle, std::span<std::byte> bytes);
     [[nodiscard]] std::expected<bool, core::Error> pollTransfer(TransferToken token);
     [[nodiscard]] std::expected<void, core::Error> waitTransfer(TransferToken token);
 

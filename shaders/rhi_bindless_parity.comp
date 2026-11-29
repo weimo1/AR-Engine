@@ -1,0 +1,44 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D gSampledImages[];
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D gStorageImages[];
+layout(std430, set = 0, binding = 2) buffer StorageBuf {
+    vec4 data[];
+} gStorageBuffers[];
+layout(std140, set = 0, binding = 3) uniform UniformBuf {
+    vec4 tint;
+    vec4 bias;
+} gUniformBuffers[];
+layout(set = 0, binding = 4) uniform sampler gSamplers[];
+
+layout(push_constant) uniform Push {
+    uint sampledImageSlot;
+    uint storageImageSlot;
+    uint storageBufferSlot;
+    uint uniformBufferSlot;
+    uint samplerSlot;
+    uint outputIndex;
+    vec2 uv;
+} pc;
+
+void main() {
+    vec4 tex = textureLod(
+        sampler2D(
+            gSampledImages[nonuniformEXT(pc.sampledImageSlot)],
+            gSamplers[nonuniformEXT(pc.samplerSlot)]),
+        pc.uv,
+        0.0);
+    vec4 tint = gUniformBuffers[nonuniformEXT(pc.uniformBufferSlot)].tint;
+    vec4 bias = gUniformBuffers[nonuniformEXT(pc.uniformBufferSlot)].bias;
+    vec4 result = tex * tint + bias;
+    gStorageBuffers[nonuniformEXT(pc.storageBufferSlot)].data[pc.outputIndex] = result;
+    if (pc.storageImageSlot != 0u) {
+        imageStore(
+            gStorageImages[nonuniformEXT(pc.storageImageSlot)],
+            ivec2(int(pc.outputIndex), 0),
+            clamp(result, 0.0, 1.0));
+    }
+}

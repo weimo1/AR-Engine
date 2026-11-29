@@ -11,7 +11,7 @@
 #include "binding/SetBindingLimits.h"
 #include "binding/SetBindingSlots.h"
 #include "core/Error.h"
-#include "rhi/Image.h"
+#include "rhi/RhiSession.h"
 
 struct VmaAllocation_T;
 
@@ -33,7 +33,7 @@ struct DescriptorHeapDispatch {
 // Destroy before DeviceResources destroys the VMA allocator and before vkDestroyDevice.
 class DescriptorHeapTable {
     struct HeapImageDescriptor {
-        ImageHandle handle{};
+        LegacyImageHandle handle{};
         VkImage image = VK_NULL_HANDLE;
         VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
     };
@@ -58,12 +58,12 @@ public:
         const DescriptorHeapLimits& limits,
         const DescriptorHeapDispatch& dispatch,
         DescriptorHeapCapacity capacity,
-        ImageHandle defaultImage,
+        LegacyImageHandle defaultImage,
         VkFormat defaultImageFormat,
         const VkSamplerCreateInfo& defaultSampler);
 
     [[nodiscard]] std::expected<ImageBinding, core::Error>
-    registerImage(ImageHandle image, VkFormat format = VK_FORMAT_R8G8B8A8_UNORM);
+    registerImage(LegacyImageHandle image, VkFormat format = VK_FORMAT_R8G8B8A8_UNORM);
     [[nodiscard]] std::optional<std::uint32_t> resolveImage(ImageBinding handle) const noexcept;
     bool retireImage(ImageBinding handle) noexcept;
 

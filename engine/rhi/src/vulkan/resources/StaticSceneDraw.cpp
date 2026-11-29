@@ -111,9 +111,9 @@ struct StaticSceneDraw::Mesh {
     DeviceResources::BufferSlot vertices;
     DeviceResources::BufferSlot indices;
     struct Texture {
-        ImageHandle image;
+        LegacyImageHandle image;
         bool ownsImage = false;
-        ImageViewHandle view;
+        LegacyImageViewHandle view;
         VkImageView sampled = VK_NULL_HANDLE;
         std::optional<SetBindingTable::ImageBinding> binding;
         std::optional<DescriptorHeapTable::ImageBinding> heapBinding;
@@ -453,30 +453,30 @@ StaticSceneDraw::upload(const StaticMeshUpload& input) {
         }
     }
     struct RoleSpec {
-        ImageDesc desc{};
+        LegacyImageDesc desc{};
         std::span<const std::uint8_t> pixels{};
         VkFormat viewFormat = VK_FORMAT_R8G8B8A8_UNORM;
         bool required = false;
     };
     const bool bindless = (m_bindings != nullptr) || (m_heapBindings != nullptr);
     const std::array<RoleSpec, 5> roles{{
-        {ImageDesc{input.width, input.height},
+        {LegacyImageDesc{input.width, input.height},
          input.rgba,
          m_enableGBuffer ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
          true},
-        {ImageDesc{input.materialWidth, input.materialHeight},
+        {LegacyImageDesc{input.materialWidth, input.materialHeight},
          input.materialRgba,
          VK_FORMAT_R8G8B8A8_UNORM,
          m_enableGBuffer},
-        {ImageDesc{input.normalWidth, input.normalHeight},
+        {LegacyImageDesc{input.normalWidth, input.normalHeight},
          input.normalRgba,
          VK_FORMAT_R8G8B8A8_UNORM,
          false},
-        {ImageDesc{input.emissiveWidth, input.emissiveHeight},
+        {LegacyImageDesc{input.emissiveWidth, input.emissiveHeight},
          input.emissiveRgba,
          VK_FORMAT_R8G8B8A8_SRGB,
          false},
-        {ImageDesc{input.occlusionWidth, input.occlusionHeight},
+        {LegacyImageDesc{input.occlusionWidth, input.occlusionHeight},
          input.occlusionRgba,
          VK_FORMAT_R8G8B8A8_UNORM,
          false},
@@ -493,7 +493,7 @@ StaticSceneDraw::upload(const StaticMeshUpload& input) {
         // - same pixels + same view format -> alias descriptor slot (zero extra GPU image/slot)
         // - same pixels + different view format (e.g. SRGB + UNORM) -> share mutable VkImage
         bool aliased = false;
-        std::optional<ImageHandle> sharedImage;
+        std::optional<LegacyImageHandle> sharedImage;
         for (std::uint32_t j = 0; j < i; ++j) {
             if (mesh->textures[j].aliasOf.has_value() || !mesh->textures[j].image.generation) {
                 continue;
@@ -514,7 +514,7 @@ StaticSceneDraw::upload(const StaticMeshUpload& input) {
         if (aliased) {
             continue;
         }
-        ImageHandle imageHandle{};
+        LegacyImageHandle imageHandle{};
         if (sharedImage) {
             imageHandle = *sharedImage;
             texture.image = imageHandle;

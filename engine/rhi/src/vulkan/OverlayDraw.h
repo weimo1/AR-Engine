@@ -84,8 +84,8 @@ private:
     };
 
     struct UserTextureResource {
-        ImageHandle imageHandle{};
-        ImageViewHandle viewHandle{};
+        LegacyImageHandle imageHandle{};
+        LegacyImageViewHandle viewHandle{};
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
     };
@@ -108,8 +108,8 @@ private:
     VkPipeline m_pipeline = VK_NULL_HANDLE;
 
     OverlayTextureRegistry m_registry{};
-    ImageHandle m_fontImageHandle{};
-    ImageViewHandle m_fontViewHandle{};
+    LegacyImageHandle m_fontImageHandle{};
+    LegacyImageViewHandle m_fontViewHandle{};
     VkImage m_fontImage = VK_NULL_HANDLE;
     VkImageView m_fontView = VK_NULL_HANDLE;
 

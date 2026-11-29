@@ -309,6 +309,7 @@ fixtureGetPhysicalDeviceFeatures2(VkPhysicalDevice physical, VkPhysicalDeviceFea
         if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
             auto* core12 = reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(next);
             const VkBool32 supported = spec.descriptorHeapPresent ? VK_TRUE : VK_FALSE;
+            core12->timelineSemaphore = VK_TRUE;
             core12->bufferDeviceAddress = supported;
             core12->shaderSampledImageArrayNonUniformIndexing = supported;
             core12->runtimeDescriptorArray = supported;

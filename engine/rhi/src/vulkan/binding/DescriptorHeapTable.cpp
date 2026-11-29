@@ -157,7 +157,7 @@ std::expected<void, core::Error> DescriptorHeapTable::open(
     const DescriptorHeapLimits& limits,
     const DescriptorHeapDispatch& dispatch,
     DescriptorHeapCapacity capacity,
-    ImageHandle defaultImage,
+    LegacyImageHandle defaultImage,
     VkFormat defaultImageFormat,
     const VkSamplerCreateInfo& defaultSampler) {
     close();
@@ -284,7 +284,7 @@ std::expected<void, core::Error> DescriptorHeapTable::open(
 }
 
 std::expected<DescriptorHeapTable::ImageBinding, core::Error>
-DescriptorHeapTable::registerImage(ImageHandle image, VkFormat format) {
+DescriptorHeapTable::registerImage(LegacyImageHandle image, VkFormat format) {
     if (!m_imageSlots || !m_resources) {
         return std::unexpected(invalidState("Descriptor Heap table is not open"));
     }
