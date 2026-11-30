@@ -392,6 +392,16 @@
       "defines": {},
       "extra_flags": [],
       "product": false
+    },
+    {
+      "id": "render_scene_shadow.vert",
+      "source": "render_scene_shadow.vert",
+      "stage": "vertex",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
     }
   ]
 }

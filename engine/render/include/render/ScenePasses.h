@@ -5,6 +5,7 @@
 #include "InstanceGpu.h"
 #include "render/PassContext.h"
 #include "render/RenderGraph.h"
+#include "render/DirectionalShadow.h"
 #include "core/Math.h"
 
 namespace ar::render {
@@ -70,6 +71,22 @@ struct SceneGeometryInputs {
     // When set, consumes emitted count at byte offset 4. Capacity is the producer's command limit.
     std::optional<GpuCullOutputs> indirect{};
     std::uint32_t capacity = 0u;
+};
+
+// Opaque shadow casters only. Reads geometry + instances, never camera/material inputs.
+// Optional indirect commands must be generated for the LIGHT view, not the main camera.
+class ShadowPass {
+public:
+    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        const SceneGeometryInputs& casters,
+        const DirectionalShadowView& light) const;
+
+private:
+    rhi::PipelineHandle m_pipeline{};
+    std::uint32_t m_maxIndirectDraws = 0;
+    bool m_supportsIndirect = false;
 };
 
 struct GBufferOutputs {

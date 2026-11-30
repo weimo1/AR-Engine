@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <malloc.h>
+#include <limits>
 #include <new>
 #include <span>
 #include <string>
@@ -2217,5 +2218,182 @@ TEST_CASE(
         CHECK(
             graph.bufferReuseSource(buffer).access ==
             (overwrite ? rhi::AccessFlags::ShaderStorageWrite : rhi::AccessFlags::None));
+    }
+}
+
+TEST_CASE(
+    "Autonomous shadow depth uses standard Z, light-space culling and emitted indirect counts",
+    "[render-shadow-depth-parity]") {
+    std::vector<std::byte> heapReference;
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "shadow-heap" : "shadow-set", backend);
+        auto& dev = *h.device;
+        render::PassPrepareContext prep(dev);
+        REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)));
+        render::ShadowPass shadow;
+        render::GpuCullPass cull;
+        REQUIRE(shadow.prepare(prep));
+        REQUIRE(cull.prepare(prep));
+        const std::array<render::PackedStaticVertex, 3> vertices{
+            {{{-.8F, -.8F, 0.F}}, {{.8F, -.8F, 0.F}}, {{0.F, .2F, 0.F}}}};
+        const std::array<std::uint32_t, 3> indices{0, 1, 2};
+        gpu::InstanceGpu far{};
+        far.modelMatrix = glm::mat4{1.F};
+        far.modelMatrix[3] = {2, 0, .6F, 1};
+        far.boundsMin = {-.8F, -.8F, 0, 0};
+        far.boundsMax = {.8F, .2F, 0, 0};
+        far.indexCount = 3;
+        auto near = far;
+        near.modelMatrix[3].z = .2F;
+        const std::array instances{far, near};
+        gpu::FrameGpu frame{};
+        frame.viewProj = glm::mat4{1.F};
+        frame.viewProj[3].x = -2.F;
+        render::DirectionalShadowView light{};
+        light.resolution = 64;
+        std::memcpy(light.lightViewProj.data(), &frame.viewProj, sizeof(frame.viewProj));
+        CHECK(render::cpuCullReference(instances, glm::mat4{1.F}, 2).visibleCount == 0);
+        const auto reference = render::cpuCullReference(instances, frame.viewProj, 2);
+        REQUIRE(reference.commands.size() == 2);
+        std::vector<rhi::BufferHandle> owned;
+        const auto make = [&](std::span<const std::byte> bytes, rhi::BufferUsage usage) {
+            auto buffer = dev.buffers().create(
+                rhi::BufferDesc{bytes.size(), usage, rhi::MemoryDomain::CpuToGpu});
+            REQUIRE(buffer);
+            REQUIRE(dev.buffers().write(*buffer, 0, bytes));
+            owned.push_back(*buffer);
+            return *buffer;
+        };
+        const auto vb = make(std::as_bytes(std::span{vertices}), rhi::BufferUsage::VertexBuffer);
+        const auto ib = make(std::as_bytes(std::span{indices}), rhi::BufferUsage::IndexBuffer);
+        const auto inst =
+            make(std::as_bytes(std::span{instances}), rhi::BufferUsage::StorageBuffer);
+        const auto lightFrame =
+            make(std::as_bytes(std::span{&frame, 1u}), rhi::BufferUsage::StorageBuffer);
+        const std::array<render::SceneDrawCommand, 2> commands{{{3, 1, 0, 0, 0}, {3, 1, 0, 0, 1}}};
+        const std::array<std::uint32_t, 2> oneCount{2, 1}, zeroCount{2, 0};
+        const auto cmdBuffer =
+            make(std::as_bytes(std::span{commands}), rhi::BufferUsage::IndirectBuffer);
+        const auto one = make(std::as_bytes(std::span{oneCount}), rhi::BufferUsage::IndirectBuffer);
+        const auto zero =
+            make(std::as_bytes(std::span{zeroCount}), rhi::BufferUsage::IndirectBuffer);
+        auto readback = dev.buffers().create(
+            rhi::BufferDesc{
+                64u * 64u * 4u, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(readback);
+        core::FrameLinearArena arena;
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto command = dev.createCommandContext();
+        REQUIRE(command);
+        const render::RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+        const auto capture = [&](int mode) {
+            REQUIRE(dev.beginFrame());
+            arena.reset();
+            graph.reset(arena);
+            render::SceneGeometryInputs geometry{};
+            geometry.vertices = graph.importBuffer("Vertices", dev.buffers(), vb, host);
+            geometry.indices = graph.importBuffer("Indices", dev.buffers(), ib, host);
+            geometry.instances = graph.importBuffer("Casters", dev.buffers(), inst, host);
+            geometry.vertexCount = 3;
+            geometry.indexCount = 3;
+            geometry.instanceCount = 2;
+            geometry.directDraws =
+                mode == 6 ? std::span<const render::SceneDrawCommand>{reference.commands}.first(1)
+                          : std::span<const render::SceneDrawCommand>{reference.commands};
+            geometry.capacity = mode == 4 ? 0 : 2;
+            if (mode == 5) {
+                geometry.instanceCount = 0;
+                geometry.directDraws = {};
+            }
+            if (mode == 1 || mode == 4) {
+                auto view = graph.importBuffer("LightView", dev.buffers(), lightFrame, host);
+                geometry.indirect =
+                    cull.addToGraph(graph, {geometry.instances, view, 2, geometry.capacity});
+            } else if (mode == 2 || mode == 3) {
+                geometry.indirect = render::GpuCullOutputs{
+                    graph.importBuffer("Commands", dev.buffers(), cmdBuffer, host),
+                    graph.importBuffer(
+                        "EmittedCounts", dev.buffers(), mode == 2 ? one : zero, host)};
+            }
+            auto invalid = geometry;
+            invalid.instanceCount = 3;
+            CHECK_FALSE(shadow.addToGraph(graph, invalid, light));
+            auto badView = light;
+            badView.resolution = 0;
+            CHECK_FALSE(shadow.addToGraph(graph, geometry, badView));
+            badView = light;
+            badView.lightViewProj[0] = std::numeric_limits<float>::infinity();
+            CHECK_FALSE(shadow.addToGraph(graph, geometry, badView));
+            if (mode == 0) {
+                const std::array badDraw{render::SceneDrawCommand{4, 1, 0, 0, 0}};
+                invalid = geometry;
+                invalid.directDraws = badDraw;
+                CHECK_FALSE(shadow.addToGraph(graph, invalid, light));
+            }
+            if (geometry.indirect) {
+                invalid = geometry;
+                invalid.capacity = 3;
+                CHECK_FALSE(shadow.addToGraph(graph, invalid, light));
+            }
+            const auto depth = shadow.addToGraph(graph, geometry, light);
+            REQUIRE(depth);
+            auto rb = graph.importBuffer(
+                "DepthReadback",
+                dev.buffers(),
+                *readback,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct Copy {
+                render::RgTransferTexture depth;
+                render::RgTransferBuffer rb;
+            };
+            graph.addTransferPass<Copy>(
+                "ShadowDepthReadback",
+                [&](render::TransferPassBuilder& b, Copy& data) {
+                    data.depth = b.readTexture(*depth);
+                    data.rb = b.writeBuffer(rb).token;
+                },
+                [](render::TransferContext& ctx, const Copy& data) {
+                    const rhi::BufferImageCopyRegion region{
+                        0, 0, 0, rhi::ImageAspect::Depth, 0, 0, 1, {0, 0, 0}, {64, 64, 1}};
+                    ctx.copyImageToBuffer(data.depth, data.rb, std::span{&region, 1u});
+                });
+            REQUIRE(graph.compile());
+            auto sp = graph.executeAndSubmit(dev, **command, cache);
+            REQUIRE(sp);
+            REQUIRE(dev.queues().wait(*sp));
+            REQUIRE(dev.buffers().invalidate(*readback));
+            std::vector<std::byte> bytes(64 * 64 * 4);
+            REQUIRE(dev.buffers().read(*readback, 0, bytes));
+            float front = 0, background = 0;
+            std::memcpy(&front, bytes.data() + (16 * 64 + 32) * 4, 4);
+            std::memcpy(&background, bytes.data() + (48 * 64 + 32) * 4, 4);
+            const auto expected = mode == 2 || mode == 6 ? .6F : mode >= 3 ? 1.F : .2F;
+            CHECK(std::fabs(front - expected) < 1e-6F);
+            CHECK(background == 1.F);
+            return bytes;
+        };
+        auto direct = capture(0);
+        CHECK(capture(1) == direct);
+        (void)capture(2);
+        (void)capture(3);
+        (void)capture(4);
+        (void)capture(5);
+        (void)capture(6);
+        if (heapReference.empty()) {
+            heapReference = direct;
+        } else {
+            CHECK(direct == heapReference);
+        }
+        cache.clear(dev.binding());
+        command->reset();
+        for (auto b : owned) {
+            REQUIRE(dev.buffers().destroy(b));
+        }
+        REQUIRE(dev.buffers().destroy(*readback));
+        h.closeAndVerifyClean();
     }
 }

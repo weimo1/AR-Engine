@@ -42,3 +42,13 @@ TEST_CASE(
 }
 
 static_assert(!std::is_copy_constructible_v<ar::render::GBufferPass>);
+
+TEST_CASE("Shadow depth rejects use before preparation", "[render-shadow-input-validation]") {
+    ar::core::FrameLinearArena arena;
+    ar::render::RenderGraph graph;
+    graph.reset(arena);
+    ar::render::ShadowPass shadow;
+    const auto result = shadow.addToGraph(graph, {}, {});
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
+}

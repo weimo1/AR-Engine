@@ -192,3 +192,32 @@ sequenceDiagram
 回归沿用 render-graph-subresource-sync2-barriers 和 render-graph-gpu-exec-and-rollback，不新增用例 ID。CPU 核对同 Pass 多阶段、跨 Pass 连续读取、写入后旧读阶段移除以及 mip/layer 隔离。真机用四任虚拟图像共享一个物理图像，断言池仅一次 miss、三次 hit，延后访问 mip/layer、跨任未访问范围传递及逐字节读回；另核对缓冲复用与 Set/Heap 两后端。测试必须启用同步验证。旧执行器在该真机回归产生布局转换 WRITE_AFTER_WRITE；不得仅以像素一致代替同步断言。性能没有量化，本批不声称帧时改善。
 
 同步语义参考 [Vulkan 同步规范](https://docs.vulkan.org/spec/latest/chapters/synchronization.html)，布局丢弃不免除此前访问的同步要求。
+
+## 6. T76 Shadow 纵切：生产者、资源与采样边界
+
+本批只交付不透明几何的 ShadowPass 深度生产者，旧产品路径保留到 T77。公开入口沿用 SceneGeometryInputs（只消费顶点、索引、实例、绘制列表/间接流）与 DirectionalShadowView（只消费有限的 lightViewProj 和 64–4096 分辨率）。materials、主相机 frame 与材质纹理组不进入声明或 Shader。调用方提供 castShadows 筛选后的投影体集合；如使用 GpuCullPass，必须传光源视图而非主相机视图，禁止拿主相机的可见集合当完整投影体集合。本批不新增实例 flags 或 AlphaMask 阴影语义。
+
+```mermaid
+flowchart LR
+    C["调用方：投影体集合 + DirectionalShadowView"] --> S["render::ShadowPass"]
+    C --> L["光源视图 GpuCullPass（可选）"]
+    L --> S
+    S --> G["RenderGraph：顶点/实例读、间接读、深度写"]
+    G --> D["D32 ShadowDepth"]
+    S --> V["render_scene_shadow.vert
+InstanceGpu + 80B RenderShadowPushParams"]
+    D --> F["后续 DeferredLighting：比较采样 + PCF"]
+```
+
+ShadowPass Prepare 只取得设备缓存拥有的深度 PSO，不登记采样器，不持有物理附件。Graph 为每次调用管理瞬态 D32 图像；实例槽与矩阵通过共享的 80B Push DTO 传给同一套 Set/Heap Shader，编译期与反射核对 size、offset 和矩阵 stride。调用方保证 CPU directDraws 的借用活到录制结束，并在打包时验证索引加 vertexOffset；Pass 验证元数据前缀、draw 范围和间接容量。
+
+| 边界 | 本批规则 |
+| --- | --- |
+| 深度 | 标准 Z，清值显式 1，LessOrEqual，开启深度写；主视图 Reverse-Z 不影响该 Pass。 |
+| 屏幕方向 | 沿用旧阴影路径的正高度 viewport 和未翻转光源投影，匹配消费者 lightNdc.xy * 0.5 + 0.5。主视图的负高度 viewport 不复制到阴影路径。 |
+| Direct / Indirect | 复用相同实例布局；IndirectCount 读取 emitted（byte offset 4），stride 20；超设备上限或缓冲不足明确拒绝，capacity=0 跳过绘制。 |
+| 无效输入 | 未 Prepare 返回 InvalidState；无效分辨率、非有限矩阵、过期/不足缓冲和非法绘制范围返回 InvalidArguments；无间接能力时显式返回能力错误。 |
+| 无投影体 | 仍生成清值为 1 的可消费深度图，避免返回无效纹理要求下游猜测。 |
+| 比较采样与偏置 | 由后续光照消费者负责白边 ClampToBorder、LessOrEqual 与 PCF/receiver bias；深度生产者沿用旧路径的光栅偏置 constant=1.5、slope=2；receiver bias 不充当光栅偏置。本批不把采样器塞到深度写入者。 |
+
+验收新增 render-shadow-input-validation（CPU）与 render-shadow-depth-parity（GPU），登记 expected/gpu 清单。真机覆盖 Direct/光源视图 Indirect 的 D32 整图逐字节一致、Set/Heap 一致、0.2/0.6 重叠近深度、背景 1、上下不对称探针、主相机外但光源内的投影体、emitted=1/0、capacity=0、空场景与 Direct 筛选。后续光照消费者上线时再成对核对受光/遮挡/边界/白边及 PCF，本批不能冒充整个 T76 已完成。

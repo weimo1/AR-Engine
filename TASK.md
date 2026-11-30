@@ -296,6 +296,7 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 验收：CTest `render-display-and-overlay-set-heap-parity`（`gpu`，Heap 1.4 默认与 Set 1.3 逐字节等价，Sync Validation 零错误）全绿。
   - 修复复核：补齐 Normal、MetallicRoughness、MainDepth、Emissive、AO 的像素与裁剪断言及 Set/Heap 对照，双配置增量复核各 11 项通过，随后完整干净门禁两配置各 158/158（63 项 GPU）零警告、输入身份复核通过，DSH 独立评审树 b739e3d4 PASS（独立抽样 3/3 通过，部分大文件与 Shader 为抽样覆盖）。
 - [ ] T76 P4c-1：核心延迟管线 Passes 自治实现与零 RHI 修改扩展验证
+  - Shadow 进展：新增标准 Z 自治深度生产者、共享 Push DTO 与分离 Bindless Shader，光源视图 Direct/Indirect、emitted 偏移、空/零容量和上下不对称深度用例已先失败后通过；完整双配置各 164/164、66 项 GPU、零编译警告、14/14 门禁命令及身份复核通过，DSH 独立评审树 fce8f23c（15/15）PASS、独立复跑 2/2。比较采样/PCF 随后续光照消费者验收，未勾本任务。
   - GBuffer 进展：新增自治 GBufferPass 与分离 Bindless Shader，固定四附件加 Reverse-Z 深度；Direct/IndirectCount 全通道对照、计数偏移 4 哨兵、零容量清屏、实例缓冲范围与过期元数据拒绝已纳入验收，完整双配置各 162/162、零警告、输入身份复核通过，DSH 独立评审树 95a5aa10 PASS（16/16 覆盖）。
   - 首段进展：新增 GpuCullPass 与 CpuCullReference，通过动态 Graph 清零计数并写入 20B 索引间接命令，覆盖正常/截断/零容量、空输入、全不可见、Set/Heap 与同步验证；完整双配置各 160/160、零警告、输入身份复核通过，首段 DSH 独立评审树 63ce32a7 PASS（15/15 覆盖）；其余几何、光照、阴影及多 mip 效果继续按本任务目标迁移。
   - 目标：在 `engine/render/src/passes/` 落地 `GpuCullPass` + `CpuCullReference`、`ShadowPass`（标准深度、清值 1.0 + 白边 `ClampToBorder`/`LessOrEqual`）、`GBufferPass`（Direct/IndirectCount 双路径 4 附件+深度）、`DeferredLightingPass`（完整 PBR+IBL+3×3 PCF）、`SkyboxPass`（`LoadOp::Load` 仅覆盖 `depth == 0`）与独立多级 Mip 后处理演示 Pass（零修改 `ar_rhi`）。
@@ -315,6 +316,8 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - 首次使用自动循环前：修正 Codex CLI 的默认模型（见 [自动运行](docs/workflow/自动运行.md) 的注意事项），设置 `CLAUDE_CODE_GIT_BASH_PATH`，然后用 `--max-tasks 1` 试跑 T01。
 
 ## 待办池（建议级，不阻塞）
+
+- T76 Shadow DSH 观察：空场景当前仍需合法几何缓冲；vertexOffset 与实际索引值由打包方验证。后续按真实消费者补容量截断测试。Prepare 阶段查 PSO，Direct 录制仍遍历调用方绘制列表，不据回执的简写推断每帧成本或零 CPU 循环。
 
 - T79 DSH 非阻断观察：当前物理复用要求 transient 子资源首访可丢弃，非丢弃首访与保留内容的复用不在已验范围；未来扩展时重新论证布局继承。未量化帧时/带宽，不据此认定性能收益。
 

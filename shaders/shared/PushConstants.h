@@ -116,6 +116,22 @@ AR_GPU_PUSH_STRUCT(RenderGeometryPushParams) {
 AR_GPU_STATIC_ASSERT(sizeof(RenderGeometryPushParams) == 16u, "RenderGeometryPushParams size");
 #endif
 
+AR_GPU_PUSH_STRUCT(RenderShadowPushParams) {
+    ar_mat4 lightViewProj;
+    ar_uint instancesSlot;
+    ar_uint pad0;
+    ar_uint pad1;
+    ar_uint pad2;
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(sizeof(RenderShadowPushParams) == 80u, "RenderShadowPushParams size");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderShadowPushParams, instancesSlot) == 64u,
+    "RenderShadowPushParams instances offset");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderShadowPushParams) <= kMaxPushConstantsBytes, "RenderShadowPushParams budget");
+#endif
+
 AR_SHARED_NAMESPACE_END
 
 #endif // AR_SHADERS_SHARED_PUSH_CONSTANTS_H

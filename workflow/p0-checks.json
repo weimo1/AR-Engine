@@ -393,7 +393,9 @@
         "render-scene-cull-reference",
         "render-gpu-vs-cpu-cull-parity",
         "render-gbuffer-input-validation",
-        "render-gbuffer-direct-indirect-parity"
+        "render-gbuffer-direct-indirect-parity",
+        "render-shadow-input-validation",
+        "render-shadow-depth-parity"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -460,7 +462,8 @@
         "sample-editor-workbench",
         "runtime-system-inspect",
         "render-gpu-vs-cpu-cull-parity",
-        "render-gbuffer-direct-indirect-parity"
+        "render-gbuffer-direct-indirect-parity",
+        "render-shadow-depth-parity"
       ]
     },
     {
@@ -826,7 +829,9 @@
         "render-scene-cull-reference",
         "render-gpu-vs-cpu-cull-parity",
         "render-gbuffer-input-validation",
-        "render-gbuffer-direct-indirect-parity"
+        "render-gbuffer-direct-indirect-parity",
+        "render-shadow-input-validation",
+        "render-shadow-depth-parity"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -893,7 +898,8 @@
         "sample-editor-workbench",
         "runtime-system-inspect",
         "render-gpu-vs-cpu-cull-parity",
-        "render-gbuffer-direct-indirect-parity"
+        "render-gbuffer-direct-indirect-parity",
+        "render-shadow-depth-parity"
       ]
     },
     {

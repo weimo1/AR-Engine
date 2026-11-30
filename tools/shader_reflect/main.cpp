@@ -144,6 +144,14 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
             AR_FIELD(ShadowCubePushParams, sampleDirAndPad),
         }};
 
+    reg["RenderShadowPushParams"] = ExpectedDto{
+        "RenderShadowPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderShadowPushParams)),
+        {AR_MAT4_FIELD(RenderShadowPushParams, lightViewProj),
+         AR_FIELD(RenderShadowPushParams, instancesSlot),
+         AR_FIELD(RenderShadowPushParams, pad0),
+         AR_FIELD(RenderShadowPushParams, pad1),
+         AR_FIELD(RenderShadowPushParams, pad2)}};
     return reg;
 }
 

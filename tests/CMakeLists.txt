@@ -652,3 +652,8 @@ set_tests_properties(sample-installed-package PROPERTIES
     LABELS "gpu" TIMEOUT 120
     ENVIRONMENT "VK_VALIDATION_VALIDATE_SYNC=1"
 )
+
+add_test(NAME render-shadow-input-validation COMMAND ar_render_tests "[render-shadow-input-validation]")
+add_test(NAME render-shadow-depth-parity COMMAND ar_render_tests "[render-shadow-depth-parity]")
+set_tests_properties(render-shadow-depth-parity PROPERTIES LABELS gpu TIMEOUT 60
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
