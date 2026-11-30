@@ -1,5 +1,12 @@
 #include "BenchmarkRun.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -290,3 +297,55 @@ TEST_CASE(
         CHECK(summary.at("metrics").at("gpu_cull_ms").at("sample_count") == 0u);
     }
 }
+
+TEST_CASE("Benchmark replacement preserves an existing directory", "[app-benchmark-run]") {
+    const TempDir temp(testOutputRoot());
+    ar::app::BenchmarkConfig config{};
+    config.outputDir = temp.path;
+    fs::create_directory(temp.path / "frames.csv");
+    ar::app::BenchmarkSummaryMetadata metadata{};
+    CHECK_FALSE(ar::app::writeBenchmarkOutputs(config, metadata, {}));
+    CHECK(fs::is_directory(temp.path / "frames.csv"));
+    for (const auto& entry : fs::directory_iterator(temp.path)) {
+        CHECK(entry.path().filename().string().find(".tmp.") == std::string::npos);
+    }
+}
+
+#ifdef _WIN32
+TEST_CASE(
+    "Benchmark replace failure keeps previous bytes and cleans its temporary",
+    "[app-benchmark-run]") {
+    const TempDir temp(testOutputRoot());
+    const auto target = temp.path / "frames.csv";
+    {
+        std::ofstream output(target);
+        output << "previous benchmark";
+    }
+    struct Lock {
+        HANDLE handle;
+        ~Lock() {
+            if (handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(handle);
+            }
+        }
+    } lock{CreateFileW(
+        target.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr)};
+    REQUIRE(lock.handle != INVALID_HANDLE_VALUE);
+    ar::app::BenchmarkConfig config{};
+    config.outputDir = temp.path;
+    ar::app::BenchmarkSummaryMetadata metadata{};
+    CHECK_FALSE(ar::app::writeBenchmarkOutputs(config, metadata, {}));
+    std::ifstream input(target);
+    std::string contents{std::istreambuf_iterator<char>(input), {}};
+    CHECK(contents == "previous benchmark");
+    for (const auto& entry : fs::directory_iterator(temp.path)) {
+        CHECK(entry.path().filename().string().find(".tmp.") == std::string::npos);
+    }
+}
+#endif

@@ -278,6 +278,12 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 目标：落地候选 SPIR-V 与候选 PSO 事务构建，失败回滚保旧、成功帧边界切换并将旧对象交 `RetireQueue` 等在途两帧完成回收。
   - 验收：CTest `rhi-pipeline-hot-reload-retire-safety`、全量双配置门禁零警告与 DSH 独立评审 `PASS`。
 
+### 基础正确性前置修复
+
+- [x] T78 基础并发、上传及失败路径修复（T76 前置）：修复 Jobs 终态发布与捕获寿命、TaskHandle 副本一次性结果、槽表/内存池异常回滚；一并修复 U1/U2 上传预约与登记回滚、U3 UI 溢出释放、U4 Shader 文件系统错误、U5 Benchmark 原子替换，以及已复现的 G2 池跨提交复用。相关红测已复现，最终双配置各 162/162、零编译警告、14/14 门禁命令通过，DSH 独立评审树 2aadcc23（29/29）PASS；G1 多阶段/多子资源的物理别名源范围仍需专项验证，不据此改写 Graph 状态。
+
+- [ ] T79 Graph 物理别名源范围专项验证（T76 前置）：以合法的多阶段连续读取及不同 mip/layer 访问构造同帧复用，核对图像和缓冲的实际别名屏障源范围，再用 GPU 同步验证确认；仅对已复现的问题调整状态推导，不在全部历史访问上盲目合并掩码。
+
 ### R4：全引擎架构重塑 Phase 4（动态 `RenderGraph`、窄上下文与自治效果 Pass 迁移）
 
 参见 [R4 提案](openspec/changes/r4-render-graph-and-passes/proposal.md)、[R4 技术方案](openspec/changes/r4-render-graph-and-passes/design.md)、[04 render 与 RenderGraph](docs/架构重塑/04-render与RenderGraph.md) 与 [渲染 Pass 设计规范](docs/standards/渲染Pass设计规范.md)。在 R3 冻结基线（`e6f0552`）之上落地每帧动态 `RenderGraph`（两层强类型句柄/访问令牌、三类窄录制上下文、Usage 自动反推、视图 Bindless 槽缓存与 `FrameLinearArena` 稳态零堆分配），并按纵切绞杀者路线把效果 Pass 迁回 `engine/render/src/passes/`（统一消费 R3 分离 Bindless 契约，默认优先 Vulkan 1.4 `VK_EXT_descriptor_heap`，RHI 底层静默保留 `Set 1.3` 自动回退），最终彻底清退 `engine/rhi/src/vulkan/passes/` 与旧 `PresentationGraph`。
@@ -309,6 +315,8 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - 首次使用自动循环前：修正 Codex CLI 的默认模型（见 [自动运行](docs/workflow/自动运行.md) 的注意事项），设置 `CLAUDE_CODE_GIT_BASH_PATH`，然后用 `--max-tasks 1` 试跑 T01。
 
 ## 待办池（建议级，不阻塞）
+
+- T78 DSH 非阻断观察：后续评估测试二进制全局分配器替换的隔离、UI 事件消费缓冲复用；明确任务捕获析构不得阻塞等待本任务。槽表元素约束已写入 core 方案，文件替换不宣称断电持久性。评审建议的 C-22 编号与现有记录冲突，不新增同号约束；性能判断仍需实测。
 
 - T69–T73（R3）DSH 评审观察：`Device::reloadShader` 后续可将 `commitShaderReload` 与 `commitCandidate` 合并为不可失败的一次性提交（或提交前断言目标句柄仍有效）；若后续将 `R16Float`/`Rg16Float`/`Rgba16Float` 用于 16-bit 顶点属性输入需按 Vulkan 规则复核 `ShaderValidator::describeRhiVertexFormat`；在文档/CMake 提示中固化 `VULKAN_SDK/Source/SPIRV-Reflect`（或 `AR_SPIRV_REFLECT_DIR`）路径依赖；按需量化 `-O` 下 `--dto-spv` 伴生编译构建开销及补齐微基准、云端 `--no-gpu` CI 与 RenderDoc 抓帧。
 

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <algorithm>
+#include <type_traits>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -29,6 +31,7 @@ inline constexpr std::uint32_t kSlotLocalGenerationMask = 0x000FFFFFu;
 
 // O(1) generational slot table for handle-indexed resource stores (rhi::BufferStore, ImageStore,
 // etc.). Single-owner / non-thread-safe by default; outer owner enforces synchronization contract.
+// Borrowed pointers may be invalidated by create/clear; handles remain the stable identity.
 template <typename T, HandleTag Tag> class SlotPool {
 public:
     using HandleType = Handle<Tag>;
@@ -36,12 +39,12 @@ public:
     SlotPool() noexcept : m_initialGeneration(detail::nextPoolGenerationBase()) {}
 
     template <typename... Args> [[nodiscard]] HandleType create(Args&&... args) {
-        std::uint32_t slotIndex = 0u;
-        if (m_freeHead != kInvalidFreeIndex) {
-            slotIndex = m_freeHead;
-            m_freeHead = m_slots[slotIndex].nextFree;
-            m_slots[slotIndex].nextFree = kInvalidFreeIndex;
-        } else {
+        static_assert(
+            std::is_nothrow_move_constructible_v<T> || std::is_copy_constructible_v<T>,
+            "SlotPool growth requires nonthrowing move construction or copy construction");
+        const bool reused = m_freeHead != kInvalidFreeIndex;
+        std::uint32_t slotIndex = m_freeHead;
+        if (!reused) {
             if (m_slots.size() >= HandleType::kMaxIndex) {
                 return HandleType{};
             }
@@ -50,9 +53,19 @@ public:
             slot.generation = m_initialGeneration;
             m_slots.push_back(std::move(slot));
         }
-
+        try {
+            m_slots[slotIndex].value.emplace(std::forward<Args>(args)...);
+        } catch (...) {
+            if (!reused) {
+                m_slots.pop_back();
+            }
+            throw;
+        }
         Slot& slot = m_slots[slotIndex];
-        slot.value.emplace(std::forward<Args>(args)...);
+        if (reused) {
+            m_freeHead = slot.nextFree;
+        }
+        slot.nextFree = kInvalidFreeIndex;
         ++m_liveCount;
         return HandleType::make(slotIndex + 1u, slot.generation);
     }
@@ -175,6 +188,8 @@ private:
 };
 
 // Contiguous swap-and-pop slot map preserving O(1) stable handles alongside cache-friendly spans.
+// Growth can invalidate borrowed values/spans. Destroy can move the last value into the erased
+// slot. Nonthrowing move assignment is required by destroy's noexcept contract.
 template <typename T, HandleTag Tag> class DenseSlotMap {
 public:
     using HandleType = Handle<Tag>;
@@ -182,12 +197,12 @@ public:
     DenseSlotMap() noexcept : m_initialGeneration(detail::nextPoolGenerationBase()) {}
 
     template <typename... Args> [[nodiscard]] HandleType create(Args&&... args) {
-        std::uint32_t sparseIndex = 0u;
-        if (m_freeHead != kInvalidIndex) {
-            sparseIndex = m_freeHead;
-            m_freeHead = m_sparse[sparseIndex].nextFree;
-            m_sparse[sparseIndex].nextFree = kInvalidIndex;
-        } else {
+        static_assert(
+            std::is_nothrow_move_constructible_v<T> || std::is_copy_constructible_v<T>,
+            "DenseSlotMap growth requires nonthrowing move construction or copy construction");
+        const bool reused = m_freeHead != kInvalidIndex;
+        std::uint32_t sparseIndex = m_freeHead;
+        if (!reused) {
             if (m_sparse.size() >= HandleType::kMaxIndex) {
                 return HandleType{};
             }
@@ -196,12 +211,27 @@ public:
             entry.generation = m_initialGeneration;
             m_sparse.push_back(entry);
         }
-
         const std::uint32_t denseIdx = static_cast<std::uint32_t>(m_denseValues.size());
         const HandleType handle =
             HandleType::make(sparseIndex + 1u, m_sparse[sparseIndex].generation);
-        m_denseValues.emplace_back(std::forward<Args>(args)...);
+        try {
+            // Secure the second vector's capacity before constructing the value. Handle copies
+            // cannot throw, so publication after value construction has no allocation point.
+            if (m_denseHandles.size() == m_denseHandles.capacity()) {
+                m_denseHandles.reserve((std::max)(std::size_t{1u}, m_denseHandles.capacity() * 2u));
+            }
+            m_denseValues.emplace_back(std::forward<Args>(args)...);
+        } catch (...) {
+            if (!reused) {
+                m_sparse.pop_back();
+            }
+            throw;
+        }
         m_denseHandles.push_back(handle);
+        if (reused) {
+            m_freeHead = m_sparse[sparseIndex].nextFree;
+        }
+        m_sparse[sparseIndex].nextFree = kInvalidIndex;
         m_sparse[sparseIndex].denseIndex = denseIdx;
         m_sparse[sparseIndex].alive = true;
         return handle;
@@ -233,6 +263,9 @@ public:
     }
 
     bool destroy(HandleType handle) noexcept {
+        static_assert(
+            std::is_nothrow_move_assignable_v<T>,
+            "DenseSlotMap swap-and-pop requires nonthrowing move assignment");
         const auto idxOpt = indexOf(handle);
         if (!idxOpt.has_value()) {
             return false;

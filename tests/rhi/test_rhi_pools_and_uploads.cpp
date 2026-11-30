@@ -9,6 +9,7 @@
 #include "rhi/Uploader.h"
 #include "vulkan/core/RhiAccess.h"
 #include "vulkan/resources/AsyncUploader.h"
+#include "vulkan/resources/FrameStagingRing.h"
 
 #include <algorithm>
 #include <array>
@@ -722,3 +723,211 @@ TEST_CASE(
 }
 
 } // namespace
+
+#ifdef AR_ENABLE_TEST_HOOKS
+TEST_CASE("Upload enqueue failures restore only their reservation", "[rhi-staging-ring-wrap]") {
+    const std::string runId = "upload-reservation-rollback";
+    auto diag = makeDiag(freshRunDir(runId), runId);
+    auto dev = createDeviceWithRings(*diag, 2048u, 2048u);
+    auto dst = dev->buffers().create(
+        rhi::BufferDesc{
+            .size = 4096u,
+            .usage = rhi::BufferUsage::TransferDst | rhi::BufferUsage::TransferSrc,
+            .memory = rhi::MemoryDomain::DeviceLocal});
+    REQUIRE(dst);
+    std::vector<std::byte> bytes(768u, std::byte{42});
+    auto& ring = dev->staging();
+    auto& state = rhi::detail::RhiAccess::impl(ring);
+    auto verifyFailure = [&] {
+        const auto head = state.head, tail = state.tail, used = state.used,
+                   pending = state.unsubmittedBytes, wraps = state.wrapCount;
+        const auto copies = state.pendingCopies.size();
+        for (bool registration : {false, true}) {
+            state.failNextStageFlushOnce = !registration;
+            state.failNextStageRegistrationOnce = registration;
+            CHECK_FALSE(ring.stageBufferCopy(*dst, 0, bytes));
+            CHECK(state.head == head);
+            CHECK(state.tail == tail);
+            CHECK(state.used == used);
+            CHECK(state.unsubmittedBytes == pending);
+            CHECK(state.wrapCount == wraps);
+            CHECK(state.pendingCopies.size() == copies);
+        }
+    };
+    verifyFailure();
+    REQUIRE(ring.stageBufferCopy(*dst, 0, bytes));
+    verifyFailure();
+    auto first = ring.flushCopies();
+    REQUIRE(first);
+    REQUIRE(ring.stageBufferCopy(*dst, 768, bytes));
+    auto second = ring.flushCopies();
+    REQUIRE(second);
+    REQUIRE(dev->queues().wait(*first));
+    std::array<std::uint64_t, rhi::kMaxPhysicalQueues> completed{};
+    completed[first->queueId] = first->value;
+    ring.reclaimCompleted(completed);
+    verifyFailure(); // suffix is too small: this reservation wraps.
+    REQUIRE(ring.stageBufferCopy(*dst, 1536, bytes));
+    auto third = ring.flushCopies();
+    REQUIRE(third);
+    auto rb = dev->readback().readbackBuffer(*dst, 0, bytes.size());
+    REQUIRE(rb);
+    auto got = dev->readback().wait(*rb);
+    REQUIRE(got);
+    CHECK(*got == bytes);
+    REQUIRE(dev->waitIdle());
+    REQUIRE(dev->beginFrame());
+
+    auto& uploader = dev->uploader();
+    auto& async = rhi::detail::RhiAccess::impl(uploader);
+    const auto used = async.staticUsed;
+    async.failNextStageFlushOnce = true;
+    CHECK_FALSE(uploader.enqueueBufferUpload(
+        *dst, 0, bytes, rhi::PipelineStage::AllCommands, rhi::AccessFlags::MemoryRead));
+    CHECK(async.staticUsed == used);
+    CHECK(async.unsubmittedStaticBytes == 0);
+    CHECK(async.queued.empty());
+    auto image = dev->images().create(
+        rhi::ImageDesc{
+            .type = rhi::ImageType::Image2D,
+            .format = rhi::Format::Rgba8Unorm,
+            .width = 16,
+            .height = 12,
+            .usage = rhi::ImageUsage::TransferDst | rhi::ImageUsage::TransferSrc |
+                     rhi::ImageUsage::Sampled});
+    REQUIRE(image);
+    rhi::ImageUploadRegion region;
+    region.imageExtent = rhi::Extent3D{16, 12, 1};
+    std::uint64_t asyncOffset = 2304;
+    auto enqueueBuffer = [&] {
+        return uploader.enqueueBufferUpload(
+            *dst,
+            asyncOffset,
+            bytes,
+            rhi::PipelineStage::AllCommands,
+            rhi::AccessFlags::MemoryRead);
+    };
+    auto enqueueImage = [&] { return uploader.enqueueImageUpload(*image, region, bytes); };
+    auto failAsync = [&](bool imageUpload, bool registration) {
+        const auto head = async.staticHead, tail = async.staticTail, before = async.staticUsed,
+                   pending = async.unsubmittedStaticBytes;
+        const auto queued = async.queued.size(), active = async.activeDynamicCount.load(),
+                   total = async.dynamicCount.load();
+        async.failNextStageFlushOnce = !registration;
+        async.failNextStageRegistrationOnce = registration;
+        CHECK_FALSE((imageUpload ? enqueueImage() : enqueueBuffer()));
+        CHECK(async.staticHead == head);
+        CHECK(async.staticTail == tail);
+        CHECK(async.staticUsed == before);
+        CHECK(async.unsubmittedStaticBytes == pending);
+        CHECK(async.queued.size() == queued);
+        CHECK(async.activeDynamicCount.load() == active);
+        CHECK(async.dynamicCount.load() == total);
+    };
+    for (bool imageUpload : {false, true}) {
+        for (bool registration : {false, true}) {
+            failAsync(imageUpload, registration);
+        }
+    }
+    REQUIRE(enqueueBuffer()); // Prior queued work must survive every later failure.
+    for (bool imageUpload : {false, true}) {
+        for (bool registration : {false, true}) {
+            failAsync(imageUpload, registration);
+        }
+    }
+    auto batch1 = uploader.flush();
+    REQUIRE(batch1);
+    auto acquire1 = uploader.acquireOnGraphics(*batch1);
+    REQUIRE(acquire1);
+    asyncOffset = 3072;
+    REQUIRE(enqueueBuffer());
+    auto batch2 = uploader.flush();
+    REQUIRE(batch2);
+    auto acquire2 = uploader.acquireOnGraphics(*batch2);
+    REQUIRE(acquire2);
+    REQUIRE(dev->queues().wait(batch1->transferPoint));
+    std::array<std::uint64_t, rhi::kMaxPhysicalQueues> asyncCompleted{};
+    for (const auto point : {batch1->transferPoint, batch1->graphicsPoint}) {
+        if (point.valid()) {
+            REQUIRE(dev->queues().wait(point));
+            asyncCompleted[point.queueId] = std::max(asyncCompleted[point.queueId], point.value);
+        }
+    }
+    uploader.reclaimCompleted(asyncCompleted);
+    for (bool imageUpload : {false, true}) {
+        for (bool registration : {false, true}) {
+            failAsync(imageUpload, registration); // wrap rollback
+        }
+    }
+    REQUIRE(enqueueImage());
+    auto batch3 = uploader.flush();
+    REQUIRE(batch3);
+    auto acquire3 = uploader.acquireOnGraphics(*batch3);
+    REQUIRE(acquire3);
+    REQUIRE(dev->waitIdle());
+    REQUIRE(dev->beginFrame());
+    // Dynamic staging has a separate allocation and must release it if queue registration fails.
+    std::vector<std::byte> large(4096, std::byte{7});
+    async.failNextStageRegistrationOnce = true;
+    const auto active = async.activeDynamicCount.load();
+    CHECK_FALSE(uploader.enqueueBufferUpload(
+        *dst, 0, large, rhi::PipelineStage::AllCommands, rhi::AccessFlags::MemoryRead));
+    CHECK(async.activeDynamicCount.load() == active);
+    CHECK(async.queued.empty());
+    rb = dev->readback().readbackBuffer(*dst, 0, bytes.size());
+    REQUIRE(rb);
+    got = dev->readback().wait(*rb);
+    REQUIRE(got);
+    CHECK(*got == bytes);
+    REQUIRE(dev->images().destroy(*image));
+    REQUIRE(dev->buffers().destroy(*dst));
+    auto closed = dev->close();
+    CHECK(closed.resourcesReleased);
+    CHECK_FALSE(hasValidationError(*diag));
+    finishDiag(*diag, runId);
+}
+#endif
+
+TEST_CASE(
+    "Same-frame pool reuse does not bypass a recorded submission",
+    "[rhi-transient-pool-reuse-and-ttl]") {
+    const std::string runId = "transient-submission-reuse";
+    auto diag = makeDiag(freshRunDir(runId), runId);
+    auto dev = createDeviceWithRings(*diag);
+    REQUIRE(dev->beginFrame());
+    auto& images = dev->transientImages();
+    auto& buffers = dev->transientBuffers();
+    rhi::TransientImageRequest ir{};
+    ir.desc.format = rhi::Format::Rgba8Unorm;
+    ir.desc.width = 4;
+    ir.desc.height = 4;
+    ir.desc.usage = rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::Sampled;
+    ir.allowSameFrameReuse = true;
+    rhi::TransientBufferRequest br{};
+    br.desc.size = 256;
+    br.desc.usage = rhi::BufferUsage::StorageBuffer;
+    br.desc.memory = rhi::MemoryDomain::DeviceLocal;
+    br.allowSameFrameReuse = true;
+    auto ia = images.acquire(ir);
+    REQUIRE(ia);
+    auto ba = buffers.acquire(br);
+    REQUIRE(ba);
+    auto point = dev->queues().submitEmptySignal(rhi::QueueType::Graphics);
+    REQUIRE(point);
+    images.release(*ia, *point);
+    buffers.release(*ba, *point);
+    // Pool completion snapshot has not advanced, even if the GPU finishes very quickly.
+    auto ib = images.acquire(ir);
+    REQUIRE(ib);
+    auto bb = buffers.acquire(br);
+    REQUIRE(bb);
+    CHECK(*ia != *ib);
+    CHECK(*ba != *bb);
+    images.release(*ib);
+    buffers.release(*bb);
+    REQUIRE(dev->queues().wait(*point));
+    auto closed = dev->close();
+    CHECK(closed.resourcesReleased);
+    CHECK_FALSE(hasValidationError(*diag));
+    finishDiag(*diag, runId);
+}

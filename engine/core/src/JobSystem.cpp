@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/Profile.h"
+#include "JobSystemTestHooks.h"
 
 namespace ar::core {
 
@@ -42,6 +43,13 @@ CancelToken CancelSource::token() const noexcept {
 
 namespace detail {
 
+#if defined(AR_ENABLE_TEST_HOOKS)
+static std::atomic<CompletionProbe> completionProbe{nullptr};
+void setCompletionProbeForTesting(CompletionProbe probe) noexcept {
+    completionProbe.store(probe, std::memory_order_release);
+}
+#endif
+
 struct JobNode {
     std::atomic<JobStatus> status{JobStatus::Pending};
     std::atomic<std::uint32_t> unfinishedDeps{0u};
@@ -49,7 +57,9 @@ struct JobNode {
     std::atomic<bool> dependencyCancelled{false};
 
     mutable std::mutex depMutex;
+    bool completing = false;
     bool finalized = false;
+    std::atomic<bool> resultTaken{false};
     std::optional<Error> error;
     std::optional<Error> upstreamError;
     std::vector<std::shared_ptr<JobNode>> dependents;
@@ -75,6 +85,10 @@ Error makeJobError(ErrorCategory category, ErrorStage stage, std::string message
 }
 
 } // namespace
+
+bool JobToken::claimResult() const noexcept {
+    return m_node != nullptr && !m_node->resultTaken.exchange(true, std::memory_order_acq_rel);
+}
 
 bool JobToken::done() const noexcept {
     if (m_node == nullptr) {
@@ -161,21 +175,30 @@ struct JobSystem::Impl {
         std::optional<Error> errorSnapshot;
         {
             std::scoped_lock lock(node->depMutex);
-            if (node->finalized) {
+            if (node->completing || node->finalized) {
                 return;
             }
-            node->error = std::move(finalError);
             if (finalStatus == JobStatus::Failed) {
-                errorSnapshot = node->error;
+                errorSnapshot = finalError;
             }
+            node->completing = true;
+        }
+#if defined(AR_ENABLE_TEST_HOOKS)
+        if (auto probe = detail::completionProbe.load(std::memory_order_acquire)) {
+            probe(node->debugName);
+        }
+#endif
+        // User capture destructors may register dependencies; release outside depMutex while
+        // finalized is still false. Those dependencies join the final publication below.
+        node->body = nullptr;
+        {
+            std::scoped_lock lock(node->depMutex);
+            node->error = std::move(finalError);
+            node->status.store(finalStatus, std::memory_order_release);
             node->finalized = true;
             toNotify.swap(node->dependents);
         }
-        node->status.store(finalStatus, std::memory_order_release);
         node->status.notify_all();
-
-        // Release callable captures promptly once finished.
-        node->body = nullptr;
 
         for (auto& dep : toNotify) {
             if (finalStatus == JobStatus::Failed) {

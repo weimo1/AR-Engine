@@ -49,6 +49,10 @@ struct FrameStagingRing::Impl {
     std::uint64_t unsubmittedBytes = 0u;
     std::uint64_t wrapCount = 0u;
 
+#ifdef AR_ENABLE_TEST_HOOKS
+    bool failNextStageFlushOnce = false;
+    bool failNextStageRegistrationOnce = false;
+#endif
     std::vector<PendingCopy> pendingCopies;
     std::deque<SubmittedRegion> inFlightRegions;
     std::vector<CmdSlot> cmdSlots;

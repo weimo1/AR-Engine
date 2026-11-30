@@ -247,3 +247,11 @@ open在本轮OS加载前检查隔离；拒绝使用initialization_failed、stage
 - `report()` 契约要求 close 后失效；当前实现返回冻结快照并以计数记录违规调用，正式语义随 runtime 自有快照收口（2.1），届时 rhi 侧改为只保留"关闭前复制"这一支持用法。
 - 未实现：`capability_json` 编码（属 runtime）；`vkDestroyInstance` 失败不可观测（void 返回，只能报告卸库失败）；`cleanup-empty` 的 runtime 语义（无 instance 的会话）留待 2.1。
 - 真实系统查询在本机（RTX 4060 Laptop，device API 1.3）为：`api_version_supported=false`、`product_target_supported=false`、`descriptor_heap=unsupported`。
+
+## 上传预约与跨提交复用的失败边界
+
+AsyncUploader 在 queueMutex 内把静态预约、内存 flush、上传登记作为一个事务。失败恢复本次预约前的 head/tail/used/未提交字节；此前上传不受影响。动态暂存块登记成功前由候选所有者负责释放。FrameStagingRing 的 stageBufferCopy 同样在成功登记 pending copy 后提交预约，失败恢复对齐消耗与环绕计数。容器分配失败返回 OutputFailed，之后可重试。回归沿用 rhi-staging-ring-wrap。
+
+TransientImagePool/TransientBufferPool 的 allowSameFrameReuse 仅允许一次录制中有依赖保障的复用，不能跳过已记录提交点的完成检查。release 携带有效 SyncPoint 后，同帧后继 acquire 也须等待该提交完成或选用另一个物理资源；未提交的多次 execute/跨队列依赖不因帧号相同而获得许可。回归沿用 rhi-transient-pool-reuse-and-ttl。Graph 多阶段、多子资源的物理别名源范围另需专项验证，不以池的修复代替该验证。
+
+ShaderLibrary 的目录和可选元数据探测使用 error_code 重载；访问失败作为结构化错误返回，缺失的可选元数据仍允许，失败不替换已发布 manifest。

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory_resource>
+#include <memory>
 #include <new>
 #include <span>
 #include <type_traits>
@@ -204,10 +205,16 @@ private:
     };
 
     void growSlab() {
-        auto* slab = static_cast<Slot*>(
-            ::operator new(sizeof(Slot) * SlabCount, std::align_val_t{alignof(Slot)}));
+        const auto releaseSlab = [](Slot* ptr) noexcept {
+            ::operator delete(ptr, std::align_val_t{alignof(Slot)});
+        };
+        std::unique_ptr<Slot, decltype(releaseSlab)> owner(
+            static_cast<Slot*>(
+                ::operator new(sizeof(Slot) * SlabCount, std::align_val_t{alignof(Slot)})),
+            releaseSlab);
+        m_slabs.push_back(owner.get());
         MemoryTracker::recordAlloc(m_tag, sizeof(Slot) * SlabCount);
-        m_slabs.push_back(slab);
+        Slot* slab = owner.release();
         for (std::size_t i = 0u; i + 1u < SlabCount; ++i) {
             slab[i].nextFree = &slab[i + 1u];
         }

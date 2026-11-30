@@ -97,3 +97,18 @@ RunSummaryInput.capability_json固定为std::optional<std::string>，规范及�
 ## MF-01摘要输入承接（候选）
 
 RunSummaryInput新增optional<Error> capability_encoding_error，并显式携带cleanup_errors、resources_released/residual_resources及编入身份。完整字段和输出映射仅维护于P0 proposal。编码失败传nullopt JSON及summary/output_failed原Error，core完整合并到diagnostic_errors；无产物双空不增加失败。双字段有值时保留原Error并追加summary/internal_error，result=output_failed、diagnostics_complete=false、capability:null，主业务结果不变。resources_released=true与残留非空、或编入身份与会话固定身份不一致，同样按summary/internal_error及output_failed拒绝，不自行删改资源事实或伪造身份。资源事实同名写入摘要；诊断错误不在重复finish时重复合并。
+
+
+## Jobs 完成发布与结果领取
+
+任务终态包含任务体捕获的析构。完成者先认领完成操作，在依赖锁外释放任务体，再在依赖锁内一起发布错误、终态和 finalized，并收拢依赖列表。注册依赖使用同一锁，既可以加入待通知列表，也可以读取完整终态。等待父任务只保证父任务完成，依赖链按目标任务各自的完成点等待。线程退出由 JobSystem::shutdown 汇合。
+
+TaskHandle 的副本共享同一份结果领取权。tryTake 与 waitAndTake 通过原子操作认领一次性结果，仅一个调用者成功，其他调用者取得已领取错误。该语义同时适用于带值和 void 任务。JobToken 继续支持多个等待者。调用者在并发操作期间保持句柄对象自身的寿命。
+
+## 槽表与对象池的异常边界
+
+SlotPool 与 DenseSlotMap 在构造和必要容量准备完成后发布新槽。构造或分配失败时保留已有值、映射和可复用空闲槽，下一次创建可以重试。向量增长需要元素具有不抛异常的移动构造或可用的复制构造。DenseSlotMap 的 noexcept 密集删除还要求不抛异常的移动赋值，由编译期约束表达。
+
+create、clear 以及密集删除可能使借用指针或 span 失效。跨这些操作使用稳定句柄重新查询。逻辑状态回滚也允许内部容量发生变化，调用方按操作边界管理借用。
+
+FixedBlockPool 以临时所有者保护新 slab。登记到块列表成功后记录内存统计并接入空闲链；登记失败时释放候选块，已有分配及统计保持一致。上述回归沿用 core-job-system-v2 与 core-handle-and-memory。

@@ -19,6 +19,7 @@ struct RhiAccess;
 
 struct TransientImageRequest {
     ImageDesc desc{};
+    // Only permits ordered reuse inside a recording. It never bypasses a release SyncPoint.
     bool allowSameFrameReuse = true;
 };
 

@@ -1,6 +1,10 @@
 #include "core/JobSystem.h"
 
 #include <array>
+#include <barrier>
+#include <semaphore>
+#include <cstring>
+#include "JobSystemTestHooks.h"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -11,6 +15,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 namespace {
 
@@ -309,3 +314,185 @@ TEST_CASE(
 }
 
 } // namespace
+
+#if defined(AR_ENABLE_TEST_HOOKS)
+struct CompletionGate {
+    std::binary_semaphore entered{0};
+    std::binary_semaphore resume{0};
+};
+static std::atomic<CompletionGate*> activeCompletionGate{nullptr};
+static void pauseCompletion(const char* name) {
+    if (name && std::strcmp(name, "publish-window") == 0) {
+        if (auto* gate = activeCompletionGate.load(std::memory_order_acquire)) {
+            gate->entered.release();
+            gate->resume.acquire();
+        }
+    }
+}
+
+TEST_CASE(
+    "Dependency registered during completion observes the published failure",
+    "[core-job-system-v2]") {
+    using namespace ar::core;
+    JobSystemConfig config{};
+    config.workerCount = 1u;
+    config.backgroundWorkerCount = 1u;
+    auto created = JobSystem::create(config);
+    REQUIRE(created.has_value());
+    auto& jobs = **created;
+    const bool cancelPredecessor = GENERATE(false, true);
+    CancelSource cancellation;
+    std::atomic<bool> ordinaryRan{false};
+    std::atomic<bool> alwaysRan{false};
+    CompletionGate gate;
+    activeCompletionGate.store(&gate);
+    detail::setCompletionProbeForTesting(&pauseCompletion);
+    struct Cleanup {
+        JobSystem& jobs;
+        CompletionGate& gate;
+        bool resumed = false;
+        void resume() {
+            if (!resumed) {
+                gate.resume.release();
+                resumed = true;
+            }
+        }
+        ~Cleanup() {
+            resume();
+            jobs.shutdown();
+            detail::setCompletionProbeForTesting(nullptr);
+            activeCompletionGate.store(nullptr);
+        }
+    } cleanup{jobs, gate};
+    JobSubmitDesc before{};
+    before.lane = JobLane::Frame;
+    before.debugName = "publish-window";
+    before.cancel = cancellation.token();
+    auto predecessor =
+        jobs.submitTask<int>(before, [&](const CancelToken&) -> std::expected<int, Error> {
+            if (cancelPredecessor) {
+                cancellation.cancel();
+                return 0;
+            }
+            return std::unexpected(
+                Error{ErrorCategory::InvalidState, ErrorStage::Validation, "failed predecessor"});
+        });
+    REQUIRE(predecessor.has_value());
+    REQUIRE(gate.entered.try_acquire_for(std::chrono::seconds(5)));
+    const std::array prerequisites{predecessor->token()};
+    JobSubmitDesc dependent{};
+    dependent.lane = JobLane::Background;
+    dependent.prerequisites = prerequisites;
+    auto ordinary =
+        jobs.submitTask<int>(dependent, [&](const CancelToken&) -> std::expected<int, Error> {
+            ordinaryRan.store(true);
+            return 1;
+        });
+    REQUIRE(ordinary.has_value());
+    dependent.failurePolicy = DependencyFailurePolicy::RunAlways;
+    auto always =
+        jobs.submitTask<int>(dependent, [&](const CancelToken&) -> std::expected<int, Error> {
+            alwaysRan.store(true);
+            return 2;
+        });
+    REQUIRE(always.has_value());
+    cleanup.resume();
+    const auto expectedStatus = cancelPredecessor ? JobStatus::Cancelled : JobStatus::Failed;
+    CHECK(ordinary->waitAndTake(jobs).status == expectedStatus);
+    CHECK_FALSE(ordinaryRan.load());
+    CHECK(always->waitAndTake(jobs).status == JobStatus::Succeeded);
+    CHECK(alwaysRan.load());
+    CHECK(predecessor->waitAndTake(jobs).status == expectedStatus);
+}
+#endif
+
+TEST_CASE(
+    "Terminal status is published after callable capture destruction", "[core-job-system-v2]") {
+    using namespace ar::core;
+    JobSystemConfig config{};
+    config.workerCount = 1u;
+    auto created = JobSystem::create(config);
+    REQUIRE(created.has_value());
+    auto& jobs = **created;
+    std::binary_semaphore entered{0};
+    std::binary_semaphore resume{0};
+    struct Capture {
+        std::binary_semaphore& entered;
+        std::binary_semaphore& resume;
+        ~Capture() {
+            entered.release();
+            resume.acquire();
+        }
+    };
+    struct Cleanup {
+        JobSystem& jobs;
+        std::binary_semaphore& resume;
+        bool resumed = false;
+        void release() {
+            if (!resumed) {
+                resume.release();
+                resumed = true;
+            }
+        }
+        ~Cleanup() {
+            release();
+            jobs.shutdown();
+        }
+    } cleanup{jobs, resume};
+    auto capture = std::unique_ptr<Capture>(new Capture{entered, resume});
+    JobSubmitDesc desc{};
+    desc.lane = JobLane::Frame;
+    auto task = jobs.submitTask<int>(
+        desc, [capture = std::move(capture)](const CancelToken&) -> std::expected<int, Error> {
+            return 7;
+        });
+    REQUIRE(task.has_value());
+    REQUIRE(entered.try_acquire_for(std::chrono::seconds(5)));
+    CHECK_FALSE(task->done());
+    cleanup.release();
+    CHECK(*task->waitAndTake(jobs).result == 7);
+}
+
+TEST_CASE("Copied task handles have one concurrent result claimant", "[core-job-system-v2]") {
+    using namespace ar::core;
+    auto created = JobSystem::create(JobSystemConfig{});
+    REQUIRE(created.has_value());
+    auto& jobs = **created;
+    auto task = jobs.submitTask<std::unique_ptr<int>>(
+        JobSubmitDesc{}, [](const CancelToken&) -> std::expected<std::unique_ptr<int>, Error> {
+            return std::make_unique<int>(42);
+        });
+    REQUIRE(task.has_value());
+    std::atomic<unsigned> claimed{0u};
+    std::atomic<unsigned> value{0u};
+    std::barrier start{9};
+    std::vector<std::jthread> threads;
+    for (unsigned i = 0u; i < 8u; ++i) {
+        threads.emplace_back([handle = *task, &start, &claimed, &value]() mutable {
+            start.arrive_and_wait();
+            auto result = handle.tryTake();
+            if (result && result->result && *result->result) {
+                claimed.fetch_add(1u);
+                value.store(static_cast<unsigned>(**result->result));
+            }
+        });
+    }
+    start.arrive_and_wait();
+    threads.clear();
+    CHECK(claimed.load() == 1u);
+    CHECK(value.load() == 42u);
+    CHECK_FALSE(task->tryTake().has_value());
+}
+
+TEST_CASE("Void task copies also share a single result claim", "[core-job-system-v2]") {
+    using namespace ar::core;
+    auto created = JobSystem::create(JobSystemConfig{});
+    REQUIRE(created.has_value());
+    auto task = (*created)->submitTask<void>(
+        JobSubmitDesc{}, [](const CancelToken&) -> std::expected<void, Error> { return {}; });
+    REQUIRE(task.has_value());
+    auto copy = *task;
+    REQUIRE(task->tryTake().has_value());
+    CHECK_FALSE(copy.tryTake().has_value());
+    CHECK(copy.token().done());
+}

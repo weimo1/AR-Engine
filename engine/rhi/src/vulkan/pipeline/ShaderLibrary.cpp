@@ -363,7 +363,16 @@ ShaderLibrary::loadManifest(const std::filesystem::path& shaderDirOrManifest) {
     m_impl->ownerThread.assertOwnerThread();
 
     std::filesystem::path manifestPath = shaderDirOrManifest;
-    if (std::filesystem::is_directory(manifestPath)) {
+    std::error_code pathError;
+    const bool directory = std::filesystem::is_directory(manifestPath, pathError);
+    if (pathError && pathError != std::errc::no_such_file_or_directory &&
+        pathError != std::errc::not_a_directory) {
+        return std::unexpected(shaderError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "unable to inspect shader manifest path: " + pathError.message()));
+    }
+    if (directory) {
         manifestPath /= "shader-manifest.json";
     }
     std::ifstream file(manifestPath, std::ios::binary);
@@ -421,7 +430,16 @@ ShaderLibrary::loadManifest(const std::filesystem::path& shaderDirOrManifest) {
             rec.requireMeta = true;
         } else {
             const std::filesystem::path candidate = baseDir / (idStr + ".armeta");
-            if (std::filesystem::is_regular_file(candidate)) {
+            pathError.clear();
+            const bool hasMeta = std::filesystem::is_regular_file(candidate, pathError);
+            if (pathError && pathError != std::errc::no_such_file_or_directory &&
+                pathError != std::errc::not_a_directory) {
+                return std::unexpected(shaderError(
+                    core::ErrorCategory::InvalidArguments,
+                    core::ErrorStage::Validation,
+                    "unable to inspect shader metadata: " + pathError.message()));
+            }
+            if (hasMeta) {
                 rec.metaPath = candidate;
             }
         }

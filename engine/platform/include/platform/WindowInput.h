@@ -59,6 +59,7 @@ enum class KeyCode : std::uint16_t {
     Digit4,
     Digit5,
     Digit6,
+    Count,
 };
 
 enum class MouseButton : std::uint8_t {

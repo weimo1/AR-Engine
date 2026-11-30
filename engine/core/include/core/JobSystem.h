@@ -94,6 +94,8 @@ private:
     friend class JobHandle;
     template <typename T> friend class TaskHandle;
 
+    [[nodiscard]] bool claimResult() const noexcept;
+
     explicit JobToken(std::shared_ptr<detail::JobNode> node) noexcept : m_node(std::move(node)) {}
     std::shared_ptr<detail::JobNode> m_node;
 };
@@ -147,7 +149,8 @@ struct JobSubmitDesc {
 
 class JobSystem;
 
-// Typed handle owning move-only task output independently of any notification inbox.
+// Copies share completion and a single atomic result claim. JobToken supports multiple waiters.
+// Terminal publication includes destruction of the callable's captures.
 template <typename T> class TaskHandle {
 public:
     TaskHandle() = default;
@@ -172,7 +175,6 @@ private:
     friend class JobSystem;
     struct ResultBox {
         std::optional<T> value;
-        bool taken = false;
     };
 
     TaskHandle(JobToken token, std::shared_ptr<ResultBox> box) noexcept
@@ -206,7 +208,6 @@ private:
     friend class JobSystem;
     explicit TaskHandle(JobToken token) noexcept : m_token(std::move(token)) {}
     JobToken m_token;
-    bool m_taken = false;
 };
 
 struct JobSystemConfig {
@@ -320,7 +321,7 @@ template <typename T> std::expected<TaskOutcome<T>, Error> TaskHandle<T>::tryTak
                 "TaskHandle has not completed yet",
                 std::nullopt});
     }
-    if (m_box->taken) {
+    if (!m_token.claimResult()) {
         return std::unexpected(
             Error{
                 ErrorCategory::InvalidState,
@@ -328,7 +329,6 @@ template <typename T> std::expected<TaskOutcome<T>, Error> TaskHandle<T>::tryTak
                 "TaskHandle result already taken",
                 std::nullopt});
     }
-    m_box->taken = true;
     const JobStatus st = m_token.status();
     if (st == JobStatus::Succeeded && m_box->value.has_value()) {
         return TaskOutcome<T>{JobStatus::Succeeded, std::move(*m_box->value)};
@@ -368,7 +368,7 @@ inline std::expected<TaskOutcome<void>, Error> TaskHandle<void>::tryTake() {
                 "TaskHandle<void> has not completed yet",
                 std::nullopt});
     }
-    if (m_taken) {
+    if (!m_token.claimResult()) {
         return std::unexpected(
             Error{
                 ErrorCategory::InvalidState,
@@ -376,7 +376,6 @@ inline std::expected<TaskOutcome<void>, Error> TaskHandle<void>::tryTake() {
                 "TaskHandle<void> result already taken",
                 std::nullopt});
     }
-    m_taken = true;
     const JobStatus st = m_token.status();
     if (st == JobStatus::Succeeded) {
         return TaskOutcome<void>{JobStatus::Succeeded, {}};

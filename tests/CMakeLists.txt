@@ -247,6 +247,7 @@ set_tests_properties(sample-resize sample-camera-view-update sample-static-scene
 
 add_executable(ar_platform_tests platform/test_window.cpp platform/test_window_input.cpp)
 target_link_libraries(ar_platform_tests PRIVATE ar_platform Catch2::Catch2WithMain)
+target_include_directories(ar_platform_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/platform/src")
 foreach(case IN ITEMS platform-window-create platform-window-vulkan-extensions platform-input-state platform-window-input)
     add_test(NAME ${case} COMMAND ar_platform_tests "[${case}]")
     set_tests_properties(${case} PROPERTIES TIMEOUT 15)

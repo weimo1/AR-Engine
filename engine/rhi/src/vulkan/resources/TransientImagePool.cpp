@@ -75,12 +75,13 @@ TransientImagePool::acquire(const TransientImageRequest& request) {
         if (entry.checkedOut || entry.key != key) {
             continue;
         }
+        // Same-frame permission covers ordered reuse within one recording, never an
+        // outstanding submit (including a submit on another physical queue).
+        if (!entry.inUseUntil.isSatisfiedBy(m_impl->lastCompletedValues)) {
+            continue;
+        }
         if (entry.usedInCurrentFrame) {
             if (!request.allowSameFrameReuse) {
-                continue;
-            }
-        } else {
-            if (!entry.inUseUntil.isSatisfiedBy(m_impl->lastCompletedValues)) {
                 continue;
             }
         }

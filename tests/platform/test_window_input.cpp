@@ -217,3 +217,74 @@ TEST_CASE(
         }
     }
 }
+
+#include "UiEventQueue.h"
+TEST_CASE("UI queue overflow resets pressed state and retains releases", "[platform-input-state]") {
+    using namespace ar::platform;
+    detail::UiEventQueue queue;
+    UiInputEvent press{.kind = UiInputEvent::Kind::Key, .key = KeyCode::W, .pressed = true};
+    queue.push(press);
+    REQUIRE(queue.take().size() == 1); // UI already saw a press in the previous frame.
+    UiInputEvent character{.kind = UiInputEvent::Kind::Char, .codepoint = 65};
+    for (std::size_t i = 0; i < detail::UiEventQueue::capacity; ++i) {
+        queue.push(character);
+    }
+    press.pressed = false;
+    queue.push(press);
+    const auto events = queue.take();
+    REQUIRE(events.size() >= 3);
+    bool releasedKey = false, releasedButton = false;
+    for (const auto& event : events) {
+        if (event.kind == UiInputEvent::Kind::Key && event.key == KeyCode::W && !event.pressed) {
+            releasedKey = true;
+        }
+        if (event.kind == UiInputEvent::Kind::MouseButton &&
+            event.mouseButton == MouseButton::Left && !event.pressed) {
+            releasedButton = true;
+        }
+    }
+    CHECK(releasedKey);
+    CHECK(releasedButton);
+    CHECK(events[events.size() - 2].kind == UiInputEvent::Kind::Focus);
+    CHECK(events[events.size() - 2].pressed);
+    CHECK(events.back() == press);
+    CHECK(queue.take().empty());
+    UiInputEvent move{.kind = UiInputEvent::Kind::MouseMove, .x = 1, .y = 2};
+    for (int i = 0; i < 2048; ++i) {
+        move.x = i;
+        queue.push(move);
+    }
+    const auto moves = queue.take();
+    REQUIRE(moves.size() == 1);
+    CHECK(moves[0].x == 2047);
+}
+
+TEST_CASE(
+    "UI overflow retains focus loss and mouse release without merging across edges",
+    "[platform-input-state]") {
+    using namespace ar::platform;
+    detail::UiEventQueue queue;
+    UiInputEvent move{.kind = UiInputEvent::Kind::MouseMove, .x = 1};
+    UiInputEvent release{
+        .kind = UiInputEvent::Kind::MouseButton,
+        .mouseButton = MouseButton::Right,
+        .pressed = false};
+    queue.push(move);
+    queue.push(release);
+    move.x = 2;
+    queue.push(move);
+    const auto ordered = queue.take();
+    REQUIRE(ordered.size() == 3);
+    CHECK(ordered[1] == release);
+    for (std::size_t i = 0; i < detail::UiEventQueue::capacity; ++i) {
+        queue.push(UiInputEvent{.kind = UiInputEvent::Kind::Char, .codepoint = 65});
+    }
+    const UiInputEvent lost{.kind = UiInputEvent::Kind::Focus, .pressed = false};
+    queue.push(lost);
+    const auto events = queue.take();
+    REQUIRE(events.size() < detail::UiEventQueue::capacity);
+    CHECK(events.back() == lost);
+    for (const auto& event : events) {
+        CHECK_FALSE(event.pressed);
+    }
+}

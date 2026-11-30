@@ -253,17 +253,59 @@ std::expected<void, core::Error> FrameStagingRing::stageBufferCopy(
     if (data.empty()) {
         return {};
     }
+    struct Reservation {
+        Impl& owner;
+        std::uint64_t head, tail, used, pending, wraps;
+        bool committed = false;
+        ~Reservation() {
+            if (committed) {
+                return;
+            }
+            owner.head = head;
+            owner.tail = tail;
+            owner.used = used;
+            owner.unsubmittedBytes = pending;
+            owner.wrapCount = wraps;
+        }
+    } reservation{
+        *m_impl,
+        m_impl->head,
+        m_impl->tail,
+        m_impl->used,
+        m_impl->unsubmittedBytes,
+        m_impl->wrapCount};
     auto alloc = allocate(data.size(), 16u);
     if (!alloc) {
         return std::unexpected(std::move(alloc.error()));
     }
     std::memcpy(alloc->mapped.data(), data.data(), data.size());
+#ifdef AR_ENABLE_TEST_HOOKS
+    if (std::exchange(m_impl->failNextStageFlushOnce, false)) {
+        return std::unexpected(stagingError(
+            core::ErrorCategory::OutputFailed,
+            core::ErrorStage::Output,
+            "injected staging flush failure"));
+    }
+#endif
     if (auto flushed = m_impl->buffers->flush(m_impl->ringBuffer, alloc->offset, alloc->size);
         !flushed) {
         return flushed;
     }
-    m_impl->pendingCopies.push_back(
-        Impl::PendingCopy{dstBuffer, alloc->offset, dstOffset, alloc->size});
+    try {
+#ifdef AR_ENABLE_TEST_HOOKS
+        if (std::exchange(m_impl->failNextStageRegistrationOnce, false)) {
+            throw std::bad_alloc{};
+        }
+#endif
+        m_impl->pendingCopies.push_back(
+            Impl::PendingCopy{dstBuffer, alloc->offset, dstOffset, alloc->size});
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(stagingError(
+            core::ErrorCategory::OutputFailed,
+            core::ErrorStage::Output,
+            "FrameStagingRing queue allocation failed"));
+    }
+    reservation.committed = true;
     return {};
 }
 

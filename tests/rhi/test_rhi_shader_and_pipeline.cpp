@@ -1992,3 +1992,18 @@ TEST_CASE(
     cmd->reset();
     h.closeAndCheckClean();
 }
+
+TEST_CASE(
+    "Shader manifest filesystem failures return errors without losing loaded entries",
+    "[rhi-shader-library-load-and-route]") {
+    auto h = DeviceHarness::open(
+        "shader-manifest-filesystem-errors", rhi::BindingBackendPreference::Auto, {}, 2u);
+    auto& shaders = h.device->shaders();
+    REQUIRE(shaders.loadManifest(shaderDirPath()));
+    const auto known = shaders.getOrLoad("rhi_offscreen_quad.vert");
+    REQUIRE(known);
+    std::expected<std::size_t, ar::core::Error> result;
+    CHECK_NOTHROW(result = shaders.loadManifest(shaderDirPath() / std::wstring(40000, L'x')));
+    CHECK_FALSE(result);
+    CHECK(shaders.getOrLoad("rhi_offscreen_quad.vert") == known);
+}

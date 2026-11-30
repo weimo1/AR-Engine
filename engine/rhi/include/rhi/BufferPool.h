@@ -22,6 +22,7 @@ struct TransientBufferRequest {
     BufferDesc desc{};
     // GPU-Only DeviceLocal buffers may be reused within the same frame across non-overlapping
     // passes; HostVisible buffers (CpuToGpu/GpuToCpu) never allow same-frame reuse.
+    // Ordered reuse inside a recording only; recorded submit points must be completed.
     bool allowSameFrameReuse = true;
 };
 

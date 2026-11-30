@@ -78,6 +78,8 @@ struct AsyncUploader::Impl {
     std::atomic<std::uint64_t> activeDynamicCount{0u};
 #ifdef AR_ENABLE_TEST_HOOKS
     bool failNextFlushSubmitOnce = false;
+    bool failNextStageFlushOnce = false;
+    bool failNextStageRegistrationOnce = false;
 #endif
 
     std::vector<CmdSlot> transferCmdSlots;
@@ -102,6 +104,9 @@ struct AsyncUploader::Impl {
 
     void reclaimStaticLocked(
         std::span<const std::uint64_t, kMaxPhysicalQueues> completedValues) noexcept;
+
+    [[nodiscard]] std::expected<void, core::Error>
+    enqueueStagedLocked(QueuedUpload item, std::span<const std::byte> data);
 
     [[nodiscard]] std::expected<DynamicStaging, core::Error>
     allocateDynamicStaging(std::span<const std::byte> data) const;

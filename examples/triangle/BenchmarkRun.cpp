@@ -1,5 +1,12 @@
 #include "BenchmarkRun.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -77,19 +84,22 @@ writeFileAtomic(const fs::path& destination, std::string_view data) {
         }
         out.write(data.data(), static_cast<std::streamsize>(data.size()));
         out.flush();
+        out.close();
         if (!out.good()) {
-            out.close();
             fs::remove(tempPath, err);
             return std::unexpected("failed to write file bytes: " + pathToUtf8(destination));
         }
     }
-    fs::rename(tempPath, destination, err);
-    if (err) {
-        std::error_code rmErr;
-        fs::remove(destination, rmErr);
-        err.clear();
-        fs::rename(tempPath, destination, err);
+#ifdef _WIN32
+    if (!MoveFileExW(
+            tempPath.c_str(),
+            destination.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        err = std::error_code(static_cast<int>(GetLastError()), std::system_category());
     }
+#else
+    fs::rename(tempPath, destination, err);
+#endif
     if (err) {
         std::error_code rmErr;
         fs::remove(tempPath, rmErr);

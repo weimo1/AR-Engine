@@ -3,6 +3,10 @@
 #include "core/SlotPool.h"
 
 #include <cstdint>
+#include <array>
+#include <cstdlib>
+#include <malloc.h>
+#include <new>
 #include <memory_resource>
 #include <stdexcept>
 #include <string>
@@ -10,6 +14,118 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+
+namespace {
+thread_local unsigned allocationsUntilFailure = 0u;
+thread_local std::size_t alignedAllocations = 0u;
+thread_local std::size_t alignedFrees = 0u;
+void releaseAligned(void* pointer) noexcept {
+    if (pointer != nullptr) {
+        ++alignedFrees;
+    }
+    _aligned_free(pointer);
+}
+void failAllocationIfArmed() {
+    if (allocationsUntilFailure != 0u && --allocationsUntilFailure == 0u) {
+        throw std::bad_alloc{};
+    }
+}
+struct FailAllocation {
+    unsigned previous;
+    explicit FailAllocation(unsigned nth) : previous(allocationsUntilFailure) {
+        allocationsUntilFailure = nth;
+    }
+    ~FailAllocation() {
+        allocationsUntilFailure = previous;
+    }
+};
+} // namespace
+
+void* operator new(std::size_t size) {
+    failAllocationIfArmed();
+    if (void* p = std::malloc(size == 0u ? 1u : size)) {
+        return p;
+    }
+    throw std::bad_alloc{};
+}
+void* operator new[](std::size_t size) {
+    return ::operator new(size);
+}
+void* operator new(std::size_t size, std::align_val_t alignment) {
+    failAllocationIfArmed();
+    if (void* p = _aligned_malloc(size == 0u ? 1u : size, static_cast<std::size_t>(alignment))) {
+        ++alignedAllocations;
+        return p;
+    }
+    throw std::bad_alloc{};
+}
+void* operator new[](std::size_t size, std::align_val_t alignment) {
+    return ::operator new(size, alignment);
+}
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    try {
+        return ::operator new(size);
+    } catch (...) {
+        return nullptr;
+    }
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+    try {
+        return ::operator new[](size);
+    } catch (...) {
+        return nullptr;
+    }
+}
+void* operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
+    try {
+        return ::operator new(size, alignment);
+    } catch (...) {
+        return nullptr;
+    }
+}
+void* operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
+    try {
+        return ::operator new[](size, alignment);
+    } catch (...) {
+        return nullptr;
+    }
+}
+void operator delete(void* p) noexcept {
+    std::free(p);
+}
+void operator delete[](void* p) noexcept {
+    std::free(p);
+}
+void operator delete(void* p, std::size_t) noexcept {
+    std::free(p);
+}
+void operator delete[](void* p, std::size_t) noexcept {
+    std::free(p);
+}
+void operator delete(void* p, std::align_val_t) noexcept {
+    releaseAligned(p);
+}
+void operator delete[](void* p, std::align_val_t) noexcept {
+    releaseAligned(p);
+}
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept {
+    releaseAligned(p);
+}
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
+    releaseAligned(p);
+}
+void operator delete(void* p, const std::nothrow_t&) noexcept {
+    std::free(p);
+}
+void operator delete[](void* p, const std::nothrow_t&) noexcept {
+    std::free(p);
+}
+void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept {
+    releaseAligned(p);
+}
+void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept {
+    releaseAligned(p);
+}
 
 namespace {
 
@@ -265,3 +381,133 @@ TEST_CASE(
 }
 
 } // namespace
+
+TEST_CASE(
+    "Slot construction failures preserve reusable slots and dense mappings",
+    "[core-handle-and-memory]") {
+    using namespace ar::core;
+    struct Item {
+        explicit Item(bool fail) {
+            if (fail) {
+                throw std::runtime_error("construction failed");
+            }
+        }
+        Item(Item&&) noexcept = default;
+        Item& operator=(Item&&) noexcept = default;
+    };
+    SlotPool<Item, TestBufferTag> slots;
+    REQUIRE_THROWS_AS(slots.create(true), std::runtime_error);
+    CHECK(slots.empty());
+    auto first = slots.create(false);
+    CHECK(first.index() == 1u);
+    REQUIRE(slots.destroy(first));
+    REQUIRE_THROWS_AS(slots.create(true), std::runtime_error);
+    auto reused = slots.create(false);
+    CHECK(reused.index() == first.index());
+    CHECK(reused.generation() != first.generation());
+
+    DenseSlotMap<Item, TestImageTag> dense;
+    REQUIRE_THROWS_AS(dense.create(true), std::runtime_error);
+    CHECK(dense.empty());
+    auto initial = dense.create(false);
+    CHECK(initial.index() == 1u);
+    REQUIRE(dense.destroy(initial));
+    REQUIRE_THROWS_AS(dense.create(true), std::runtime_error);
+    auto replacement = dense.create(false);
+    CHECK(replacement.index() == initial.index());
+    REQUIRE(dense.tryGet(replacement) != nullptr);
+    CHECK(dense.values().size() == dense.handles().size());
+}
+
+TEST_CASE(
+    "Dense append and slab registration allocation failures roll back",
+    "[core-handle-and-memory]") {
+    using namespace ar::core;
+    DenseSlotMap<int, TestImageTag> dense;
+    bool denseFailed = false;
+    {
+        FailAllocation fault(3u);
+        try {
+            (void)dense.create(123);
+        } catch (const std::bad_alloc&) {
+            denseFailed = true;
+        }
+    }
+    REQUIRE(denseFailed);
+    CHECK(dense.empty());
+    CHECK(dense.values().size() == dense.handles().size());
+    auto created = dense.create(456);
+    REQUIRE(created.valid());
+    REQUIRE(dense.tryGet(created) != nullptr);
+    CHECK(*dense.tryGet(created) == 456);
+    bool secondFailed = false;
+    {
+        FailAllocation fault(3u);
+        try {
+            (void)dense.create(789);
+        } catch (const std::bad_alloc&) {
+            secondFailed = true;
+        }
+    }
+    REQUIRE(secondFailed);
+    CHECK(dense.size() == 1u);
+    CHECK(dense.values().size() == dense.handles().size());
+    REQUIRE(dense.tryGet(created) != nullptr);
+    CHECK(*dense.tryGet(created) == 456);
+    auto next = dense.create(789);
+    REQUIRE(dense.tryGet(next) != nullptr);
+    CHECK(*dense.tryGet(next) == 789);
+
+    const auto before = MemoryTracker::snapshot(MemoryTag::JobPool);
+    {
+        FixedBlockPool<int, 8u> pool;
+        const auto allocBefore = alignedAllocations;
+        const auto freeBefore = alignedFrees;
+        bool slabFailed = false;
+        {
+            FailAllocation fault(2u);
+            try {
+                (void)pool.allocate(42);
+            } catch (const std::bad_alloc&) {
+                slabFailed = true;
+            }
+        }
+        REQUIRE(slabFailed);
+        CHECK(alignedAllocations == allocBefore + 1u);
+        CHECK(alignedFrees == freeBefore + 1u);
+        CHECK(pool.capacity() == 0u);
+        CHECK(pool.liveCount() == 0u);
+        CHECK(MemoryTracker::snapshot(MemoryTag::JobPool).currentBytes == before.currentBytes);
+        auto* item = pool.allocate(7);
+        REQUIRE(item != nullptr);
+        CHECK(*item == 7);
+        pool.deallocate(item);
+        std::array<int*, 8> live{};
+        for (std::size_t i = 0u; i < live.size(); ++i) {
+            live[i] = pool.allocate(static_cast<int>(i));
+        }
+        const auto allocatedBytes = MemoryTracker::snapshot(MemoryTag::JobPool).currentBytes;
+        const auto growthAllocBefore = alignedAllocations;
+        const auto growthFreeBefore = alignedFrees;
+        bool growthFailed = false;
+        {
+            FailAllocation fault(2u);
+            try {
+                (void)pool.allocate(9);
+            } catch (const std::bad_alloc&) {
+                growthFailed = true;
+            }
+        }
+        REQUIRE(growthFailed);
+        CHECK(alignedAllocations == growthAllocBefore + 1u);
+        CHECK(alignedFrees == growthFreeBefore + 1u);
+        CHECK(pool.liveCount() == 8u);
+        CHECK(pool.capacity() == 8u);
+        CHECK(MemoryTracker::snapshot(MemoryTag::JobPool).currentBytes == allocatedBytes);
+        for (std::size_t i = 0u; i < live.size(); ++i) {
+            CHECK(*live[i] == static_cast<int>(i));
+            pool.deallocate(live[i]);
+        }
+    }
+    CHECK(MemoryTracker::snapshot(MemoryTag::JobPool).currentBytes == before.currentBytes);
+}

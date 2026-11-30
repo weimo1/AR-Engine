@@ -387,6 +387,79 @@ AsyncUploader::Impl::allocateDynamicStaging(std::span<const std::byte> data) con
     return DynamicStaging{buf, alloc};
 }
 
+std::expected<void, core::Error>
+AsyncUploader::Impl::enqueueStagedLocked(QueuedUpload item, std::span<const std::byte> data) {
+    // queueMutex spans reservation, flush and queue publication. Earlier uploads remain owned.
+    struct Reservation {
+        Impl& owner;
+        QueuedUpload& item;
+        std::uint64_t head, tail, used, pending;
+        bool committed = false;
+        ~Reservation() {
+            if (committed) {
+                return;
+            }
+            owner.staticHead = head;
+            owner.staticTail = tail;
+            owner.staticUsed = used;
+            owner.unsubmittedStaticBytes = pending;
+            if (item.isDynamic) {
+                vmaDestroyBuffer(
+                    owner.vulkan->allocator(), item.dynamic.buffer, item.dynamic.allocation);
+            }
+        }
+    } reservation{*this, item, staticHead, staticTail, staticUsed, unsubmittedStaticBytes};
+    if (const auto staticOff = tryAllocateStaticLocked(data.size(), 16u); staticOff.has_value()) {
+        std::memcpy(staticMapped + *staticOff, data.data(), data.size());
+        VkResult fRes =
+            vmaFlushAllocation(vulkan->allocator(), staticAllocation, *staticOff, data.size());
+#ifdef AR_ENABLE_TEST_HOOKS
+        if (std::exchange(failNextStageFlushOnce, false)) {
+            fRes = VK_ERROR_MEMORY_MAP_FAILED;
+        }
+#endif
+        if (fRes != VK_SUCCESS) {
+            return std::unexpected(uploadError(
+                core::ErrorCategory::OutputFailed,
+                core::ErrorStage::Output,
+                "AsyncUploader static ring flush failed",
+                vkOrigin(fRes)));
+        }
+        item.srcBuffer = staticBuffer;
+        item.srcOffset = *staticOff;
+        item.isDynamic = false;
+    } else {
+        auto dyn = allocateDynamicStaging(data);
+        if (!dyn) {
+            return std::unexpected(std::move(dyn.error()));
+        }
+        item.srcBuffer = dyn->buffer;
+        item.srcOffset = 0u;
+        item.isDynamic = true;
+        item.dynamic = *dyn;
+    }
+
+    try {
+#ifdef AR_ENABLE_TEST_HOOKS
+        if (std::exchange(failNextStageRegistrationOnce, false)) {
+            throw std::bad_alloc{};
+        }
+#endif
+        queued.push_back(item);
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(uploadError(
+            core::ErrorCategory::OutputFailed,
+            core::ErrorStage::Output,
+            "AsyncUploader queue allocation failed"));
+    }
+    reservation.committed = true;
+    if (item.isDynamic) {
+        dynamicCount.fetch_add(1u, std::memory_order_relaxed);
+        activeDynamicCount.fetch_add(1u, std::memory_order_relaxed);
+    }
+    return {};
+}
+
 AsyncUploader::AsyncUploader(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
 
 AsyncUploader::~AsyncUploader() = default;
@@ -426,36 +499,7 @@ std::expected<void, core::Error> AsyncUploader::enqueueBufferUpload(
     item.dstAccess = dstAccess;
     item.size = data.size();
 
-    if (const auto staticOff = m_impl->tryAllocateStaticLocked(data.size(), 16u);
-        staticOff.has_value()) {
-        std::memcpy(m_impl->staticMapped + *staticOff, data.data(), data.size());
-        const VkResult fRes = vmaFlushAllocation(
-            m_impl->vulkan->allocator(), m_impl->staticAllocation, *staticOff, data.size());
-        if (fRes != VK_SUCCESS) {
-            return std::unexpected(uploadError(
-                core::ErrorCategory::OutputFailed,
-                core::ErrorStage::Output,
-                "AsyncUploader static ring flush failed",
-                vkOrigin(fRes)));
-        }
-        item.srcBuffer = m_impl->staticBuffer;
-        item.srcOffset = *staticOff;
-        item.isDynamic = false;
-    } else {
-        auto dyn = m_impl->allocateDynamicStaging(data);
-        if (!dyn) {
-            return std::unexpected(std::move(dyn.error()));
-        }
-        item.srcBuffer = dyn->buffer;
-        item.srcOffset = 0u;
-        item.isDynamic = true;
-        item.dynamic = *dyn;
-        m_impl->dynamicCount.fetch_add(1u, std::memory_order_relaxed);
-        m_impl->activeDynamicCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-
-    m_impl->queued.push_back(item);
-    return {};
+    return m_impl->enqueueStagedLocked(item, data);
 }
 
 std::expected<void, core::Error> AsyncUploader::enqueueImageUpload(
@@ -491,36 +535,7 @@ std::expected<void, core::Error> AsyncUploader::enqueueImageUpload(
     item.imageRegion = region;
     item.size = data.size();
 
-    if (const auto staticOff = m_impl->tryAllocateStaticLocked(data.size(), 16u);
-        staticOff.has_value()) {
-        std::memcpy(m_impl->staticMapped + *staticOff, data.data(), data.size());
-        const VkResult fRes = vmaFlushAllocation(
-            m_impl->vulkan->allocator(), m_impl->staticAllocation, *staticOff, data.size());
-        if (fRes != VK_SUCCESS) {
-            return std::unexpected(uploadError(
-                core::ErrorCategory::OutputFailed,
-                core::ErrorStage::Output,
-                "AsyncUploader static ring flush failed",
-                vkOrigin(fRes)));
-        }
-        item.srcBuffer = m_impl->staticBuffer;
-        item.srcOffset = *staticOff;
-        item.isDynamic = false;
-    } else {
-        auto dyn = m_impl->allocateDynamicStaging(data);
-        if (!dyn) {
-            return std::unexpected(std::move(dyn.error()));
-        }
-        item.srcBuffer = dyn->buffer;
-        item.srcOffset = 0u;
-        item.isDynamic = true;
-        item.dynamic = *dyn;
-        m_impl->dynamicCount.fetch_add(1u, std::memory_order_relaxed);
-        m_impl->activeDynamicCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-
-    m_impl->queued.push_back(item);
-    return {};
+    return m_impl->enqueueStagedLocked(item, data);
 }
 
 std::expected<AsyncUploadBatch, core::Error> AsyncUploader::flush() {

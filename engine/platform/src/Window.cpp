@@ -1,3 +1,4 @@
+#include "UiEventQueue.h"
 #include "platform/Window.h"
 
 #include <cstdint>
@@ -15,7 +16,6 @@ namespace {
 
 // GLFW lifecycle is process-wide and all platform calls are on the main thread.
 bool windowActive = false;
-constexpr std::size_t kMaxQueuedUiEvents = 1024u;
 
 core::Error glfwError(core::ErrorCategory category, core::ErrorStage stage, std::string message) {
     const char* description = nullptr;
@@ -160,17 +160,10 @@ struct Window::Impl {
     GLFWwindow* handle = nullptr;
     bool initialized = false;
     WindowInputTracker tracker{};
-    std::vector<UiInputEvent> uiEvents;
+    detail::UiEventQueue uiEvents;
 
     void pushUiEvent(const UiInputEvent& event) noexcept {
-        if (uiEvents.size() >= kMaxQueuedUiEvents) {
-            return;
-        }
-        try {
-            uiEvents.push_back(event);
-        } catch (...) {
-            // GLFW C callbacks must not unwind across C frames.
-        }
+        uiEvents.push(event);
     }
 
     static void
@@ -326,9 +319,11 @@ void Window::waitEvents(double seconds) const noexcept {
 }
 
 std::vector<UiInputEvent> Window::takeUiEvents() noexcept {
-    std::vector<UiInputEvent> events;
-    events.swap(m_impl->uiEvents);
-    return events;
+    try {
+        return m_impl->uiEvents.take();
+    } catch (...) {
+        return {};
+    } // Keep queued edges for the next successful drain.
 }
 
 void Window::setUiCapture(bool captureKeyboard, bool captureMouse) noexcept {
