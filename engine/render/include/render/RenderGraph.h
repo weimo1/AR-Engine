@@ -317,6 +317,10 @@ public:
     [[nodiscard]] rhi::BufferUsage inferredBufferUsage(RgBuffer buffer) const noexcept;
     [[nodiscard]] RgResourceLifetime textureLifetime(RgTexture texture) const noexcept;
     [[nodiscard]] RgResourceLifetime bufferLifetime(RgBuffer buffer) const noexcept;
+    // Per mip/layer (mip * arrayLayers + layer). Empty before compile or for stale handles.
+    [[nodiscard]] std::span<const RgReuseSourceScope>
+    textureReuseSources(RgTexture texture) const noexcept;
+    [[nodiscard]] RgReuseSourceScope bufferReuseSource(RgBuffer buffer) const noexcept;
     [[nodiscard]] std::span<const RgCompiledImageBarrier>
     passImageBarriers(std::uint16_t passIndex) const noexcept;
     [[nodiscard]] std::span<const RgCompiledBufferBarrier>

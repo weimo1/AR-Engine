@@ -974,6 +974,21 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                                         pass.beforeBufferBarrierBegin;
     }
 
+    // Snapshot the current dependency frontier, before external epilogue transitions.
+    // Reader stages accumulate only until a dependency replaces them; writes consumed by
+    // an intervening read/write are absent. Layouts remain owned by the subresource planner.
+    st.reuseSubresourceScopes.resize(totalSubresources);
+    for (std::size_t sub = 0; sub < subStates.size(); ++sub) {
+        const auto& current = subStates[sub];
+        st.reuseSubresourceScopes[sub] = {
+            current.lastWriteStage | current.readStages, current.lastWriteAccess};
+    }
+    for (std::size_t b = 0; b < bufStates.size(); ++b) {
+        const auto& current = bufStates[b];
+        st.buffers[b].reuseSource = {
+            current.lastWriteStage | current.readStages, current.lastWriteAccess};
+    }
+
     // Epilogue barriers for exported external textures & buffers.
     for (std::size_t t = 0u; t < texCount; ++t) {
         const auto& tex = st.textures[t];

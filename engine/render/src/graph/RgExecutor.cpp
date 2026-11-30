@@ -975,22 +975,24 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
         }
     }
 
-    // Track last physical state of transient resources released mid-frame for same-frame reuse so
-    // the next virtual owner merges prior srcStage/srcAccess (preventing WAR/WAW sync hazards).
+    // Released images retain their virtual owner so each inherited mip/layer frontier
+    // can be consumed independently. Buffer synchronization remains whole-resource.
     struct ReleasedPhysImg {
         rhi::ImageHandle handle{};
-        detail::RgPhysicalImageLastState last{};
+        std::uint16_t owner = kInvalidRgResourceId;
     };
     struct ReleasedPhysBuf {
         rhi::BufferHandle handle{};
-        detail::RgPhysicalBufferLastState last{};
+        RgReuseSourceScope last{};
     };
     std::pmr::vector<ReleasedPhysImg> releasedPhysImgs(mr);
     std::pmr::vector<ReleasedPhysBuf> releasedPhysBufs(mr);
-    std::pmr::vector<detail::RgPhysicalImageLastState> virtTexLastState(
-        st.textures.size(), detail::RgPhysicalImageLastState{}, mr);
-    std::pmr::vector<detail::RgPhysicalBufferLastState> virtBufLastState(
-        st.buffers.size(), detail::RgPhysicalBufferLastState{}, mr);
+    // Pending predecessor scopes are consumed at the first barrier of EACH subresource,
+    // including first touches in later passes. Unused subresources survive an ownership chain.
+    std::pmr::vector<RgReuseSourceScope> pendingImageSources(
+        st.reuseSubresourceScopes.size(), RgReuseSourceScope{}, mr);
+    std::pmr::vector<RgReuseSourceScope> physicalImageSources(
+        st.reuseSubresourceScopes.begin(), st.reuseSubresourceScopes.end(), mr);
 
     RgExecutionReceipt receipt;
     std::pmr::vector<rhi::ImageBarrier> imgBarriers(mr);
@@ -1010,9 +1012,7 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
         const auto& pass = st.passes[p];
 
         // 1. Acquire transient textures & buffers whose lifetime begins at this pass.
-        std::pmr::vector<std::pair<std::uint16_t, detail::RgPhysicalImageLastState>> reusedImgs(mr);
-        std::pmr::vector<std::pair<std::uint16_t, detail::RgPhysicalBufferLastState>> reusedBufs(
-            mr);
+        std::pmr::vector<std::pair<std::uint16_t, RgReuseSourceScope>> reusedBufs(mr);
 
         for (std::uint16_t t = 0u; t < static_cast<std::uint16_t>(st.textures.size()); ++t) {
             const auto& tex = st.textures[t];
@@ -1041,7 +1041,16 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
 
             for (auto it = releasedPhysImgs.begin(); it != releasedPhysImgs.end(); ++it) {
                 if (it->handle == *acquired) {
-                    reusedImgs.emplace_back(t, it->last);
+                    const auto& previous = st.textures[it->owner];
+                    for (std::uint32_t sub = 0; sub < tex.subresourceCount; ++sub) {
+                        const auto inherited =
+                            physicalImageSources[previous.initialStateOffset + sub];
+                        const auto index = tex.initialStateOffset + sub;
+                        pendingImageSources[index] = inherited;
+                        if (physicalImageSources[index].stage == rhi::PipelineStage::None) {
+                            physicalImageSources[index] = inherited;
+                        }
+                    }
                     releasedPhysImgs.erase(it);
                     break;
                 }
@@ -1091,15 +1100,22 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
             ib.dstStage = cb.dstStage;
             ib.dstAccess = cb.dstAccess;
 
-            for (const auto& [reusedTexId, prevPhys] : reusedImgs) {
-                if (reusedTexId == cb.textureId) {
-                    if (prevPhys.stage != rhi::PipelineStage::None) {
-                        ib.srcStage = (ib.srcStage == rhi::PipelineStage::TopOfPipe)
-                                          ? prevPhys.stage
-                                          : (ib.srcStage | prevPhys.stage);
+            const auto& texture = st.textures[cb.textureId];
+            for (std::uint32_t mip = cb.range.baseMipLevel;
+                 mip < cb.range.baseMipLevel + cb.range.levelCount;
+                 ++mip) {
+                for (std::uint32_t layer = cb.range.baseArrayLayer;
+                     layer < cb.range.baseArrayLayer + cb.range.layerCount;
+                     ++layer) {
+                    auto& source = pendingImageSources
+                        [texture.initialStateOffset + mip * texture.desc.arrayLayers + layer];
+                    if (source.stage != rhi::PipelineStage::None) {
+                        ib.srcStage = ib.srcStage == rhi::PipelineStage::TopOfPipe
+                                          ? source.stage
+                                          : ib.srcStage | source.stage;
+                        ib.srcAccess |= source.access;
+                        source = {};
                     }
-                    ib.srcAccess |= prevPhys.access;
-                    break;
                 }
             }
             imgBarriers.push_back(ib);
@@ -1118,13 +1134,21 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
             bufBarriers.push_back(bb);
         }
 
-        // Inject aliasing barrier for same-frame reused transient buffers whose first access had no
-        // virtual prior barrier.
+        // Merge the physical predecessor even if a virtual buffer barrier already exists.
+        // Otherwise inject the missing first-access alias barrier.
         for (const auto& [reusedBufId, prevPhys] : reusedBufs) {
-            const bool alreadyCovered = std::any_of(
-                bufBarriers.begin(), bufBarriers.end(), [&](const rhi::BufferBarrier& bb) {
-                    return bb.buffer == exec.resolvedBuffers[reusedBufId];
-                });
+            bool alreadyCovered = false;
+            for (auto& barrier : bufBarriers) {
+                if (barrier.buffer == exec.resolvedBuffers[reusedBufId]) {
+                    alreadyCovered = true;
+                    if (prevPhys.stage != rhi::PipelineStage::None) {
+                        barrier.srcStage = barrier.srcStage == rhi::PipelineStage::TopOfPipe
+                                               ? prevPhys.stage
+                                               : barrier.srcStage | prevPhys.stage;
+                    }
+                    barrier.srcAccess |= prevPhys.access;
+                }
+            }
             if (!alreadyCovered && (prevPhys.stage != rhi::PipelineStage::None ||
                                     prevPhys.access != rhi::AccessFlags::None)) {
                 rhi::PipelineStage dstStage = rhi::PipelineStage::AllCommands;
@@ -1154,23 +1178,6 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
 
         if (!bufBarriers.empty() || !imgBarriers.empty()) {
             cmd.barrier(bufBarriers, imgBarriers);
-        }
-
-        // Track latest physical stage/access for resources touched by this pass.
-        for (std::uint32_t i = 0u; i < pass.textureAccessCount; ++i) {
-            const auto& acc = st.textureAccesses[pass.textureAccessBegin + i];
-            const auto sync = detail::textureAccessSync(acc.kind, acc.stages);
-            auto& track = virtTexLastState[acc.textureId];
-            track.stage = sync.stage;
-            track.access = acc.isWrite ? sync.access : rhi::AccessFlags::None;
-            track.layout = sync.layout;
-        }
-        for (std::uint32_t i = 0u; i < pass.bufferAccessCount; ++i) {
-            const auto& acc = st.bufferAccesses[pass.bufferAccessBegin + i];
-            const auto sync = detail::bufferAccessSync(acc.kind, acc.stages);
-            auto& track = virtBufLastState[acc.bufferId];
-            track.stage = sync.stage;
-            track.access = acc.isWrite ? sync.access : rhi::AccessFlags::None;
         }
 
         // 3. Record pass wrapped in automatic DebugLabel + GpuPass (+ ScopedRendering for Raster).
@@ -1282,8 +1289,7 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
             if (!tex.imported && tex.lifetime.alive && tex.lifetime.lastAlivePass == aliveIdx &&
                 tex.desc.allowSameFrameReuse && exec.resolvedImages[t].valid()) {
                 device.transientImages().release(exec.resolvedImages[t], rhi::SyncPoint{});
-                releasedPhysImgs.push_back(
-                    ReleasedPhysImg{exec.resolvedImages[t], virtTexLastState[t]});
+                releasedPhysImgs.push_back(ReleasedPhysImg{exec.resolvedImages[t], t});
             }
         }
         for (std::uint16_t b = 0u; b < static_cast<std::uint16_t>(st.buffers.size()); ++b) {
@@ -1292,7 +1298,7 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
                 buf.desc.allowSameFrameReuse && exec.resolvedBuffers[b].valid()) {
                 device.transientBuffers().release(exec.resolvedBuffers[b], rhi::SyncPoint{});
                 releasedPhysBufs.push_back(
-                    ReleasedPhysBuf{exec.resolvedBuffers[b], virtBufLastState[b]});
+                    ReleasedPhysBuf{exec.resolvedBuffers[b], buf.reuseSource});
             }
         }
     }

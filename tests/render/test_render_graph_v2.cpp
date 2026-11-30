@@ -1085,6 +1085,7 @@ TEST_CASE(
             REQUIRE(graph.compile().has_value());
             const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
             REQUIRE(sp.has_value());
+
             dev.endFrame(*sp);
             REQUIRE(dev.queues().wait(*sp).has_value());
         }
@@ -1190,11 +1191,35 @@ TEST_CASE(
                     ctx.draw(3u);
                 });
 
+            struct CopyA {
+                render::RgTransferTexture image;
+                render::RgTransferBuffer buffer;
+            };
+            graph.addTransferPass<CopyA>(
+                core::NameId::fromLiteral("ReadAForUsageParity"),
+                [&](render::TransferPassBuilder& b, CopyA& d) {
+                    d.image = b.readTexture(tmpAOut);
+                    d.buffer = b.writeBuffer(rgRbImg).token;
+                    b.markSideEffect();
+                },
+                [](render::TransferContext& ctx, const CopyA& d) {
+                    const rhi::BufferImageCopyRegion region{
+                        0, 0, 0, rhi::ImageAspect::Color, 0, 0, 1, {0, 0, 0}, {4, 4, 1}};
+                    ctx.copyImageToBuffer(d.image, d.buffer, std::span{&region, 1u});
+                });
+
             render::RgTexture extWritten{};
             graph.addRasterPass<DispD>(
                 core::NameId::fromLiteral("RasterStage2"),
                 [&](render::RasterPassBuilder& b, DispD& d) {
                     d.inTex = b.readTexture(tmpAOut);
+                    // The shader really samples in Fragment. A second legal Vertex declaration
+                    // must not erase that outstanding reader before physical reuse.
+                    (void)b.readTexture(
+                        tmpAOut,
+                        rhi::ImageAspect::Color,
+                        render::RgSubresourceRange::all(),
+                        rhi::ShaderStage::Vertex);
                     extWritten = b.writeColor(0u, rgExtOut);
                 },
                 [dispPso = *dispPso, samplerSlot](render::RasterContext& ctx, const DispD& d) {
@@ -1228,6 +1253,14 @@ TEST_CASE(
                     ctx.draw(3u);
                 });
 
+            graph.addRasterPass<DispD>(
+                core::NameId::fromLiteral("ReadBForUsageParity"),
+                [&](render::RasterPassBuilder& b, DispD& d) {
+                    d.inTex = b.readTexture(tmpBOut);
+                    b.markSideEffect();
+                },
+                [](render::RasterContext&, const DispD&) {});
+
             struct ReadbackD {
                 render::RgTransferTexture srcImg;
                 render::RgTransferBuffer dstImgBuf;
@@ -1252,10 +1285,16 @@ TEST_CASE(
 
             const auto compiled = graph.compile();
             REQUIRE(compiled.has_value());
-            CHECK(compiled->alivePasses == 5u);
+            CHECK(compiled->alivePasses == 7u);
+            CHECK(graph.inferredImageUsage(tmpColorA) == graph.inferredImageUsage(tmpColorB));
+            CHECK(
+                graph.textureLifetime(tmpColorA).lastAlivePass <
+                graph.textureLifetime(tmpColorB).firstAlivePass);
+            const auto imageHits = dev.transientImages().cacheHits();
 
             const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
             REQUIRE(sp.has_value());
+            CHECK(dev.transientImages().cacheHits() > imageHits);
             dev.endFrame(*sp);
             REQUIRE(dev.queues().wait(*sp).has_value());
 
@@ -1859,5 +1898,324 @@ TEST_CASE(
             REQUIRE(device.buffers().destroy(handle).has_value());
         }
         harness.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "Reuse sources retain outstanding readers per subresource and buffer",
+    "[render-graph-subresource-sync2-barriers]") {
+    core::FrameLinearArena arena;
+    render::RenderGraph graph;
+    graph.reset(arena);
+    auto desc = makeColor2D(8, 8, 2);
+    desc.arrayLayers = 2;
+    auto tex = graph.createTexture(core::NameId::fromLiteral("AliasSource"), desc);
+    auto buf =
+        graph.createBuffer(core::NameId::fromLiteral("AliasBuffer"), render::RgBufferDesc{64});
+    struct Empty {};
+    CHECK(graph.textureReuseSources(tex).empty());
+    graph.addComputePass<Empty>(
+        core::NameId::fromLiteral("Initialize"),
+        [&](render::ComputePassBuilder& b, Empty&) {
+            tex = b.writeStorageTexture(tex, render::RgSubresourceRange::all()).texture;
+            buf = b.writeBuffer(buf).buffer;
+        },
+        [](render::ComputeContext&, const Empty&) {});
+    graph.addRasterPass<Empty>(
+        core::NameId::fromLiteral("IndependentReadScopes"),
+        [&](render::RasterPassBuilder& b, Empty&) {
+            (void)b.readTexture(
+                tex,
+                rhi::ImageAspect::Color,
+                render::RgSubresourceRange::mip(0, 0, 1),
+                rhi::ShaderStage::Fragment);
+            (void)b.readTexture(
+                tex,
+                rhi::ImageAspect::Color,
+                render::RgSubresourceRange::mip(0, 0, 1),
+                rhi::ShaderStage::Vertex);
+            (void)b.readTexture(
+                tex,
+                rhi::ImageAspect::Color,
+                render::RgSubresourceRange::mip(1, 1, 1),
+                rhi::ShaderStage::Vertex);
+            (void)b.readBuffer(buf, rhi::ShaderStage::Fragment);
+            (void)b.readBuffer(buf, rhi::ShaderStage::Vertex);
+            b.markSideEffect();
+        },
+        [](render::RasterContext&, const Empty&) {});
+    REQUIRE(graph.compile());
+    const auto scopes = graph.textureReuseSources(tex);
+    REQUIRE(scopes.size() == 4);
+    CHECK(
+        scopes[0].stage == (rhi::PipelineStage::FragmentShader | rhi::PipelineStage::VertexShader));
+    CHECK(scopes[0].access == rhi::AccessFlags::None);
+    CHECK(
+        scopes[1].stage ==
+        rhi::PipelineStage::ComputeShader); // untouched mip0/layer1 write remains pending
+    CHECK(scopes[1].access == rhi::AccessFlags::ShaderStorageWrite);
+    CHECK(scopes[2].access == rhi::AccessFlags::ShaderStorageWrite); // mip1/layer0
+    CHECK(scopes[3].stage == rhi::PipelineStage::VertexShader);
+    CHECK(scopes[3].access == rhi::AccessFlags::None);
+    CHECK(
+        graph.bufferReuseSource(buf).stage ==
+        (rhi::PipelineStage::FragmentShader | rhi::PipelineStage::VertexShader));
+    CHECK(graph.bufferReuseSource(buf).access == rhi::AccessFlags::None);
+    arena.reset();
+    graph.reset(arena);
+    CHECK(graph.textureReuseSources(tex).empty());
+}
+
+TEST_CASE(
+    "Physical reuse preserves delayed mip/layer dependencies through multiple owners",
+    "[render-graph-gpu-exec-and-rollback]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "alias-mips-heap" : "alias-mips-set",
+            backend);
+        auto& dev = *h.device;
+        REQUIRE(dev.beginFrame());
+        core::FrameLinearArena arena;
+        render::RenderGraph graph;
+        graph.reset(arena);
+        render::TransientBindingCache cache;
+        auto command = dev.createCommandContext();
+        REQUIRE(command);
+        auto desc = makeColor2D(4, 4, 2);
+        desc.format = rhi::Format::Rgba8Unorm;
+        desc.arrayLayers = 2;
+        auto a = graph.createTexture(core::NameId::fromLiteral("OwnerA"), desc);
+        auto b = graph.createTexture(core::NameId::fromLiteral("OwnerB"), desc);
+        auto c = graph.createTexture(core::NameId::fromLiteral("OwnerC"), desc);
+        auto d = graph.createTexture(core::NameId::fromLiteral("OwnerD"), desc);
+        const auto aId = a, bId = b, cId = c, dId = d;
+        const auto all = render::RgSubresourceRange::all();
+        const auto mip00 = render::RgSubresourceRange::mip(0, 0, 1);
+        const auto mip11 = render::RgSubresourceRange::mip(1, 1, 1);
+        const auto mip10 = render::RgSubresourceRange::mip(1, 0, 1);
+        const auto clear = [&](const char* name,
+                               render::RgTexture& image,
+                               render::RgSubresourceRange range,
+                               std::array<float, 4> color) {
+            struct Data {
+                render::RgTransferTexture image;
+            };
+            graph.addTransferPass<Data>(
+                core::NameId::fromString(name),
+                [&](render::TransferPassBuilder& builder, Data& data) {
+                    const auto write = builder.writeTexture(image, range);
+                    image = write.texture;
+                    data.image = write.token;
+                    builder.markSideEffect();
+                },
+                [range, color](render::TransferContext& context, const Data& data) {
+                    const rhi::SubresourceRange physical{
+                        rhi::ImageAspect::Color,
+                        range.baseMipLevel,
+                        range.levelCount == 0 ? 2u : range.levelCount,
+                        range.baseArrayLayer,
+                        range.layerCount == 0 ? 2u : range.layerCount};
+                    context.clearColorImage(data.image, rhi::ClearColorValue{color}, physical);
+                });
+        };
+        struct Check {
+            rhi::BufferHandle buffer;
+            std::size_t size;
+            std::array<std::uint8_t, 4> expected;
+        };
+        std::vector<Check> checks;
+        const auto read = [&](const char* name,
+                              render::RgTexture image,
+                              render::RgSubresourceRange range,
+                              std::array<std::uint8_t, 4> expected) {
+            const auto extent = 4u >> range.baseMipLevel;
+            const auto size = extent * extent * 4u;
+            const auto buffer = dev.buffers().create(
+                rhi::BufferDesc{size, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+            REQUIRE(buffer);
+            checks.push_back(Check{*buffer, size, expected});
+            const auto output = graph.importBuffer(
+                core::NameId::fromString(name),
+                dev.buffers(),
+                *buffer,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct Data {
+                render::RgTransferTexture image;
+                render::RgTransferBuffer buffer;
+            };
+            graph.addTransferPass<Data>(
+                core::NameId::fromString(name),
+                [&](render::TransferPassBuilder& builder, Data& data) {
+                    data.image = builder.readTexture(image, range);
+                    data.buffer = builder.writeBuffer(output).token;
+                },
+                [range, extent](render::TransferContext& context, const Data& data) {
+                    const rhi::BufferImageCopyRegion region{
+                        0,
+                        0,
+                        0,
+                        rhi::ImageAspect::Color,
+                        range.baseMipLevel,
+                        range.baseArrayLayer,
+                        1,
+                        {0, 0, 0},
+                        {extent, extent, 1}};
+                    context.copyImageToBuffer(data.image, data.buffer, std::span{&region, 1u});
+                });
+        };
+        clear("ClearA", a, all, {1, 0, 1, 1});
+        read("ReadA", a, mip00, {255, 0, 255, 255});
+        clear("ClearB00", b, mip00, {0, 1, 0, 1});
+        read("ReadB00", b, mip00, {0, 255, 0, 255});
+        clear("DelayedB11", b, mip11, {1, 0, 0, 1});
+        read("ReadB11", b, mip11, {255, 0, 0, 255});
+        clear("ClearC00", c, mip00, {0, 0, 1, 1});
+        read("ReadC00", c, mip00, {0, 0, 255, 255});
+        clear("DelayedD10", d, mip10, {1, 1, 0, 1});
+        read("ReadD10", d, mip10, {255, 255, 0, 255});
+        const auto fillAndRead = [&](const char* name, std::uint32_t pattern) {
+            auto source =
+                graph.createBuffer(core::NameId::fromString(name), render::RgBufferDesc{64});
+            struct Fill {
+                render::RgTransferBuffer buffer;
+            };
+            graph.addTransferPass<Fill>(
+                core::NameId::fromString(name),
+                [&](render::TransferPassBuilder& builder, Fill& data) {
+                    auto write = builder.writeBuffer(source);
+                    source = write.buffer;
+                    data.buffer = write.token;
+                },
+                [pattern](render::TransferContext& context, const Fill& data) {
+                    context.fillBuffer(data.buffer, 0, 64, pattern);
+                });
+            auto readback = dev.buffers().create(
+                rhi::BufferDesc{64, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+            REQUIRE(readback);
+            const auto output = graph.importBuffer(
+                core::NameId::fromString(name),
+                dev.buffers(),
+                *readback,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            checks.push_back(
+                Check{
+                    *readback,
+                    64,
+                    {static_cast<std::uint8_t>(pattern),
+                     static_cast<std::uint8_t>(pattern >> 8),
+                     static_cast<std::uint8_t>(pattern >> 16),
+                     static_cast<std::uint8_t>(pattern >> 24)}});
+            struct Copy {
+                render::RgTransferBuffer src, dst;
+            };
+            graph.addTransferPass<Copy>(
+                core::NameId::fromString(name),
+                [&](render::TransferPassBuilder& builder, Copy& data) {
+                    data.src = builder.readBuffer(source);
+                    data.dst = builder.writeBuffer(output).token;
+                },
+                [](render::TransferContext& context, const Copy& data) {
+                    const rhi::BufferCopyRegion region{0, 0, 64};
+                    context.copyBuffer(data.src, data.dst, std::span{&region, 1u});
+                });
+        };
+        fillAndRead("BufferOwnerA", 0x11223344u);
+        fillAndRead("BufferOwnerB", 0xAABBCCDDu);
+        REQUIRE(graph.compile());
+        CHECK(graph.inferredImageUsage(aId) == graph.inferredImageUsage(bId));
+        CHECK(graph.inferredImageUsage(aId) == graph.inferredImageUsage(cId));
+        CHECK(graph.inferredImageUsage(aId) == graph.inferredImageUsage(dId));
+        CHECK(graph.textureLifetime(aId).lastAlivePass < graph.textureLifetime(bId).firstAlivePass);
+        CHECK(graph.textureLifetime(bId).lastAlivePass < graph.textureLifetime(cId).firstAlivePass);
+        CHECK(graph.textureLifetime(cId).lastAlivePass < graph.textureLifetime(dId).firstAlivePass);
+        auto point = graph.executeAndSubmit(dev, **command, cache);
+        REQUIRE(point);
+        REQUIRE(dev.queues().wait(*point));
+        CHECK(dev.transientImages().cacheMisses() == 1);
+        CHECK(dev.transientImages().cacheHits() == 3);
+        CHECK(dev.transientBuffers().cacheMisses() == 1);
+        CHECK(dev.transientBuffers().cacheHits() == 1);
+        for (const auto& check : checks) {
+            REQUIRE(dev.buffers().invalidate(check.buffer));
+            std::vector<std::byte> bytes(check.size);
+            REQUIRE(dev.buffers().read(check.buffer, 0, bytes));
+            for (std::size_t i = 0; i < bytes.size(); ++i) {
+                CHECK(std::to_integer<std::uint8_t>(bytes[i]) == check.expected[i % 4]);
+            }
+            REQUIRE(dev.buffers().destroy(check.buffer));
+        }
+        cache.clear(dev.binding());
+        command->reset();
+        h.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "Reuse frontier replaces synchronized history while retaining other layers",
+    "[render-graph-subresource-sync2-barriers]") {
+    for (bool overwrite : {false, true}) {
+        core::FrameLinearArena arena;
+        render::RenderGraph graph;
+        graph.reset(arena);
+        auto desc = makeColor2D(4, 4);
+        desc.arrayLayers = 2;
+        auto texture = graph.createTexture(core::NameId::fromLiteral("FrontierLayers"), desc);
+        auto buffer = graph.createBuffer(
+            core::NameId::fromLiteral("FrontierBuffer"), render::RgBufferDesc{64});
+        struct Empty {};
+        graph.addComputePass<Empty>(
+            core::NameId::fromLiteral("InitialWrite"),
+            [&](render::ComputePassBuilder& b, Empty&) {
+                texture = b.writeStorageTexture(texture, render::RgSubresourceRange::all()).texture;
+                buffer = b.writeBuffer(buffer).buffer;
+            },
+            [](render::ComputeContext&, const Empty&) {});
+        graph.addRasterPass<Empty>(
+            core::NameId::fromLiteral("FragmentRead"),
+            [&](render::RasterPassBuilder& b, Empty&) {
+                (void)b.readTexture(texture);
+                (void)b.readBuffer(buffer, rhi::ShaderStage::Fragment);
+                b.markSideEffect();
+            },
+            [](render::RasterContext&, const Empty&) {});
+        graph.addComputePass<Empty>(
+            core::NameId::fromLiteral("CompatibleComputeRead"),
+            [&](render::ComputePassBuilder& b, Empty&) {
+                (void)b.readTexture(texture);
+                (void)b.readBuffer(buffer);
+                b.markSideEffect();
+            },
+            [](render::ComputeContext&, const Empty&) {});
+        if (overwrite) {
+            graph.addComputePass<Empty>(
+                core::NameId::fromLiteral("ReplaceOneLayer"),
+                [&](render::ComputePassBuilder& b, Empty&) {
+                    texture =
+                        b.writeStorageTexture(texture, render::RgSubresourceRange::mip(0, 0, 1))
+                            .texture;
+                    buffer = b.writeBuffer(buffer).buffer;
+                    b.markSideEffect();
+                },
+                [](render::ComputeContext&, const Empty&) {});
+        }
+        REQUIRE(graph.compile());
+        const auto scopes = graph.textureReuseSources(texture);
+        REQUIRE(scopes.size() == 2);
+        const auto readers = rhi::PipelineStage::FragmentShader | rhi::PipelineStage::ComputeShader;
+        CHECK(scopes[0].stage == (overwrite ? rhi::PipelineStage::ComputeShader : readers));
+        CHECK(
+            scopes[0].access ==
+            (overwrite ? rhi::AccessFlags::ShaderStorageWrite : rhi::AccessFlags::None));
+        CHECK(scopes[1].stage == readers);
+        CHECK(scopes[1].access == rhi::AccessFlags::None);
+        CHECK(
+            graph.bufferReuseSource(buffer).stage ==
+            (overwrite ? rhi::PipelineStage::ComputeShader : readers));
+        CHECK(
+            graph.bufferReuseSource(buffer).access ==
+            (overwrite ? rhi::AccessFlags::ShaderStorageWrite : rhi::AccessFlags::None));
     }
 }

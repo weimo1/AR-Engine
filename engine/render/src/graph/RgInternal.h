@@ -92,6 +92,7 @@ struct RgBufferRecord {
     bool hasExternalExport = false;
     rhi::BufferHandle physicalBuffer{};
     RgBufferSyncState initialState{};
+    RgReuseSourceScope reuseSource{};
     std::optional<RgBufferSyncState> requiredFinalState;
 
     std::uint16_t currentVersion = 0u;
@@ -192,6 +193,7 @@ struct RgGraphState {
     std::pmr::vector<RgTextureRecord> textures;
     std::pmr::vector<RgBufferRecord> buffers;
     std::pmr::vector<rhi::SubresourceState> initialSubresourceStates;
+    std::pmr::vector<RgReuseSourceScope> reuseSubresourceScopes;
     std::pmr::vector<RgBindlessGroupRecord> bindlessGroups;
     std::pmr::vector<std::uint16_t> bindlessGroupTextures;
 
@@ -217,17 +219,6 @@ struct RgGraphState {
     [[nodiscard]] bool isValidTexture(RgTexture handle) const noexcept;
     [[nodiscard]] bool isValidBuffer(RgBuffer handle) const noexcept;
     [[nodiscard]] bool isValidBindlessGroup(RgBindlessGroup handle) const noexcept;
-};
-
-struct RgPhysicalImageLastState {
-    rhi::PipelineStage stage = rhi::PipelineStage::None;
-    rhi::AccessFlags access = rhi::AccessFlags::None;
-    rhi::ImageLayout layout = rhi::ImageLayout::Undefined;
-};
-
-struct RgPhysicalBufferLastState {
-    rhi::PipelineStage stage = rhi::PipelineStage::None;
-    rhi::AccessFlags access = rhi::AccessFlags::None;
 };
 
 // Execution-scoped transient state borrowed by narrow Raster/Compute/Transfer contexts during

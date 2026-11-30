@@ -119,7 +119,7 @@ sequenceDiagram
     RG->>Cmd: begin()
     loop 按存活拓扑序遍历 Pass i
         RG->>Pool: acquire(firstAlivePass == i 的瞬态资源)
-        Note over RG: 若同帧复用了旧物理图，强制把前驱物理终态合并到首次 ImageBarrier 的 srcStage/srcAccess！
+        Note over RG: 若同帧复用旧物理图，按 mip/layer 在各自首次使用屏障合并前驱访问范围
         RG->>Cache: 按 (ImageViewHandle, BindlessKind) 获取或缓存 Bindless 槽
         RG->>Cmd: barrier(passBufBarriers, passImgBarriers)
         RG->>Cmd: ScopedDebugLabel + ScopedGpuPass + (Raster 时自动 ScopedRendering + 默认 Viewport/Scissor)
@@ -137,7 +137,7 @@ sequenceDiagram
 ```
 
 - **稳态零堆分配**：`RenderGraph` 全部节点、访问列表、子资源表、屏障列表与 `ArenaCallable` 回调均从 `core::FrameLinearArena` 分配；`TransientBindingCache` 在预热稳态帧仅做哈希查找零插入、零描述符更新。
-- **物理同帧复用防冒险**：`RgExecutor` 记录本帧刚归还并被再次 `acquire` 复用的物理 `ImageHandle` / `BufferHandle` 的最后物理 `(stage, access, layout)`，当新虚拟资源首次写入该复用物理句柄时，即使 `oldLayout = Undefined` 也会保留前驱 `srcStage`/`srcAccess`，杜绝 Vulkan Sync Validation 的 WAR/WAW 假阴性或竞争错误。
+- **物理同帧复用防冒险**：编译器导出每个子资源的当前访问前沿，执行器按实际物理图像传递该范围。新虚拟所有者在每个子资源自己的首次使用屏障合并 srcStage/srcAccess，未访问范围继续传给下一任。即使 oldLayout 为 Undefined 也保留此前依赖；缓冲在首次复用时合并全资源前沿。具体边界见 T79 补充。
 
 ## 3. 纵切迁移与清退计划
 
@@ -160,3 +160,35 @@ Graph 的 `bufferSize(RgBuffer)` 只查询当前图的逻辑描述，拒绝过�
 Direct 消费 CPU 命令，Indirect 消费 GpuCull 输出。DrawIndexedIndirectCount 从计数偏移 4 读取 emitted，以生产者 capacity 和设备 maxDrawIndirectCount 的较小值作为最大条数。测试另构造 visible=2、emitted=1 的哨兵流验证偏移，避免两类计数相等时掩盖错误。
 
 补充验收 `render-gbuffer-input-validation` 与 `render-gbuffer-direct-indirect-parity`。覆盖全部附件与深度的 Direct/Indirect 整图对照、实际 Heap 1.4 与 Set 1.3 对照、非均匀缩放法线、上下不对称探针、颜色/数据纹理、自发光与 AO、零容量及非法范围拒绝。产品入口切换仍按 T77 实施。
+
+## 5. T79：物理复用源范围修复
+
+复用源范围由编译器现有的 per-subresource 写者/读者状态机生成，不再由执行器逐声明覆盖。RgReuseSourceScope 只表达阶段与源 access，不携带布局：
+
+| 状态 | 来源与处理 |
+| --- | --- |
+| 连续兼容读取 | 保留所有尚未被后续依赖收拢的读阶段，源 access 不重新带入已消费的旧写入。 |
+| 写入或布局转换收拢前驱 | 用状态机的新前沿替换旧历史，不把全部历史按位累加。 |
+| 图像物理复用 | 按 mip * arrayLayers + layer 继承前一虚拟所有者的结束前沿；屏障触及某个子资源时才合并并清除继承范围。 |
+| 中间所有者未访问某个范围 | 该范围不能消失，继续随同一物理图像传给下一虚拟所有者。 |
+| 缓冲物理复用 | 当前仍以全缓冲为同步单位；补充或增强首次访问屏障，不能因已有虚拟屏障而略过物理前驱。 |
+
+编译结果和执行临时数组都借用帧 Arena，不新增全局分配器或 RHI 原语。新增只读 textureReuseSources / bufferReuseSource 用于核对编译前沿，借用结果随图修改、编译或 reset 失效。布局转换仍消费原有 Graph 屏障，不增加跨队列或跨图的复用许可。
+
+```mermaid
+sequenceDiagram
+    participant C as Compiler
+    participant E as Executor
+    participant P as TransientPool
+    C->>E: 按子资源导出结束访问前沿
+    E->>P: 归还 Owner A 的物理图像
+    E->>P: Owner B 取得同一物理图像
+    E->>E: B 首次触及 mip0：合并 A 对应源范围
+    E->>E: B 后续 Pass 首次触及 mip1：再合并该源范围
+    E->>P: 归还 B，保留其未访问范围的继承依赖
+    E->>P: Owner C 复用，继续处理各范围首次触及
+```
+
+回归沿用 render-graph-subresource-sync2-barriers 和 render-graph-gpu-exec-and-rollback，不新增用例 ID。CPU 核对同 Pass 多阶段、跨 Pass 连续读取、写入后旧读阶段移除以及 mip/layer 隔离。真机用四任虚拟图像共享一个物理图像，断言池仅一次 miss、三次 hit，延后访问 mip/layer、跨任未访问范围传递及逐字节读回；另核对缓冲复用与 Set/Heap 两后端。测试必须启用同步验证。旧执行器在该真机回归产生布局转换 WRITE_AFTER_WRITE；不得仅以像素一致代替同步断言。性能没有量化，本批不声称帧时改善。
+
+同步语义参考 [Vulkan 同步规范](https://docs.vulkan.org/spec/latest/chapters/synchronization.html)，布局丢弃不免除此前访问的同步要求。

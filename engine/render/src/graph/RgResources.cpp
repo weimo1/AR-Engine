@@ -159,6 +159,7 @@ void RgGraphState::rebindToArena(core::FrameLinearArena& newArena) {
     rebindPmrVector(textures, mr, 32u);
     rebindPmrVector(buffers, mr, 32u);
     rebindPmrVector(initialSubresourceStates, mr, 64u);
+    rebindPmrVector(reuseSubresourceScopes, mr, 64u);
     rebindPmrVector(bindlessGroups, mr, 8u);
     rebindPmrVector(bindlessGroupTextures, mr, 32u);
     rebindPmrVector(passes, mr, 24u);
@@ -1254,6 +1255,22 @@ RgResourceLifetime RenderGraph::bufferLifetime(RgBuffer buffer) const noexcept {
         return {};
     }
     return m_state->buffers[buffer.id].lifetime;
+}
+
+std::span<const RgReuseSourceScope>
+RenderGraph::textureReuseSources(RgTexture texture) const noexcept {
+    if (!m_state->compiled || !m_state->isValidTexture(texture)) {
+        return {};
+    }
+    const auto& tex = m_state->textures[texture.id];
+    return std::span<const RgReuseSourceScope>{m_state->reuseSubresourceScopes}.subspan(
+        tex.initialStateOffset, tex.subresourceCount);
+}
+RgReuseSourceScope RenderGraph::bufferReuseSource(RgBuffer buffer) const noexcept {
+    if (!m_state->compiled || !m_state->isValidBuffer(buffer)) {
+        return {};
+    }
+    return m_state->buffers[buffer.id].reuseSource;
 }
 
 std::span<const RgCompiledImageBarrier>

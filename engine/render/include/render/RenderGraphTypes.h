@@ -267,6 +267,12 @@ struct RgCompiledBufferBarrier {
     rhi::AccessFlags dstAccess = rhi::AccessFlags::None;
 };
 
+// Outstanding accesses at a virtual owner's lifetime end, not a layout or full history.
+struct RgReuseSourceScope {
+    rhi::PipelineStage stage = rhi::PipelineStage::None;
+    rhi::AccessFlags access = rhi::AccessFlags::None;
+};
+
 struct RgResourceLifetime {
     std::uint32_t firstAlivePass = 0u;
     std::uint32_t lastAlivePass = 0u;
