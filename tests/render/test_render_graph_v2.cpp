@@ -19,6 +19,8 @@
 
 #include "PushConstants.h"
 #include "FrameGpu.h"
+#include "LightGpu.h"
+#include "render/PresentationSpec.h"
 #include "MaterialGpu.h"
 #include "render/StaticSceneDrawData.h"
 #include "render/ScenePasses.h"
@@ -2394,6 +2396,312 @@ TEST_CASE(
             REQUIRE(dev.buffers().destroy(b));
         }
         REQUIRE(dev.buffers().destroy(*readback));
+        h.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "Deferred PBR, shadow PCF and IBL consume graph resources with Set/Heap parity",
+    "[render-deferred-lighting-parity]") {
+    std::vector<std::vector<std::byte>> heapReference;
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "lighting-heap" : "lighting-set",
+            backend);
+        auto& dev = *h.device;
+        render::PassPrepareContext prep(dev);
+        REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)));
+        render::DeferredLightingPass lighting;
+        render::ShadowPass shadow;
+        REQUIRE(lighting.prepare(prep));
+        REQUIRE(shadow.prepare(prep));
+        std::vector<rhi::BufferHandle> owned;
+        const auto make = [&](std::span<const std::byte> bytes, rhi::BufferUsage usage) {
+            auto b = dev.buffers().create({bytes.size(), usage, rhi::MemoryDomain::CpuToGpu});
+            REQUIRE(b);
+            REQUIRE(dev.buffers().write(*b, 0, bytes));
+            owned.push_back(*b);
+            return *b;
+        };
+        gpu::FrameGpu frame{};
+        frame.view = frame.proj = frame.viewProj = frame.invViewProj = glm::mat4{1.F};
+        gpu::LightGpu light{};
+        light.directionAndIntensity = {0, 0, -1, 12};
+        light.colorAndShadowBias = {.8F, 1, 1.2F, 0};
+        light.lightViewProj = glm::mat4{1.F};
+        light.envParams = {0, 0, 1, 1.5F};
+        auto fb = make(std::as_bytes(std::span{&frame, 1u}), rhi::BufferUsage::StorageBuffer);
+        auto lb = make(std::as_bytes(std::span{&light, 1u}), rhi::BufferUsage::StorageBuffer);
+        const std::array<render::PackedStaticVertex, 4> vertices{
+            {{{-1, -1, .25F}}, {{0, -1, .25F}}, {{0, 1, .25F}}, {{-1, 1, .25F}}}};
+        const std::array<std::uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
+        gpu::InstanceGpu instance{};
+        instance.modelMatrix = glm::mat4{1.F};
+        const auto vb = make(std::as_bytes(std::span{vertices}), rhi::BufferUsage::VertexBuffer);
+        const auto ib = make(std::as_bytes(std::span{indices}), rhi::BufferUsage::IndexBuffer);
+        const auto instances =
+            make(std::as_bytes(std::span{&instance, 1u}), rhi::BufferUsage::StorageBuffer);
+        const std::array<render::SceneDrawCommand, 1> draws{{{6, 1, 0, 0, 0}}};
+        auto rb = dev.buffers().create(
+            {16 * 16 * 8, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(rb);
+        core::FrameLinearArena arena;
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto command = dev.createCommandContext();
+        REQUIRE(command);
+        const render::RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+        std::vector<std::vector<std::byte>> captures;
+        for (int mode = 0; mode < 12; ++mode) {
+            INFO("mode=" << mode);
+            const bool withShadow = mode == 1 || mode == 2 || mode == 5 || mode == 6 || mode == 9 ||
+                                    mode == 10 || mode == 11;
+            const bool withEnvironment = (mode >= 3 && mode <= 8) || mode == 11;
+            const bool direct = mode != 3 && mode != 4 && mode != 8;
+            light.directionAndIntensity.w = direct ? 12.F : 0.F;
+            light.lightViewProj = glm::mat4{1.F};
+            if (mode == 10) {
+                light.lightViewProj[3].x = 4.F;
+            }
+            frame.nearFarAndFlags.w = mode == 6 ? 6.F : 0.F;
+            frame.view = glm::mat4{1.F};
+            if (mode == 11) {
+                frame.view[0][0] = -1.F;
+                frame.view[2][2] = -1.F;
+            }
+            REQUIRE(dev.buffers().write(fb, 0, std::as_bytes(std::span{&frame, 1u})));
+            REQUIRE(dev.buffers().write(lb, 0, std::as_bytes(std::span{&light, 1u})));
+            REQUIRE(dev.beginFrame());
+            arena.reset();
+            graph.reset(arena);
+            render::DeferredLightingInputs inputs{};
+            inputs.frame = graph.importBuffer("Frame", dev.buffers(), fb, host);
+            inputs.light = graph.importBuffer("Light", dev.buffers(), lb, host);
+            inputs.pcfRadiusTexels = mode == 2 ? 0.F : 4.F;
+            inputs.receiverDepthBias = mode == 9 ? .4F : 0.F;
+            std::array<render::RgTexture, 5> targets{};
+            const std::array formats{
+                rhi::Format::Rgba8Unorm,
+                rhi::Format::Rgba16Float,
+                rhi::Format::Rg8Unorm,
+                rhi::Format::Rgba16Float,
+                rhi::Format::D32Sfloat};
+            for (std::size_t i = 0; i < targets.size(); ++i) {
+                auto d = makeColor2D(16, 16);
+                d.format = formats[i];
+                targets[i] =
+                    graph.createTexture(core::NameId::fromString("GBuffer" + std::to_string(i)), d);
+            }
+            graph.addRasterPass<int>(
+                "FixtureGBuffer",
+                [&](render::RasterPassBuilder& b, int&) {
+                    const std::array<rhi::ClearColorValue, 4> values{
+                        {{{128.F / 255, 64.F / 255, 32.F / 255, 1}},
+                         {{0, 0, mode == 11 ? 1.F : -1.F, 0}},
+                         {{64.F / 255, 153.F / 255, 0, 0}},
+                         {{.1F, .05F, .025F, mode == 4 ? 0.F : 1.F}}}};
+                    for (std::uint32_t i = 0; i < 4; ++i) {
+                        targets[i] = b.writeColor(
+                            i, targets[i], rhi::LoadOp::Clear, rhi::StoreOp::Store, values[i]);
+                    }
+                    targets[4] = b.writeDepth(
+                        targets[4],
+                        rhi::LoadOp::Clear,
+                        rhi::StoreOp::Store,
+                        rhi::ClearDepthStencilValue{mode == 7 ? 0.F : .5F, 0});
+                },
+                [](render::RasterContext&, const int&) {});
+            inputs.gbuffer = {targets[0], targets[1], targets[2], targets[3], targets[4]};
+            render::SceneGeometryInputs geometry{};
+            geometry.vertices = graph.importBuffer("Vertices", dev.buffers(), vb, host);
+            geometry.indices = graph.importBuffer("Indices", dev.buffers(), ib, host);
+            geometry.instances = graph.importBuffer("Instances", dev.buffers(), instances, host);
+            geometry.vertexCount = 4;
+            geometry.indexCount = 6;
+            geometry.instanceCount = 1;
+            geometry.directDraws = draws;
+            render::DirectionalShadowView lightView{};
+            lightView.resolution = 64;
+            const glm::mat4 identity{1.F};
+            std::memcpy(lightView.lightViewProj.data(), &identity, sizeof(identity));
+            auto shadowDepth = shadow.addToGraph(graph, geometry, lightView);
+            REQUIRE(shadowDepth);
+            if (withShadow) {
+                inputs.shadow = *shadowDepth;
+            }
+            if (withEnvironment) {
+                auto cube = makeColor2D(1, 1);
+                cube.type = rhi::ImageType::ImageCube;
+                cube.arrayLayers = 6;
+                auto irradiance = graph.createTexture("Irradiance", cube);
+                cube.width = cube.height = 2;
+                cube.mipLevels = 2;
+                auto specular = graph.createTexture("Specular", cube);
+                auto lut = graph.createTexture("BRDF", makeColor2D(1, 1));
+                const auto clear = [&](render::RgTexture& image,
+                                       std::uint32_t mip,
+                                       std::uint32_t layer,
+                                       std::array<float, 4> color) {
+                    struct Data {
+                        render::RgTransferTexture image;
+                    };
+                    graph.addTransferPass<Data>(
+                        "EnvironmentFixture",
+                        [&](render::TransferPassBuilder& b, Data& d) {
+                            auto w = b.writeTexture(
+                                image, render::RgSubresourceRange::mip(mip, layer, 1));
+                            image = w.texture;
+                            d.image = w.token;
+                        },
+                        [=](render::TransferContext& ctx, const Data& d) {
+                            ctx.clearColorImage(
+                                d.image,
+                                rhi::ClearColorValue{color},
+                                rhi::SubresourceRange{rhi::ImageAspect::Color, mip, 1, layer, 1});
+                        });
+                };
+                for (std::uint32_t face = 0; face < 6; ++face) {
+                    clear(
+                        irradiance,
+                        0,
+                        face,
+                        face == 4 ? std::array<float, 4>{.6F, .4F, .2F, 1}
+                                  : std::array<float, 4>{.2F, .4F, .6F, 1});
+                    clear(specular, 0, face, {1, 0, 0, 1});
+                    clear(specular, 1, face, {0, 0, 1, 1});
+                }
+                clear(lut, 0, 0, {.5F, .1F, 0, 1});
+                inputs.environment = render::LightingEnvironmentInputs{
+                    irradiance, specular, lut, mode == 8 ? 3.14159265F : 0.F};
+            }
+            auto bad = inputs;
+            bad.frame = {};
+            CHECK_FALSE(lighting.addToGraph(graph, bad, {16, 16}));
+            bad = inputs;
+            bad.pcfRadiusTexels = std::numeric_limits<float>::quiet_NaN();
+            CHECK_FALSE(lighting.addToGraph(graph, bad, {16, 16}));
+            CHECK_FALSE(lighting.addToGraph(graph, inputs, {8, 16}));
+            if (mode == 0) {
+                bad = inputs;
+                bad.light = {};
+                CHECK_FALSE(lighting.addToGraph(graph, bad, {16, 16}));
+                bad = inputs;
+                bad.shadow = inputs.gbuffer.baseColor;
+                CHECK_FALSE(lighting.addToGraph(graph, bad, {16, 16}));
+                bad = inputs;
+                bad.environment = render::LightingEnvironmentInputs{};
+                CHECK_FALSE(lighting.addToGraph(graph, bad, {16, 16}));
+                bad = inputs;
+                bad.gbuffer.depth = inputs.gbuffer.normal;
+                CHECK_FALSE(lighting.addToGraph(graph, bad, {16, 16}));
+            }
+            auto result = lighting.addToGraph(graph, inputs, {16, 16});
+            REQUIRE(result);
+            auto readback = graph.importBuffer(
+                "HDRReadback",
+                dev.buffers(),
+                *rb,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct Copy {
+                render::RgTransferTexture image;
+                render::RgTransferBuffer buffer;
+            };
+            graph.addTransferPass<Copy>(
+                "Readback",
+                [&](render::TransferPassBuilder& b, Copy& d) {
+                    d.image = b.readTexture(*result);
+                    d.buffer = b.writeBuffer(readback).token;
+                },
+                [](render::TransferContext& ctx, const Copy& d) {
+                    const rhi::BufferImageCopyRegion region{
+                        0, 0, 0, rhi::ImageAspect::Color, 0, 0, 1, {0, 0, 0}, {16, 16, 1}};
+                    ctx.copyImageToBuffer(d.image, d.buffer, std::span{&region, 1u});
+                });
+            REQUIRE(graph.compile());
+            CHECK(graph.textureLifetime(*shadowDepth).alive == withShadow);
+            auto sp = graph.executeAndSubmit(dev, **command, cache);
+            REQUIRE(sp);
+            dev.endFrame(*sp);
+            REQUIRE(dev.queues().wait(*sp));
+            REQUIRE(dev.buffers().invalidate(*rb));
+            std::vector<std::byte> bytes(16 * 16 * 8);
+            REQUIRE(dev.buffers().read(*rb, 0, bytes));
+            // Independent CPU BRDF reference, using the quantized fixture values.
+            for (int x : {0, 3, 7, 8, 12}) {
+                INFO("probe x=" << x);
+                const glm::vec3 base{128.F / 255, 64.F / 255, 32.F / 255};
+                const float metal = 64.F / 255, rough = 153.F / 255;
+                const glm::vec3 n{0, 0, -1},
+                    v = glm::normalize(
+                        -glm::vec3{2.F * (float(x) + .5F) / 16 - 1, 1 - 2.F * 8.5F / 16, .5F}),
+                    l{0, 0, -1};
+                const auto f0 = glm::mix(glm::vec3{.04F}, base, metal);
+                glm::vec3 expected{.1F, .05F, .025F};
+                if (direct) {
+                    const auto half = glm::normalize(v + l);
+                    const float nv = glm::dot(n, v), nh = glm::dot(n, half), vh = glm::dot(v, half),
+                                alpha = rough * rough, a2 = alpha * alpha;
+                    const auto smith = [&](float c) {
+                        return 2 * c / (c + std::sqrt(a2 + (1 - a2) * c * c));
+                    };
+                    const float d = (1 - nh * nh) + nh * nh * a2,
+                                distribution = a2 / (3.14159265F * d * d);
+                    const auto f = f0 + (1.F - f0) * std::pow(1 - vh, 5.F);
+                    float visibility = 1;
+                    if (withShadow && mode != 9 && mode != 10) {
+                        float lit = 0;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const float u =
+                                (float(x) + .5F) / 16 + float(dx) * inputs.pcfRadiusTexels / 64;
+                            lit += (u < 0 || u >= .5F) ? 1.F : 0.F;
+                        }
+                        visibility = lit / 3;
+                    }
+                    expected += visibility * glm::vec3{.8F, 1, 1.2F} * 12.F *
+                                ((1 - metal) * (1.F - f) * base / 3.14159265F +
+                                 distribution * smith(1) * smith(nv) * f / (4 * nv));
+                }
+                if (withEnvironment) {
+                    const glm::vec3 irr =
+                        mode == 8 ? glm::vec3{.6F, .4F, .2F} : glm::vec3{.2F, .4F, .6F};
+                    const glm::vec3 prefiltered{1 - rough, 0, rough};
+                    expected +=
+                        1.5F * (irr * (mode == 4 ? 0.F : 1.F) * (1 - metal) * (1.F - f0) * base +
+                                prefiltered * (f0 * .5F + .1F));
+                }
+                if (mode == 7) {
+                    expected = {0, 0, 0};
+                }
+                for (std::size_t c = 0; c < 4; ++c) {
+                    std::uint16_t bits = 0;
+                    std::memcpy(&bits, bytes.data() + ((8 * 16 + x) * 4 + c) * 2, 2);
+                    const auto actual = render::halfToFloat(bits);
+                    const float wanted = c == 3 ? 1.F : expected[int(c)];
+                    INFO("channel=" << c << " actual=" << actual << " expected=" << wanted);
+                    CHECK(std::isfinite(actual));
+                    CHECK(std::fabs(actual - wanted) < .004F + std::fabs(wanted) * .004F);
+                }
+            }
+            captures.push_back(std::move(bytes));
+        }
+        CHECK(captures[5] == captures[6]);
+        CHECK(captures[5] == captures[11]);
+        CHECK(captures[0] == captures[9]);
+        CHECK(captures[0] == captures[10]);
+        if (heapReference.empty()) {
+            heapReference = captures;
+        } else {
+            CHECK(captures == heapReference);
+        }
+        lighting.release(dev.binding());
+        cache.clear(dev.binding());
+        command->reset();
+        for (auto b : owned) {
+            REQUIRE(dev.buffers().destroy(b));
+        }
+        REQUIRE(dev.buffers().destroy(*rb));
         h.closeAndVerifyClean();
     }
 }

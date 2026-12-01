@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <array>
 #include <span>
 #include <vector>
 #include "InstanceGpu.h"
@@ -95,6 +96,37 @@ struct GBufferOutputs {
     RgTexture material{};
     RgTexture emissiveAo{};
     RgTexture depth{};
+};
+
+// Complete sampled IBL textures. LightGpu.envParams.z must fit the specular mip range.
+struct LightingEnvironmentInputs {
+    RgTexture irradiance{}, specular{}, brdf{};
+    float rotationRadians = 0.F;
+};
+struct DeferredLightingInputs {
+    GBufferOutputs gbuffer{};
+    RgBuffer frame{}, light{};
+    std::optional<RgTexture> shadow{};
+    std::optional<LightingEnvironmentInputs> environment{};
+    float receiverDepthBias = .0005F;
+    float pcfRadiusTexels = 1.F;
+};
+// FrameGpu.view is a rigid camera transform; normal GBuffer values are in view space.
+// Graph owns HDR/texture bindings; call release before BindingSystem shutdown.
+class DeferredLightingPass {
+public:
+    DeferredLightingPass() = default;
+    DeferredLightingPass(const DeferredLightingPass&) = delete;
+    DeferredLightingPass& operator=(const DeferredLightingPass&) = delete;
+    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph, const DeferredLightingInputs& inputs, rhi::Extent2D extent) const;
+    void release(rhi::BindingSystem& binding) noexcept;
+
+private:
+    rhi::PipelineHandle m_pipeline{};
+    std::array<rhi::BindlessHandle, 2> m_samplers{};
+    std::array<std::uint32_t, 2> m_samplerSlots{};
 };
 
 // Fixed E1a attachment formats and existing PackedStaticVertex/InstanceGpu/MaterialGpu/FrameGpu

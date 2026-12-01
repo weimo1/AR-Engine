@@ -17,6 +17,7 @@ add_library(ar_render STATIC
     src/StaticSceneVisibility.cpp
     src/passes/CpuCullReference.cpp
     src/passes/GpuCullPass.cpp
+    src/passes/DeferredLightingPassNode.cpp
     src/passes/DeferredLightingPass.cpp
     src/passes/DisplayPass.cpp
     src/passes/DisplayPassNode.cpp

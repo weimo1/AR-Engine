@@ -253,6 +253,13 @@ std::optional<std::uint64_t> RenderGraph::bufferSize(RgBuffer buffer) const noex
     return m_state->buffers[buffer.id].desc.size;
 }
 
+std::optional<RgTextureDesc> RenderGraph::textureDesc(RgTexture texture) const noexcept {
+    if (!m_state || !m_state->isValidTexture(texture)) {
+        return std::nullopt;
+    }
+    return m_state->textures[texture.id].desc;
+}
+
 RgTexture RenderGraph::createTexture(RgName name, const RgTextureDesc& desc) {
     if (m_state->arena == nullptr) {
         m_state->recordSetupError(

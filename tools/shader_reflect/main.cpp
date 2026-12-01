@@ -152,6 +152,29 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderShadowPushParams, pad0),
          AR_FIELD(RenderShadowPushParams, pad1),
          AR_FIELD(RenderShadowPushParams, pad2)}};
+    reg["RenderLightingPushParams"] = ExpectedDto{
+        "RenderLightingPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderLightingPushParams)),
+        {AR_FIELD(RenderLightingPushParams, baseSlot),
+         AR_FIELD(RenderLightingPushParams, normalSlot),
+         AR_FIELD(RenderLightingPushParams, materialSlot),
+         AR_FIELD(RenderLightingPushParams, emissiveSlot),
+         AR_FIELD(RenderLightingPushParams, depthSlot),
+         AR_FIELD(RenderLightingPushParams, frameSlot),
+         AR_FIELD(RenderLightingPushParams, lightSlot),
+         AR_FIELD(RenderLightingPushParams, shadowSlot),
+         AR_FIELD(RenderLightingPushParams, irradianceSlot),
+         AR_FIELD(RenderLightingPushParams, specularSlot),
+         AR_FIELD(RenderLightingPushParams, brdfSlot),
+         AR_FIELD(RenderLightingPushParams, padSampler),
+         AR_FIELD(RenderLightingPushParams, linearSampler),
+         AR_FIELD(RenderLightingPushParams, shadowSampler),
+         AR_FIELD(RenderLightingPushParams, flags),
+         AR_FIELD(RenderLightingPushParams, pad0),
+         AR_FIELD(RenderLightingPushParams, depthBias),
+         AR_FIELD(RenderLightingPushParams, pcfRadius),
+         AR_FIELD(RenderLightingPushParams, environmentRotation),
+         AR_FIELD(RenderLightingPushParams, pad1)}};
     return reg;
 }
 

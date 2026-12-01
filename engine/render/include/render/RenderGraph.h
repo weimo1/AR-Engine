@@ -206,6 +206,7 @@ public:
 
     // Metadata for input-range validation without exposing a physical resource or access token.
     [[nodiscard]] std::optional<std::uint64_t> bufferSize(RgBuffer buffer) const noexcept;
+    [[nodiscard]] std::optional<RgTextureDesc> textureDesc(RgTexture texture) const noexcept;
 
     // Virtual transient resources (physical usage flags are inferred during compile()).
     [[nodiscard]] RgTexture createTexture(RgName name, const RgTextureDesc& desc);

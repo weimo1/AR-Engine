@@ -132,6 +132,36 @@ AR_GPU_STATIC_ASSERT(
     sizeof(RenderShadowPushParams) <= kMaxPushConstantsBytes, "RenderShadowPushParams budget");
 #endif
 
+AR_GPU_PUSH_STRUCT(RenderLightingPushParams) {
+    ar_uint baseSlot;
+    ar_uint normalSlot;
+    ar_uint materialSlot;
+    ar_uint emissiveSlot;
+    ar_uint depthSlot;
+    ar_uint frameSlot;
+    ar_uint lightSlot;
+    ar_uint shadowSlot;
+    ar_uint irradianceSlot;
+    ar_uint specularSlot;
+    ar_uint brdfSlot;
+    ar_uint padSampler;
+    ar_uint linearSampler;
+    ar_uint shadowSampler;
+    ar_uint flags;
+    ar_uint pad0;
+    ar_float depthBias;
+    ar_float pcfRadius;
+    ar_float environmentRotation;
+    ar_float pad1;
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(sizeof(RenderLightingPushParams) == 80u, "RenderLightingPushParams size");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderLightingPushParams, depthBias) == 64u, "RenderLightingPushParams float offset");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderLightingPushParams) <= kMaxPushConstantsBytes, "RenderLightingPushParams budget");
+#endif
+
 AR_SHARED_NAMESPACE_END
 
 #endif // AR_SHADERS_SHARED_PUSH_CONSTANTS_H

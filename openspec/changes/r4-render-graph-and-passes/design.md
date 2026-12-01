@@ -221,3 +221,24 @@ ShadowPass Prepare 只取得设备缓存拥有的深度 PSO，不登记采样器
 | 比较采样与偏置 | 由后续光照消费者负责白边 ClampToBorder、LessOrEqual 与 PCF/receiver bias；深度生产者沿用旧路径的光栅偏置 constant=1.5、slope=2；receiver bias 不充当光栅偏置。本批不把采样器塞到深度写入者。 |
 
 验收新增 render-shadow-input-validation（CPU）与 render-shadow-depth-parity（GPU），登记 expected/gpu 清单。真机覆盖 Direct/光源视图 Indirect 的 D32 整图逐字节一致、Set/Heap 一致、0.2/0.6 重叠近深度、背景 1、上下不对称探针、主相机外但光源内的投影体、emitted=1/0、capacity=0、空场景与 Direct 筛选。后续光照消费者上线时再成对核对受光/遮挡/边界/白边及 PCF，本批不能冒充整个 T76 已完成。
+
+## 7. T76 光照消费者纵切
+
+DeferredLightingPass 消费五张 GBuffer、FrameGpu/LightGpu 缓冲，可选 ShadowDepth 和 IBL 的 irradiance/specular cube/BRDF LUT，输出线性 RGBA16F HDR。屏幕坐标按主视图负高度约定转为 (2u-1,1-2v)，用 FrameGpu.invViewProj 重建世界位置，再以 view 得到视空间位置；法线仍为视空间，用刚体相机旋转的转置还原世界法线。方向光方向在 LightGpu 中为世界空间朝向光源的单位向量，变换到视空间用于 BRDF。
+
+沿用现有 GGX/Smith/Schlick、IBL split-sum、AO 仅作用间接漫反射、自发光独立与 65504 限幅。曝光不参与 HDR 计算。阴影沿用标准深度、接收者偏置及 3×3 PCF，比较采样器优先 Linear（D32 无线性过滤能力时 Nearest）/ClampToBorder/FloatOpaqueWhite/LessOrEqual；投影范围外不遮挡。FrameGpu/LightGpu 保持既有布局，LightGpu 的资源槽字段不用于解析新 Graph：全部图像、缓冲和采样器索引来自访问令牌和绑定注册，统一放入 80B 共享 Push DTO。LightGpu.envParams.z/w 分别为高光最大 mip 和环境强度，CPU 调用方验证实际上传的灯光数值及最大 mip。
+
+```mermaid
+flowchart LR
+    G["GBuffer：base/normal/material/emissiveAO/depth"] --> L["DeferredLightingPass"]
+    F["FrameGpu + LightGpu"] --> L
+    S["可选 ShadowPass 输出"] --> L
+    E["可选 IBL cube + LUT"] --> L
+    L --> R["Graph 声明全部实际读取"]
+    R --> H["线性 HDR RGBA16F"]
+    H --> D["DisplayPass：曝光与输出变换"]
+```
+
+IBL 使用 LinearMipClamp，允许跨 mip 线性插值；不使用 maxLod=0 的 LinearClamp。Prepare 事务式登记 linear/shadow 两个采样器绑定，失败撤销本次已登记槽，设备库继续拥有 sampler/PSO；release 在 BindingSystem 关闭前注销。Pass 不可复制。addToGraph 验证 Prepare、frame/light 字节前缀、当代纹理句柄、输出尺寸和有限非负 PCF/receiver-bias 参数；GPU 缓冲内灯光值由上传者负责。可选阴影/环境关闭时不声明对应读取，允许裁去不再使用的生产者。黑色背景留给后续 Skybox，不在本批实现天空盒或切换产品入口。
+
+本批 CPU 用例 render-deferred-input-validation 与 GPU render-deferred-lighting-parity：固定已知 GBuffer 验直接光 CPU BRDF 参考；真实 ShadowPass 生产半幅遮挡验证受光、遮挡、PCF 边界、白边、receiver bias 与视锥外；常量分面/分 mip cubemap 和 LUT 验 IBL、粗糙度 LOD、环境旋转、AO 和自发光分工；核对曝光改变不影响 HDR、背景黑、Set/Heap 整图一致、Sync Validation 零错误。仅完成光照消费者，不代表 T76 的 Skybox/多 mip 演示或 T77 入口迁移已完成。

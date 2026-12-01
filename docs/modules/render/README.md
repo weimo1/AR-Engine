@@ -60,3 +60,9 @@ textureReuseSources / bufferReuseSource 提供只读编译结果核对，不提�
 ## 自治阴影生产者
 
 ShadowPass 由 render 决定标准深度、光源矩阵、投影体集合和分辨率，通过 Graph 声明实例/几何/间接读及 D32 写入。PSO 由设备缓存持有，附件由 Graph 管理；Pass 不拥有采样器或物理图像。白边比较采样与 PCF 属于光照消费者，投影体的 castShadows 筛选属调用方，光源视锥剔除与主相机剔除分开。正高度阴影视口与未翻转光源矩阵配对，不能沿用主视图的负高度设置。阶段接口与具体数值见 R4 design 的 T76 Shadow 纵切。
+
+## 自治光照消费者
+
+DeferredLightingPass 声明五张 GBuffer、FrameGpu/LightGpu 以及启用的阴影/IBL 读取，由 Graph 生成同步并解析绑定索引。输出是未曝光的线性 RGBA16F；曝光与显示编码由 DisplayPass 负责。主视图负高度约定用于世界位置重建，GBuffer 法线保留视空间；相机 view 必须为刚体变换。
+
+标准 Z 阴影由白边 ClampToBorder/LessOrEqual 比较采样与 3×3 PCF 消费，D32 不能线性过滤时使用 nearest 比较。IBL 使用 LinearMipClamp，避免 LinearClamp 的 maxLod=0 将粗糙度采样锁在首级。Pass 的采样器绑定在 Prepare 中事务式登记，在 BindingSystem 关闭前显式 release；实际 sampler 和 PSO 仍由设备缓存拥有。全部资源槽由 Graph 令牌提供，不读取 LightGpu 的旧固定槽字段。关闭功能不声明对应读集，以允许裁剪生产者；产品入口迁移仍属 T77。

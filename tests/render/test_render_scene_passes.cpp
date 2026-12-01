@@ -52,3 +52,28 @@ TEST_CASE("Shadow depth rejects use before preparation", "[render-shadow-input-v
     REQUIRE_FALSE(result);
     CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
 }
+
+TEST_CASE("Deferred lighting requires prepared state", "[render-deferred-input-validation]") {
+    ar::core::FrameLinearArena arena;
+    ar::render::RenderGraph graph;
+    graph.reset(arena);
+    ar::render::RgTextureDesc desc{};
+    desc.width = 16;
+    desc.height = 8;
+    const auto texture = graph.createTexture("Metadata", desc);
+    REQUIRE(graph.textureDesc(texture));
+    CHECK(graph.textureDesc(texture)->height == 8);
+    arena.reset();
+    graph.reset(arena);
+    CHECK_FALSE(graph.textureDesc(texture));
+    const auto live = graph.createTexture("Live", desc);
+    auto moved = std::move(graph);
+    REQUIRE(moved.textureDesc(live));
+    CHECK_FALSE(graph.textureDesc(live));
+    ar::render::DeferredLightingPass pass;
+    const auto result = pass.addToGraph(moved, {}, {16, 16});
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
+}
+
+static_assert(!std::is_copy_constructible_v<ar::render::DeferredLightingPass>);
