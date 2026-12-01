@@ -21,9 +21,24 @@
 
 namespace ar::runtime::detail {
 
-// Modern RenderGraph-backed runtime renderer owning rhi::Device, rhi::Swapchain,
-// render::Renderer, render::SceneResources, and render::EnvironmentResources.
-// Replaces legacy RhiSession presentation passes for all deferred/GBuffer sessions.
+// Immutable per-frame parameter snapshot passed from RuntimeSession to RuntimeRenderer,
+// eliminating duplicate business-state setter mirroring.
+struct FrameParams {
+    std::uint32_t width = 0u;
+    std::uint32_t height = 0u;
+    std::optional<render::StaticCamera> camera{};
+    rhi::DirectionalLightingState lighting{};
+    float exposureEV = 0.F;
+    rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
+    rhi::SceneOutputMode outputMode = rhi::SceneOutputMode::Direct;
+    rhi::SkySettings sky{};
+    const rhi::OverlayDrawList* overlay = nullptr;
+    rhi::FrameScreenshot* screenshot = nullptr;
+};
+
+// Modern RenderGraph-backed runtime renderer composing rhi::Device, rhi::Swapchain,
+// render::Renderer, and peer render components (ViewportTargets, OverlayResources,
+// FrameCapture, FrameTelemetry, SceneResources, EnvironmentResources).
 class RuntimeRenderer {
 public:
     static std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> open(
@@ -38,21 +53,11 @@ public:
 
     [[nodiscard]] const rhi::CapabilityReport& report() const noexcept;
 
-    [[nodiscard]] std::expected<rhi::PresentStatus, core::Error> presentFrame(
-        std::uint32_t width,
-        std::uint32_t height,
-        rhi::FrameScreenshot* screenshot = nullptr,
-        const rhi::OverlayDrawList* overlay = nullptr);
+    [[nodiscard]] std::expected<rhi::PresentStatus, core::Error>
+    presentFrame(const FrameParams& params);
 
     [[nodiscard]] std::expected<void, core::Error>
     replaceStaticScene(const render::StaticRenderInput& input, bool verifyRollback = false);
-    [[nodiscard]] std::expected<void, core::Error> setCamera(const render::StaticCamera& camera);
-    [[nodiscard]] std::expected<void, core::Error>
-    setDirectionalLighting(const rhi::DirectionalLightingState& state);
-    [[nodiscard]] std::expected<void, core::Error> setExposureEV(float exposureEV);
-    [[nodiscard]] std::expected<void, core::Error> setDebugView(rhi::DebugViewMode mode);
-    [[nodiscard]] std::expected<void, core::Error> setSceneOutputMode(rhi::SceneOutputMode mode);
-    [[nodiscard]] rhi::SceneOutputMode sceneOutputMode() const noexcept;
     [[nodiscard]] std::expected<rhi::ViewportSnapshot, core::Error>
     configureViewport(rhi::ViewportRequest request);
     [[nodiscard]] rhi::ViewportSnapshot viewportSnapshot() const noexcept;
@@ -63,12 +68,8 @@ public:
     [[nodiscard]] std::expected<void, core::Error>
     unregisterOverlayTexture(rhi::OverlayTextureId id);
 
-    [[nodiscard]] std::expected<void, core::Error> replaceEnvironment(
-        const rhi::EnvironmentUpload& upload,
-        bool verifyRollback = false,
-        std::optional<rhi::SkySettings> atomicSkySettings = std::nullopt);
-    [[nodiscard]] std::expected<void, core::Error> setSkySettings(const rhi::SkySettings& settings);
-    [[nodiscard]] rhi::SkySettings activeSkySettings() const noexcept;
+    [[nodiscard]] std::expected<void, core::Error>
+    replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback = false);
 
     [[nodiscard]] rhi::PresentMode activePresentMode() const noexcept;
     [[nodiscard]] rhi::CpuFrameTimings lastCpuTimings() const noexcept;

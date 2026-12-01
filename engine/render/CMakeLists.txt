@@ -9,6 +9,11 @@ add_library(ar_render STATIC
     src/PresentationSpec.cpp
     src/RenderPipeline.cpp
     src/Renderer.cpp
+    src/frame/FrameCapture.cpp
+    src/frame/FrameTelemetry.cpp
+    src/frame/OverlayResources.cpp
+    src/frame/ViewPreparation.cpp
+    src/frame/ViewportTargets.cpp
     src/world/EnvironmentResources.cpp
     src/world/GpuResources.cpp
     src/world/SceneResources.cpp

@@ -495,6 +495,8 @@ add_executable(ar_render_tests
     render/test_cull_reference.cpp
     render/test_directional_shadow.cpp
     render/test_environment_lighting.cpp
+    render/test_frame_capture.cpp
+    render/test_frame_telemetry_and_view_prep.cpp
     render/test_frame_view.cpp
     render/test_free_camera.cpp
     render/test_presentation_spec.cpp
@@ -503,6 +505,7 @@ add_executable(ar_render_tests
     render/test_render_scene_passes.cpp
     render/test_static_scene_draw_data.cpp
     render/test_static_scene_visibility.cpp
+    render/test_viewport_and_overlay_resources.cpp
 )
 target_link_libraries(ar_render_tests PRIVATE ar_render ar_assets ar_scene Catch2::Catch2WithMain)
 target_include_directories(ar_render_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/render/src")
@@ -524,6 +527,9 @@ set_tests_properties(render-directional-shadow PROPERTIES
 )
 add_test(NAME render-environment-lighting COMMAND ar_render_tests "[render-environment-lighting]")
 add_test(NAME render-environment-bake COMMAND ar_render_tests "[render-environment-bake]")
+add_test(NAME render-frame-capture COMMAND ar_render_tests "[render-frame-capture]")
+add_test(NAME render-frame-telemetry-and-view-prep COMMAND ar_render_tests "[render-frame-telemetry-and-view-prep]")
+add_test(NAME render-viewport-and-overlay-resources COMMAND ar_render_tests "[render-viewport-and-overlay-resources]")
 add_test(NAME render-frame-view COMMAND ar_render_tests "[render-frame-view]")
 add_test(NAME render-free-camera COMMAND ar_render_tests "[render-free-camera]")
 add_test(NAME render-presentation-spec COMMAND ar_render_tests "[render-presentation-spec]")

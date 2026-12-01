@@ -1,0 +1,121 @@
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+#include "core/Error.h"
+#include "render/RenderGraph.h"
+#include "rhi/Buffer.h"
+#include "rhi/Device.h"
+#include "rhi/FrameTimings.h"
+#include "rhi/GpuTimings.h"
+
+namespace ar::render {
+
+struct CpuFrameTimingInput {
+    std::optional<double> cullMs{};
+    double recordSubmitMs = 0.0;
+    double totalCpuMs = 0.0;
+    std::optional<std::uint32_t> visibleCount{};
+    std::optional<std::uint32_t> drawCount{};
+    bool overflowed = false;
+    bool scheduledGpuCountsReadback = false;
+    std::uint32_t indirectCapacity = 0u;
+};
+
+struct HarvestedSlotCounts {
+    std::uint32_t visibleCount = 0u;
+    std::uint32_t drawCount = 0u;
+    bool overflowed = false;
+};
+
+// Peer component in `ar_render` managing per-frame-slot indirect count readback buffers,
+// decoupled GPU timing harvesting, and correlation by `submittedFrame`.
+// Never assumes `lastGpuTimings()` belongs to the currently recycled frame slot.
+class FrameTelemetry {
+public:
+    FrameTelemetry() = default;
+    ~FrameTelemetry() = default;
+    FrameTelemetry(const FrameTelemetry&) = delete;
+    FrameTelemetry& operator=(const FrameTelemetry&) = delete;
+
+    [[nodiscard]] std::expected<void, core::Error>
+    init(rhi::Device& device, std::uint32_t frameSlotCount, bool readIndirectCounts);
+
+    // Called right after `Renderer::prepareFrame()` confirms the old submission for `slotIndex`
+    // has completed on the GPU and BEFORE the new frame overwrites that slot. Reads any pending
+    // 8B indirect count buffer and caches it keyed by the slot's old `submittedFrame`.
+    void onSlotReady(rhi::Device& device, std::uint32_t slotIndex) noexcept;
+
+    // Reads all pending slot count buffers after `device.waitIdle()` (used by drain).
+    void harvestAllPendingSlots(rhi::Device& device) noexcept;
+
+    // Appends the lightweight 8B "IndirectCountsReadback" transfer pass when enabled.
+    // Returns true if the pass was scheduled, false if disabled/not applicable, or error if
+    // RenderGraph registration fails.
+    [[nodiscard]] std::expected<bool, core::Error> addIndirectCountsReadback(
+        rhi::Device& device, RenderGraph& graph, std::uint32_t slotIndex, RgBuffer countsBuffer);
+
+    // Records CPU timings and frame metadata after a frame has been presented.
+    void recordPresentedFrame(
+        std::uint64_t submittedFrame, std::uint32_t slotIndex, const CpuFrameTimingInput& input);
+
+    // Independently ingests a completed dynamic GPU timing frame keyed by `raw.submittedFrame`
+    // and correlates it with cached CPU metadata and slot counts for that exact `submittedFrame`.
+    // When `device` is non-null and the matching slot still holds unharvested counts for this
+    // now-completed `submittedFrame`, harvests that slot before correlation.
+    void ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device* device = nullptr);
+
+    // Pure CPU helper exposed for unit testing: directly registers harvested slot counts for a
+    // specific `submittedFrame`.
+    void
+    recordHarvestedSlotCountsForFrame(std::uint64_t submittedFrame, HarvestedSlotCounts counts);
+
+    [[nodiscard]] rhi::CpuFrameTimings lastCpuTimings() const noexcept {
+        return m_lastCpu;
+    }
+    [[nodiscard]] rhi::GpuFrameTimings latestGpuTimings() const noexcept {
+        return m_latestGpu;
+    }
+    [[nodiscard]] const rhi::GpuTimingFrame& latestRawGpuTimings() const noexcept {
+        return m_latestRawGpu;
+    }
+    [[nodiscard]] std::vector<rhi::GpuFrameTimings> takeCompletedGpuTimings();
+
+    void release(rhi::Device& device) noexcept;
+
+private:
+    struct FrameMeta {
+        std::uint64_t submittedFrame = 0u;
+        std::uint64_t presentationFrameNumber = 0u;
+        std::optional<std::uint32_t> visibleCount{};
+        std::optional<std::uint32_t> drawCount{};
+        bool overflowed = false;
+    };
+
+    struct SlotState {
+        rhi::BufferHandle indirectCountsReadback{};
+        std::uint64_t pendingSubmittedFrame = 0u;
+        std::uint32_t pendingIndirectCapacity = 0u;
+        bool hasPendingReadback = false;
+    };
+
+    void harvestSlot(rhi::Device& device, SlotState& slot) noexcept;
+    void pruneMaps() noexcept;
+
+    std::vector<SlotState> m_slots;
+    bool m_readIndirectCounts = false;
+    std::uint64_t m_presentedFrameCounter = 0u;
+    rhi::CpuFrameTimings m_lastCpu{};
+    rhi::GpuFrameTimings m_latestGpu{};
+    rhi::GpuTimingFrame m_latestRawGpu{};
+    std::vector<rhi::GpuFrameTimings> m_completedGpu;
+    std::unordered_map<std::uint64_t, FrameMeta> m_pendingMetaByFrame;
+    std::unordered_map<std::uint64_t, HarvestedSlotCounts> m_slotCountsByFrame;
+    std::uint64_t m_lastHarvestedSubmittedFrame = 0u;
+};
+
+} // namespace ar::render

@@ -206,7 +206,7 @@ std::expected<void, core::Error> Renderer::prepareOutput(rhi::Format format) {
     return m_impl->pipeline.prepare(context, format);
 }
 
-std::expected<std::uint64_t, core::Error> Renderer::prepareFrame() {
+std::expected<FrameSlotInfo, core::Error> Renderer::prepareFrame() {
     if (m_impl->active || m_impl->closed) {
         return stateError("Renderer frame already active or closed");
     }
@@ -215,14 +215,15 @@ std::expected<std::uint64_t, core::Error> Renderer::prepareFrame() {
         return std::unexpected(frame.error());
     }
     m_impl->frameIndex = *frame;
-    m_impl->current = m_impl->slots[m_impl->device.frameClock().currentFrameSlot()].get();
+    const std::uint32_t slotIndex = m_impl->device.frameClock().currentFrameSlot();
+    m_impl->current = m_impl->slots[slotIndex].get();
     auto& slot = *m_impl->current;
     slot.usedViews = 0u;
     m_impl->graph.clear();
     slot.arena.reset();
     m_impl->graph.reset(slot.arena);
     m_impl->active = true;
-    return *frame;
+    return FrameSlotInfo{*frame, slotIndex};
 }
 
 RenderGraph& Renderer::graph() noexcept {

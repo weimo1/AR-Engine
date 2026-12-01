@@ -305,6 +305,7 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 目标：在 `engine/render/src/passes/` 落地 `GpuCullPass` + `CpuCullReference`、`ShadowPass`（标准深度、清值 1.0 + 白边 `ClampToBorder`/`LessOrEqual`）、`GBufferPass`（Direct/IndirectCount 双路径 4 附件+深度）、`DeferredLightingPass`（完整 PBR+IBL+3×3 PCF）、`SkyboxPass`（`LoadOp::Load` 仅覆盖 `depth == 0`）与独立多级 Mip 后处理演示 Pass（零修改 `ar_rhi`）。
   - 验收：CTest `render-deferred-pbr-ibl-shadow-pixel-parity`、`render-gpu-vs-cpu-cull-parity`、`render-new-pass-zero-rhi-edit`（均为 `gpu`）全绿，Debug Sync Validation 零错误。
 - [x] T77 P4c-2：产品入口切换至新 `render::Renderer` 与彻底清退 `engine/rhi/src/vulkan/passes/`
+  - RuntimeRenderer 拆分收口：FrameCapture、ViewportTargets、OverlayResources、FrameTelemetry、ViewPreparation 已成为 render 平级组件，Renderer 保持执行核；双配置门禁各 173/173、14/14 命令通过，DSH 评审树 754e2429（21 文件）PASS、独立抽样 6/6。R5 尚未启动。
   - 目标：组合 `render::Renderer` / `RenderPipeline` 接入运行入口，完成展示室/阴影漫游/离屏视口/安装包/四配置基准回归对照后，彻底删除 `engine/rhi/src/vulkan/passes/`、旧 `PresentationGraph` 与旧 `planRenderGraph` 兼容壳。
   - 验收：全量双配置干净门禁（Debug / RelWithDebInfo 零警告、CTest 全绿）与 DSH 独立代码审查 `PASS`。
   - 结果：已完成全产品入口（展示室/编辑器工作台/阴影漫游/四配置基准/便携安装包）切换至 `rhi::Device` + `rhi::Swapchain` + `render::Renderer`/`RenderPipeline` 与 `EnvironmentResources` 批量上传，彻底删除 26 个旧 `vulkan/passes/`、`PresentationPasses.cpp`、`PresentationGraph.*`、旧 thin-shell Pass 与 `planRenderGraph`；基线全量双配置干净门禁各 170/170（70 项 GPU）零警告通过，修复 acquire 后异常恢复（`AcquireRecoveryGuard` + `Swapchain::recreate` 信号量重建）、探针实际采样尺寸、能力报告真实 API 版本与环境回滚测试钩子后，增量双配置构建零警告、受影响 Debug 9/9 与 RelWithDebInfo 6/6 全过，DSH 独立评审暂存树 `600e039d`（独立抽样 2/2）`PASS`。

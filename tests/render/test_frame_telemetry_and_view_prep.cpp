@@ -1,0 +1,125 @@
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "render/FrameTelemetry.h"
+#include "render/ViewPreparation.h"
+
+namespace {
+
+TEST_CASE(
+    "FrameTelemetry correlates slot counts and GPU timings strictly by submittedFrame",
+    "[render-frame-telemetry-and-view-prep]") {
+    ar::render::FrameTelemetry telemetry{};
+
+    // Frame 10 presented on slot 0, Frame 11 presented on slot 1.
+    ar::render::CpuFrameTimingInput cpu10{};
+    cpu10.recordSubmitMs = 1.2;
+    cpu10.totalCpuMs = 2.5;
+    cpu10.scheduledGpuCountsReadback = true;
+    cpu10.indirectCapacity = 16u;
+    telemetry.recordPresentedFrame(10u, 0u, cpu10);
+
+    ar::render::CpuFrameTimingInput cpu11{};
+    cpu11.recordSubmitMs = 1.4;
+    cpu11.totalCpuMs = 2.8;
+    cpu11.scheduledGpuCountsReadback = true;
+    cpu11.indirectCapacity = 16u;
+    telemetry.recordPresentedFrame(11u, 1u, cpu11);
+
+    // Slot 0 and slot 1 harvested counts cached under their respective submittedFrame IDs.
+    telemetry.recordHarvestedSlotCountsForFrame(
+        10u, ar::render::HarvestedSlotCounts{12u, 12u, false});
+    telemetry.recordHarvestedSlotCountsForFrame(
+        11u, ar::render::HarvestedSlotCounts{20u, 16u, true});
+
+    // GPU timing for frame 11 arrives first (out-of-slot-order test).
+    ar::rhi::GpuTimingFrame gpu11{};
+    gpu11.available = true;
+    gpu11.submittedFrame = 11u;
+    gpu11.totalGpuMs = 4.5;
+    ar::rhi::GpuPassTiming passGb{};
+    passGb.debugName = "GBuffer";
+    passGb.durationMs = 1.5;
+    ar::rhi::GpuPassTiming passLit{};
+    passLit.debugName = "DeferredLighting";
+    passLit.durationMs = 2.0;
+    gpu11.passes.push_back(std::move(passGb));
+    gpu11.passes.push_back(std::move(passLit));
+    telemetry.ingestGpuTiming(gpu11);
+
+    // Duplicate frame 11 ingestion must be ignored.
+    telemetry.ingestGpuTiming(gpu11);
+
+    auto completed = telemetry.takeCompletedGpuTimings();
+    REQUIRE(completed.size() == 1u);
+    CHECK(completed[0].frameNumber == 2u);
+    CHECK(completed[0].visibleCount == 20u);
+    CHECK(completed[0].drawCount == 16u);
+    CHECK(completed[0].overflowed);
+    CHECK(completed[0].geometryMs == 1.5);
+    CHECK(completed[0].lightingMs == 2.0);
+    CHECK(completed[0].totalGpuMs == 4.5);
+
+    // Raw dynamic GPU timing frame is preserved intact.
+    CHECK(telemetry.latestRawGpuTimings().submittedFrame == 11u);
+    CHECK(telemetry.latestRawGpuTimings().passes.size() == 2u);
+
+    // Frame 10 arrives later and gets its own counts (12/12/false), not frame 11's.
+    ar::rhi::GpuTimingFrame gpu10{};
+    gpu10.available = true;
+    gpu10.submittedFrame = 10u;
+    gpu10.totalGpuMs = 3.2;
+    telemetry.ingestGpuTiming(gpu10);
+    completed = telemetry.takeCompletedGpuTimings();
+    REQUIRE(completed.size() == 1u);
+    CHECK(completed[0].frameNumber == 1u);
+    CHECK(completed[0].visibleCount == 12u);
+    CHECK(completed[0].drawCount == 12u);
+    CHECK_FALSE(completed[0].overflowed);
+}
+
+TEST_CASE(
+    "ViewPreparation validates camera parameters and packs LightGpu deterministically",
+    "[render-frame-telemetry-and-view-prep]") {
+    ar::render::StaticCamera cam{};
+    cam.position = {0.F, 1.F, 5.F};
+    cam.orientation = {0.F, 0.F, 0.F, 1.F};
+    cam.verticalFovRadians = 1.0F;
+    cam.nearPlane = 0.1F;
+    cam.farPlane = 100.F;
+
+    auto built = ar::render::buildCameraData(cam, ar::rhi::Extent2D{1280u, 720u});
+    REQUIRE(built.has_value());
+    CHECK(built->reverseZ);
+    CHECK(built->nearPlane == 0.1F);
+    CHECK(built->farPlane == 100.F);
+
+    // Non-finite position rejected.
+    ar::render::StaticCamera badCam = cam;
+    badCam.position[0] = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(ar::render::buildCameraData(badCam, ar::rhi::Extent2D{1280u, 720u}).has_value());
+
+    // Zero quaternion rejected.
+    badCam = cam;
+    badCam.orientation = {0.F, 0.F, 0.F, 0.F};
+    CHECK_FALSE(ar::render::buildCameraData(badCam, ar::rhi::Extent2D{1280u, 720u}).has_value());
+
+    // Invalid clip planes rejected.
+    badCam = cam;
+    badCam.nearPlane = 10.F;
+    badCam.farPlane = 5.F;
+    CHECK_FALSE(ar::render::buildCameraData(badCam, ar::rhi::Extent2D{1280u, 720u}).has_value());
+
+    // Pack LightGpu with degenerate zero world direction falls back cleanly to finite up vector.
+    ar::rhi::DirectionalLightingState light{};
+    light.legacyViewSpace = false;
+    light.directionWorld = {0.F, 0.F, 0.F};
+    light.intensity = 2.0F;
+    const auto packed = ar::render::packLightGpu(light, *built, 1.5F, 5u);
+    CHECK(packed.bytes.size() == 128u);
+}
+
+} // namespace

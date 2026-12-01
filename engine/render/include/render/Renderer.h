@@ -12,6 +12,11 @@
 
 namespace ar::render {
 
+struct FrameSlotInfo {
+    std::uint64_t frameIndex = 0u;
+    std::uint32_t slotIndex = 0u;
+};
+
 // Device is borrowed and must outlive this object. Close Renderer before closing Device.
 class Renderer {
 public:
@@ -24,7 +29,7 @@ public:
     // Cold preparation outside an active frame. Format-independent passes and shared samplers are
     // prepared once; only Display/Overlay PSOs are cached per output format.
     [[nodiscard]] std::expected<void, core::Error> prepareOutput(rhi::Format format);
-    [[nodiscard]] std::expected<std::uint64_t, core::Error> prepareFrame();
+    [[nodiscard]] std::expected<FrameSlotInfo, core::Error> prepareFrame();
 
     // Extension point for resource imports and custom passes; valid until next prepareFrame.
     [[nodiscard]] RenderGraph& graph() noexcept;
