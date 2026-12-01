@@ -296,6 +296,7 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 验收：CTest `render-display-and-overlay-set-heap-parity`（`gpu`，Heap 1.4 默认与 Set 1.3 逐字节等价，Sync Validation 零错误）全绿。
   - 修复复核：补齐 Normal、MetallicRoughness、MainDepth、Emissive、AO 的像素与裁剪断言及 Set/Heap 对照，双配置增量复核各 11 项通过，随后完整干净门禁两配置各 158/158（63 项 GPU）零警告、输入身份复核通过，DSH 独立评审树 b739e3d4 PASS（独立抽样 3/3 通过，部分大文件与 Shader 为抽样覆盖）。
 - [ ] T76 P4c-1：核心延迟管线 Passes 自治实现与零 RHI 修改扩展验证
+  - Skybox 纵切：新增 Load 保留 HDR、仅覆盖 depth=0 的背景合成；定向测试已先失败后通过，覆盖混合前景/背景、六方向与上下不对称 cube、平移/旋转、强度/曝光、限幅、尺寸变化、关闭时裁剪与 Set/Heap 整图一致；双配置完整干净门禁各 168/168（68 项 GPU）、零编译警告、14/14 命令及输入身份复核通过；DSH 独立评审树 5c7f9507（15/15）PASS、独立复跑 2/2。多 mip 演示与 T77 仍待完成。
   - 光照消费者纵切：已实现五 GBuffer、FrameGpu/LightGpu、可选 Shadow/IBL 的 Graph 读集与线性 HDR 输出；直接光 CPU 参考、真实 ShadowPass 的 PCF/白边/偏置、IBL 分面分 mip、AO/自发光、相机变换及 Set/Heap 对照通过；双配置干净门禁各 166/166（67 项 GPU）零警告，补元数据空状态保护后最终双配置增量复核各 166/166、14/14 命令及输入身份通过；DSH 独立评审树 30ad7148（17/17）PASS、独立复跑 2/2。Skybox、多 mip 演示与 T77 产品入口迁移仍未完成。
   - Shadow 进展：新增标准 Z 自治深度生产者、共享 Push DTO 与分离 Bindless Shader，光源视图 Direct/Indirect、emitted 偏移、空/零容量和上下不对称深度用例已先失败后通过；完整双配置各 164/164、66 项 GPU、零编译警告、14/14 门禁命令及身份复核通过，DSH 独立评审树 fce8f23c（15/15）PASS、独立复跑 2/2。比较采样/PCF 随后续光照消费者验收，未勾本任务。
   - GBuffer 进展：新增自治 GBufferPass 与分离 Bindless Shader，固定四附件加 Reverse-Z 深度；Direct/IndirectCount 全通道对照、计数偏移 4 哨兵、零容量清屏、实例缓冲范围与过期元数据拒绝已纳入验收，完整双配置各 162/162、零警告、输入身份复核通过，DSH 独立评审树 95a5aa10 PASS（16/16 覆盖）。
@@ -384,3 +385,5 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - **P0 基础工程（2026-11-06 本地完成）**：core 诊断/错误、rhi 加载与能力查询、runtime 组合与回滚；49 个用例，两配置各 49/49。方案与历史记录见 [P0 change](openspec/changes/bootstrap-engine-p0/tasks.md)。未做：云端 CPU 构建首跑、真实 1.4/Heap 验收。
 
 - T76 光照 DSH 观察：本机 D32 使用 Nearest 比较，Linear 比较设备尚未实测；特定探针避开双线性过渡区，不据回执推定必然失配。envParams.z 与实际 mip 数由上传者校验；Frame/Light SSBO 复用 R3 的 binding=2 数组别名约定。当前曝光用例是 HDR 对 EV 不敏感的回归断言，显示端曝光联动随 T77 产品接线验证，不视为空断言或完整显示验收。
+
+- T76 Skybox DSH 观察：当前限定透视相机，位置与 invViewProj 一致性由帧上传方保证；环境旋转 0/π 已覆盖，π/2 方向回归可随组合管线补充。HDR 初始化由 Graph 的 Load 读取检测保证。无帧时或带宽量化，不据源码推断性能收益。

@@ -146,8 +146,8 @@ def check_built_repo_manifest(manifest_path: Path, expected_config: str, spirv_v
         raise RuntimeError("shader manifest must record glslc_version and spirv_val_version")
 
     entries = data.get("shaders", [])
-    if len(entries) != 41:
-        raise RuntimeError(f"expected 41 compiled shader entries, got {len(entries)}")
+    if len(entries) != 42:
+        raise RuntimeError(f"expected 42 compiled shader entries, got {len(entries)}")
 
     shader_dir = manifest_path.parent
     product_ids: list[str] = []

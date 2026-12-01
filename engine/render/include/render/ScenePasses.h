@@ -129,6 +129,29 @@ private:
     std::array<std::uint32_t, 2> m_samplerSlots{};
 };
 
+struct SkyboxInputs {
+    RgTexture hdr{}, depth{}, environment{};
+    RgBuffer frame{};
+    float intensity = 1.F;
+    float rotationRadians = 0.F;
+};
+// Perspective FrameGpu only. Load preserves foreground HDR; release before BindingSystem closes.
+class SkyboxPass {
+public:
+    SkyboxPass() = default;
+    SkyboxPass(const SkyboxPass&) = delete;
+    SkyboxPass& operator=(const SkyboxPass&) = delete;
+    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& context);
+    [[nodiscard]] std::expected<RgTexture, core::Error>
+    addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const;
+    void release(rhi::BindingSystem& binding) noexcept;
+
+private:
+    rhi::PipelineHandle m_pipeline{};
+    rhi::BindlessHandle m_sampler{};
+    std::uint32_t m_samplerSlot = 0;
+};
+
 // Fixed E1a attachment formats and existing PackedStaticVertex/InstanceGpu/MaterialGpu/FrameGpu
 // layouts. FrameGpu has an unflipped projection; this pass uses a negative-height viewport.
 // The graph owns transient attachments. Device caches own the prepared PSO.

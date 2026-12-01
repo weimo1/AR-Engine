@@ -2705,3 +2705,269 @@ TEST_CASE(
         h.closeAndVerifyClean();
     }
 }
+
+TEST_CASE(
+    "Skybox loads HDR and preserves foreground across camera and environment changes",
+    "[render-skybox-background-parity]") {
+    std::vector<std::vector<std::byte>> heapReference;
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "skybox-heap" : "skybox-set", backend);
+        auto& dev = *h.device;
+        REQUIRE(
+            dev.binding().backend() == (backend == rhi::BindingBackendPreference::Auto
+                                            ? rhi::BindingBackend::DescriptorHeap14
+                                            : rhi::BindingBackend::DescriptorSet13));
+        render::PassPrepareContext prep(dev);
+        REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)));
+        render::SkyboxPass skybox;
+        REQUIRE(skybox.prepare(prep));
+        auto frameBuffer = dev.buffers().create(
+            {sizeof(gpu::FrameGpu), rhi::BufferUsage::StorageBuffer, rhi::MemoryDomain::CpuToGpu});
+        REQUIRE(frameBuffer);
+        auto depthBuffer = dev.buffers().create(
+            {24 * 16 * 4, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu});
+        REQUIRE(depthBuffer);
+        auto readback = dev.buffers().create(
+            {24 * 16 * 8, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(readback);
+        std::array<std::uint16_t, 16 * 16 * 4> pattern{};
+        for (std::size_t y = 0; y < 16; ++y) {
+            for (std::size_t x = 0; x < 16; ++x) {
+                const auto offset = (y * 16 + x) * 4;
+                pattern[offset + 1] = y < 8 ? 0x3c00 : 0x4000;
+                pattern[offset + 2] = y < 8 ? 0x4000 : 0x3c00;
+                pattern[offset + 3] = 0x3c00;
+            }
+        }
+        auto patternBuffer = dev.buffers().create(
+            {sizeof(pattern), rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu});
+        REQUIRE(patternBuffer);
+        REQUIRE(dev.buffers().write(*patternBuffer, 0, std::as_bytes(std::span{pattern})));
+        const std::array<std::array<float, 4>, 6> colors{
+            {{2, 0, 0, 1}, {0, 2, 0, 1}, {0, 0, 2, 1}, {2, 2, 0, 1}, {2, 0, 2, 1}, {0, 2, 2, 1}}};
+        core::FrameLinearArena arena;
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto command = dev.createCommandContext();
+        REQUIRE(command);
+        std::vector<std::vector<std::byte>> captures;
+        for (int mode = 0; mode < 14; ++mode) {
+            INFO("mode=" << mode);
+            const std::uint32_t width = mode == 12 ? 24u : 16u, height = 16u;
+            glm::vec3 camera = mode == 1 ? glm::vec3{10, 20, 30} : glm::vec3{0};
+            glm::vec3 forward{0, 0, -1}, up{0, 1, 0};
+            if (mode == 2) {
+                forward = {1, 0, 0};
+            }
+            if (mode == 6) {
+                forward = {0, 1, 0};
+                up = {0, 0, 1};
+            }
+            if (mode == 7) {
+                forward = {0, -1, 0};
+                up = {0, 0, -1};
+            }
+            if (mode == 8) {
+                forward = {-1, 0, 0};
+            }
+            gpu::FrameGpu frame{};
+            frame.view = glm::lookAtRH(camera, camera + forward, up);
+            frame.proj =
+                glm::perspectiveRH_ZO(glm::radians(60.F), float(width) / float(height), 100.F, .1F);
+            frame.viewProj = frame.proj * frame.view;
+            frame.invViewProj = glm::inverse(frame.viewProj);
+            frame.cameraPosAndTime = glm::vec4{camera, 0};
+            frame.nearFarAndFlags.w = mode == 5 ? 4.F : 0.F;
+            REQUIRE(dev.buffers().write(*frameBuffer, 0, std::as_bytes(std::span{&frame, 1u})));
+            std::vector<float> depths(width * height);
+            for (std::uint32_t y = 0; y < height; ++y) {
+                for (std::uint32_t x = 0; x < width; ++x) {
+                    depths[y * width + x] = mode == 10 || x >= width / 2 ? .5F : 0.F;
+                }
+            }
+            REQUIRE(dev.buffers().write(*depthBuffer, 0, std::as_bytes(std::span{depths})));
+            REQUIRE(dev.beginFrame());
+            arena.reset();
+            graph.reset(arena);
+            const render::RgBufferSyncState host{
+                rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+            render::SkyboxInputs inputs{};
+            inputs.frame = graph.importBuffer("Frame", dev.buffers(), *frameBuffer, host);
+            inputs.intensity = mode == 4 ? .5F : mode == 9 ? 0.F : mode == 13 ? 65504.F : 1.F;
+            inputs.rotationRadians = mode == 3 ? glm::pi<float>() : 0.F;
+            inputs.hdr = graph.createTexture("HDR", makeColor2D(width, height));
+            graph.addRasterPass<int>(
+                "PriorLighting",
+                [&](render::RasterPassBuilder& b, int&) {
+                    inputs.hdr = b.writeColor(
+                        0,
+                        inputs.hdr,
+                        rhi::LoadOp::Clear,
+                        rhi::StoreOp::Store,
+                        rhi::ClearColorValue{{.25F, .5F, 2.F, .75F}});
+                },
+                [](render::RasterContext&, const int&) {});
+            auto prior = inputs.hdr;
+            inputs.depth = graph.createTexture("MainDepth", makeDepth2D(width, height));
+            auto upload = graph.importBuffer("DepthBytes", dev.buffers(), *depthBuffer, host);
+            struct Upload {
+                render::RgTransferBuffer buffer;
+                render::RgTransferTexture image;
+            };
+            graph.addTransferPass<Upload>(
+                "FixtureDepth",
+                [&](render::TransferPassBuilder& b, Upload& d) {
+                    d.buffer = b.readBuffer(upload);
+                    auto write = b.writeTexture(
+                        inputs.depth,
+                        render::RgSubresourceRange::mip(0, 0, 1, rhi::ImageAspect::Depth));
+                    inputs.depth = write.texture;
+                    d.image = write.token;
+                },
+                [=](render::TransferContext& ctx, const Upload& d) {
+                    const rhi::BufferImageCopyRegion region{
+                        0, 0, 0, rhi::ImageAspect::Depth, 0, 0, 1, {0, 0, 0}, {width, height, 1}};
+                    ctx.copyBufferToImage(d.buffer, d.image, std::span{&region, 1u});
+                });
+            auto cube = makeColor2D(16, 16);
+            cube.type = rhi::ImageType::ImageCube;
+            cube.arrayLayers = 6;
+            inputs.environment = graph.createTexture("SkyCube", cube);
+            for (std::uint32_t face = 0; face < 5; ++face) {
+                struct Clear {
+                    render::RgTransferTexture image;
+                };
+                graph.addTransferPass<Clear>(
+                    "FixtureFace",
+                    [&](render::TransferPassBuilder& b, Clear& d) {
+                        auto write = b.writeTexture(
+                            inputs.environment, render::RgSubresourceRange::mip(0, face, 1));
+                        inputs.environment = write.texture;
+                        d.image = write.token;
+                    },
+                    [=](render::TransferContext& ctx, const Clear& d) {
+                        ctx.clearColorImage(
+                            d.image,
+                            rhi::ClearColorValue{colors[face]},
+                            rhi::SubresourceRange{rhi::ImageAspect::Color, 0, 1, face, 1});
+                    });
+            }
+            const auto patternRg =
+                graph.importBuffer("SkyPattern", dev.buffers(), *patternBuffer, host);
+            graph.addTransferPass<Upload>(
+                "FixturePattern",
+                [&](render::TransferPassBuilder& b, Upload& d) {
+                    d.buffer = b.readBuffer(patternRg);
+                    auto write = b.writeTexture(
+                        inputs.environment, render::RgSubresourceRange::mip(0, 5, 1));
+                    inputs.environment = write.texture;
+                    d.image = write.token;
+                },
+                [](render::TransferContext& ctx, const Upload& d) {
+                    const rhi::BufferImageCopyRegion region{
+                        0, 0, 0, rhi::ImageAspect::Color, 0, 5, 1, {0, 0, 0}, {16, 16, 1}};
+                    ctx.copyBufferToImage(d.buffer, d.image, std::span{&region, 1u});
+                });
+            auto bad = inputs;
+            bad.intensity = -1;
+            CHECK_FALSE(skybox.addToGraph(graph, bad));
+            bad = inputs;
+            bad.rotationRadians = std::numeric_limits<float>::infinity();
+            CHECK_FALSE(skybox.addToGraph(graph, bad));
+            bad = inputs;
+            bad.environment = inputs.depth;
+            CHECK_FALSE(skybox.addToGraph(graph, bad));
+            bad = inputs;
+            bad.frame = {};
+            CHECK_FALSE(skybox.addToGraph(graph, bad));
+            auto output = mode == 11 ? std::expected<render::RgTexture, core::Error>{inputs.hdr}
+                                     : skybox.addToGraph(graph, inputs);
+            REQUIRE(output);
+            auto rb = graph.importBuffer(
+                "Readback",
+                dev.buffers(),
+                *readback,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct Copy {
+                render::RgTransferTexture image;
+                render::RgTransferBuffer buffer;
+            };
+            graph.addTransferPass<Copy>(
+                "ReadHDR",
+                [&](render::TransferPassBuilder& b, Copy& d) {
+                    d.image = b.readTexture(*output);
+                    d.buffer = b.writeBuffer(rb).token;
+                },
+                [=](render::TransferContext& ctx, const Copy& d) {
+                    const rhi::BufferImageCopyRegion region{
+                        0, 0, 0, rhi::ImageAspect::Color, 0, 0, 1, {0, 0, 0}, {width, height, 1}};
+                    ctx.copyImageToBuffer(d.image, d.buffer, std::span{&region, 1u});
+                });
+            REQUIRE(graph.compile());
+            CHECK(graph.textureLifetime(prior).alive);
+            CHECK(graph.textureLifetime(inputs.environment).alive == (mode != 11));
+            auto sp = graph.executeAndSubmit(dev, **command, cache);
+            REQUIRE(sp);
+            dev.endFrame(*sp);
+            REQUIRE(dev.queues().wait(*sp));
+            REQUIRE(dev.buffers().invalidate(*readback));
+            std::vector<std::byte> bytes(width * height * 8);
+            REQUIRE(dev.buffers().read(*readback, 0, bytes));
+            // Foreground must retain every HDR byte, including non-unit alpha.
+            const std::array<std::uint16_t, 4> old{0x3400, 0x3800, 0x4000, 0x3a00};
+            for (std::uint32_t y = 0; y < height; ++y) {
+                for (std::uint32_t x = 0; x < width; ++x) {
+                    if (depths[y * width + x] != 0 || mode == 11) {
+                        CHECK(std::memcmp(bytes.data() + (y * width + x) * 8, old.data(), 8) == 0);
+                    }
+                }
+            }
+            if (mode != 10 && mode != 11) {
+                for (auto y : {height / 4, 3 * height / 4}) {
+                    const auto x = width / 4;
+                    int face = mode == 2   ? 0
+                               : mode == 6 ? 2
+                               : mode == 7 ? 3
+                               : mode == 8 ? 1
+                               : mode == 3 ? 4
+                                           : 5;
+                    auto expected = colors[std::size_t(face)];
+                    if (face == 5) {
+                        expected = y < height / 2 ? std::array<float, 4>{0, 1, 2, 1}
+                                                  : std::array<float, 4>{0, 2, 1, 1};
+                    }
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        std::uint16_t bits;
+                        std::memcpy(&bits, bytes.data() + ((y * width + x) * 4 + c) * 2, 2);
+                        const auto actual = render::halfToFloat(bits);
+                        const float wanted =
+                            c == 3 ? 1.F : std::min(expected[c] * inputs.intensity, 65504.F);
+                        INFO(
+                            "y=" << y << " channel=" << c << " actual=" << actual
+                                 << " expected=" << wanted);
+                        CHECK(std::fabs(actual - wanted) < .002F);
+                    }
+                }
+            }
+            captures.push_back(std::move(bytes));
+        }
+        CHECK(captures[0] == captures[1]);
+        CHECK(captures[0] == captures[5]);
+        CHECK(captures[10] == captures[11]);
+        if (heapReference.empty()) {
+            heapReference = captures;
+        } else {
+            CHECK(captures == heapReference);
+        }
+        skybox.release(dev.binding());
+        cache.clear(dev.binding());
+        command->reset();
+        for (auto b : {*frameBuffer, *depthBuffer, *patternBuffer, *readback}) {
+            REQUIRE(dev.buffers().destroy(b));
+        }
+        h.closeAndVerifyClean();
+    }
+}

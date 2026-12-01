@@ -26,6 +26,7 @@ add_library(ar_render STATIC
     src/passes/OverlayPass.cpp
     src/passes/OverlayPassNode.cpp
     src/passes/ShadowPassNode.cpp
+    src/passes/SkyboxPassNode.cpp
     src/passes/ShadowPass.cpp
     src/passes/SkyboxPass.cpp
 )

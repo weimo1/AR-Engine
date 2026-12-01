@@ -66,3 +66,7 @@ ShadowPass 由 render 决定标准深度、光源矩阵、投影体集合和分�
 DeferredLightingPass 声明五张 GBuffer、FrameGpu/LightGpu 以及启用的阴影/IBL 读取，由 Graph 生成同步并解析绑定索引。输出是未曝光的线性 RGBA16F；曝光与显示编码由 DisplayPass 负责。主视图负高度约定用于世界位置重建，GBuffer 法线保留视空间；相机 view 必须为刚体变换。
 
 标准 Z 阴影由白边 ClampToBorder/LessOrEqual 比较采样与 3×3 PCF 消费，D32 不能线性过滤时使用 nearest 比较。IBL 使用 LinearMipClamp，避免 LinearClamp 的 maxLod=0 将粗糙度采样锁在首级。Pass 的采样器绑定在 Prepare 中事务式登记，在 BindingSystem 关闭前显式 release；实际 sampler 和 PSO 仍由设备缓存拥有。全部资源槽由 Graph 令牌提供，不读取 LightGpu 的旧固定槽字段。关闭功能不声明对应读集，以允许裁剪生产者；产品入口迁移仍属 T77。
+
+## 自治天空盒合成
+
+SkyboxPass 读取主深度、同帧 FrameGpu 与环境 cube，通过 Load/Store 和预乘 alpha-over 更新已有线性 HDR；只覆盖 Reverse-Z 清值 0 的背景，前景 RGB 与 alpha 保持不变。使用近面齐次点减 cameraPos*w 还原射线，匹配主视图负高度约定，忽略透视相机平移并保留旋转；环境采样为 lod0，不参与曝光。没有天空时由调用方省略该 Pass。PSO/sampler 由设备缓存持有，Pass 只登记一个采样器绑定并在设备绑定系统关闭前 release；HDR/深度/cube 的访问与存活由 Graph 管理。当前只支持已有透视相机，FrameGpu 的位置和逆视图投影矩阵必须一致。完整产品调用链仍随 T77 接入。

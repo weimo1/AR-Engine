@@ -77,3 +77,14 @@ TEST_CASE("Deferred lighting requires prepared state", "[render-deferred-input-v
 }
 
 static_assert(!std::is_copy_constructible_v<ar::render::DeferredLightingPass>);
+
+TEST_CASE("Skybox rejects use before preparation", "[render-skybox-input-validation]") {
+    ar::core::FrameLinearArena arena;
+    ar::render::RenderGraph graph;
+    graph.reset(arena);
+    ar::render::SkyboxPass pass;
+    const auto result = pass.addToGraph(graph, {});
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
+}
+static_assert(!std::is_copy_constructible_v<ar::render::SkyboxPass>);

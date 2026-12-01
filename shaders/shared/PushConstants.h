@@ -162,6 +162,22 @@ AR_GPU_STATIC_ASSERT(
     sizeof(RenderLightingPushParams) <= kMaxPushConstantsBytes, "RenderLightingPushParams budget");
 #endif
 
+AR_GPU_PUSH_STRUCT(RenderSkyboxPushParams) {
+    ar_uint depthSlot;
+    ar_uint environmentSlot;
+    ar_uint frameSlot;
+    ar_uint samplerSlot;
+    ar_float intensity;
+    ar_float rotationRadians;
+    ar_uint pad0;
+    ar_uint pad1;
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(sizeof(RenderSkyboxPushParams) == 32u, "RenderSkyboxPushParams size");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderSkyboxPushParams, intensity) == 16u, "RenderSkyboxPushParams float offset");
+#endif
+
 AR_SHARED_NAMESPACE_END
 
 #endif // AR_SHADERS_SHARED_PUSH_CONSTANTS_H

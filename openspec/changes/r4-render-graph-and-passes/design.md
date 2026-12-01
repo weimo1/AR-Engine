@@ -242,3 +242,21 @@ flowchart LR
 IBL 使用 LinearMipClamp，允许跨 mip 线性插值；不使用 maxLod=0 的 LinearClamp。Prepare 事务式登记 linear/shadow 两个采样器绑定，失败撤销本次已登记槽，设备库继续拥有 sampler/PSO；release 在 BindingSystem 关闭前注销。Pass 不可复制。addToGraph 验证 Prepare、frame/light 字节前缀、当代纹理句柄、输出尺寸和有限非负 PCF/receiver-bias 参数；GPU 缓冲内灯光值由上传者负责。可选阴影/环境关闭时不声明对应读取，允许裁去不再使用的生产者。黑色背景留给后续 Skybox，不在本批实现天空盒或切换产品入口。
 
 本批 CPU 用例 render-deferred-input-validation 与 GPU render-deferred-lighting-parity：固定已知 GBuffer 验直接光 CPU BRDF 参考；真实 ShadowPass 生产半幅遮挡验证受光、遮挡、PCF 边界、白边、receiver bias 与视锥外；常量分面/分 mip cubemap 和 LUT 验 IBL、粗糙度 LOD、环境旋转、AO 和自发光分工；核对曝光改变不影响 HDR、背景黑、Set/Heap 整图一致、Sync Validation 零错误。仅完成光照消费者，不代表 T76 的 Skybox/多 mip 演示或 T77 入口迁移已完成。
+
+## 8. T76 Skybox 纵切
+
+SkyboxPass 消费已初始化的 RGBA16F HDR、同尺寸 D32 主深度、FrameGpu 与六面环境 cubemap，返回 HDR 的新版本。writeColor 显式 Load/Store，使前序光照保活；depth 与环境只声明采样读取，不绑定深度附件或写深度。全屏三角使用预乘 alpha-over（One / OneMinusSrcAlpha）：depth 非零时输出全零保留 HDR 的 RGB 和 alpha，depth 为零时输出天空 RGB 与 alpha=1。没有天空时由调用方省略整个 Pass。
+
+沿用主视图负高度坐标约定。用 invViewProj 在 Reverse-Z 近面 z=1 重建世界齐次点，再计算 xyz-cameraPos*w 得到射线，避免无限远面除零并消除相机平移；输入限定现有透视相机，正交相机不在本批。环境按既有 Y 旋转规则、lod0 与有限非负强度采样，线性 HDR 限幅 65504，不读取曝光。FrameGpu 相机位置和 invViewProj 必须来自同一帧同一相机。
+
+```mermaid
+flowchart LR
+    L["Lighting HDR"] -->|Load 保留| S["SkyboxPass"]
+    D["主深度 D32"] --> S
+    F["FrameGpu"] --> S
+    E["环境 cube"] --> S
+    S --> H["HDR 新版本"]
+    H --> O["DisplayPass"]
+```
+
+Pass 只保留设备缓存 PSO 与一个 sampler 的 BindlessHandle；prepare 成功才发布句柄，release 在 BindingSystem 关闭前注销。图像由 Graph 管理，访问索引来自令牌，采用共享 32B RenderSkyboxPushParams；Set/Heap 无分叉。校验 Prepare、FrameGpu 字节前缀、HDR/Depth 类型格式与尺寸、cube 类型/层数/采样数，以及有限非负强度和有限旋转。CPU 用例 render-skybox-input-validation 与 GPU 用例 render-skybox-background-parity 覆盖混合前景/背景、六方向颜色、平移不变、相机/环境旋转、强度/曝光、HDR alpha 保留、Load 保活和 Set/Heap 整图一致。仅做 Skybox，T76 多 mip 演示和 T77 产品入口仍待完成。

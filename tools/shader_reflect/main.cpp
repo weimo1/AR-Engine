@@ -175,6 +175,17 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderLightingPushParams, pcfRadius),
          AR_FIELD(RenderLightingPushParams, environmentRotation),
          AR_FIELD(RenderLightingPushParams, pad1)}};
+    reg["RenderSkyboxPushParams"] = ExpectedDto{
+        "RenderSkyboxPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderSkyboxPushParams)),
+        {AR_FIELD(RenderSkyboxPushParams, depthSlot),
+         AR_FIELD(RenderSkyboxPushParams, environmentSlot),
+         AR_FIELD(RenderSkyboxPushParams, frameSlot),
+         AR_FIELD(RenderSkyboxPushParams, samplerSlot),
+         AR_FIELD(RenderSkyboxPushParams, intensity),
+         AR_FIELD(RenderSkyboxPushParams, rotationRadians),
+         AR_FIELD(RenderSkyboxPushParams, pad0),
+         AR_FIELD(RenderSkyboxPushParams, pad1)}};
     return reg;
 }
 

@@ -412,6 +412,16 @@
       "defines": {},
       "extra_flags": [],
       "product": false
+    },
+    {
+      "id": "render_skybox.frag",
+      "source": "render_skybox.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
     }
   ]
 }

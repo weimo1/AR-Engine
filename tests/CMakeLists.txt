@@ -662,3 +662,8 @@ add_test(NAME render-deferred-input-validation COMMAND ar_render_tests "[render-
 add_test(NAME render-deferred-lighting-parity COMMAND ar_render_tests "[render-deferred-lighting-parity]")
 set_tests_properties(render-deferred-lighting-parity PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+
+add_test(NAME render-skybox-input-validation COMMAND ar_render_tests "[render-skybox-input-validation]")
+add_test(NAME render-skybox-background-parity COMMAND ar_render_tests "[render-skybox-background-parity]")
+set_tests_properties(render-skybox-background-parity PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")

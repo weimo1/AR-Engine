@@ -397,7 +397,9 @@
         "render-shadow-input-validation",
         "render-shadow-depth-parity",
         "render-deferred-input-validation",
-        "render-deferred-lighting-parity"
+        "render-skybox-input-validation",
+        "render-deferred-lighting-parity",
+        "render-skybox-background-parity"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -466,7 +468,8 @@
         "render-gpu-vs-cpu-cull-parity",
         "render-gbuffer-direct-indirect-parity",
         "render-shadow-depth-parity",
-        "render-deferred-lighting-parity"
+        "render-deferred-lighting-parity",
+        "render-skybox-background-parity"
       ]
     },
     {
@@ -836,7 +839,9 @@
         "render-shadow-input-validation",
         "render-shadow-depth-parity",
         "render-deferred-input-validation",
-        "render-deferred-lighting-parity"
+        "render-skybox-input-validation",
+        "render-deferred-lighting-parity",
+        "render-skybox-background-parity"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -905,7 +910,8 @@
         "render-gpu-vs-cpu-cull-parity",
         "render-gbuffer-direct-indirect-parity",
         "render-shadow-depth-parity",
-        "render-deferred-lighting-parity"
+        "render-deferred-lighting-parity",
+        "render-skybox-background-parity"
       ]
     },
     {
