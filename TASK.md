@@ -8,7 +8,7 @@
 
 P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视口与停靠式编辑器工作台）、E1a（HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质与按效果 Pass 拆分）均已收口通过双配置门禁与 DSH 独立评审（122/122 零警告），作为后续重构的回归安全网。
 
-**路线调整（2026-11-28 已确认）**：E1b（透明与多光源）、E1c（后处理）、E3（拾取/Gizmo/Undo）、E4 与 E5 **暂挂顺延**，当前优先执行[全引擎架构重塑总方案](docs/架构重塑/全引擎架构重塑总方案.md)的 Phase 1–5（`core` → 6 层 `rhi` → Shader/PSO → 动态 `RenderGraph` 与自治 Pass → `RenderWorld` / 新 `scene`/`assets`/`runtime` 解耦），完成后于 Phase 6 在洁净底座上恢复上述特性开发。**R1（Phase 1，`ar_core` 基础原语，T61–T63）**与 **R2（Phase 2，`ar_rhi` 六层 Vulkan 1.3/1.4 硬件底座，T64–T68）**均已收口通过双配置零警告全量门禁与 DSH 独立评审 `PASS`（R2 门禁 141/141，冻结树 `2389d1ab` / `f8940199`）；当前活跃推进 **R3（Phase 3：Shader 工程、单一真源 DTO 与 PSO 管线缓存，见 [03-shader与PSO管理](docs/架构重塑/03-shader与PSO管理.md)）**。
+**路线调整（2026-11-28 已确认）**：E1b（透明与多光源）、E1c（后处理）、E3（拾取/Gizmo/Undo）、E4 与 E5 **暂挂顺延**，当前优先执行[全引擎架构重塑总方案](docs/架构重塑/全引擎架构重塑总方案.md)的 Phase 1–5（`core` → 6 层 `rhi` → Shader/PSO → 动态 `RenderGraph` 与自治 Pass → `RenderWorld` / 新 `scene`/`assets`/`runtime` 解耦），完成后于 Phase 6 在洁净底座上恢复上述特性开发。**R1（Phase 1，`ar_core` 基础原语，T61–T63）**与 **R2（Phase 2，`ar_rhi` 六层 Vulkan 1.3/1.4 硬件底座，T64–T68）**均已收口通过双配置零警告全量门禁与 DSH 独立评审 `PASS`（R2 门禁 141/141，冻结树 `2389d1ab` / `f8940199`）；R3/R4 及 RuntimeRenderer 组件拆分已完成；当前启动 **R5a：RenderWorld 增量实例与资源迁移**。
 
 ## 任务队列
 
@@ -305,7 +305,7 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 目标：在 `engine/render/src/passes/` 落地 `GpuCullPass` + `CpuCullReference`、`ShadowPass`（标准深度、清值 1.0 + 白边 `ClampToBorder`/`LessOrEqual`）、`GBufferPass`（Direct/IndirectCount 双路径 4 附件+深度）、`DeferredLightingPass`（完整 PBR+IBL+3×3 PCF）、`SkyboxPass`（`LoadOp::Load` 仅覆盖 `depth == 0`）与独立多级 Mip 后处理演示 Pass（零修改 `ar_rhi`）。
   - 验收：CTest `render-deferred-pbr-ibl-shadow-pixel-parity`、`render-gpu-vs-cpu-cull-parity`、`render-new-pass-zero-rhi-edit`（均为 `gpu`）全绿，Debug Sync Validation 零错误。
 - [x] T77 P4c-2：产品入口切换至新 `render::Renderer` 与彻底清退 `engine/rhi/src/vulkan/passes/`
-  - RuntimeRenderer 拆分收口：FrameCapture、ViewportTargets、OverlayResources、FrameTelemetry、ViewPreparation 已成为 render 平级组件，Renderer 保持执行核；双配置门禁各 173/173、14/14 命令通过，DSH 评审树 754e2429（21 文件）PASS、独立抽样 6/6。R5 尚未启动。
+  - RuntimeRenderer 拆分收口：FrameCapture、ViewportTargets、OverlayResources、FrameTelemetry、ViewPreparation 已成为 render 平级组件，Renderer 保持执行核；双配置门禁各 173/173、14/14 命令通过，DSH 评审树 754e2429（21 文件）PASS、独立抽样 6/6。该批仅完成 R4 拆分。
   - 目标：组合 `render::Renderer` / `RenderPipeline` 接入运行入口，完成展示室/阴影漫游/离屏视口/安装包/四配置基准回归对照后，彻底删除 `engine/rhi/src/vulkan/passes/`、旧 `PresentationGraph` 与旧 `planRenderGraph` 兼容壳。
   - 验收：全量双配置干净门禁（Debug / RelWithDebInfo 零警告、CTest 全绿）与 DSH 独立代码审查 `PASS`。
   - 结果：已完成全产品入口（展示室/编辑器工作台/阴影漫游/四配置基准/便携安装包）切换至 `rhi::Device` + `rhi::Swapchain` + `render::Renderer`/`RenderPipeline` 与 `EnvironmentResources` 批量上传，彻底删除 26 个旧 `vulkan/passes/`、`PresentationPasses.cpp`、`PresentationGraph.*`、旧 thin-shell Pass 与 `planRenderGraph`；基线全量双配置干净门禁各 170/170（70 项 GPU）零警告通过，修复 acquire 后异常恢复（`AcquireRecoveryGuard` + `Swapchain::recreate` 信号量重建）、探针实际采样尺寸、能力报告真实 API 版本与环境回滚测试钩子后，增量双配置构建零警告、受影响 Debug 9/9 与 RelWithDebInfo 6/6 全过，DSH 独立评审暂存树 `600e039d`（独立抽样 2/2）`PASS`。
@@ -320,7 +320,24 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 
 - 首次使用自动循环前：修正 Codex CLI 的默认模型（见 [自动运行](docs/workflow/自动运行.md) 的注意事项），设置 `CLAUDE_CODE_GIT_BASH_PATH`，然后用 `--max-tasks 1` 试跑 T01。
 
+### R5a：RenderWorld 增量实例与资源迁移
+
+方案见 [R5a 设计](openspec/changes/r5a-render-world-incremental/design.md)，行为见 [提案](openspec/changes/r5a-render-world-incremental/proposal.md)。先做可独立验证的 CPU/GPU 增量链路，再接场景、资产与 Runtime 后续变更。
+
+- [x] T80 CPU InstanceTable：稳定对象 ID 与代数句柄、紧凑 SoA、每槽差分计划及成功提交确认。
+  - 进展：CPU 红测已实际失败后通过，稳定句柄、SoA、三槽/慢槽差分、160B 单条快照、删除压紧及提交确认已实现；最终双配置干净门禁各 174/174、零编译警告，14/14 命令和输入身份复核通过，C++ 暂存快检 4 文件通过。DSH 独立评审树 7e811047（16/16）PASS，独立运行 4 cases / 137 assertions 全过；GPU 上传与产品接线未实施。
+  - 验收：`render-world-instance-table`，双槽补传、快照后编辑、放弃/乱序确认、删除压紧、非法输入与跨表拒绝；不代表 GPU 或产品增量迁移完成。
+- [ ] T81 GPU 实例帧槽：局部上传、扩容、在途保护及提交失败补传。
+  - 验收：`render-world-dirty-slot-partial-upload`、`render-world-multiframe-no-hazard`，Heap/Set 真机读回及 Sync Validation 零错误。
+- [ ] T82 MeshPool / MaterialPool：共享几何和逐槽材质版本。
+- [ ] T83 RenderWorld 组合与产品接线：Light/Environment 池、局部编辑、旧 StaticScene 资源清退。
+- [ ] T84 [人工] R5a 里程碑验收：画面、局部上传量与资源生命周期。
+
 ## 待办池（建议级，不阻塞）
+
+- T80 DSH（7e811047）非阻断观察：prepare 为 O(N) 扫描且 ranges/records 未预留容量，暂无性能量化；upsert 已有行依赖 byId/identities 不变量，后续可加内部断言。专用删除末行数量同步、耗尽及跨线程误用未单独测试；GPU 分槽安全随 T81 验证，不据 CPU 测试提前认定。
+
+- RuntimeRenderer 拆分 DSH（754e2429）非阻断观察：FrameCapture 当前按 4B 像素和 BGRA/RGBA 解码，公开入口的格式校验仍由实际 Swapchain 格式约束兜底；注册读回 Pass 失败后须 abort/clear 再使用 Graph，不得复用已退役的导入句柄；ViewportTargets 配置限定帧间调用，API 尚未拒绝帧活跃期误用；编辑器视口单缓冲模型保留，扩展时需专项核对跨帧 WAR 同步；新单测主要覆盖 CPU 助手，GPU ticket 生命周期仍为既有样例间接覆盖。无云端 --no-gpu、RenderDoc、帧耗时或分配量化证据，暂不据此新增实现任务。
 
 - T77 DSH 非阻断观察：`RuntimeRenderer.cpp` 中 `graph.addTransferPass` 返回值目前被 `static_cast<void>` 忽略，后续拆分 `FrameCapture`/`FrameTelemetry` 时需显式传递错误避免静默缺数据；`CapabilityReport::judgments.requiredCapabilitiesSupported` 可改为基于设备能力独立计算；`RuntimeRenderer.cpp` 职责按 `docs/架构重塑/RuntimeRenderer拆分与渲染组件协作方案.md` 分批拆分为平级组件；另修复后暂存树 `600e039d` 未重跑全量门禁与云端 `--no-gpu`/RenderDoc/帧耗时量化，留待后续里程碑或拆分收口补齐。
 

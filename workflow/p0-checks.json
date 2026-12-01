@@ -404,7 +404,8 @@
         "render-deferred-lighting-parity",
         "render-skybox-background-parity",
         "render-new-pass-zero-rhi-edit",
-        "render-deferred-pbr-ibl-shadow-pixel-parity"
+        "render-deferred-pbr-ibl-shadow-pixel-parity",
+        "render-world-instance-table"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -853,7 +854,8 @@
         "render-deferred-lighting-parity",
         "render-skybox-background-parity",
         "render-new-pass-zero-rhi-edit",
-        "render-deferred-pbr-ibl-shadow-pixel-parity"
+        "render-deferred-pbr-ibl-shadow-pixel-parity",
+        "render-world-instance-table"
       ],
       "gpu_cases": [
         "rhi-device-create",

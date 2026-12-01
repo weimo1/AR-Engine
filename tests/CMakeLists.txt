@@ -394,6 +394,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_overlay_data.cpp
     public_headers/header_render_passes.cpp
     public_headers/header_render_scene_passes.cpp
+    public_headers/header_render_instance_table.cpp
     public_headers/header_render_mip_chain.cpp
     public_headers/header_render_pipeline.cpp
     public_headers/header_render_renderer.cpp
@@ -497,6 +498,7 @@ add_executable(ar_render_tests
     render/test_environment_lighting.cpp
     render/test_frame_capture.cpp
     render/test_frame_telemetry_and_view_prep.cpp
+    render/test_instance_table.cpp
     render/test_frame_view.cpp
     render/test_free_camera.cpp
     render/test_presentation_spec.cpp
@@ -690,3 +692,5 @@ set_tests_properties(render-new-pass-zero-rhi-edit PROPERTIES LABELS gpu TIMEOUT
 add_test(NAME render-deferred-pbr-ibl-shadow-pixel-parity COMMAND ar_render_tests "[render-deferred-pbr-ibl-shadow-pixel-parity]")
 set_tests_properties(render-deferred-pbr-ibl-shadow-pixel-parity PROPERTIES LABELS gpu TIMEOUT 120
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+
+add_test(NAME render-world-instance-table COMMAND ar_render_tests "[render-world-instance-table]")

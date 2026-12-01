@@ -1,0 +1,10 @@
+# R5a 验收
+
+| 切片 | 用例/证据 | 完成条件 |
+| --- | --- | --- |
+| T80 | render-world-instance-table（CPU） | 双槽差分、相邻合并、160B 单条、删除压紧、快照后编辑、放弃/乱序/跨表确认、非法输入 |
+| T81 | render-world-dirty-slot-partial-upload / render-world-multiframe-no-hazard（GPU） | 各槽旧读者完成再写、真实读回、扩容全量与失败补传、Heap/Set、零同步错误 |
+| T82 | 按实现切片登记 | 共享几何/贴图不重传、材质新旧版本在途有效 |
+| T83 | render-world-env-transactional-swap 与现有产品回归 | 候选失败保旧，展示室/视口/安装包/基准不退化，旧调用者清零后删除 |
+
+T80 不运行或声称后续 GPU 用例通过。最终 CMake/Shader/依赖变化触发双配置干净门禁；常规增量按受影响用例验证。独立评审与用户里程碑分别记录，不用 CPU 快照测试冒充在途安全实测。

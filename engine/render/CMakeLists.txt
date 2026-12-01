@@ -15,6 +15,7 @@ add_library(ar_render STATIC
     src/frame/ViewPreparation.cpp
     src/frame/ViewportTargets.cpp
     src/world/EnvironmentResources.cpp
+    src/world/InstanceTable.cpp
     src/world/GpuResources.cpp
     src/world/SceneResources.cpp
     src/graph/RgCompiler.cpp

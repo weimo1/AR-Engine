@@ -87,3 +87,14 @@ SkyboxPass 读取主深度、同帧 FrameGpu 与环境 cube，通过 Load/Store 
 | RHI stores/RetireQueue | 原生资源、录制借用、提交完成点 | 外层析构只使句柄退役，物理释放仍受录制借用和实际队列完成点保护。 |
 
 [多 mip 演示](../../../engine/render/include/render/MipChainPass.h) 只消费 Graph 原语，不改变 RHI；每级声明上一 mip 的读取和本级写入，消费者只需首级时其余节点应裁剪。奇数尺寸覆盖尾行和尾列，启停及每级数值由 CPU 参考与 Heap/Set 整图对照验证。具体布局、时序和本批验收见 [R4 设计](../../../openspec/changes/r4-render-graph-and-passes/design.md)。
+
+
+## R5a 实例增量版本边界
+
+当前 R5a 首批是 [InstanceTable](../../../engine/render/include/render/InstanceTable.h) CPU 契约，已通过双配置 174/174 与 DSH 独立评审 7e811047；GPU 帧槽与产品接线属于后续切片。它按对象 ID 查找 core 代数句柄，以 SoA 保存变换、法线、局部包围盒及绘制字段；上传快照打包既有 160B InstanceGpu，不改 Shader ABI。
+
+InstanceUploadPlan 拥有只读数据快照、范围、有效实例数、表身份和槽基线。prepare 不确认任何变更；commit 只表示调用方已成功提交此计划，对应槽尚未接收的新编辑继续保留。计划不能跨表或跨已改变的槽基线使用。表和调用方均按 owner thread 操作，读出的值是副本，plan 的 span 只借用至计划移动或销毁。
+
+删除走紧凑 swap-and-pop，移动位置重新标脏；旧句柄失效，对象 ID 不等于紧凑索引。各帧槽分别确认版本，不能以任一槽更新清除全部脏记录。CPU 计划生成暂为 O(N) 版本扫描；输出量仅为脏记录，无帧耗时或零分配收益声明。
+
+后续 GPU 持有者必须等槽旧读者完成、validate 计划，再录制上传，提交成功后才 commit；失败不确认，扩容该槽强制全量补传，旧缓冲由 RHI 完成条件退役。CPU 测试不能证明 GPU 在途安全。依赖、类图、时序与切片边界见 [R5a 方案](../../../openspec/changes/r5a-render-world-incremental/design.md)。
