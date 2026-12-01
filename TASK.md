@@ -327,9 +327,11 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - [x] T80 CPU InstanceTable：稳定对象 ID 与代数句柄、紧凑 SoA、每槽差分计划及成功提交确认。
   - 进展：CPU 红测已实际失败后通过，稳定句柄、SoA、三槽/慢槽差分、160B 单条快照、删除压紧及提交确认已实现；最终双配置干净门禁各 174/174、零编译警告，14/14 命令和输入身份复核通过，C++ 暂存快检 4 文件通过。DSH 独立评审树 7e811047（16/16）PASS，独立运行 4 cases / 137 assertions 全过；GPU 上传与产品接线未实施。
   - 验收：`render-world-instance-table`，双槽补传、快照后编辑、放弃/乱序确认、删除压紧、非法输入与跨表拒绝；不代表 GPU 或产品增量迁移完成。
-- [ ] T81 GPU 实例帧槽：局部上传、扩容、在途保护及提交失败补传。
+- [x] T81 GPU 实例帧槽：局部上传、扩容、在途保护及提交失败补传。
+  - 工程结果：逐槽 SSBO、160B 差分复制、倍增候选与成功提交确认已实现；与 T82 共用私有 GpuRecordSlots，Heap/Set 数值及回滚验证通过。按 2026-12-01 用户约定先集中提交，DSH 未执行、待集中评审；产品接线仍属 T83。
   - 验收：`render-world-dirty-slot-partial-upload`、`render-world-multiframe-no-hazard`，Heap/Set 真机读回及 Sync Validation 零错误。
-- [ ] T82 MeshPool / MaterialPool：共享几何和逐槽材质版本。
+- [x] T82 MeshPool / MaterialPool：共享几何和逐槽材质版本。
+  - 工程结果：资产 ID/版本几何租约、范围失败回滚、稳定材质索引、独立覆盖、128B 分槽差分及旧纹理保活已实现；新增两 GPU 用例红测后转绿，两配置干净重编零警告、各 178/178（74 GPU），C++ 12 文件与输入身份复核通过。RelWithDebInfo 首次 D8040 后按项目并行度 2 重编通过；最终 results.json 为 4 条成功复核命令，其余本轮命令见各日志。DSH 待集中评审，不代表 T83 产品迁移完成。
 - [ ] T83 RenderWorld 组合与产品接线：Light/Environment 池、局部编辑、旧 StaticScene 资源清退。
 - [ ] T84 [人工] R5a 里程碑验收：画面、局部上传量与资源生命周期。
 

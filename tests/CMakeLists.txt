@@ -394,6 +394,9 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_overlay_data.cpp
     public_headers/header_render_passes.cpp
     public_headers/header_render_scene_passes.cpp
+    public_headers/header_render_mesh_pool.cpp
+    public_headers/header_render_material_pool.cpp
+    public_headers/header_render_instance_buffers.cpp
     public_headers/header_render_instance_table.cpp
     public_headers/header_render_mip_chain.cpp
     public_headers/header_render_pipeline.cpp
@@ -498,6 +501,7 @@ add_executable(ar_render_tests
     render/test_environment_lighting.cpp
     render/test_frame_capture.cpp
     render/test_frame_telemetry_and_view_prep.cpp
+    render/test_instance_buffers.cpp
     render/test_instance_table.cpp
     render/test_frame_view.cpp
     render/test_free_camera.cpp
@@ -694,3 +698,19 @@ set_tests_properties(render-deferred-pbr-ibl-shadow-pixel-parity PROPERTIES LABE
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_test(NAME render-world-instance-table COMMAND ar_render_tests "[render-world-instance-table]")
+
+add_test(NAME render-world-dirty-slot-partial-upload COMMAND ar_render_tests "[render-world-dirty-slot-partial-upload]")
+set_tests_properties(render-world-dirty-slot-partial-upload PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+
+add_test(NAME render-world-multiframe-no-hazard COMMAND ar_render_tests "[render-world-multiframe-no-hazard]")
+set_tests_properties(render-world-multiframe-no-hazard PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+
+add_test(NAME render-world-mesh-pool-reuse COMMAND ar_render_tests "[render-world-mesh-pool-reuse]")
+set_tests_properties(render-world-mesh-pool-reuse PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+
+add_test(NAME render-world-material-slot-versions COMMAND ar_render_tests "[render-world-material-slot-versions]")
+set_tests_properties(render-world-material-slot-versions PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")

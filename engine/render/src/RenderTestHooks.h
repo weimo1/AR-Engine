@@ -18,6 +18,11 @@ void resetUploadFlushCountForTesting() noexcept;
 // (before commit), verifying mid-upload rollback and UploadBatch drain cleanup.
 void failNextEnvironmentUploadForTesting() noexcept;
 
+void failNextInstanceSubmitForTesting() noexcept;
+void failNextMeshUploadForTesting() noexcept;
+void failNextMaterialTextureUploadForTesting() noexcept;
+void failNextMaterialSubmitForTesting() noexcept;
+
 // Forces the next Renderer::close() queue wait to fail, verifying local resource cleanup still
 // completes before Device::close().
 void failNextRendererCloseWaitForTesting() noexcept;

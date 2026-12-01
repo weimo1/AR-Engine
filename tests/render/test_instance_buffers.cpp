@@ -1,0 +1,394 @@
+#include <catch2/catch_test_macros.hpp>
+#include <algorithm>
+#include <array>
+#include <vector>
+#include <cstring>
+#include <filesystem>
+#include "render/InstanceBuffers.h"
+#include "render/MeshPool.h"
+#include "render/MaterialPool.h"
+#include "assets/StaticAssetCache.h"
+#include <limits>
+#include "rhi/Device.h"
+#include "RenderTestHooks.h"
+
+using namespace ar;
+namespace {
+gpu::InstanceGpu row(float x) {
+    gpu::InstanceGpu v{};
+    v.modelMatrix = glm::mat4{1.F};
+    v.modelMatrix[3].x = x;
+    v.boundsMin = {-1, -1, -1, 0};
+    v.boundsMax = {1, 1, 1, 0};
+    return v;
+}
+struct Harness {
+    std::unique_ptr<core::DiagnosticSession> diagnostics;
+    std::unique_ptr<rhi::Device> device;
+    core::RunSummaryIdentity identity{};
+    std::string runId;
+    Harness(rhi::BindingBackendPreference backend, const char* name) {
+        core::DiagnosticConfig config{};
+        config.outputRoot = std::filesystem::path{AR_TEST_SHADER_DIR}.parent_path().parent_path() /
+                            "test-output" / "instance-buffers" / name /
+                            (backend == rhi::BindingBackendPreference::Auto ? "heap" : "set");
+        runId = core::Uuid::generate().toString();
+        config.runId = runId;
+        identity.buildId = name;
+        identity.inputHash = name;
+        identity.configuration = "Test";
+        identity.source.revision = "test";
+        auto opened = core::DiagnosticSession::create(config, identity);
+        REQUIRE(opened);
+        diagnostics = std::move(*opened);
+        rhi::DeviceDesc desc{};
+        desc.bindingBackend = backend;
+        desc.requestedApi = backend == rhi::BindingBackendPreference::Auto ? rhi::kApiVersion1_4
+                                                                           : rhi::kApiVersion1_3;
+        auto made = rhi::Device::create(desc, *diagnostics);
+        REQUIRE(made);
+        device = std::move(*made);
+        CHECK(
+            device->binding().backend() == (backend == rhi::BindingBackendPreference::Auto
+                                                ? rhi::BindingBackend::DescriptorHeap14
+                                                : rhi::BindingBackend::DescriptorSet13));
+    }
+    void close() {
+        auto result = device->close();
+        CHECK(result.closed);
+        CHECK(result.resourcesReleased);
+        CHECK(result.errors.empty());
+        CHECK(result.residualResources.empty());
+        for (const auto& entry : diagnostics->recentEntries(core::LogLevel::Error, 0).entries) {
+            CHECK(entry.eventId != "rhi.validation.error");
+        }
+        core::RunSummaryInput input{};
+        input.runId = runId;
+        input.identity = identity;
+        CHECK(diagnostics->finish(input).diagnosticsComplete);
+    }
+};
+std::vector<gpu::InstanceGpu>
+read(Harness& h, render::InstanceBuffers& buffers, std::uint32_t slot) {
+    auto v = buffers.view(slot);
+    REQUIRE(v);
+    auto target = h.device->buffers().create(
+        {std::max<std::uint64_t>(160, 160ull * v->instanceCount),
+         rhi::BufferUsage::TransferDst,
+         rhi::MemoryDomain::GpuToCpu});
+    REQUIRE(target);
+    auto cmd = h.device->createCommandContext();
+    REQUIRE(cmd);
+    REQUIRE((*cmd)->begin());
+    rhi::BufferBarrier before{
+        v->buffer,
+        0,
+        rhi::kWholeSize,
+        rhi::PipelineStage::AllCommands,
+        rhi::AccessFlags::MemoryRead | rhi::AccessFlags::MemoryWrite,
+        rhi::PipelineStage::Copy,
+        rhi::AccessFlags::TransferRead};
+    (*cmd)->barrier({&before, 1}, {});
+    std::vector<gpu::InstanceGpu> values(v->instanceCount);
+    if (!values.empty()) {
+        rhi::BufferCopyRegion region{0, 0, values.size() * 160ull};
+        (*cmd)->copyBuffer(v->buffer, *target, {&region, 1});
+    }
+    rhi::BufferBarrier after{
+        *target,
+        0,
+        rhi::kWholeSize,
+        rhi::PipelineStage::Copy,
+        rhi::AccessFlags::TransferWrite,
+        rhi::PipelineStage::Host,
+        rhi::AccessFlags::HostRead};
+    (*cmd)->barrier({&after, 1}, {});
+    auto point = (*cmd)->submit();
+    REQUIRE(point);
+    REQUIRE(buffers.recordUse(slot, *point));
+    REQUIRE(h.device->queues().wait(*point));
+    if (!values.empty()) {
+        REQUIRE(h.device->buffers().read(*target, 0, std::as_writable_bytes(std::span(values))));
+    }
+    REQUIRE(h.device->buffers().destroy(*target));
+    return values;
+}
+} // namespace
+TEST_CASE(
+    "GPU instance slots upload dirty ranges and retry failed growth",
+    "[render-world-dirty-slot-partial-upload]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        Harness h(backend, "partial");
+        auto table = render::InstanceTable::create(2);
+        REQUIRE(table);
+        REQUIRE((*table)->upsert(1, row(1)));
+        REQUIRE((*table)->upsert(2, row(2)));
+        auto buffers = render::InstanceBuffers::create(*h.device, **table);
+        REQUIRE(buffers);
+        auto update = [&](std::uint32_t slot) {
+            auto c = h.device->queues().refreshCompletedValues();
+            REQUIRE(c);
+            return (*buffers)->update(slot, *c);
+        };
+        auto first = update(0);
+        REQUIRE(first);
+        CHECK(first->fullUpload);
+        CHECK(first->uploadedBytes == 320);
+        REQUIRE(h.device->queues().wait(first->ready));
+        auto original = first->view.buffer;
+        REQUIRE(update(1));
+        REQUIRE(h.device->queues().waitIdle());
+        REQUIRE((*table)->upsert(1, row(3)));
+        auto partial = update(0);
+        REQUIRE(partial);
+        CHECK_FALSE(partial->fullUpload);
+        CHECK(partial->uploadedBytes == 160);
+        auto values = read(h, **buffers, 0);
+        CHECK(values[0].modelMatrix[3].x == 3);
+        CHECK(values[1].modelMatrix[3].x == 2);
+        auto slow = read(h, **buffers, 1);
+        CHECK(slow[0].modelMatrix[3].x == 1);
+        REQUIRE((*table)->upsert(3, row(4)));
+        const auto liveBeforeFailure = h.device->buffers().liveCount();
+        render::detail::failNextInstanceSubmitForTesting();
+        auto failed = update(0);
+        CHECK_FALSE(failed);
+        CHECK(h.device->buffers().liveCount() == liveBeforeFailure);
+        CHECK((*buffers)->view(0)->buffer == original);
+        CHECK((*buffers)->view(0)->instanceCount == 2);
+        auto retry = update(0);
+        REQUIRE(retry);
+        CHECK(retry->fullUpload);
+        CHECK(retry->uploadedBytes == 480);
+        CHECK(retry->view.capacity == 4);
+        CHECK(retry->view.buffer != original);
+        CHECK_FALSE(h.device->buffers().isValid(original));
+        values = read(h, **buffers, 0);
+        REQUIRE(values.size() == 3);
+        CHECK(values[2].modelMatrix[3].x == 4);
+        auto clean = update(0);
+        REQUIRE(clean);
+        CHECK(clean->uploadedBytes == 0);
+        CHECK_FALSE(clean->ready.valid());
+        REQUIRE((*table)->erase(*(*table)->find(3)));
+        auto erased = update(0);
+        REQUIRE(erased);
+        CHECK(erased->uploadedBytes == 0);
+        CHECK(erased->view.instanceCount == 2);
+        REQUIRE(h.device->queues().waitIdle());
+        buffers->reset();
+        h.close();
+    }
+}
+TEST_CASE(
+    "GPU instance slots protect submitted consumers and independently catch up",
+    "[render-world-multiframe-no-hazard]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        Harness h(backend, "multiframe");
+        auto table = render::InstanceTable::create(2);
+        REQUIRE(table);
+        REQUIRE((*table)->upsert(1, row(1)));
+        auto buffers = render::InstanceBuffers::create(*h.device, **table);
+        REQUIRE(buffers);
+        std::array<std::uint64_t, rhi::kMaxPhysicalQueues> stale{};
+        auto a = (*buffers)->update(0, stale);
+        REQUIRE(a);
+        REQUIRE((*table)->upsert(1, row(2)));
+        CHECK_FALSE((*buffers)->update(0, stale));
+        auto b = (*buffers)->update(1, stale);
+        REQUIRE(b);
+        auto old = read(h, **buffers, 0), newer = read(h, **buffers, 1);
+        CHECK(old[0].modelMatrix[3].x == 1);
+        CHECK(newer[0].modelMatrix[3].x == 2);
+        CHECK_FALSE((*buffers)->update(0, stale));
+        auto c = h.device->queues().refreshCompletedValues();
+        REQUIRE(c);
+        render::detail::failNextInstanceSubmitForTesting();
+        CHECK_FALSE((*buffers)->update(0, *c));
+        old = read(h, **buffers, 0);
+        CHECK(old[0].modelMatrix[3].x == 1);
+        c = h.device->queues().refreshCompletedValues();
+        REQUIRE(c);
+        auto retry = (*buffers)->update(0, *c);
+        REQUIRE(retry);
+        CHECK(retry->uploadedBytes == 160);
+        old = read(h, **buffers, 0);
+        CHECK(old[0].modelMatrix[3].x == 2);
+        CHECK_FALSE((*buffers)->update(2, *c));
+        CHECK_FALSE((*buffers)->recordUse(0, {}));
+        REQUIRE((*table)->clear());
+        c = h.device->queues().refreshCompletedValues();
+        REQUIRE(c);
+        auto empty = (*buffers)->update(0, *c);
+        REQUIRE(empty);
+        CHECK(empty->view.instanceCount == 0);
+        CHECK(empty->uploadedBytes == 0);
+        REQUIRE(h.device->queues().wait(empty->ready));
+        buffers->reset();
+        h.close();
+    }
+}
+
+namespace {
+std::shared_ptr<assets::StaticMesh> triangle(std::uint8_t color = 64) {
+    auto mesh = std::make_shared<assets::StaticMesh>();
+    mesh->vertices = {{{-.5F, -.5F, 0}, {0, 0}}, {{.5F, -.5F, 0}, {1, 0}}, {{0, .5F, 0}, {.5F, 1}}};
+    mesh->indices = {0, 1, 2};
+    mesh->width = 1;
+    mesh->height = 1;
+    mesh->rgba = {color, 128, 192, 255};
+    mesh->material.metallicRoughness = assets::TexturePixels{1, 1, mesh->rgba, {}};
+    return mesh;
+}
+std::vector<std::byte>
+readBytes(Harness& h, rhi::BufferHandle buffer, std::uint64_t offset, std::uint64_t bytes) {
+    auto ticket = h.device->readback().readbackBuffer(buffer, offset, bytes);
+    REQUIRE(ticket);
+    auto data = h.device->readback().wait(*ticket);
+    REQUIRE(data);
+    return *data;
+}
+} // namespace
+TEST_CASE(
+    "Mesh pool shares immutable versions and rolls back failed ranges",
+    "[render-world-mesh-pool-reuse]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        Harness h(backend, "mesh-pool");
+        auto pool = render::MeshPool::create(*h.device, 6, 6);
+        REQUIRE(pool);
+        auto source = triangle();
+        auto id = core::Uuid::generate();
+        auto first = (*pool)->acquire(id, 1, source);
+        REQUIRE(first);
+        auto again = (*pool)->acquire(id, 1, source);
+        REQUIRE(again);
+        CHECK(*again == *first);
+        CHECK((*pool)->uploadedBytes() == 3 * 48 + 3 * 4);
+        CHECK((*pool)->meshCount() == 1);
+        CHECK_FALSE((*pool)->acquire(id, 1, triangle()));
+        render::detail::failNextMeshUploadForTesting();
+        CHECK_FALSE((*pool)->acquire(id, 2, source));
+        CHECK((*pool)->meshCount() == 1);
+        auto second = (*pool)->acquire(id, 2, source);
+        REQUIRE(second);
+        CHECK((*second)->range().firstIndex == 3);
+        CHECK((*second)->range().vertexOffset == 3);
+        CHECK((*first)->range().firstIndex == 0);
+        CHECK((*first)->range().vertexOffset == 0);
+        auto bytes = readBytes(h, (*second)->indices(), 0, 24);
+        const std::array<std::uint32_t, 6> expected{0, 1, 2, 0, 1, 2};
+        CHECK(std::memcmp(bytes.data(), expected.data(), 24) == 0);
+        auto vertexBytes = readBytes(h, (*second)->vertices(), 3 * 48, 3 * 48);
+        std::array<float, 3> position{};
+        std::memcpy(position.data(), vertexBytes.data(), 12);
+        CHECK(position == std::array<float, 3>{-.5F, -.5F, 0});
+        CHECK_FALSE((*pool)->acquire(id, 3, source));
+        CHECK((*pool)->meshCount() == 2);
+        CHECK((*pool)->uploadedBytes() == 2 * (3 * 48 + 3 * 4));
+        auto bad = triangle();
+        bad->indices[0] = 9;
+        CHECK_FALSE((*pool)->acquire(core::Uuid::generate(), 1, bad));
+        auto lease = *first;
+        auto vbo = lease->vertices();
+        pool->reset();
+        CHECK(h.device->buffers().isValid(vbo));
+        first->reset();
+        again->reset();
+        second->reset();
+        lease.reset();
+        h.close();
+    }
+}
+TEST_CASE(
+    "Material pool versions retain textures and isolate overrides",
+    "[render-world-material-slot-versions]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        Harness h(backend, "material-pool");
+        auto pool = render::MaterialPool::create(*h.device, 2);
+        REQUIRE(pool);
+        render::StaticDrawMaterial desc{};
+        desc.source = triangle();
+        REQUIRE((*pool)->upsert(10, desc));
+        auto overrideIndex = (*pool)->clone(10, 20);
+        REQUIRE(overrideIndex);
+        CHECK(*overrideIndex == 1);
+        CHECK((*pool)->textureUploadBytes() == 8);
+        auto update = [&](std::uint32_t slot) {
+            auto completed = h.device->queues().refreshCompletedValues();
+            REQUIRE(completed);
+            return (*pool)->update(slot, *completed);
+        };
+        REQUIRE(update(0));
+        REQUIRE(update(1));
+        REQUIRE(h.device->queues().waitIdle());
+        REQUIRE((*pool)->view(1)->images.size() == 2);
+        auto oldImage = (*pool)->view(1)->images[0];
+        CHECK(h.device->images().info(oldImage)->format == rhi::Format::Rgba8Srgb);
+        CHECK(
+            h.device->images().info((*pool)->view(1)->images[1])->format ==
+            rhi::Format::Rgba8Unorm);
+        desc.roughnessFactor = .25F;
+        REQUIRE((*pool)->upsert(10, desc));
+        auto partial = update(0);
+        REQUIRE(partial);
+        CHECK(partial->uploadedBytes == 128);
+        auto bytes = readBytes(h, partial->view.buffer, 0, 256);
+        std::array<gpu::MaterialGpu, 2> values{};
+        std::memcpy(values.data(), bytes.data(), 256);
+        CHECK(values[0].metallicRoughnessAoCutoff.y == .25F);
+        CHECK(values[1].metallicRoughnessAoCutoff.y == 1);
+        auto slow = readBytes(h, (*pool)->view(1)->buffer, 0, 128);
+        std::memcpy(&values[0], slow.data(), 128);
+        CHECK(values[0].metallicRoughnessAoCutoff.y == 1);
+        CHECK((*pool)->textureUploadBytes() == 8);
+        desc.source = triangle(240);
+        render::detail::failNextMaterialTextureUploadForTesting();
+        CHECK_FALSE((*pool)->upsert(10, desc));
+        CHECK((*pool)->read(10)->metallicRoughnessAoCutoff.y == .25F);
+        REQUIRE((*pool)->upsert(10, desc));
+        REQUIRE((*pool)->upsert(20, desc));
+        render::detail::failNextMaterialSubmitForTesting();
+        CHECK_FALSE(update(0));
+        CHECK((*pool)->view(0)->images[0] == oldImage);
+        REQUIRE(update(0));
+        CHECK(h.device->images().isValid(oldImage));
+        auto old = h.device->readback().readbackImage(oldImage);
+        REQUIRE(old);
+        auto pixels = h.device->readback().wait(*old);
+        REQUIRE(pixels);
+        CHECK(std::to_integer<int>((*pixels)[0]) == 64);
+        REQUIRE(update(1));
+        CHECK_FALSE(h.device->images().isValid(oldImage));
+        auto next = (*pool)->view(1)->images[0];
+        auto ticket = h.device->readback().readbackImage(next);
+        REQUIRE(ticket);
+        pixels = h.device->readback().wait(*ticket);
+        REQUIRE(pixels);
+        CHECK(std::to_integer<int>((*pixels)[0]) == 240);
+        CHECK((*pool)->textureUploadBytes() == 16);
+        REQUIRE(h.device->queues().waitIdle());
+        CHECK(update(0)->uploadedBytes == 0);
+        auto oldBuffer = (*pool)->view(0)->buffer;
+        REQUIRE((*pool)->clone(10, 30));
+        render::detail::failNextMaterialSubmitForTesting();
+        CHECK_FALSE(update(0));
+        CHECK((*pool)->view(0)->buffer == oldBuffer);
+        CHECK((*pool)->view(0)->materialCount == 2);
+        auto grown = update(0);
+        REQUIRE(grown);
+        CHECK(grown->fullUpload);
+        CHECK(grown->uploadedBytes == 384);
+        CHECK(grown->view.capacity == 4);
+        REQUIRE(h.device->queues().wait(grown->ready));
+        desc.roughnessFactor = std::numeric_limits<float>::quiet_NaN();
+        CHECK_FALSE((*pool)->upsert(10, desc));
+        CHECK_FALSE((*pool)->clone(10, 20));
+        CHECK_FALSE((*pool)->upsert(0, desc));
+        pool->reset();
+        h.close();
+    }
+}

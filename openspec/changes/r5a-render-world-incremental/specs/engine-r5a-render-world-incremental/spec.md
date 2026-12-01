@@ -1,4 +1,4 @@
-<!-- Generated from proposal.md; source-sha256: 5a57f08478ee29f0428cd54a6128967a69dad1048948129d0a1056cb5d9751da. Do not edit. -->
+<!-- Generated from proposal.md; source-sha256: 3ddba17b8ac9925aed52193b9397ab88ff1e7c8117038999616548afd5b72e61. Do not edit. -->
 
 ## Purpose
 
@@ -21,6 +21,14 @@ ar_render SHALL 使用 core 类型化代数句柄表达运行期实例，使用�
 #### Scenario: 真机分槽部分更新与在途保护
 - **WHEN** 运行 render-world-dirty-slot-partial-upload 与 render-world-multiframe-no-hazard
 - **THEN** 连续编辑、慢槽补传、删除压紧、扩容和提交失败恢复在 Heap 默认路径与 Set 对照路径均产出正确数值，Debug Sync Validation 零错误，上传字节数与脏范围一致
+
+### Requirement: 网格与材质的稳定资源版本
+
+MeshPool SHALL 按资产身份和不可变版本复用几何租约，已发布范围在仍可被引用时不得复用。MaterialPool SHALL 区分共享材质更新与独立覆盖，以稳定索引及分槽版本同步 128B 记录。纹理候选失败不得更改已发布材质，慢槽 SHALL 保留它所引用的旧纹理及参数，直至该槽旧消费者完成并成功补传。
+
+#### Scenario: 几何共享、范围回滚和材质分槽版本
+- **WHEN** 运行 render-world-mesh-pool-reuse 与 render-world-material-slot-versions
+- **THEN** 同资产版本不重传，失败后范围可重试，独立覆盖不改变共享记录；单材质编辑只复制 128B，旧帧槽继续读到旧参数及纹理；Heap/Set 读回正确且同步验证零错误
 
 ### Requirement: RenderWorld 接线与资源保旧
 

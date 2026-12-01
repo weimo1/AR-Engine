@@ -405,7 +405,11 @@
         "render-skybox-background-parity",
         "render-new-pass-zero-rhi-edit",
         "render-deferred-pbr-ibl-shadow-pixel-parity",
-        "render-world-instance-table"
+        "render-world-instance-table",
+        "render-world-dirty-slot-partial-upload",
+        "render-world-multiframe-no-hazard",
+        "render-world-mesh-pool-reuse",
+        "render-world-material-slot-versions"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -477,7 +481,11 @@
         "render-deferred-lighting-parity",
         "render-skybox-background-parity",
         "render-new-pass-zero-rhi-edit",
-        "render-deferred-pbr-ibl-shadow-pixel-parity"
+        "render-deferred-pbr-ibl-shadow-pixel-parity",
+        "render-world-dirty-slot-partial-upload",
+        "render-world-multiframe-no-hazard",
+        "render-world-mesh-pool-reuse",
+        "render-world-material-slot-versions"
       ]
     },
     {
@@ -855,7 +863,11 @@
         "render-skybox-background-parity",
         "render-new-pass-zero-rhi-edit",
         "render-deferred-pbr-ibl-shadow-pixel-parity",
-        "render-world-instance-table"
+        "render-world-instance-table",
+        "render-world-dirty-slot-partial-upload",
+        "render-world-multiframe-no-hazard",
+        "render-world-mesh-pool-reuse",
+        "render-world-material-slot-versions"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -927,7 +939,11 @@
         "render-deferred-lighting-parity",
         "render-skybox-background-parity",
         "render-new-pass-zero-rhi-edit",
-        "render-deferred-pbr-ibl-shadow-pixel-parity"
+        "render-deferred-pbr-ibl-shadow-pixel-parity",
+        "render-world-dirty-slot-partial-upload",
+        "render-world-multiframe-no-hazard",
+        "render-world-mesh-pool-reuse",
+        "render-world-material-slot-versions"
       ]
     },
     {
