@@ -4,6 +4,7 @@ find_package(glm CONFIG REQUIRED)
 add_library(ar_runtime STATIC
     src/CapabilityJson.cpp
     src/ObservationSettings.cpp
+    src/RuntimeRenderer.cpp
     src/RuntimeSession.cpp
     src/StaticSceneSession.cpp
 )
@@ -33,3 +34,8 @@ target_link_libraries(ar_runtime
 )
 
 set_target_properties(ar_runtime PROPERTIES FOLDER "Engine")
+
+if(AR_ENABLE_TEST_HOOKS)
+    target_compile_definitions(ar_runtime PRIVATE AR_ENABLE_TEST_HOOKS=1)
+    target_include_directories(ar_runtime PRIVATE "${PROJECT_SOURCE_DIR}/engine/render/src")
+endif()

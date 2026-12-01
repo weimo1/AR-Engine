@@ -21,94 +21,10 @@
 #include "rhi/CommandContext.h"
 #include "rhi/Device.h"
 #include "rhi/Image.h"
-#include "rhi/PresentationGraph.h"
 #include "rhi/Queue.h"
 #include "rhi/Swapchain.h"
 
 namespace ar::render {
-
-// ============================================================================
-// Legacy static graph planner (retained for strangler coexistence until P4c-2).
-// ============================================================================
-using rhi::GraphLayout;
-using rhi::GraphUsage;
-using rhi::GraphUsageMask;
-
-constexpr GraphUsageMask usageMask(GraphUsage usage) noexcept {
-    return static_cast<GraphUsageMask>(usage);
-}
-
-enum class GraphAspect { Color, Depth };
-
-struct GraphImage {
-    std::uint32_t mipCount = 1;
-    std::uint32_t layerCount = 1;
-    GraphAspect aspect = GraphAspect::Color;
-};
-
-struct GraphAccess {
-    std::uint32_t image;
-    std::uint32_t mip;
-    std::uint32_t layer;
-    GraphUsage usage;
-    bool discardContents = false;
-};
-
-struct GraphPass {
-    std::span<const GraphAccess> accesses;
-    bool readsIndirectResources = false;
-    std::span<const GraphAccess> indirectReads{};
-};
-
-struct GraphSubresourceState {
-    std::uint32_t image;
-    std::uint32_t mip;
-    std::uint32_t layer;
-    GraphLayout layout;
-    GraphUsageMask usages;
-};
-
-struct GraphDeclaration {
-    std::span<const GraphImage> images;
-    std::span<const GraphPass> passes;
-    std::span<const GraphSubresourceState> imports{};
-};
-
-struct GraphBarrier {
-    GraphAccess target;
-    // A discard controls content preservation. Prior accesses remain in this mask.
-    GraphUsageMask priorUsages;
-    GraphUsageMask nextUsages;
-    GraphLayout previousLayout;
-    GraphLayout nextLayout;
-};
-
-struct GraphPlan {
-    // Indexed by declaration order. Empty entries still correspond to a pass.
-    std::vector<std::vector<GraphBarrier>> beforePass;
-    std::vector<GraphSubresourceState> finalStates;
-};
-
-enum class GraphErrorCode {
-    UninitializedRead,
-    ConflictingAccess,
-    OutOfRange,
-    InvalidAccess,
-    InvalidImport,
-    MissingIndirectReads
-};
-
-struct GraphError {
-    GraphErrorCode code;
-    // An invalid import has pass == noPass.
-    static constexpr std::size_t noPass = static_cast<std::size_t>(-1);
-    std::size_t pass;
-    std::uint32_t image;
-    std::uint32_t mip;
-    std::uint32_t layer;
-};
-
-std::expected<GraphPlan, GraphError> planRenderGraph(const GraphDeclaration& declaration);
 
 // ============================================================================
 // Phase 4 Dynamic RenderGraph (FrameLinearArena-backed, typed-token, narrow-context).

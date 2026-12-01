@@ -28,11 +28,11 @@
 #include "render/DirectionalShadow.h"
 #include "render/EnvironmentLighting.h"
 #include "render/FreeCameraController.h"
-#include "render/PresentationGraph.h"
 #include "render/PresentationSpec.h"
 #include "render/StaticSceneRenderer.h"
 #include "rhi/Capabilities.h"
 #include "rhi/RhiSession.h"
+#include "RuntimeRenderer.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/RuntimeSession.h"
 #include "vulkan/OverlayTextureRegistry.h"
@@ -897,6 +897,21 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
         REQUIRE(present() == runtime::FrameStatus::Presented);
         REQUIRE(present(&after) == runtime::FrameStatus::Presented);
         REQUIRE(after.gbuffer.size() == 3);
+        REQUIRE(after.rawProbes.has_value());
+        CHECK(after.rawProbes->extentWidth == after.width);
+        CHECK(after.rawProbes->extentHeight == after.height);
+
+        // Verify post-acquire failure recovery: swapchain image & binary semaphore must be
+        // cleanly recovered so subsequent frames across a full rotation succeed with zero
+        // validation errors.
+        runtime::detail::failNextPresentAfterAcquireForTesting();
+        const auto injectedFail = (*session)->presentFrame(&after);
+        REQUIRE_FALSE(injectedFail.has_value());
+        for (int recover = 0; recover < 4; ++recover) {
+            REQUIRE(present() == runtime::FrameStatus::Presented);
+        }
+        REQUIRE(present(&after) == runtime::FrameStatus::Presented);
+        REQUIRE(after.gbuffer.size() == 3);
     } else {
         CHECK(after.rgba[center] > after.rgba[0]);
     }
@@ -1335,7 +1350,6 @@ TEST_CASE(
                 320u,
                 180u};
             query.triangleShaders = rhi::TriangleShaders{dummySpirv, dummySpirv};
-            query.planPresentation = ar::render::planPresentationGraph;
             query.presentationSpec = ar::render::buildDeferredPresentationSpec(0.F);
             return query;
         };
@@ -1354,7 +1368,6 @@ TEST_CASE(
 
         auto noGBuffer = makeBase();
         noGBuffer.enableGBuffer = false;
-        noGBuffer.planPresentation = nullptr;
         noGBuffer.presentationSpec.reset();
         opened = rhi::RhiSession::open(noGBuffer, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
@@ -1363,7 +1376,6 @@ TEST_CASE(
         auto noStaticScene = makeBase();
         noStaticScene.enableStaticScene = false;
         noStaticScene.enableGBuffer = false;
-        noStaticScene.planPresentation = nullptr;
         noStaticScene.presentationSpec.reset();
         opened = rhi::RhiSession::open(noStaticScene, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
@@ -3976,49 +3988,6 @@ TEST_CASE(
     CHECK_FALSE(mapPanelPointToViewportPixel(119.F, 220.F, panel, extent150).has_value());
     CHECK_FALSE(mapPanelPointToViewportPixel(760.F, 220.F, panel, extent150).has_value());
     CHECK_FALSE(mapPanelPointToViewportPixel(440.F, 220.F, panel, {0u, 0u}).has_value());
-
-    // 4. PresentationGraph EditorViewport active, collapsed (0x0), and !lighting validation.
-    PresentationGraphInput invalidEditor{};
-    invalidEditor.lighting = false;
-    invalidEditor.editorViewport = true;
-    invalidEditor.viewportActive = true;
-    CHECK_FALSE(ar::render::planPresentationGraph(invalidEditor).has_value());
-
-    PresentationGraphInput editorActive{};
-    editorActive.lighting = true;
-    editorActive.shadows = true;
-    editorActive.overlay = true;
-    editorActive.editorViewport = true;
-    editorActive.viewportActive = true;
-    editorActive.indirectProducer = IndirectProducer::GpuCompute;
-    const auto activePlan = ar::render::planPresentationGraph(editorActive);
-    REQUIRE(activePlan.has_value());
-    const auto& overlayBarriers =
-        activePlan->barriers[static_cast<std::size_t>(PresentationPass::Overlay)];
-    const bool transitionsViewportColor = std::ranges::any_of(overlayBarriers, [](const auto& b) {
-        return b.image == PresentationImage::ViewportColor &&
-               b.before == GraphLayout::ColorAttachment && b.after == GraphLayout::ShaderRead;
-    });
-    const bool clearsSwapchainOutput = std::ranges::any_of(overlayBarriers, [](const auto& b) {
-        return b.image == PresentationImage::Output && b.after == GraphLayout::ColorAttachment &&
-               b.discard;
-    });
-    CHECK(transitionsViewportColor);
-    CHECK(clearsSwapchainOutput);
-    CHECK_FALSE(
-        activePlan->indirectBarriers[static_cast<std::size_t>(IndirectPhase::Cull)].empty());
-
-    PresentationGraphInput editorCollapsed = editorActive;
-    editorCollapsed.viewportActive = false;
-    editorCollapsed.capture = true;
-    const auto collapsedPlan = ar::render::planPresentationGraph(editorCollapsed);
-    REQUIRE(collapsedPlan.has_value());
-    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Shadow)].empty());
-    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Geometry)].empty());
-    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Lighting)].empty());
-    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Display)].empty());
-    CHECK(collapsedPlan->indirectBarriers[static_cast<std::size_t>(IndirectPhase::Cull)].empty());
-    CHECK(collapsedPlan->barriers[static_cast<std::size_t>(PresentationPass::Copy)].size() == 1u);
 }
 
 TEST_CASE(

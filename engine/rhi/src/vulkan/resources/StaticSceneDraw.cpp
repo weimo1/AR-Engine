@@ -743,26 +743,12 @@ StaticSceneDraw::updateFrameView(std::size_t frame, const FrameView& view, float
     return {};
 }
 
-void StaticSceneDraw::cull(
-    VkCommandBuffer commands, std::size_t frame, const PresentationGraphPlan& graph) const {
-    if (m_indirectScene && gpuCullEnabled()) {
-        m_indirect->cull(*m_indirectScene, commands, frame, graph);
-    }
-}
-
 std::expected<StaticSceneIndirect::CpuCullTiming, core::Error>
 StaticSceneDraw::cullCpu(std::size_t frame, const FrameView& view, float inverseAspect) {
     if (!m_indirectScene || !cpuCullEnabled()) {
         return StaticSceneIndirect::CpuCullTiming{};
     }
     return m_indirect->cullCpu(*m_indirectScene, frame, view, inverseAspect);
-}
-
-void StaticSceneDraw::indirectReadback(
-    VkCommandBuffer commands, std::size_t frame, const PresentationGraphPlan& graph) const {
-    if (m_indirectScene && gpuCullEnabled()) {
-        m_indirect->barrier(*m_indirectScene, commands, frame, graph, IndirectPhase::Readback);
-    }
 }
 
 std::expected<void, core::Error>

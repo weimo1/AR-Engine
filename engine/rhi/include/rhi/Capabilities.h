@@ -189,6 +189,8 @@ struct ImageFormatSupport {
 // Materialized once during Device::create() and immutable for the lifetime of the device.
 struct DeviceCaps {
     std::uint32_t apiVersion = 0u;
+    std::uint32_t loaderApiVersion = 0u;
+    std::uint32_t requestedApiVersion = 0u;
     std::uint32_t vendorId = 0u;
     std::uint32_t deviceId = 0u;
     std::uint32_t driverVersion = 0u;
@@ -238,6 +240,7 @@ struct DeviceCaps {
     bool supportsStorageBufferUpdateAfterBind = false;
     bool supportsUniformBufferUpdateAfterBind = false;
 
+    bool physicalDeviceSupportsDescriptorHeap = false;
     std::array<FormatFeatures, kFormatCount> formatFeatures{};
     std::optional<DescriptorHeapLimits> descriptorHeap;
 };

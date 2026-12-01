@@ -14,6 +14,10 @@ void failNextSceneUploadForTesting() noexcept;
 void resetUploadFlushCountForTesting() noexcept;
 [[nodiscard]] std::uint64_t uploadFlushCountForTesting() noexcept;
 
+// Forces the next EnvironmentResources::create() call to fail after staging diffuse upload
+// (before commit), verifying mid-upload rollback and UploadBatch drain cleanup.
+void failNextEnvironmentUploadForTesting() noexcept;
+
 // Forces the next Renderer::close() queue wait to fail, verifying local resource cleanup still
 // completes before Device::close().
 void failNextRendererCloseWaitForTesting() noexcept;

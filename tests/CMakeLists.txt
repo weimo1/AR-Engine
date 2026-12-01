@@ -223,7 +223,9 @@ target_link_libraries(ar_runtime_tests
 )
 # The runtime cases read the rhi process counters and quarantine flag, which are private hooks.
 target_include_directories(ar_runtime_tests
-    PRIVATE "${PROJECT_SOURCE_DIR}/engine/rhi/src"
+    PRIVATE
+        "${PROJECT_SOURCE_DIR}/engine/rhi/src"
+        "${PROJECT_SOURCE_DIR}/engine/runtime/src"
 )
 target_compile_definitions(ar_runtime_tests PRIVATE
     AR_ENABLE_TEST_HOOKS=1
@@ -496,7 +498,6 @@ add_executable(ar_render_tests
     render/test_frame_view.cpp
     render/test_free_camera.cpp
     render/test_presentation_spec.cpp
-    render/test_render_graph.cpp
     render/test_render_graph_v2.cpp
     render/test_render_display_and_overlay.cpp
     render/test_render_scene_passes.cpp
@@ -526,7 +527,6 @@ add_test(NAME render-environment-bake COMMAND ar_render_tests "[render-environme
 add_test(NAME render-frame-view COMMAND ar_render_tests "[render-frame-view]")
 add_test(NAME render-free-camera COMMAND ar_render_tests "[render-free-camera]")
 add_test(NAME render-presentation-spec COMMAND ar_render_tests "[render-presentation-spec]")
-add_test(NAME render-graph-plan COMMAND ar_render_tests "[render-graph-plan]")
 add_test(NAME render-graph-dead-pass-cull COMMAND ar_render_tests "[render-graph-dead-pass-cull]")
 add_test(NAME render-graph-subresource-sync2-barriers COMMAND ar_render_tests "[render-graph-subresource-sync2-barriers]")
 add_test(NAME render-graph-cycle-and-uninit-reject COMMAND ar_render_tests "[render-graph-cycle-and-uninit-reject]")

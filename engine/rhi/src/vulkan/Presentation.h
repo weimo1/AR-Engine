@@ -16,7 +16,6 @@
 #include "resources/StaticSceneDraw.h"
 #include "rhi/FrameTimings.h"
 #include "rhi/Overlay.h"
-#include "rhi/PresentationGraph.h"
 #include "rhi/PresentationSpec.h"
 
 namespace ar::core {
@@ -57,7 +56,6 @@ public:
         StaticSceneDraw* staticScene = nullptr,
         bool enableGBuffer = false,
         const DeferredLighting* lighting = nullptr,
-        PlanPresentationGraph planner = nullptr,
         const PresentationSpec* spec = nullptr,
         DescriptorHeapTable* heapBinding = nullptr,
         DeviceResources* resources = nullptr,
@@ -168,7 +166,6 @@ private:
     struct Image {
         VkImage handle = VK_NULL_HANDLE; // Owned by the swapchain.
         VkImageView view = VK_NULL_HANDLE;
-        PresentationImageState state{};
     };
 
     struct Readback {
@@ -254,80 +251,19 @@ private:
         const std::vector<std::uint32_t>& fragmentCode,
         VkPipeline& output,
         PipelineKind kind = PipelineKind::DirectGeometry);
-    std::expected<void, core::Error> createLightingLayout();
-    std::expected<void, core::Error> createPersistentLightingResources();
-    std::expected<void, core::Error> createShadowPipeline(
-        bool indirect,
-        const std::vector<std::uint32_t>& vertexCode,
-        VkPipelineLayout layout,
-        VkPipeline& output);
-    std::expected<void, core::Error>
-    writeAttachmentHeapDescriptorsForSlot(std::size_t frameIndex, const ViewportResources& vp);
-    void resetAttachmentHeapDescriptors() noexcept;
-    std::expected<void, core::Error>
-    writeEnvironmentHeapDescriptors(const StaticSceneDraw::Environment& environment);
-    void resetEnvironmentHeapDescriptors() noexcept;
-    std::expected<void, core::Error> writeShadowHeapDescriptors();
-    void resetShadowHeapDescriptors() noexcept;
-    std::expected<void, core::Error>
-    writeLightingFrame(std::size_t frameIndex, VkExtent2D sceneExtent, bool activeShadows);
     void writeTimestamp(
         VkCommandBuffer commands,
         VkQueryPool pool,
         TimestampSlot slot,
         VkPipelineStageFlags2 stage) const noexcept;
     void harvestTimestamps(Frame& frame) noexcept;
-    void recordShadow(
-        VkCommandBuffer commands,
-        VkQueryPool queryPool,
-        const Image& output,
-        const ViewportResources* viewport,
-        const PresentationGraphPlan& plan) const;
-    void recordGeometryPass(
+    void recordForwardPass(
         Frame& frame,
         const Image& image,
         const ViewportResources* viewport,
         VkExtent2D sceneExtent,
         float inverseAspect,
-        bool capture,
-        const PresentationGraphPlan* plan,
         VkDependencyInfo& outputDependency) const;
-    void recordDeferredLightingPass(
-        VkCommandBuffer commands,
-        VkQueryPool queryPool,
-        const Image& output,
-        const ViewportResources& viewport,
-        const PresentationGraphPlan& plan) const;
-    void recordSkyboxPass(
-        VkCommandBuffer commands,
-        VkQueryPool queryPool,
-        const Image& output,
-        const ViewportResources& viewport,
-        const PresentationGraphPlan& plan) const;
-    void recordDisplayPass(
-        VkCommandBuffer commands,
-        VkQueryPool queryPool,
-        const Image& output,
-        const ViewportResources& viewport,
-        bool editorViewport,
-        const PresentationGraphPlan& plan,
-        DebugViewMode effectiveView) const;
-    void recordOverlayPass(
-        Frame& frame,
-        const Image& image,
-        const ViewportResources* viewport,
-        bool editorViewport,
-        const PresentationGraphPlan* plan,
-        const OverlayDrawList* overlay) const;
-    void recordLighting(
-        VkCommandBuffer commands,
-        VkQueryPool queryPool,
-        const Image& output,
-        const ViewportResources& viewport,
-        bool editorViewport,
-        bool activeSkybox,
-        const PresentationGraphPlan& plan,
-        DebugViewMode effectiveView) const;
     std::expected<void, core::Error> createReadback(VkPhysicalDevice physical, Readback& readback);
     std::expected<void, core::Error> readScreenshot(Frame& frame, FrameScreenshot& screenshot);
     void copyRawProbes(
@@ -340,20 +276,8 @@ private:
         const ViewportResources* viewport,
         bool editorViewport,
         VkBuffer capture,
-        const PresentationGraphPlan* plan,
         const OverlayDrawList* overlay,
         bool overlayActive);
-    void recordGraphBarriers(
-        VkCommandBuffer commands,
-        const Image& output,
-        const ViewportResources* viewport,
-        const PresentationGraphPlan& plan,
-        PresentationPass pass) const;
-    bool validGraphPlan(
-        const PresentationGraphPlan& plan,
-        const ViewportResources* viewport,
-        bool sceneActive,
-        bool capture) const;
     VkResult drain(Frame& frame, std::uint64_t timeout);
     std::optional<core::Error> drainFrames();
 
@@ -370,7 +294,6 @@ private:
     bool m_deferCapture = false;
     bool m_enableGBuffer = false;
     PresentationSpec m_spec{};
-    PlanPresentationGraph m_planPresentation = nullptr;
     const DeferredLighting* m_lighting = nullptr;
     VkSampler m_lightingSampler = VK_NULL_HANDLE;
     VkSampler m_environmentSampler = VK_NULL_HANDLE;
@@ -387,7 +310,6 @@ private:
     VkPipeline m_indirectShadowPipeline = VK_NULL_HANDLE;
     std::array<StaticSceneDraw::UniformBuffer, 2> m_lightingFrames{};
     std::array<StaticSceneDraw::Attachment, 2> m_shadowDepth{};
-    std::array<PresentationImageState, 2> m_shadowStates{};
     FrameView m_frameView{};
     DirectionalLightingState m_lightingState{};
     SkySettings m_skySettings{};

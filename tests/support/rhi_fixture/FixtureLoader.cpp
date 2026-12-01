@@ -405,12 +405,24 @@ VKAPI_ATTR VkResult VKAPI_CALL fixtureCreateDevice(
     if (spec.dynamicRendering == "missing" || (first && spec.dynamicRendering == "first-missing")) {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    const auto* core13 = static_cast<const VkPhysicalDeviceVulkan13Features*>(info->pNext);
-    if (core13 == nullptr ||
-        core13->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES ||
-        core13->dynamicRendering != VK_TRUE || core13->synchronization2 != VK_TRUE ||
-        info->queueCreateInfoCount != 1 || info->pQueueCreateInfos[0].queueFamilyIndex != 1 ||
-        info->pQueueCreateInfos[0].queueCount != 1) {
+    const VkPhysicalDeviceVulkan13Features* core13 = nullptr;
+    for (const auto* node = static_cast<const VkBaseInStructure*>(info->pNext); node != nullptr;
+         node = node->pNext) {
+        if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
+            core13 = reinterpret_cast<const VkPhysicalDeviceVulkan13Features*>(node);
+            break;
+        }
+    }
+    bool hasGraphicsQueue = false;
+    for (std::uint32_t i = 0u; i < info->queueCreateInfoCount; ++i) {
+        if (info->pQueueCreateInfos[i].queueFamilyIndex == 1u &&
+            info->pQueueCreateInfos[i].queueCount >= 1u) {
+            hasGraphicsQueue = true;
+            break;
+        }
+    }
+    if (core13 == nullptr || core13->dynamicRendering != VK_TRUE ||
+        core13->synchronization2 != VK_TRUE || !hasGraphicsQueue) {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     if (fixtureMessenger.pfnUserCallback != nullptr) {
@@ -466,6 +478,9 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fixtureGetDeviceProcAddr(VkDevice, cons
     }
     const Spec spec = currentSpec();
     const std::string_view requested(name);
+    if (requested == "vkDestroyDevice") {
+        return reinterpret_cast<PFN_vkVoidFunction>(&fixtureDestroyDevice);
+    }
     if (requested == "vkWriteResourceDescriptorsEXT" ||
         requested == "vkWriteSamplerDescriptorsEXT" || requested == "vkCmdBindResourceHeapEXT" ||
         requested == "vkCmdBindSamplerHeapEXT") {

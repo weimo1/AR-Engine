@@ -95,11 +95,6 @@ public:
     VkDescriptorSetLayout layout() const noexcept {
         return m_setLayout;
     }
-    void cull(
-        const Scene& scene,
-        VkCommandBuffer command,
-        std::size_t slot,
-        const PresentationGraphPlan& graph) const;
     void draw(
         const Scene& scene,
         VkCommandBuffer command,
@@ -112,12 +107,6 @@ public:
         std::size_t slot,
         VkPipelineLayout layout,
         const std::array<float, 16>& lightViewProj) const;
-    void barrier(
-        const Scene& scene,
-        VkCommandBuffer command,
-        std::size_t slot,
-        const PresentationGraphPlan& graph,
-        IndirectPhase phase) const;
     std::expected<FrameScreenshot::IndirectVisibility, core::Error>
     visibility(const Scene& scene, std::size_t slot);
     std::expected<IndirectCountSample, core::Error>

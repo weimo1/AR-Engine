@@ -66,29 +66,6 @@ std::unexpected<core::Error> invalid(const char* reason) {
             core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, reason, {}});
 }
 
-struct Scope {
-    VkPipelineStageFlags2 stage;
-    VkAccessFlags2 access;
-};
-
-Scope scope(IndirectUse use) {
-    switch (use) {
-    case IndirectUse::Clear:
-        return {VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
-    case IndirectUse::ComputeWrite:
-        return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
-    case IndirectUse::ComputeReadWrite:
-        return {
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
-    case IndirectUse::DrawRead:
-        return {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT};
-    case IndirectUse::HostRead:
-        return {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
-    }
-    std::unreachable();
-}
-
 } // namespace
 
 StaticSceneIndirect::~StaticSceneIndirect() {
@@ -627,85 +604,6 @@ std::expected<StaticSceneIndirect::CpuCullTiming, core::Error> StaticSceneIndire
     const auto end = std::chrono::steady_clock::now();
     const double cullMs = std::chrono::duration<double, std::milli>(end - start).count();
     return CpuCullTiming{culled.visibleCount, culled.drawCount, scene.capacity, cullMs};
-}
-
-void StaticSceneIndirect::barrier(
-    const Scene& scene,
-    VkCommandBuffer command,
-    std::size_t slot,
-    const PresentationGraphPlan& graph,
-    IndirectPhase phase) const {
-    const auto& frame = scene.frames[slot];
-    std::array<VkBufferMemoryBarrier2, 2> barriers{
-        VkBufferMemoryBarrier2{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2},
-        VkBufferMemoryBarrier2{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2}};
-    const std::array buffers{frame.commands.buffer, frame.counts.buffer};
-    for (const auto& item : graph.indirectBarriers[std::to_underlying(phase)]) {
-        const auto index = std::to_underlying(item.resource);
-        auto& barrier = barriers[index];
-        const auto source = scope(item.source);
-        const auto destination = scope(item.destination);
-        barrier.srcStageMask |= source.stage;
-        barrier.srcAccessMask |= source.access;
-        barrier.dstStageMask |= destination.stage;
-        barrier.dstAccessMask |= destination.access;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = buffers[index];
-        barrier.size = VK_WHOLE_SIZE;
-    }
-    auto used = std::ranges::remove_if(barriers, [](const auto& item) { return !item.buffer; });
-    if (used.begin() != barriers.begin()) {
-        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dependency.bufferMemoryBarrierCount =
-            static_cast<std::uint32_t>(used.begin() - barriers.begin());
-        dependency.pBufferMemoryBarriers = barriers.data();
-        vkCmdPipelineBarrier2(command, &dependency);
-    }
-}
-
-void StaticSceneIndirect::cull(
-    const Scene& scene,
-    VkCommandBuffer command,
-    std::size_t slot,
-    const PresentationGraphPlan& graph) const {
-    const auto& frame = scene.frames[slot];
-    vkCmdFillBuffer(command, frame.counts.buffer, 0, VK_WHOLE_SIZE, 0);
-    if (!scene.objectIds.empty()) {
-        barrier(scene, command, slot, graph, IndirectPhase::Cull);
-        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
-        const auto count = static_cast<std::uint32_t>(scene.objectIds.size());
-        if (m_heapBindings) {
-            struct ComputeHeapPush {
-                std::uint32_t count;
-                std::uint32_t capacity;
-                std::uint32_t frameSlot;
-            };
-            static_assert(sizeof(ComputeHeapPush) == 12);
-            const ComputeHeapPush push{count, scene.capacity, static_cast<std::uint32_t>(slot)};
-            VkPushDataInfoEXT pushInfo{VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT};
-            pushInfo.offset = 0;
-            pushInfo.data = {&push, sizeof(push)};
-            m_heapBindings->dispatch().cmdPushData(command, &pushInfo);
-        } else {
-            struct {
-                std::uint32_t count, capacity;
-            } push{count, scene.capacity};
-            vkCmdBindDescriptorSets(
-                command,
-                VK_PIPELINE_BIND_POINT_COMPUTE,
-                m_computeLayout,
-                0,
-                1,
-                &frame.set,
-                0,
-                nullptr);
-            vkCmdPushConstants(
-                command, m_computeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-        }
-        vkCmdDispatch(command, (count + 63) / 64, 1, 1);
-    }
-    barrier(scene, command, slot, graph, IndirectPhase::Geometry);
 }
 
 void StaticSceneIndirect::draw(

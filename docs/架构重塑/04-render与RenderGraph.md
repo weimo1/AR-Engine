@@ -10,7 +10,7 @@
 
 | 现存问题 | 实测代码位置 | 重构目标 |
 | --- | --- | --- |
-| **Render Pass 退化为枚举壳** | [GBufferPass.cpp](../../engine/render/src/passes/GBufferPass.cpp)（53 行）仅填写硬编码 `rhi::PresentationImage` 枚举，真实录制却困在 `engine/rhi/src/vulkan/passes/` | 全部效果 Pass 回归 `engine/render/src/passes/`，在同一 `.h/.cpp` 内自主声明 `RenderGraph` 资源并直接调用 `rhi::CommandContext` 录制 |
+| **Render Pass 退化为枚举壳** | 原 `engine/render/src/passes/GBufferPass.cpp`（53 行）仅填写硬编码 `rhi::PresentationImage` 枚举，真实录制却困在 `engine/rhi/src/vulkan/passes/` | 全部效果 Pass 回归 `engine/render/src/passes/`，在同一 `.h/.cpp` 内自主声明 `RenderGraph` 资源并直接调用 `rhi::CommandContext` 录制 |
 | **静态 `RenderGraph` 无执行权** | [RenderGraph.h](../../engine/render/include/render/RenderGraph.h) 只能对写死的图像索引表做屏障检查，不支持 Buffer 节点、动态瞬态资源申请、死 Pass 裁剪与回调执行 | 升级为运行在 `core::FrameLinearArena` 上的**动态 `RenderGraph`**：支持 Image + Buffer、瞬态池自动借还、死 Pass 裁剪、子资源级 Sync2 屏障自动推导与顺序执行 |
 | **GPU 场景数据错留 RHI 且全量上传** | `engine/rhi/src/vulkan/resources/StaticSceneDraw.cpp`（889 行）、`StaticSceneIndirect.cpp`（809 行）、`GpuCull.cpp`（359 行） | 整体迁入 `ar_render`，拆解为独立子池组成的 `render::RenderWorld`，基于 `SceneDelta` 实现**分帧槽（Per-Frame-Slot）局部脏块增量上传** |
 | **视图与 UI 概念混在 RHI** | `rhi/Overlay.h`、`rhi/PresentationSpec.h` 与视口管理全部在 RHI 内 | 回收 `ViewDesc`（支持主视口/阴影/缩略图/离线抓帧多视图）与 `OverlayDrawList` 值类型至 `ar_render` |

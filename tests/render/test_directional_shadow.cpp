@@ -15,7 +15,6 @@
 
 #include "assets/StaticAssetCache.h"
 #include "render/DirectionalShadow.h"
-#include "render/PresentationGraph.h"
 #include "render/StaticSceneRenderer.h"
 #include "scene/StaticScene.h"
 
@@ -354,59 +353,5 @@ TEST_CASE(
             REQUIRE_FALSE(bad.has_value());
             CHECK(bad.error().stage == ar::scene::FileStage::Validate);
         }
-    }
-
-    SECTION("PresentationGraph plans ShadowDepth Sync2 barriers only when shadows are enabled") {
-        using namespace ar::rhi;
-        PresentationGraphInput off{};
-        off.lighting = true;
-        off.shadows = false;
-        const auto planOff = ar::render::planPresentationGraph(off);
-        REQUIRE(planOff.has_value());
-        CHECK(planOff->barriers[std::to_underlying(PresentationPass::Shadow)].empty());
-        for (const auto& passBarriers : planOff->barriers) {
-            for (const auto& barrier : passBarriers) {
-                CHECK(barrier.image != PresentationImage::ShadowDepth);
-            }
-        }
-
-        PresentationGraphInput on{};
-        on.lighting = true;
-        on.shadows = true;
-        const auto planOn = ar::render::planPresentationGraph(on);
-        REQUIRE(planOn.has_value());
-
-        const auto& shadowBarriers = planOn->barriers[std::to_underlying(PresentationPass::Shadow)];
-        REQUIRE(shadowBarriers.size() == 1u);
-        CHECK(shadowBarriers[0].image == PresentationImage::ShadowDepth);
-        CHECK(shadowBarriers[0].after == GraphLayout::DepthAttachment);
-        CHECK(shadowBarriers[0].discard);
-        CHECK((shadowBarriers[0].destination & std::to_underlying(GraphUsage::DepthWrite)) != 0u);
-
-        const auto& lightingBarriers =
-            planOn->barriers[std::to_underlying(PresentationPass::Lighting)];
-        bool foundShadowRead = false;
-        for (const auto& barrier : lightingBarriers) {
-            if (barrier.image == PresentationImage::ShadowDepth) {
-                foundShadowRead = true;
-                CHECK(barrier.before == GraphLayout::DepthAttachment);
-                CHECK(barrier.after == GraphLayout::ShaderRead);
-                CHECK_FALSE(barrier.discard);
-                CHECK((barrier.source & std::to_underlying(GraphUsage::DepthWrite)) != 0u);
-                CHECK((barrier.destination & std::to_underlying(GraphUsage::FragmentSample)) != 0u);
-            }
-        }
-        CHECK(foundShadowRead);
-        CHECK(
-            planOn->finalStates[std::to_underlying(PresentationImage::ShadowDepth)].layout ==
-            GraphLayout::ShaderRead);
-
-        // Shadows without lighting is rejected.
-        PresentationGraphInput invalid{};
-        invalid.lighting = false;
-        invalid.shadows = true;
-        const auto rejected = ar::render::planPresentationGraph(invalid);
-        REQUIRE_FALSE(rejected.has_value());
-        CHECK(rejected.error().category == ar::core::ErrorCategory::InvalidArguments);
     }
 }

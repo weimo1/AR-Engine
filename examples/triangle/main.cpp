@@ -123,23 +123,6 @@ bool writeScreenshot(const std::filesystem::path& path, const ar::rhi::FrameScre
     return written != 0 && static_cast<bool>(stream);
 }
 
-std::optional<std::vector<std::uint32_t>> readShader(const std::filesystem::path& path) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    const auto bytes = static_cast<std::streamoff>(input.tellg());
-    constexpr auto wordSize = static_cast<std::streamoff>(sizeof(std::uint32_t));
-    constexpr std::streamoff maxShaderBytes = 1 << 20;
-    if (bytes < 5 * wordSize || bytes > maxShaderBytes || bytes % wordSize != 0) {
-        std::fwprintf(stderr, L"Missing or invalid shader: %ls\n", path.c_str());
-        return std::nullopt;
-    }
-    std::vector<std::uint32_t> words(static_cast<std::size_t>(bytes / wordSize));
-    if (!input.seekg(0).read(reinterpret_cast<char*>(words.data()), bytes)) {
-        std::fwprintf(stderr, L"Could not read shader: %ls\n", path.c_str());
-        return std::nullopt;
-    }
-    return words;
-}
-
 void printError(const ar::core::Error& error) {
     std::fprintf(stderr, "%s: %s", ar::core::toString(error.category), error.message.c_str());
     if (error.origin) {
@@ -265,33 +248,6 @@ int wmain(int argc, wchar_t** argv) {
 
     const ar::app::StartupDisplayMode startupMode = ar::app::resolveStartupDisplayMode(*options);
     const bool interactive = (startupMode != ar::app::StartupDisplayMode::DirectAutomated);
-    auto gbufferVert = readShader(*shaderDir / "gbuffer.vert.spv");
-    auto gbufferFrag = readShader(*shaderDir / "gbuffer_bindless.frag.spv");
-    auto indirectVert = readShader(*shaderDir / "static_indirect.vert.spv");
-    auto indirectFrag = readShader(*shaderDir / "static_indirect.frag.spv");
-    auto indirectComp = readShader(*shaderDir / "static_indirect.comp.spv");
-    auto fullscreenVert = readShader(*shaderDir / "fullscreen.vert.spv");
-    auto lightingFrag = readShader(*shaderDir / "deferred_ibl_shadow.frag.spv");
-    auto displayFrag = readShader(*shaderDir / "display_sdr.frag.spv");
-    auto shadowDirectVert = readShader(*shaderDir / "shadow_direct.vert.spv");
-    auto shadowIndirectVert = readShader(*shaderDir / "shadow_indirect.vert.spv");
-    auto skyboxFrag = readShader(*shaderDir / "skybox.frag.spv");
-    if (!gbufferVert || !gbufferFrag || !indirectVert || !indirectFrag || !indirectComp ||
-        !fullscreenVert || !lightingFrag || !displayFrag || !shadowDirectVert ||
-        !shadowIndirectVert || !skyboxFrag) {
-        return 1;
-    }
-
-    std::optional<ar::rhi::OverlayShaders> overlayShaders;
-    if (interactive) {
-        auto overlayVert = readShader(*shaderDir / "overlay.vert.spv");
-        auto overlayFrag = readShader(*shaderDir / "overlay.frag.spv");
-        if (!overlayVert || !overlayFrag) {
-            return 1;
-        }
-        overlayShaders.emplace(
-            ar::rhi::OverlayShaders{std::move(*overlayVert), std::move(*overlayFrag)});
-    }
 
     ar::runtime::RuntimeConfig config;
     config.mode = options->descriptorHeap ? ar::runtime::QueryMode::RequireProduct
@@ -305,27 +261,15 @@ int wmain(int argc, wchar_t** argv) {
     config.query.enableScreenshot =
         options->screenshot.has_value() || options->gbufferProbes.has_value();
     config.staticAssetRoot = *assetDir;
+    config.shaderDirectory = *shaderDir;
 
-    config.query.triangleShaders =
-        ar::rhi::TriangleShaders{std::move(*gbufferVert), std::move(*gbufferFrag)};
-    config.query.staticIndirect.emplace(
-        ar::rhi::StaticIndirectShaders{
-            {std::move(*indirectVert), std::move(*indirectFrag)},
-            std::move(*indirectComp),
-            UINT32_MAX});
-    config.query.deferredLighting.emplace(
-        ar::rhi::DeferredLighting{
-            std::move(*fullscreenVert),
-            std::move(*lightingFrag),
-            std::move(*displayFrag),
-            0.F,
-            true,
-            ar::rhi::ShadowMapConfig{
-                std::move(*shadowDirectVert),
-                std::move(*shadowIndirectVert),
-                kDefaultShadowResolution},
-            std::move(*skyboxFrag)});
-    config.query.overlayShaders = std::move(overlayShaders);
+    config.query.staticIndirect.emplace();
+    config.query.staticIndirect->capacity = UINT32_MAX;
+    config.query.deferredLighting.emplace();
+    config.query.deferredLighting->exposureEV = 0.F;
+    config.query.deferredLighting->environmentLighting = true;
+    config.query.deferredLighting->shadow.emplace();
+    config.query.deferredLighting->shadow->resolution = kDefaultShadowResolution;
 
     config.window.emplace();
     config.window->title = "AR Engine";

@@ -6,13 +6,12 @@ add_library(ar_render STATIC
     src/EnvironmentLighting.cpp
     src/FreeCameraController.cpp
     src/OpaqueMaterial.cpp
-    src/PresentationGraph.cpp
     src/PresentationSpec.cpp
     src/RenderPipeline.cpp
     src/Renderer.cpp
+    src/world/EnvironmentResources.cpp
     src/world/GpuResources.cpp
     src/world/SceneResources.cpp
-    src/RenderGraph.cpp
     src/graph/RgCompiler.cpp
     src/graph/RgExecutor.cpp
     src/graph/RgResources.cpp
@@ -22,18 +21,12 @@ add_library(ar_render STATIC
     src/passes/CpuCullReference.cpp
     src/passes/GpuCullPass.cpp
     src/passes/DeferredLightingPassNode.cpp
-    src/passes/DeferredLightingPass.cpp
-    src/passes/DisplayPass.cpp
     src/passes/DisplayPassNode.cpp
     src/passes/MipChainPass.cpp
-    src/passes/GBufferPass.cpp
     src/passes/GBufferPassNode.cpp
-    src/passes/OverlayPass.cpp
     src/passes/OverlayPassNode.cpp
     src/passes/ShadowPassNode.cpp
     src/passes/SkyboxPassNode.cpp
-    src/passes/ShadowPass.cpp
-    src/passes/SkyboxPass.cpp
 )
 target_include_directories(ar_render
     PUBLIC

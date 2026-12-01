@@ -153,6 +153,37 @@ Device::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostics) {
     }
     impl->timestamps = std::move(*timestamps);
 
+    const DeviceCaps& caps = impl->vulkan.caps();
+    if (caps.validationEnabled) {
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.validation.enabled",
+             "Vulkan validation layers enabled",
+             std::nullopt}));
+    }
+    if (caps.bindingBackend == BindingBackend::DescriptorHeap14) {
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.device.descriptor-heap.enabled",
+             "Vulkan 1.4 VK_EXT_descriptor_heap enabled",
+             std::nullopt}));
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.binding.heap.ready",
+             "Descriptor Heap binding backend ready",
+             std::nullopt}));
+    } else {
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.binding.set.ready",
+             "Descriptor Set binding backend ready",
+             std::nullopt}));
+    }
+
     return std::unique_ptr<Device>(new Device(std::move(impl)));
 }
 

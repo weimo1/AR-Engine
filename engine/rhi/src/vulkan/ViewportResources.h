@@ -9,7 +9,6 @@
 
 #include "core/Error.h"
 #include "resources/DeviceResources.h"
-#include "rhi/PresentationGraph.h"
 #include "rhi/PresentationSpec.h"
 
 namespace ar::rhi::detail {
@@ -27,7 +26,6 @@ struct ViewportResources {
         std::array<Attachment, 4> gbuffer{};
         Attachment hdr{};
         Attachment viewportColor{};
-        PresentationStates graphStates{};
         VkDescriptorSet directSet = VK_NULL_HANDLE;
         VkDescriptorSet displaySet = VK_NULL_HANDLE;
         VkDescriptorSet skyboxSet = VK_NULL_HANDLE;

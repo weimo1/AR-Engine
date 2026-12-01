@@ -869,6 +869,8 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
     // Freeze immutable DeviceCaps once at startup
     DeviceCaps& caps = result.m_caps;
     caps.apiVersion = sel.properties.apiVersion;
+    caps.loaderApiVersion = *loaderVersion;
+    caps.requestedApiVersion = desc.requestedApi;
     caps.vendorId = sel.properties.vendorID;
     caps.deviceId = sel.properties.deviceID;
     caps.driverVersion = sel.properties.driverVersion;
@@ -922,6 +924,7 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
         enabled12.descriptorBindingStorageBufferUpdateAfterBind == VK_TRUE;
     caps.supportsUniformBufferUpdateAfterBind =
         enabled12.descriptorBindingUniformBufferUpdateAfterBind == VK_TRUE;
+    caps.physicalDeviceSupportsDescriptorHeap = sel.hasHeapCandidate;
     if (useHeap) {
         caps.descriptorHeap = sel.heapLimits;
     }

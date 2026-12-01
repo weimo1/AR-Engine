@@ -30,7 +30,6 @@ void ViewportResources::destroy() noexcept {
             slot.directSet = VK_NULL_HANDLE;
             slot.displaySet = VK_NULL_HANDLE;
             slot.skyboxSet = VK_NULL_HANDLE;
-            slot.graphStates = {};
         }
     } else {
         slots = {};

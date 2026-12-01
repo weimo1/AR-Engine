@@ -222,6 +222,26 @@ std::expected<SwapchainStatus, core::Error> Swapchain::Impl::recreate(Extent2D r
         }
         fs.lastSubmit = {};
     }
+    if (hasPendingAcquire && acquiredSyncIndex < frameSyncs.size()) {
+        // An abandoned acquire left imageAvailable signaled without a matching queue wait;
+        // binary semaphores cannot be host-reset, so destroy and recreate it unsignaled.
+        auto& abandoned = frameSyncs[acquiredSyncIndex];
+        if (abandoned.imageAvailable != VK_NULL_HANDLE) {
+            tbl.vkDestroySemaphore(vulkan->vkDevice(), abandoned.imageAvailable, nullptr);
+            abandoned.imageAvailable = VK_NULL_HANDLE;
+            VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+            const VkResult sres =
+                tbl.vkCreateSemaphore(vulkan->vkDevice(), &sci, nullptr, &abandoned.imageAvailable);
+            if (sres != VK_SUCCESS) {
+                return std::unexpected(swapError(
+                    core::ErrorCategory::InitializationFailed,
+                    core::ErrorStage::Output,
+                    "vkCreateSemaphore(recreate imageAvailable) failed: " +
+                        detail::vkResultName(sres),
+                    vkOrigin(sres)));
+            }
+        }
+    }
     hasPendingAcquire = false;
     acquiredImageIndex = UINT32_MAX;
 
@@ -586,6 +606,15 @@ std::expected<SwapchainAcquireResult, core::Error> Swapchain::acquireNextImage()
     m_impl->acquiredImageIndex = imgIdx;
 
     const auto& swImg = m_impl->swapImages[imgIdx];
+    const ImageStateDelta acquiredDelta{
+        swImg.imageHandle,
+        SubresourceRange{ImageAspect::Color, 0u, 1u, 0u, 1u},
+        SubresourceState{
+            ImageLayout::Undefined,
+            PipelineStage::ColorAttachmentOutput | PipelineStage::Transfer,
+            AccessFlags::None,
+            m_impl->vulkan->caps().graphicsQueueFamily}};
+    detail::RhiAccess::impl(*m_impl->images).publishSubmittedStates(std::span{&acquiredDelta, 1u});
     return SwapchainAcquireResult{
         res == VK_SUBOPTIMAL_KHR ? SwapchainStatus::Suboptimal : SwapchainStatus::Ok,
         swImg.imageHandle,

@@ -13,20 +13,16 @@ from tempfile import TemporaryDirectory
 
 EXPECTED_PRODUCT_SHADERS = sorted(
     [
-        "gbuffer.vert",
-        "gbuffer_bindless.frag",
-        "static_indirect.vert",
-        "static_indirect.frag",
-        "static_indirect.comp",
-        "shadow_direct.vert",
-        "shadow_indirect.vert",
         "fullscreen.vert",
-        "deferred_ibl.frag",
-        "deferred_ibl_shadow.frag",
-        "skybox.frag",
-        "display_sdr.frag",
-        "overlay.vert",
-        "overlay.frag",
+        "render_deferred.frag",
+        "render_display.frag",
+        "render_overlay.frag",
+        "render_overlay.vert",
+        "render_scene_cull.comp",
+        "render_scene_gbuffer.frag",
+        "render_scene_gbuffer.vert",
+        "render_scene_shadow.vert",
+        "render_skybox.frag",
     ]
 )
 

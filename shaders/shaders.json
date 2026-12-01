@@ -109,7 +109,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "gbuffer.frag",
@@ -129,7 +129,7 @@
       "target_env": "vulkan1.3",
       "defines": {"AR_BINDLESS_MATERIALS": 1},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "static_indirect.vert",
@@ -139,7 +139,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "static_indirect.comp",
@@ -149,7 +149,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": ["--target-spv=spv1.5"],
-      "product": true
+      "product": false
     },
     {
       "id": "static_indirect.frag",
@@ -159,7 +159,7 @@
       "target_env": "vulkan1.3",
       "defines": {"AR_BINDLESS_MATERIALS": 1, "AR_STATIC_INDIRECT": 1},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "shadow_direct.vert",
@@ -169,7 +169,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "shadow_indirect.vert",
@@ -179,7 +179,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "fullscreen.vert",
@@ -209,7 +209,7 @@
       "target_env": "vulkan1.3",
       "defines": {"AR_ENVIRONMENT_LIGHTING": 1},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "deferred_shadow.frag",
@@ -229,7 +229,7 @@
       "target_env": "vulkan1.3",
       "defines": {"AR_ENVIRONMENT_LIGHTING": 1, "AR_SHADOW_MAP": 1},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "skybox.frag",
@@ -239,7 +239,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "display_sdr.frag",
@@ -249,7 +249,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "overlay.vert",
@@ -259,7 +259,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "overlay.frag",
@@ -269,7 +269,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": true
+      "product": false
     },
     {
       "id": "rhi_bindless_parity.comp",
@@ -339,7 +339,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": false
+      "product": true
     },
     {
       "id": "render_overlay.vert",
@@ -349,7 +349,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": false
+      "product": true
     },
     {
       "id": "render_overlay.frag",
@@ -359,7 +359,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": false
+      "product": true
     },
     {
       "id": "render_scene_cull.comp",
@@ -371,7 +371,7 @@
       "extra_flags": [
         "--target-spv=spv1.5"
       ],
-      "product": false
+      "product": true
     },
     {
       "id": "render_scene_gbuffer.vert",
@@ -381,7 +381,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": false
+      "product": true
     },
     {
       "id": "render_scene_gbuffer.frag",
@@ -391,7 +391,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": false
+      "product": true
     },
     {
       "id": "render_scene_shadow.vert",
@@ -401,7 +401,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": false
+      "product": true
     },
     {
       "id": "render_deferred.frag",
@@ -411,7 +411,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": false
+      "product": true
     },
     {
       "id": "render_skybox.frag",
@@ -421,7 +421,7 @@
       "target_env": "vulkan1.3",
       "defines": {},
       "extra_flags": [],
-      "product": false
+      "product": true
     },
     {
       "id": "render_mip.frag",

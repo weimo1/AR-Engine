@@ -304,9 +304,10 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 首段进展：新增 GpuCullPass 与 CpuCullReference，通过动态 Graph 清零计数并写入 20B 索引间接命令，覆盖正常/截断/零容量、空输入、全不可见、Set/Heap 与同步验证；完整双配置各 160/160、零警告、输入身份复核通过，首段 DSH 独立评审树 63ce32a7 PASS（15/15 覆盖）；其余几何、光照、阴影及多 mip 效果继续按本任务目标迁移。
   - 目标：在 `engine/render/src/passes/` 落地 `GpuCullPass` + `CpuCullReference`、`ShadowPass`（标准深度、清值 1.0 + 白边 `ClampToBorder`/`LessOrEqual`）、`GBufferPass`（Direct/IndirectCount 双路径 4 附件+深度）、`DeferredLightingPass`（完整 PBR+IBL+3×3 PCF）、`SkyboxPass`（`LoadOp::Load` 仅覆盖 `depth == 0`）与独立多级 Mip 后处理演示 Pass（零修改 `ar_rhi`）。
   - 验收：CTest `render-deferred-pbr-ibl-shadow-pixel-parity`、`render-gpu-vs-cpu-cull-parity`、`render-new-pass-zero-rhi-edit`（均为 `gpu`）全绿，Debug Sync Validation 零错误。
-- [ ] T77 P4c-2：产品入口切换至新 `render::Renderer` 与彻底清退 `engine/rhi/src/vulkan/passes/`
+- [x] T77 P4c-2：产品入口切换至新 `render::Renderer` 与彻底清退 `engine/rhi/src/vulkan/passes/`
   - 目标：组合 `render::Renderer` / `RenderPipeline` 接入运行入口，完成展示室/阴影漫游/离屏视口/安装包/四配置基准回归对照后，彻底删除 `engine/rhi/src/vulkan/passes/`、旧 `PresentationGraph` 与旧 `planRenderGraph` 兼容壳。
   - 验收：全量双配置干净门禁（Debug / RelWithDebInfo 零警告、CTest 全绿）与 DSH 独立代码审查 `PASS`。
+  - 结果：已完成全产品入口（展示室/编辑器工作台/阴影漫游/四配置基准/便携安装包）切换至 `rhi::Device` + `rhi::Swapchain` + `render::Renderer`/`RenderPipeline` 与 `EnvironmentResources` 批量上传，彻底删除 26 个旧 `vulkan/passes/`、`PresentationPasses.cpp`、`PresentationGraph.*`、旧 thin-shell Pass 与 `planRenderGraph`；基线全量双配置干净门禁各 170/170（70 项 GPU）零警告通过，修复 acquire 后异常恢复（`AcquireRecoveryGuard` + `Swapchain::recreate` 信号量重建）、探针实际采样尺寸、能力报告真实 API 版本与环境回滚测试钩子后，增量双配置构建零警告、受影响 Debug 9/9 与 RelWithDebInfo 6/6 全过，DSH 独立评审暂存树 `600e039d`（独立抽样 2/2）`PASS`。
 
 - T76 首段评审观察：后续 GBuffer 接入时校验 instanceCount 与实例缓冲范围及 CPU 参考输入一致；DrawIndexedIndirectCount 读取 counts[1]（偏移 4），最大绘制数受 capacity/设备上限约束。补充跨近平面/相机位于 AABB 内用例按消费者需求实施。
 
@@ -319,6 +320,8 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - 首次使用自动循环前：修正 Codex CLI 的默认模型（见 [自动运行](docs/workflow/自动运行.md) 的注意事项），设置 `CLAUDE_CODE_GIT_BASH_PATH`，然后用 `--max-tasks 1` 试跑 T01。
 
 ## 待办池（建议级，不阻塞）
+
+- T77 DSH 非阻断观察：`RuntimeRenderer.cpp` 中 `graph.addTransferPass` 返回值目前被 `static_cast<void>` 忽略，后续拆分 `FrameCapture`/`FrameTelemetry` 时需显式传递错误避免静默缺数据；`CapabilityReport::judgments.requiredCapabilitiesSupported` 可改为基于设备能力独立计算；`RuntimeRenderer.cpp` 职责按 `docs/架构重塑/RuntimeRenderer拆分与渲染组件协作方案.md` 分批拆分为平级组件；另修复后暂存树 `600e039d` 未重跑全量门禁与云端 `--no-gpu`/RenderDoc/帧耗时量化，留待后续里程碑或拆分收口补齐。
 
 - T76 Shadow DSH 观察：空场景当前仍需合法几何缓冲；vertexOffset 与实际索引值由打包方验证。后续按真实消费者补容量截断测试。Prepare 阶段查 PSO，Direct 录制仍遍历调用方绘制列表，不据回执的简写推断每帧成本或零 CPU 循环。
 

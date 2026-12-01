@@ -274,17 +274,12 @@ std::optional<core::Error> validateRequest(const QueryConfig& config) {
             }
         }
     }
-    if (config.enableGBuffer && !config.enableStaticScene) {
+    if (config.enableGBuffer) {
         return makeError(
             core::ErrorCategory::InvalidArguments,
             core::ErrorStage::Validation,
-            "GBuffer requires static scene presentation");
-    }
-    if (config.enableGBuffer && (!config.presentationSpec || !config.planPresentation)) {
-        return makeError(
-            core::ErrorCategory::InvalidArguments,
-            core::ErrorStage::Validation,
-            "GBuffer presentation requires a presentation spec and graph planner");
+            "legacy RhiSession GBuffer presentation has been retired; use RuntimeSession / "
+            "render::Renderer");
     }
     if (config.presentationSpec) {
         const auto& spec = *config.presentationSpec;
@@ -363,8 +358,7 @@ std::optional<core::Error> validateRequest(const QueryConfig& config) {
         };
         const bool cpuCull = config.staticIndirect->cullMode == StaticCullMode::CpuFrustum;
         if (!config.enableGBuffer || (!config.enableSetBinding && !config.enableDescriptorHeap) ||
-            !config.planPresentation || config.gpuDriven ||
-            !validShader(config.staticIndirect->graphics.vertex) ||
+            config.gpuDriven || !validShader(config.staticIndirect->graphics.vertex) ||
             !validShader(config.staticIndirect->graphics.fragment) ||
             (!cpuCull && !validShader(config.staticIndirect->compute)) ||
             (cpuCull && config.staticIndirect->cpuCull == nullptr)) {
@@ -1678,7 +1672,6 @@ struct RhiSession::Impl {
                     staticScene ? &*staticScene : nullptr,
                     config.enableGBuffer,
                     config.deferredLighting ? &*config.deferredLighting : nullptr,
-                    config.planPresentation,
                     config.presentationSpec ? &*config.presentationSpec : nullptr,
                     descriptorHeap ? &*descriptorHeap : nullptr,
                     presentationResources,

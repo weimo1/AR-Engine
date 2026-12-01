@@ -110,23 +110,6 @@ writeFileAtomic(const fs::path& destination, std::string_view data) {
     return {};
 }
 
-std::optional<std::vector<std::uint32_t>> readShaderWords(const fs::path& path) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    const auto bytes = static_cast<std::streamoff>(input.tellg());
-    constexpr auto wordSize = static_cast<std::streamoff>(sizeof(std::uint32_t));
-    constexpr std::streamoff maxShaderBytes = 1 << 20;
-    if (bytes < 5 * wordSize || bytes > maxShaderBytes || bytes % wordSize != 0) {
-        std::fwprintf(stderr, L"Missing or invalid shader: %ls\n", path.c_str());
-        return std::nullopt;
-    }
-    std::vector<std::uint32_t> words(static_cast<std::size_t>(bytes / wordSize));
-    if (!input.seekg(0).read(reinterpret_cast<char*>(words.data()), bytes)) {
-        std::fwprintf(stderr, L"Could not read shader: %ls\n", path.c_str());
-        return std::nullopt;
-    }
-    return words;
-}
-
 double linearQuantile(const std::vector<double>& sorted, double q) noexcept {
     if (sorted.empty()) {
         return 0.0;
@@ -676,40 +659,6 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
         }
     }
 
-    auto gbufferVert = readShaderWords(*shaderDir / "gbuffer.vert.spv");
-    auto gbufferFrag = readShaderWords(*shaderDir / "gbuffer_bindless.frag.spv");
-    auto indirectVert = readShaderWords(*shaderDir / "static_indirect.vert.spv");
-    auto indirectFrag = readShaderWords(*shaderDir / "static_indirect.frag.spv");
-    auto fullscreenVert = readShaderWords(*shaderDir / "fullscreen.vert.spv");
-    auto lightingFrag = readShaderWords(
-        *shaderDir / (config.shadows ? "deferred_ibl_shadow.frag.spv" : "deferred_ibl.frag.spv"));
-    auto displayFrag = readShaderWords(*shaderDir / "display_sdr.frag.spv");
-    if (!gbufferVert || !gbufferFrag || !indirectVert || !indirectFrag || !fullscreenVert ||
-        !lightingFrag || !displayFrag) {
-        return 1;
-    }
-
-    std::vector<std::uint32_t> indirectComp;
-    if (config.cullMode == rhi::StaticCullMode::GpuCompute) {
-        auto comp = readShaderWords(*shaderDir / "static_indirect.comp.spv");
-        if (!comp) {
-            return 1;
-        }
-        indirectComp = std::move(*comp);
-    }
-
-    std::optional<rhi::ShadowMapConfig> shadowCfg;
-    if (config.shadows) {
-        auto shadowDirect = readShaderWords(*shaderDir / "shadow_direct.vert.spv");
-        auto shadowIndirect = readShaderWords(*shaderDir / "shadow_indirect.vert.spv");
-        if (!shadowDirect || !shadowIndirect) {
-            return 1;
-        }
-        shadowCfg.emplace(
-            rhi::ShadowMapConfig{
-                std::move(*shadowDirect), std::move(*shadowIndirect), config.shadowResolution});
-    }
-
     runtime::RuntimeConfig rt;
     rt.mode = config.descriptorHeap ? runtime::QueryMode::RequireProduct
                                     : runtime::QueryMode::Development;
@@ -719,23 +668,19 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
     rt.query.enableSetBinding = !config.descriptorHeap;
     rt.query.enableGBuffer = true;
     rt.query.enableScreenshot = false; // No readbacks or screenshots during timing round!
-    rt.query.triangleShaders =
-        rhi::TriangleShaders{std::move(*gbufferVert), std::move(*gbufferFrag)};
-    rt.query.staticIndirect = rhi::StaticIndirectShaders{
-        {std::move(*indirectVert), std::move(*indirectFrag)},
-        std::move(indirectComp),
-        config.capacity,
-        config.cullMode,
-        nullptr,
-        true};
-    rt.query.deferredLighting = rhi::DeferredLighting{
-        std::move(*fullscreenVert),
-        std::move(*lightingFrag),
-        std::move(*displayFrag),
-        config.exposureEV,
-        true,
-        std::move(shadowCfg)};
+    rt.query.staticIndirect.emplace();
+    rt.query.staticIndirect->capacity = config.capacity;
+    rt.query.staticIndirect->cullMode = config.cullMode;
+    rt.query.staticIndirect->readIndirectCounts = true;
+    rt.query.deferredLighting.emplace();
+    rt.query.deferredLighting->exposureEV = config.exposureEV;
+    rt.query.deferredLighting->environmentLighting = true;
+    if (config.shadows) {
+        rt.query.deferredLighting->shadow.emplace();
+        rt.query.deferredLighting->shadow->resolution = config.shadowResolution;
+    }
     rt.staticAssetRoot = *assetDir;
+    rt.shaderDirectory = *shaderDir;
     rt.presentMode = config.presentMode;
     rt.window.emplace();
     rt.window->title = "AR Engine Benchmark";

@@ -21,20 +21,16 @@ from check_four_config_benchmark import verify_and_recompute_run
 from check_showroom_launch import parse_kv_stdout, verify_showroom_image
 
 EXPECTED_PRODUCT_SHADERS = [
-    "gbuffer.vert.spv",
-    "gbuffer_bindless.frag.spv",
-    "static_indirect.vert.spv",
-    "static_indirect.frag.spv",
-    "static_indirect.comp.spv",
-    "shadow_direct.vert.spv",
-    "shadow_indirect.vert.spv",
     "fullscreen.vert.spv",
-    "deferred_ibl.frag.spv",
-    "deferred_ibl_shadow.frag.spv",
-    "skybox.frag.spv",
-    "display_sdr.frag.spv",
-    "overlay.vert.spv",
-    "overlay.frag.spv",
+    "render_deferred.frag.spv",
+    "render_display.frag.spv",
+    "render_overlay.frag.spv",
+    "render_overlay.vert.spv",
+    "render_scene_cull.comp.spv",
+    "render_scene_gbuffer.frag.spv",
+    "render_scene_gbuffer.vert.spv",
+    "render_scene_shadow.vert.spv",
+    "render_skybox.frag.spv",
 ]
 
 ALLOWED_SYSTEM_DLL_PREFIXES = (
@@ -111,6 +107,12 @@ def verify_installed_layout(prefix: Path, build_dir: Path, configuration: str) -
             f"installed shaders mismatch:\nexpected={sorted(EXPECTED_PRODUCT_SHADERS)}\n"
             f"actual={actual_shaders}"
         )
+    if not (shader_dir / "shader-manifest.json").is_file():
+        raise RuntimeError(f"missing installed shader-manifest.json in {shader_dir}")
+    for spv_name in EXPECTED_PRODUCT_SHADERS:
+        meta_name = spv_name[:-4] + ".armeta"
+        if not (shader_dir / meta_name).is_file():
+            raise RuntimeError(f"missing installed shader metadata {meta_name} in {shader_dir}")
 
     # Cross-check every installed .spv against the requested configuration's shader manifest.
     manifest_path = build_dir / "shaders" / configuration / "shader-manifest.json"
@@ -352,7 +354,7 @@ def run(cmake_exe: str, build_dir: Path, configuration: str, output_root: Path) 
         broken = base / "broken-copy"
         shutil.copytree(install_prefix, broken)
         broken_exe = broken / "ar_engine.exe"
-        missing_shader = broken / "shaders" / "display_sdr.frag.spv"
+        missing_shader = broken / "shaders" / "render_display.frag.spv"
         shader_backup = missing_shader.read_bytes()
         missing_shader.unlink()
         miss_shader_proc = subprocess.run(
@@ -363,7 +365,7 @@ def run(cmake_exe: str, build_dir: Path, configuration: str, output_root: Path) 
             errors="replace",
             timeout=30,
         )
-        if miss_shader_proc.returncode != 1 or "display_sdr.frag.spv" not in miss_shader_proc.stderr:
+        if miss_shader_proc.returncode != 1 or "render_display.frag" not in miss_shader_proc.stderr:
             raise RuntimeError(
                 f"expected missing shader error, got exit={miss_shader_proc.returncode} "
                 f"stderr={miss_shader_proc.stderr!r}"

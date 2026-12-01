@@ -159,19 +159,16 @@ def verify_deployed_assets(exe_dir: Path, source_showroom: Path) -> None:
     deployed_shaders = exe_dir / "shaders"
     spv_files = sorted(p.name for p in deployed_shaders.glob("*.spv"))
     required_shaders = {
-        "static_indirect.vert.spv",
-        "static_indirect.comp.spv",
-        "static_indirect.frag.spv",
-        "shadow_direct.vert.spv",
-        "shadow_indirect.vert.spv",
         "fullscreen.vert.spv",
-        "deferred_direct.frag.spv",
-        "deferred_ibl.frag.spv",
-        "deferred_shadow.frag.spv",
-        "deferred_ibl_shadow.frag.spv",
-        "display_sdr.frag.spv",
-        "overlay.vert.spv",
-        "overlay.frag.spv",
+        "render_deferred.frag.spv",
+        "render_display.frag.spv",
+        "render_overlay.frag.spv",
+        "render_overlay.vert.spv",
+        "render_scene_cull.comp.spv",
+        "render_scene_gbuffer.frag.spv",
+        "render_scene_gbuffer.vert.spv",
+        "render_scene_shadow.vert.spv",
+        "render_skybox.frag.spv",
     }
     missing_shaders = sorted(required_shaders - set(spv_files))
     if missing_shaders:

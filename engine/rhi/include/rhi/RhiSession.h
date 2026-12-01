@@ -19,7 +19,6 @@
 #include "rhi/FrameTimings.h"
 #include "rhi/LoaderSource.h"
 #include "rhi/Overlay.h"
-#include "rhi/PresentationGraph.h"
 #include "rhi/PresentationSpec.h"
 #include "rhi/StaticSceneDraw.h"
 #include "rhi/Types.h"
@@ -167,7 +166,6 @@ struct QueryConfig {
     bool enableGBuffer = false;
     std::optional<DeferredLighting> deferredLighting;
     std::optional<PresentationSpec> presentationSpec;
-    PlanPresentationGraph planPresentation = nullptr;
     std::optional<StaticIndirectShaders> staticIndirect;
     std::optional<OverlayShaders> overlayShaders;
 };

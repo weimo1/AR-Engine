@@ -158,51 +158,9 @@ TEST_CASE(
         return config;
     };
 
-    // Missing both presentationSpec and planPresentation.
+    // Legacy RhiSession rejects GBuffer requests now that deferred rendering is owned by Renderer.
     {
         auto config = baseConfig();
-        auto opened = rhi::RhiSession::open(config, *session);
-        REQUIRE_FALSE(opened.has_value());
-        CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
-        CHECK(opened.error().error.stage == core::ErrorStage::Validation);
-    }
-
-    // Present spec but missing planPresentation.
-    {
-        auto config = baseConfig();
-        config.presentationSpec.emplace();
-        auto opened = rhi::RhiSession::open(config, *session);
-        REQUIRE_FALSE(opened.has_value());
-        CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
-        CHECK(opened.error().error.stage == core::ErrorStage::Validation);
-    }
-
-    // Misaligned probe layout is rejected before touching the loader.
-    {
-        auto config = baseConfig();
-        config.planPresentation = [](const rhi::PresentationGraphInput&)
-            -> std::expected<rhi::PresentationGraphPlan, core::Error> {
-            return rhi::PresentationGraphPlan{};
-        };
-        config.presentationSpec.emplace();
-        config.presentationSpec->probes.normalizedCoords = {{0.5F, 0.5F}};
-        config.presentationSpec->probes.sampleStrideBytes = 12u; // Not 8-byte aligned / too small.
-        auto opened = rhi::RhiSession::open(config, *session);
-        REQUIRE_FALSE(opened.has_value());
-        CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
-        CHECK(opened.error().error.stage == core::ErrorStage::Validation);
-    }
-
-    // Deferred lighting requires render-supplied display push-constant builder.
-    {
-        auto config = baseConfig();
-        config.planPresentation = [](const rhi::PresentationGraphInput&)
-            -> std::expected<rhi::PresentationGraphPlan, core::Error> {
-            return rhi::PresentationGraphPlan{};
-        };
-        config.presentationSpec.emplace();
-        config.deferredLighting =
-            rhi::DeferredLighting{validSpirv, validSpirv, validSpirv, 0.F, false};
         auto opened = rhi::RhiSession::open(config, *session);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);

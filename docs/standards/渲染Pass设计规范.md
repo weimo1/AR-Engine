@@ -28,7 +28,7 @@ flowchart TD
 
 ## 从现有阴影代码迁移
 
-这里涉及两个 Pass。**ShadowPass 写深度，DeferredLightingPass 读取深度并计算受光程度。** 当前 [render 声明](../../engine/render/src/passes/ShadowPass.cpp) 只登记写入；[旧 ShadowPass](../../engine/rhi/src/vulkan/passes/ShadowPass.cpp) 仍写固定 Heap 槽并录制深度绘制，[旧 DeferredLightingPass](../../engine/rhi/src/vulkan/passes/DeferredLightingPass.cpp) 在创建光照布局时创建采样器。迁移按下列顺序分责。
+这里涉及两个 Pass。**ShadowPass 写深度，DeferredLightingPass 读取深度并计算受光程度。** 早期迁移前，`engine/render/src/passes/ShadowPass.cpp` 只登记写入，`engine/rhi/src/vulkan/passes/ShadowPass.cpp` 写固定 Heap 槽并录制深度绘制，`engine/rhi/src/vulkan/passes/DeferredLightingPass.cpp` 在创建光照布局时创建采样器（现均已随 P4c-2 清退并由 [ShadowPassNode.cpp](../../engine/render/src/passes/ShadowPassNode.cpp) 与 [DeferredLightingPassNode.cpp](../../engine/render/src/passes/DeferredLightingPassNode.cpp) 接管）。迁移按下列顺序分责。
 
 1. **准备资源。** render 的阴影资源持有者按实际在途帧槽保留深度图的逻辑版本；创建或尺寸变化时通过 `ImageStore` 申请 `D32Sfloat` 深度附件兼采样图，按 depth aspect、mip 0、layer 0 取 2D 视图。身份由 `ImageViewHandle` 表达，identity swizzle 由后端填写。光照端复用同一深度版本。物理槽 `kHeapShadowImageBase + frame` 只用于读懂旧实现。[图像接口](../../engine/rhi/include/rhi/Image.h)
 2. **选择两种采样语义。** 旧光照代码中的 NEAREST + CLAMP_TO_EDGE 对应普通 GBuffer 读取，可取 `SamplerLibrary::preset(SamplerPreset::PointClamp)`。阴影比较沿用 D32 的过滤能力选择 linear 或 nearest、白色边界、ClampToBorder、LOD 0 和 LessOrEqual。当前 `ShadowCompareLinearClamp` 使用 ClampToEdge，迁移应按实际参数走 `SamplerDesc/getOrCreate`。若调用方缺格式过滤能力查询，补通用格式能力入口；每帧只借用准备好的 sampler。[原比较采样配置](../../engine/rhi/src/vulkan/PresentationUtil.h) · [RHI 采样器](../../engine/rhi/include/rhi/Sampler.h)

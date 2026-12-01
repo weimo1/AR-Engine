@@ -40,6 +40,8 @@ struct RawProbeCapture {
     std::vector<std::array<std::uint32_t, 2>> pixels;
     std::vector<std::byte> bytes;
     bool includesHdr = false;
+    std::uint32_t extentWidth = 0u;
+    std::uint32_t extentHeight = 0u;
 };
 
 struct DisplayPushParams {

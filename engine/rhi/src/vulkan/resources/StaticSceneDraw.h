@@ -47,13 +47,6 @@ public:
     bool readIndirectCountsEnabled() const noexcept {
         return m_indirect.has_value() && m_indirect->readIndirectCountsEnabled();
     }
-    IndirectProducer indirectProducer() const noexcept {
-        if (!m_indirect) {
-            return IndirectProducer::None;
-        }
-        return m_indirect->cullMode() == StaticCullMode::CpuFrustum ? IndirectProducer::Cpu
-                                                                    : IndirectProducer::GpuCompute;
-    }
     std::expected<UniformBuffer, core::Error> createUniformBuffer(std::size_t bytes);
     std::expected<void, core::Error>
     writeUniformBuffer(const UniformBuffer& buffer, std::span<const std::byte> data);
@@ -84,12 +77,8 @@ public:
         VkPipelineLayout layout,
         const std::array<float, 16>& lightViewProj,
         std::size_t frame) const;
-    void
-    cull(VkCommandBuffer commands, std::size_t frame, const PresentationGraphPlan& graph) const;
     std::expected<StaticSceneIndirect::CpuCullTiming, core::Error>
     cullCpu(std::size_t frame, const FrameView& view, float inverseAspect);
-    void indirectReadback(
-        VkCommandBuffer commands, std::size_t frame, const PresentationGraphPlan& graph) const;
     std::expected<void, core::Error> readVisibility(std::size_t frame, FrameScreenshot& data);
     std::expected<StaticSceneIndirect::IndirectCountSample, core::Error>
     readIndirectCounts(std::size_t frame);

@@ -11,14 +11,6 @@ add_library(ar_rhi STATIC
     src/vulkan/OverlayDraw.cpp
     src/vulkan/Presentation.cpp
     src/vulkan/PresentationCapture.cpp
-    src/vulkan/PresentationGraph.cpp
-    src/vulkan/PresentationPasses.cpp
-    src/vulkan/passes/DeferredLightingPass.cpp
-    src/vulkan/passes/DisplayPass.cpp
-    src/vulkan/passes/GBufferPass.cpp
-    src/vulkan/passes/OverlayPass.cpp
-    src/vulkan/passes/ShadowPass.cpp
-    src/vulkan/passes/SkyboxPass.cpp
     src/vulkan/RhiSession.cpp
     src/vulkan/ViewportResources.cpp
     src/vulkan/binding/BindingSystem.cpp
