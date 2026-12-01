@@ -178,6 +178,18 @@ AR_GPU_STATIC_ASSERT(
     offsetof(RenderSkyboxPushParams, intensity) == 16u, "RenderSkyboxPushParams float offset");
 #endif
 
+AR_GPU_PUSH_STRUCT(RenderMipPushParams) {
+    ar_uint sourceSlot;
+    ar_uint destinationWidth;
+    ar_uint destinationHeight;
+    ar_uint pad0;
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(sizeof(RenderMipPushParams) == 16u, "RenderMipPushParams size");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderMipPushParams, destinationWidth) == 4u, "RenderMipPushParams width offset");
+#endif
+
 AR_SHARED_NAMESPACE_END
 
 #endif // AR_SHADERS_SHARED_PUSH_CONSTANTS_H

@@ -260,3 +260,107 @@ flowchart LR
 ```
 
 Pass 只保留设备缓存 PSO 与一个 sampler 的 BindlessHandle；prepare 成功才发布句柄，release 在 BindingSystem 关闭前注销。图像由 Graph 管理，访问索引来自令牌，采用共享 32B RenderSkyboxPushParams；Set/Heap 无分叉。校验 Prepare、FrameGpu 字节前缀、HDR/Depth 类型格式与尺寸、cube 类型/层数/采样数，以及有限非负强度和有限旋转。CPU 用例 render-skybox-input-validation 与 GPU 用例 render-skybox-background-parity 覆盖混合前景/背景、六方向颜色、平移不变、相机/环境旋转、强度/曝光、HDR alpha 保留、Load 保活和 Set/Heap 整图一致。仅做 Skybox，T76 多 mip 演示和 T77 产品入口仍待完成。
+
+## 9. 多 mip 演示与 T77 连续推进
+
+本批连续实现剩余多 mip 演示、T76 组合验收及 T77 产品迁移，完成后统一门禁与独立评审；开发中按受影响目标增量验证，不在每个小纵切间停止。T76/T77 未满足各自验收前不勾选，不以新 Pass 的孤立测试代替产品入口迁移。
+
+MipChainPass 是独立后处理演示，不把演示开关塞进 RHI。输入为单 mip、单层、单采样线性 RGBA16F 二维纹理，输出为同尺寸完整或指定级数的 RGBA16F 金字塔。第 0 级逐像素复制；后续级以目标像素对应的整数源区间求平均：begin=floor(p*src/dst)，end=floor((p+1)*src/dst)。Vulkan mip 尺寸按 floor 减半并钳到 1，奇数边界分配至最后区间，避免丢弃尾行/尾列；每区间至多 3×3，RGBA 一并平均。关闭时返回原输入及一级，不创建后处理节点。
+
+每级独立 Raster Pass 只声明上一 mip 采样读和当前 mip 颜色写，Graph 管理视图与依赖，Shader 用访问令牌对应的单 mip view 在 lod0 texelFetch。无固定绑定槽、无原生屏障、无 Set/Heap 分支、无 sampler 注册；PSO 由缓存持有。仅消费首级时，后续 mip Pass 应被裁剪。Prepare 与输入错误返回 expected；过期纹理、类型/格式/维度/层/采样/多 mip 输入、超出自然链长的指定级数拒绝。
+
+```mermaid
+flowchart LR
+    I["线性输入"] --> M0["copy mip0"]
+    M0 --> M1["reduce mip1"]
+    M1 --> M2["reduce mip2 … 1×1"]
+    M0 --> C["按消费者读集裁剪"]
+    M2 --> R["每 mip 数值读回"]
+```
+
+验收 render-mip-chain-input-validation（CPU）和 render-new-pass-zero-rhi-edit（GPU）：已知非对称输入、偶数/奇数/单行列/1×1、全链/指定级数/关闭、逐 mip CPU 参考、首级消费者裁剪、尺寸变化和 Set/Heap 逐字节一致。T76 的组合管线验收与 T77 产品入口随后连续执行；保留已有基线直到真实调用迁移且回归通过。
+
+## 10. 组合管线与产品迁移的状态归属
+
+RenderPipeline 只组合既有自治 Pass，输入为同帧 Graph 几何/灯光/环境引用及 ViewDesc，输出 GBuffer/HDR/阴影/可见命令及最终颜色版本。主视图与投影体分别提供 FrameGpu 和实例集合，不能复用主相机剔除结果画阴影；能力不足时沿用调用方直接命令。Display 的读集决定光照/天空/阴影分支存活，Overlay 在最终颜色之后合成。多 mip 演示独立接入 Graph，不引入产品默认画面变化。
+
+Renderer 是借用 rhi::Device 的执行组合根：prepareFrame 取得帧槽并 reset 对应 arena/Graph；renderView 调用按目标格式缓存的 RenderPipeline；endFrame 编译并事务提交，成功后记录 SyncPoint。各帧槽的命令上下文仅在完成后复用，close 等待已提交点再注销 Pass 绑定和缓存；Device 始终由上层运行会话拥有，必须晚于 Renderer 关闭。业务资源上传/替换与帧编排分开，导入资源保留实际 Image/Buffer 身份与状态。
+
+```mermaid
+flowchart TD
+    RT["Runtime：窗口/输入/场景 Extract"] --> RE["Renderer：帧槽/Graph/提交"]
+    RE --> RP["RenderPipeline：Pass 编排"]
+    RP --> PS["Cull → Shadow/GBuffer → Lighting → Skybox → Display → Overlay"]
+    PS --> G["动态 RenderGraph"]
+    G --> D["公开 rhi::Device / CommandContext / Swapchain"]
+```
+
+迁移核对表：每帧视图由 Renderer/帧资源负责，静态网格/材质与环境由 render 资源持有者负责；窗口和 UI 输入仍归 runtime/platform/editor；WSI 只在公开 Swapchain；GPU 探针、截图和时间戳必须有新路径实测，不能仅移动旧 Vulkan 文件或留下 runtime→旧 Presentation 的默认调用。先在组合 GPU 用例证明相同输入下 Direct/Indirect、Heap/Set 像素与可见集一致，再切产品调用，最后在功能对照通过后删除旧业务实现。未迁完的入口明确留在 TASK，不提前宣称 T77 完成。
+
+## 11. 组合读回发现的可见性来源修正
+
+红例为 Clear 写计数 → Compute ReadWrite 条件更新 → DrawIndirect 读 → Copy 读回，Sync Validation 报 READ_AFTER_WRITE，指出原 Clear 写只对 Compute/Indirect 可见，对 Copy 不可见。另一个 CPU 红例为 ColorWrite → FragmentSample → ComputeSample（同布局）：后续读阶段必须仍看到最初写入，不能以兼容布局为由省略可见性扩展。
+
+编译器区分两类信息：用于 WAR/物理复用的未完成访问前沿，和用于新读作用域的写入来源/已可见作用域。第一次读不能删除后者；相同读取作用域复用可见性，新阶段或新 access 增加从写者到新读者的内存依赖。ReadWrite 可能只更新部分数据，保留旧写入来源与新写入来源；显式 Write 才建立新的内容定义并替换来源。每子资源分别跟踪，导出终态也按同样规则扩展。T79 复用前沿仍按原职责输出，不把全部历史机械并入每条屏障。
+
+
+## 12. 组合根生命周期与验证检查点
+
+Graph 回调可捕获非平凡对象，其析构链也放在帧 arena 中。Renderer 在重新使用帧 arena 前调用 `RenderGraph::clear()`，取消帧或关闭时同样释放回调；成员排列确保 Graph 先于 arena 析构。否则 arena reset 的 Debug 填充或 arena 销毁会使回调析构链悬空。回归用例连续取消四帧，核对捕获所有者随取消/关闭释放，并实际销毁 Renderer；旧顺序已经由失败断言和 SIGSEGV 复现。设备借用约定始终要求 Device 晚于 Renderer，底层资源退役继续由 RHI 录制借用与提交完成点保护。
+
+```mermaid
+classDiagram
+    class Renderer {
+        prepareFrame()
+        renderView()
+        endFrame()
+        cancelFrame()
+        close()
+    }
+    class RenderPipeline {
+        prepare()
+        addToGraph()
+        release()
+    }
+    class SceneResources {
+        create()
+        import()
+    }
+    class RenderGraph {
+        reset()
+        clear()
+        executeAndSubmit()
+    }
+    Renderer *-- RenderPipeline : 按格式缓存
+    Renderer *-- RenderGraph : 每帧声明与执行
+    Renderer --> Device : 借用
+    SceneResources --> Device : 借用 stores 与退役
+    RenderPipeline --> RenderGraph : 声明效果
+    SceneResources --> RenderGraph : 导入不可变资源
+```
+
+```mermaid
+sequenceDiagram
+    participant Caller as 调用方
+    participant R as Renderer
+    participant G as RenderGraph
+    participant D as Device
+    Caller->>R: prepareFrame
+    R->>D: beginFrame（等待将复用槽）
+    R->>G: clear 旧回调，随后 reset 槽 arena/Graph
+    Caller->>R: renderView（场景资源导入 + 本视图参数）
+    R->>G: Cull/Shadow/GBuffer/Lighting/Skybox/Display 声明
+    Caller->>R: endFrame
+    R->>G: compile + executeAndSubmit
+    G->>D: 通用命令录制与提交
+    D-->>R: SyncPoint
+    R->>D: endFrame(SyncPoint)
+    Note over R,G: 取消时 clear 回调，不提交也不发布外部状态
+```
+
+组合 GPU 用例使用实际 `StaticRenderInput → pack → SceneResources → Graph` 上传路径，分别以主相机和光源矩阵构造 CPU 参考。验证完整 HDR/SDR、Direct/Indirect、Heap/Set、零容量、调试视图裁剪、曝光只影响 SDR、天空 π/2 旋转；候选资源回滚要断言具体注入错误及可重试，不能把未启用测试钩子的参数拒绝算作上传失败。测试钩子仅在 `AR_ENABLE_TEST_HOOKS` 配置下编译。
+
+T76 的完整效果与组合验证是 T77 的前置证据；Runtime、编辑器视口、UI、截图和基准入口尚未迁移时，T77 保持未完成，旧实现保留供入口对照。每个开发任务仍须独立评审通过后提交，不以自测代替 DSH。
+
+
+可见性必须按 `(destination stage, access)` 对跟踪，不能分别累计两个掩码后取笛卡尔积。例如 TransferWrite → Fragment UniformRead → Vertex StorageRead → Fragment StorageRead，最后一步仍须补依赖。CPU 红例已证明独立掩码累计会少一条屏障；当前按 access bit 保存实际覆盖阶段，未知新增 access bit 保守要求依赖。同一对阶段/访问的重复读取仍不重复发屏障，跟踪元数据来自 arena，无新增全局堆分配。

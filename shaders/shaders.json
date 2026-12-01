@@ -422,6 +422,16 @@
       "defines": {},
       "extra_flags": [],
       "product": false
+    },
+    {
+      "id": "render_mip.frag",
+      "source": "render_mip.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
     }
   ]
 }

@@ -1,6 +1,8 @@
 #include "graph/RgInternal.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <limits>
 #include <string>
 #include <utility>
@@ -134,7 +136,56 @@ void addUniqueEdge(std::pmr::vector<Edge>& edges, std::uint16_t from, std::uint1
     edges.push_back(Edge{from, to, data});
 }
 
+// Visibility provenance is distinct from the WAR/reuse frontier. A prior write remains
+// relevant when a new reader scope appears, even after an earlier reader consumed it.
+struct WriteVisibility {
+    rhi::PipelineStage stages = rhi::PipelineStage::None;
+    rhi::AccessFlags access = rhi::AccessFlags::None;
+    rhi::PipelineStage visibleStages = rhi::PipelineStage::None;
+    // Each access bit has its own set of destination stages. Independent unions would
+    // incorrectly infer (Fragment,StorageRead) from (Fragment,UniformRead)+(Vertex,StorageRead).
+    static constexpr auto kAccessBits =
+        std::bit_width(static_cast<std::uint64_t>(rhi::AccessFlags::MemoryWrite));
+    std::array<rhi::PipelineStage, kAccessBits> visibleByAccess{};
+    bool extends(rhi::PipelineStage nextStage, rhi::AccessFlags nextAccess) const noexcept {
+        if (stages == rhi::PipelineStage::None) {
+            return false;
+        }
+        if ((nextStage & visibleStages) != nextStage) {
+            return true;
+        }
+        auto remaining = static_cast<std::uint64_t>(nextAccess);
+        while (remaining != 0u) {
+            const auto bit = static_cast<std::size_t>(std::countr_zero(remaining));
+            // Future access bits conservatively require a dependency until tracked here.
+            if (bit >= visibleByAccess.size() || (nextStage & visibleByAccess[bit]) != nextStage) {
+                return true;
+            }
+            remaining &= remaining - 1u;
+        }
+        return false;
+    }
+    void read(rhi::PipelineStage stage, rhi::AccessFlags flags) noexcept {
+        visibleStages |= stage;
+        auto remaining = static_cast<std::uint64_t>(flags);
+        while (remaining != 0u) {
+            const auto bit = static_cast<std::size_t>(std::countr_zero(remaining));
+            if (bit < visibleByAccess.size()) {
+                visibleByAccess[bit] |= stage;
+            }
+            remaining &= remaining - 1u;
+        }
+    }
+    void write(rhi::PipelineStage stage, rhi::AccessFlags flags, bool preserves) noexcept {
+        stages = preserves ? stages | stage : stage;
+        access = preserves ? access | flags : flags;
+        visibleStages = rhi::PipelineStage::None;
+        visibleByAccess.fill(rhi::PipelineStage::None);
+    }
+};
+
 struct SubStateTrack {
+    WriteVisibility visibility{};
     rhi::ImageLayout layout = rhi::ImageLayout::Undefined;
     rhi::PipelineStage lastWriteStage = rhi::PipelineStage::None;
     rhi::AccessFlags lastWriteAccess = rhi::AccessFlags::None;
@@ -144,6 +195,7 @@ struct SubStateTrack {
 };
 
 struct BufStateTrack {
+    WriteVisibility visibility{};
     rhi::PipelineStage lastWriteStage = rhi::PipelineStage::None;
     rhi::AccessFlags lastWriteAccess = rhi::AccessFlags::None;
     rhi::PipelineStage readStages = rhi::PipelineStage::None;
@@ -765,6 +817,7 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                 if (detail::isWriteAccessFlags(init.access)) {
                     track.lastWriteStage = init.stage;
                     track.lastWriteAccess = init.access;
+                    track.visibility.write(init.stage, init.access, false);
                 } else if (init.stage != rhi::PipelineStage::None) {
                     track.readStages = init.stage;
                 }
@@ -780,6 +833,7 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
             if (detail::isWriteAccessFlags(init.access)) {
                 bufStates[b].lastWriteStage = init.stage;
                 bufStates[b].lastWriteAccess = init.access;
+                bufStates[b].visibility.write(init.stage, init.access, false);
             } else if (init.stage != rhi::PipelineStage::None) {
                 bufStates[b].readStages = init.stage;
             }
@@ -801,11 +855,13 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
             auto& cur = subStates[subIdx];
 
             if (!isWrite) {
-                const bool needBarrier = (cur.layout != dst.layout) ||
+                const bool needBarrier = cur.visibility.extends(dst.stage, dst.access) ||
+                                         (cur.layout != dst.layout) ||
                                          (cur.lastWriteStage != rhi::PipelineStage::None) ||
                                          (cur.lastWriteAccess != rhi::AccessFlags::None);
                 if (needBarrier) {
-                    rhi::PipelineStage srcStage = cur.lastWriteStage | cur.readStages;
+                    rhi::PipelineStage srcStage =
+                        cur.lastWriteStage | cur.readStages | cur.visibility.stages;
                     if (srcStage == rhi::PipelineStage::None) {
                         srcStage = rhi::PipelineStage::TopOfPipe;
                     }
@@ -816,7 +872,7 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                     b.oldLayout = cur.layout;
                     b.newLayout = dst.layout;
                     b.srcStage = srcStage;
-                    b.srcAccess = cur.lastWriteAccess;
+                    b.srcAccess = cur.lastWriteAccess | cur.visibility.access;
                     b.dstStage = dst.stage;
                     b.dstAccess = dst.access;
                     b.discardContents = false;
@@ -825,10 +881,11 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                     cur.layout = dst.layout;
                     cur.lastWriteStage = rhi::PipelineStage::None;
                     cur.lastWriteAccess = rhi::AccessFlags::None;
-                    cur.readStages = dst.stage;
+                    cur.readStages |= dst.stage;
                 } else {
                     cur.readStages |= dst.stage;
                 }
+                cur.visibility.read(dst.stage, dst.access);
             } else {
                 const bool discard = !isRead;
                 const bool needBarrier = (cur.layout != dst.layout) ||
@@ -836,7 +893,9 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                                          (cur.lastWriteAccess != rhi::AccessFlags::None) ||
                                          (cur.readStages != rhi::PipelineStage::None);
                 if (needBarrier) {
-                    rhi::PipelineStage srcStage = cur.lastWriteStage | cur.readStages;
+                    rhi::PipelineStage srcStage =
+                        cur.lastWriteStage | cur.readStages |
+                        (isRead ? cur.visibility.stages : rhi::PipelineStage::None);
                     if (srcStage == rhi::PipelineStage::None) {
                         srcStage = rhi::PipelineStage::TopOfPipe;
                     }
@@ -847,15 +906,17 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                     b.oldLayout = discard ? rhi::ImageLayout::Undefined : cur.layout;
                     b.newLayout = dst.layout;
                     b.srcStage = srcStage;
-                    b.srcAccess = cur.lastWriteAccess;
+                    b.srcAccess = cur.lastWriteAccess |
+                                  (isRead ? cur.visibility.access : rhi::AccessFlags::None);
                     b.dstStage = dst.stage;
                     b.dstAccess = dst.access;
                     b.discardContents = discard;
                     detail::pushCoalescedImageBarrier(outBarriers, b);
                 }
                 cur.layout = dst.layout;
-                cur.lastWriteStage = dst.stage;
-                cur.lastWriteAccess = dst.access;
+                cur.visibility.write(dst.stage, dst.access, isRead);
+                cur.lastWriteStage = cur.visibility.stages;
+                cur.lastWriteAccess = cur.visibility.access;
                 cur.readStages = rhi::PipelineStage::None;
                 cur.initialized = true;
             }
@@ -925,27 +986,31 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
             const RgBufferSyncState dst = detail::bufferAccessSync(acc.kind, acc.stages);
 
             if (!acc.isWrite) {
-                if (cur.lastWriteStage != rhi::PipelineStage::None ||
+                if (cur.visibility.extends(dst.stage, dst.access) ||
+                    cur.lastWriteStage != rhi::PipelineStage::None ||
                     cur.lastWriteAccess != rhi::AccessFlags::None) {
                     RgCompiledBufferBarrier b{};
                     b.bufferId = acc.bufferId;
                     b.physicalBuffer = buf.physicalBuffer;
                     b.offset = 0u;
                     b.size = rhi::kWholeSize;
-                    b.srcStage = cur.lastWriteStage;
-                    b.srcAccess = cur.lastWriteAccess;
+                    b.srcStage = cur.lastWriteStage | cur.visibility.stages;
+                    b.srcAccess = cur.lastWriteAccess | cur.visibility.access;
                     b.dstStage = dst.stage;
                     b.dstAccess = dst.access;
                     st.passBufferBarriers.push_back(b);
 
                     cur.lastWriteStage = rhi::PipelineStage::None;
                     cur.lastWriteAccess = rhi::AccessFlags::None;
-                    cur.readStages = dst.stage;
+                    cur.readStages |= dst.stage;
                 } else {
                     cur.readStages |= dst.stage;
                 }
+                cur.visibility.read(dst.stage, dst.access);
             } else {
-                const rhi::PipelineStage srcStage = cur.lastWriteStage | cur.readStages;
+                const rhi::PipelineStage srcStage =
+                    cur.lastWriteStage | cur.readStages |
+                    (acc.isRead ? cur.visibility.stages : rhi::PipelineStage::None);
                 if (srcStage != rhi::PipelineStage::None ||
                     cur.lastWriteAccess != rhi::AccessFlags::None) {
                     RgCompiledBufferBarrier b{};
@@ -956,13 +1021,15 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                     b.srcStage = srcStage != rhi::PipelineStage::None
                                      ? srcStage
                                      : rhi::PipelineStage::TopOfPipe;
-                    b.srcAccess = cur.lastWriteAccess;
+                    b.srcAccess = cur.lastWriteAccess |
+                                  (acc.isRead ? cur.visibility.access : rhi::AccessFlags::None);
                     b.dstStage = dst.stage;
                     b.dstAccess = dst.access;
                     st.passBufferBarriers.push_back(b);
                 }
-                cur.lastWriteStage = dst.stage;
-                cur.lastWriteAccess = dst.access;
+                cur.visibility.write(dst.stage, dst.access, acc.isRead);
+                cur.lastWriteStage = cur.visibility.stages;
+                cur.lastWriteAccess = cur.visibility.access;
                 cur.readStages = rhi::PipelineStage::None;
                 cur.initialized = true;
             }
@@ -1026,15 +1093,18 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
         }
         const auto& cur = bufStates[b];
         const auto& dst = *buf.requiredFinalState;
-        if (cur.lastWriteStage != rhi::PipelineStage::None ||
+        if (cur.visibility.extends(dst.stage, dst.access) ||
+            (detail::isWriteAccessFlags(dst.access) &&
+             cur.readStages != rhi::PipelineStage::None) ||
+            cur.lastWriteStage != rhi::PipelineStage::None ||
             cur.lastWriteAccess != rhi::AccessFlags::None) {
             RgCompiledBufferBarrier bar{};
             bar.bufferId = static_cast<std::uint16_t>(b);
             bar.physicalBuffer = buf.physicalBuffer;
             bar.offset = 0u;
             bar.size = rhi::kWholeSize;
-            bar.srcStage = cur.lastWriteStage;
-            bar.srcAccess = cur.lastWriteAccess;
+            bar.srcStage = cur.lastWriteStage | cur.visibility.stages | cur.readStages;
+            bar.srcAccess = cur.lastWriteAccess | cur.visibility.access;
             bar.dstStage = dst.stage;
             bar.dstAccess = dst.access;
             st.epilogueBufferBarriers.push_back(bar);

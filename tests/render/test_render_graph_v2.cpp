@@ -24,6 +24,11 @@
 #include "MaterialGpu.h"
 #include "render/StaticSceneDrawData.h"
 #include "render/ScenePasses.h"
+#include "render/MipChainPass.h"
+#include "render/RenderPipeline.h"
+#include "render/Renderer.h"
+#include "render/SceneResources.h"
+#include "assets/StaticAssetCache.h"
 #include "core/Diagnostics.h"
 #include "core/Memory.h"
 #include "core/Uuid.h"
@@ -624,8 +629,7 @@ TEST_CASE(
         },
         [](render::RasterContext&, const SampleMip1Data&) {});
 
-    // Pass 3 (Compute SideEffect): reads mip 2 again in ShaderReadOnly -> consecutive read, ZERO
-    // barrier!
+    // Pass 3: same layout but a new shader stage requires producer visibility extension.
     const auto reader2Pass = graph.addComputePass<SampleMip1Data>(
         core::NameId::fromLiteral("ComputeReadMip2Again"),
         [&](render::ComputePassBuilder& b, SampleMip1Data& d) {
@@ -676,8 +680,11 @@ TEST_CASE(
     CHECK(p2ImgBars[0].oldLayout == rhi::ImageLayout::ColorAttachment);
     CHECK(p2ImgBars[0].newLayout == rhi::ImageLayout::ShaderReadOnly);
 
-    // Pass 3: consecutive ShaderReadOnly on mip 2 -> ZERO redundant barriers!
-    CHECK(graph.passImageBarriers(reader2Pass).empty());
+    // Same layout, but the first Compute reader still needs visibility from the color writer.
+    const auto extendedRead = graph.passImageBarriers(reader2Pass);
+    REQUIRE(extendedRead.size() == 1);
+    CHECK(core::hasAny(extendedRead[0].srcAccess, rhi::AccessFlags::ColorAttachmentWrite));
+    CHECK(extendedRead[0].dstStage == rhi::PipelineStage::ComputeShader);
 
     // Epilogue: all 3 mips are already in ShaderReadOnly -> ZERO epilogue barriers!
     CHECK(graph.epilogueImageBarriers().empty());
@@ -2970,4 +2977,712 @@ TEST_CASE(
         }
         h.closeAndVerifyClean();
     }
+}
+
+TEST_CASE(
+    "Mip postprocessing extends render without RHI edits", "[render-new-pass-zero-rhi-edit]") {
+    std::vector<std::vector<std::byte>> heapReference;
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "mip-heap" : "mip-set", backend);
+        auto& dev = *h.device;
+        REQUIRE(
+            dev.binding().backend() == (backend == rhi::BindingBackendPreference::Auto
+                                            ? rhi::BindingBackend::DescriptorHeap14
+                                            : rhi::BindingBackend::DescriptorSet13));
+        render::PassPrepareContext prep(dev);
+        REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)));
+        render::MipChainPass pass;
+        REQUIRE(pass.prepare(prep));
+        auto upload = dev.buffers().create(
+            {4096, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu});
+        REQUIRE(upload);
+        auto readback = dev.buffers().create(
+            {4096, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(readback);
+        core::FrameLinearArena arena;
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto command = dev.createCommandContext();
+        REQUIRE(command);
+        std::vector<std::vector<std::byte>> captures;
+        for (auto extent : {rhi::Extent2D{8, 8}, {17, 9}, {1, 7}, {1, 1}}) {
+            for (int mode = 0; mode < 4; ++mode) {
+                INFO("extent=" << extent.width << "x" << extent.height << " mode=" << mode);
+                std::vector<std::array<float, 4>> reference(extent.width * extent.height);
+                std::vector<std::uint16_t> packed(reference.size() * 4);
+                constexpr std::array<std::uint16_t, 8> halfs{
+                    0, 0x3c00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700};
+                for (std::uint32_t y = 0; y < extent.height; ++y) {
+                    for (std::uint32_t x = 0; x < extent.width; ++x) {
+                        const auto i = y * extent.width + x;
+                        const std::array v{(x + 2 * y) % 8, x % 8, y % 8, 1u};
+                        for (std::size_t c = 0; c < 4; ++c) {
+                            reference[i][c] = float(v[c]);
+                            packed[i * 4 + c] = halfs[v[c]];
+                        }
+                    }
+                }
+                REQUIRE(dev.buffers().write(*upload, 0, std::as_bytes(std::span{packed})));
+                REQUIRE(dev.beginFrame());
+                arena.reset();
+                graph.reset(arena);
+                auto input =
+                    graph.createTexture("MipInput", makeColor2D(extent.width, extent.height));
+                auto source = graph.importBuffer(
+                    "Upload",
+                    dev.buffers(),
+                    *upload,
+                    {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+                struct Upload {
+                    render::RgTransferTexture image;
+                    render::RgTransferBuffer buffer;
+                };
+                graph.addTransferPass<Upload>(
+                    "KnownInput",
+                    [&](render::TransferPassBuilder& b, Upload& d) {
+                        d.buffer = b.readBuffer(source);
+                        auto write = b.writeTexture(input);
+                        input = write.texture;
+                        d.image = write.token;
+                    },
+                    [=](render::TransferContext& ctx, const Upload& d) {
+                        const rhi::BufferImageCopyRegion r{
+                            0,
+                            0,
+                            0,
+                            rhi::ImageAspect::Color,
+                            0,
+                            0,
+                            1,
+                            {0, 0, 0},
+                            {extent.width, extent.height, 1}};
+                        ctx.copyBufferToImage(d.buffer, d.image, std::span{&r, 1u});
+                    });
+                CHECK_FALSE(pass.addToGraph(graph, {}, {}));
+                CHECK_FALSE(pass.addToGraph(graph, input, {33, true}));
+                auto wrong = makeColor2D(4, 4);
+                wrong.format = rhi::Format::Rgba8Unorm;
+                CHECK_FALSE(pass.addToGraph(graph, graph.createTexture("WrongFormat", wrong)));
+                render::MipChainConfig config{};
+                config.enabled = mode != 2;
+                if (mode == 1) {
+                    config.levels = 1;
+                }
+                auto result = pass.addToGraph(graph, input, config);
+                REQUIRE(result);
+                if (!config.enabled) {
+                    CHECK(result->texture == input);
+                }
+                const auto readLevels = mode == 3 ? 1u : result->levels;
+                std::array<rhi::BufferImageCopyRegion, 32> regions{};
+                std::array<std::uint64_t, 32> offsets{};
+                std::uint64_t total = 0;
+                auto width = extent.width, height = extent.height;
+                for (std::uint32_t level = 0; level < readLevels; ++level) {
+                    offsets[level] = total;
+                    regions[level] = {
+                        total,
+                        0,
+                        0,
+                        rhi::ImageAspect::Color,
+                        level,
+                        0,
+                        1,
+                        {0, 0, 0},
+                        {width, height, 1}};
+                    total += std::uint64_t(width) * height * 8;
+                    width = std::max(1u, width / 2);
+                    height = std::max(1u, height / 2);
+                }
+                auto rb = graph.importBuffer(
+                    "Readback",
+                    dev.buffers(),
+                    *readback,
+                    {},
+                    render::RgBufferSyncState{
+                        rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+                struct Copy {
+                    render::RgTransferTexture image;
+                    render::RgTransferBuffer buffer;
+                };
+                graph.addTransferPass<Copy>(
+                    "AllMips",
+                    [&](render::TransferPassBuilder& b, Copy& d) {
+                        d.image = b.readTexture(
+                            result->texture,
+                            render::RgSubresourceRange::mipRange(0, readLevels, 0, 1));
+                        d.buffer = b.writeBuffer(rb).token;
+                    },
+                    [regions, readLevels](render::TransferContext& ctx, const Copy& d) {
+                        ctx.copyImageToBuffer(
+                            d.image, d.buffer, std::span{regions}.first(readLevels));
+                    });
+                REQUIRE(graph.compile());
+                CHECK(graph.compileStats().alivePasses == 2 + (config.enabled ? readLevels : 0));
+                auto sp = graph.executeAndSubmit(dev, **command, cache);
+                REQUIRE(sp);
+                dev.endFrame(*sp);
+                REQUIRE(dev.queues().wait(*sp));
+                REQUIRE(dev.buffers().invalidate(*readback));
+                std::vector<std::byte> bytes(static_cast<std::size_t>(total));
+                REQUIRE(dev.buffers().read(*readback, 0, bytes));
+                width = extent.width;
+                height = extent.height;
+                for (std::uint32_t level = 0; level < readLevels; ++level) {
+                    INFO("level=" << level);
+                    for (std::size_t i = 0; i < reference.size(); ++i) {
+                        for (std::size_t c = 0; c < 4; ++c) {
+                            std::uint16_t bits;
+                            std::memcpy(&bits, bytes.data() + offsets[level] + (i * 4 + c) * 2, 2);
+                            const auto actual = render::halfToFloat(bits);
+                            CHECK(std::isfinite(actual));
+                            CHECK(std::fabs(actual - reference[i][c]) < .015F);
+                        }
+                    }
+                    if (level + 1 < readLevels) {
+                        const auto nextW = std::max(1u, width / 2),
+                                   nextH = std::max(1u, height / 2);
+                        std::vector<std::array<float, 4>> next(nextW * nextH);
+                        // Scalar area partition includes odd trailing rows/columns; independent of
+                        // GPU views.
+                        for (std::uint32_t y = 0; y < nextH; ++y) {
+                            for (std::uint32_t x = 0; x < nextW; ++x) {
+                                const auto beginX = x * width / nextW,
+                                           endX = (x + 1) * width / nextW,
+                                           beginY = y * height / nextH,
+                                           endY = (y + 1) * height / nextH;
+                                auto& sum = next[y * nextW + x];
+                                for (auto sy = beginY; sy < endY; ++sy) {
+                                    for (auto sx = beginX; sx < endX; ++sx) {
+                                        for (std::size_t c = 0; c < 4; ++c) {
+                                            sum[c] += reference[sy * width + sx][c];
+                                        }
+                                    }
+                                }
+                                for (auto& v : sum) {
+                                    v /= float((endX - beginX) * (endY - beginY));
+                                }
+                            }
+                        }
+                        reference = std::move(next);
+                        width = nextW;
+                        height = nextH;
+                    }
+                }
+                captures.push_back(std::move(bytes));
+            }
+        }
+        if (heapReference.empty()) {
+            heapReference = captures;
+        } else {
+            CHECK(heapReference == captures);
+        }
+        cache.clear(dev.binding());
+        command->reset();
+        REQUIRE(dev.buffers().destroy(*upload));
+        REQUIRE(dev.buffers().destroy(*readback));
+        h.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "Composed deferred pipeline keeps light-view casters and matches CPU/Set reference",
+    "[render-deferred-pbr-ibl-shadow-pixel-parity]") {
+    struct Capture {
+        std::vector<std::byte> hdr, color;
+        bool operator==(const Capture&) const = default;
+    };
+    std::vector<Capture> heapReference;
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "pipeline-heap" : "pipeline-set",
+            backend);
+        auto& dev = *h.device;
+        REQUIRE(
+            dev.binding().backend() == (backend == rhi::BindingBackendPreference::Auto
+                                            ? rhi::BindingBackend::DescriptorHeap14
+                                            : rhi::BindingBackend::DescriptorSet13));
+        auto created = render::Renderer::create(dev, fs::path(AR_TEST_SHADER_DIR));
+        REQUIRE(created);
+        auto renderer = std::move(*created);
+        REQUIRE(renderer->prepareOutput(rhi::Format::Rgba8Unorm));
+        rhi::ImageDesc targetDesc{};
+        targetDesc.format = rhi::Format::Rgba8Unorm;
+        targetDesc.width = targetDesc.height = 16;
+        targetDesc.usage = rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc;
+        auto outputImage = dev.images().create(targetDesc);
+        REQUIRE(outputImage);
+        std::vector<rhi::BufferHandle> buffers;
+        auto make = [&](std::span<const std::byte> bytes, rhi::BufferUsage usage) {
+            auto b = dev.buffers().create({bytes.size(), usage, rhi::MemoryDomain::CpuToGpu});
+            REQUIRE(b);
+            REQUIRE(dev.buffers().write(*b, 0, bytes));
+            buffers.push_back(*b);
+            return *b;
+        };
+        auto mesh = std::make_shared<ar::assets::StaticMesh>();
+        mesh->vertices = {
+            {{-.8F, -.8F, .5F}, {0, 0}}, {{.8F, -.8F, .5F}, {1, 0}}, {{0, .8F, .5F}, {.5F, 1}}};
+        mesh->indices = {0, 1, 2};
+        mesh->normals = {{0, 0, -1}, {0, 0, -1}, {0, 0, -1}};
+        mesh->width = mesh->height = 1;
+        mesh->rgba = {255, 255, 255, 255};
+        mesh->material.baseColorFactor = {.5F, .25F, .125F, 1};
+        mesh->material.metallicFactor = 0;
+        mesh->material.roughnessFactor = .6F;
+        mesh->material.emissiveFactor = {.1F, .05F, .025F};
+        render::StaticRenderInput source{};
+        for (std::uint32_t i = 0; i < 3; ++i) {
+            render::StaticDraw draw{};
+            draw.objectId = i + 1;
+            draw.mesh = mesh;
+            glm::mat4 model{1.F};
+            model[3].x = float(i) * 3.F;
+            std::memcpy(draw.modelMatrix.data(), &model, 64);
+            source.draws.push_back(draw);
+        }
+        auto uploaded = render::SceneResources::create(dev, source);
+        REQUIRE(uploaded);
+        auto scene = std::move(*uploaded);
+        gpu::FrameGpu frame{};
+        frame.view = frame.proj = frame.viewProj = frame.invViewProj = glm::mat4{1.F};
+        auto lightFrame = frame;
+        lightFrame.viewProj[3].x = -3.F;
+        const auto mainRef = render::cpuCullReference(scene->instances(), frame.viewProj, 3),
+                   shadowRef =
+                       render::cpuCullReference(scene->instances(true), lightFrame.viewProj, 3);
+        REQUIRE(mainRef.commands.size() == 1);
+        REQUIRE(shadowRef.commands.size() == 1);
+        REQUIRE(mainRef.commands[0].firstInstance == 0);
+        REQUIRE(shadowRef.commands[0].firstInstance == 1);
+        gpu::LightGpu light{};
+        light.directionAndIntensity = {0, 0, -1, 6};
+        light.colorAndShadowBias = {1, 1, 1, 0};
+        light.lightViewProj = lightFrame.viewProj;
+        light.envParams = {0, 0, 0, 1};
+        const auto lb = make(std::as_bytes(std::span{&light, 1u}), rhi::BufferUsage::StorageBuffer);
+        auto rb = dev.buffers().create(
+            {4096, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(rb);
+        auto& graph = renderer->graph();
+        std::vector<Capture> captures;
+        for (int mode = 0; mode < 6; ++mode) {
+            INFO("mode=" << mode);
+            REQUIRE(renderer->prepareFrame());
+            const render::RgBufferSyncState host{
+                rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+            render::RenderPipelineInputs inputs{};
+            auto geometry =
+                scene->import(graph, mainRef.commands, shadowRef.commands, mode == 3 ? 0u : 3u);
+            inputs.geometry = geometry.main;
+            inputs.shadowCasters = geometry.casters;
+            inputs.light = graph.importBuffer("Light", dev.buffers(), lb, host);
+            inputs.shadowView.resolution = 64;
+            std::memcpy(inputs.shadowView.lightViewProj.data(), &lightFrame.viewProj, 64);
+            auto createEnv =
+                [&](const char* name, std::array<float, 4> color, bool cube, bool sky) {
+                    auto desc = makeColor2D(cube ? 16u : 4u, cube ? 16u : 4u);
+                    if (cube) {
+                        desc.type = rhi::ImageType::ImageCube;
+                        desc.arrayLayers = 6;
+                    }
+                    auto image = graph.createTexture(name, desc);
+                    for (std::uint32_t layer = 0; layer < desc.arrayLayers; ++layer) {
+                        struct Data {
+                            render::RgTransferTexture image;
+                        };
+                        graph.addTransferPass<Data>(
+                            name,
+                            [&](render::TransferPassBuilder& b, Data& d) {
+                                auto write = b.writeTexture(
+                                    image, render::RgSubresourceRange::mip(0, layer, 1));
+                                image = write.texture;
+                                d.image = write.token;
+                            },
+                            [=](render::TransferContext& ctx, const Data& d) {
+                                auto value = color;
+                                if (sky && layer == 1) {
+                                    value = {0, 1, 0, 1};
+                                }
+                                ctx.clearColorImage(
+                                    d.image,
+                                    rhi::ClearColorValue{value},
+                                    rhi::SubresourceRange{rhi::ImageAspect::Color, 0, 1, layer, 1});
+                            });
+                    }
+                    return image;
+                };
+            const auto irradiance = createEnv("Irradiance", {.2F, .4F, .6F, 1}, true, false),
+                       specular = createEnv("Specular", {.1F, .1F, .1F, 1}, true, false),
+                       brdf = createEnv("BRDF", {.5F, .1F, 0, 1}, false, false),
+                       sky = createEnv("Sky", {.5F, .25F, .125F, 1}, true, true);
+            inputs.environment = render::LightingEnvironmentInputs{irradiance, specular, brdf, 0};
+            inputs.skybox = sky;
+            inputs.environmentRotation = mode == 5 ? glm::half_pi<float>() : 0.F;
+            render::ViewDesc view{};
+            view.renderExtent = {16, 16};
+            view.output.extent = {16, 16};
+            view.output.format = rhi::Format::Rgba8Unorm;
+            view.output.isSrgbFormat = false;
+            view.config.enableGpuCull = mode != 0;
+            view.config.exposureEV = mode == 4 ? -1.F : 0.F;
+            view.config.debugView =
+                mode == 2 ? render::DebugViewMode::BaseColor : render::DebugViewMode::Final;
+            view.output.image = *outputImage;
+            view.output.finalLayout = rhi::ImageLayout::TransferSrc;
+            auto result = renderer->renderView(view, inputs);
+            INFO((result ? "pipeline declared" : result.error().message));
+            REQUIRE(result);
+            CHECK(result->gpuCulled == (mode != 0));
+            auto readback = graph.importBuffer(
+                "Readback",
+                dev.buffers(),
+                *rb,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct Copy {
+                render::RgTransferTexture hdr, color;
+                render::RgTransferBuffer buffer, counts, commands, shadowCounts, shadowCommands;
+            };
+            const bool full = mode != 2, gpu = mode != 0;
+            graph.addTransferPass<Copy>(
+                "PipelineReadback",
+                [&](render::TransferPassBuilder& b, Copy& d) {
+                    d.color = b.readTexture(result->color);
+                    if (full) {
+                        d.hdr = b.readTexture(result->hdr);
+                    }
+                    d.buffer = b.writeBuffer(readback).token;
+                    if (gpu) {
+                        d.counts = b.readBuffer(result->visible->counts);
+                        if (mode != 3) {
+                            d.commands = b.readBuffer(result->visible->commands);
+                        }
+                        if (full) {
+                            d.shadowCounts = b.readBuffer(result->shadowVisible->counts);
+                            if (mode != 3) {
+                                d.shadowCommands = b.readBuffer(result->shadowVisible->commands);
+                            }
+                        }
+                    }
+                },
+                [=](render::TransferContext& ctx, const Copy& d) {
+                    const rhi::BufferImageCopyRegion hdr{
+                        0, 0, 0, rhi::ImageAspect::Color, 0, 0, 1, {0, 0, 0}, {16, 16, 1}},
+                        color{2048, 0, 0, rhi::ImageAspect::Color, 0, 0, 1, {0, 0, 0}, {16, 16, 1}};
+                    if (full) {
+                        ctx.copyImageToBuffer(d.hdr, d.buffer, std::span{&hdr, 1u});
+                    }
+                    ctx.copyImageToBuffer(d.color, d.buffer, std::span{&color, 1u});
+                    if (gpu) {
+                        const rhi::BufferCopyRegion countsRegion{0, 3072, 8};
+                        ctx.copyBuffer(d.counts, d.buffer, std::span{&countsRegion, 1u});
+                        if (mode != 3) {
+                            const rhi::BufferCopyRegion commandsRegion{0, 3080, 20};
+                            ctx.copyBuffer(d.commands, d.buffer, std::span{&commandsRegion, 1u});
+                        }
+                        if (full) {
+                            const rhi::BufferCopyRegion shadowCountsRegion{0, 3100, 8};
+                            ctx.copyBuffer(
+                                d.shadowCounts, d.buffer, std::span{&shadowCountsRegion, 1u});
+                            if (mode != 3) {
+                                const rhi::BufferCopyRegion shadowCommandsRegion{0, 3108, 20};
+                                ctx.copyBuffer(
+                                    d.shadowCommands,
+                                    d.buffer,
+                                    std::span{&shadowCommandsRegion, 1u});
+                            }
+                        }
+                    }
+                });
+            REQUIRE(graph.compile());
+            if (!full) {
+                CHECK_FALSE(graph.textureLifetime(result->hdr).alive);
+                CHECK_FALSE(graph.textureLifetime(result->shadow).alive);
+                CHECK_FALSE(graph.textureLifetime(sky).alive);
+            }
+            auto sp = renderer->endFrame();
+            REQUIRE(sp);
+            REQUIRE(dev.queues().wait(*sp));
+            REQUIRE(dev.buffers().invalidate(*rb));
+            std::vector<std::byte> bytes(4096);
+            REQUIRE(dev.buffers().read(*rb, 0, bytes));
+            Capture capture{};
+            capture.color.assign(bytes.begin() + 2048, bytes.begin() + 3072);
+            if (full) {
+                capture.hdr.assign(bytes.begin(), bytes.begin() + 2048);
+            }
+            if (full) {
+                const std::array<float, 3> expected = mode == 5
+                                                          ? std::array<float, 3>{0, 1, 0}
+                                                          : std::array<float, 3>{.5F, .25F, .125F};
+                for (std::size_t c = 0; c < 3; ++c) {
+                    std::uint16_t bits;
+                    std::memcpy(&bits, bytes.data() + ((1 * 16 + 1) * 4 + c) * 2, 2);
+                    CHECK(std::fabs(render::halfToFloat(bits) - expected[c]) < .002F);
+                }
+            }
+            if (gpu) {
+                std::array<std::uint32_t, 2> counts{};
+                render::SceneDrawCommand command{};
+                std::memcpy(counts.data(), bytes.data() + 3072, 8);
+                CHECK(counts[0] == 1);
+                CHECK(counts[1] == (mode == 3 ? 0u : 1u));
+                if (mode != 3) {
+                    std::memcpy(&command, bytes.data() + 3080, 20);
+                    CHECK(command.firstInstance == 0);
+                }
+                if (full) {
+                    std::memcpy(counts.data(), bytes.data() + 3100, 8);
+                    CHECK(counts[0] == 1);
+                    CHECK(counts[1] == (mode == 3 ? 0u : 1u));
+                    if (mode != 3) {
+                        std::memcpy(&command, bytes.data() + 3108, 20);
+                        CHECK(command.firstInstance == 1);
+                    }
+                }
+            }
+            captures.push_back(std::move(capture));
+        }
+        CHECK(captures[0] == captures[1]);
+        CHECK(captures[1].hdr == captures[4].hdr);
+        CHECK(captures[1].color != captures[4].color);
+        if (heapReference.empty()) {
+            heapReference = captures;
+        } else {
+            CHECK(heapReference == captures);
+        }
+        REQUIRE(renderer->close());
+        renderer.reset();
+        scene.reset();
+        REQUIRE(dev.images().destroy(*outputImage));
+        for (auto b : buffers) {
+            REQUIRE(dev.buffers().destroy(b));
+        }
+        REQUIRE(dev.buffers().destroy(*rb));
+        h.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "New readers retain producer visibility after indirect reads and ReadWrite updates",
+    "[render-graph-subresource-sync2-barriers]") {
+    core::FrameLinearArena arena;
+    render::RenderGraph graph;
+    graph.reset(arena);
+    struct Data {};
+    auto buffer = graph.createBuffer("ConditionalCounts", {8});
+    graph.addTransferPass<Data>(
+        "Clear",
+        [&](render::TransferPassBuilder& b, Data&) { buffer = b.writeBuffer(buffer).buffer; },
+        [](render::TransferContext&, const Data&) {});
+    graph.addComputePass<Data>(
+        "ConditionalReadWrite",
+        [&](render::ComputePassBuilder& b, Data&) { buffer = b.readWriteBuffer(buffer).buffer; },
+        [](render::ComputeContext&, const Data&) {});
+    graph.addRasterPass<Data>(
+        "IndirectRead",
+        [&](render::RasterPassBuilder& b, Data&) {
+            (void)b.useIndirectBuffer(buffer);
+            b.markSideEffect();
+        },
+        [](render::RasterContext&, const Data&) {});
+    auto copy = graph.addTransferPass<Data>(
+        "CopyRead",
+        [&](render::TransferPassBuilder& b, Data&) {
+            (void)b.readBuffer(buffer);
+            b.markSideEffect();
+        },
+        [](render::TransferContext&, const Data&) {});
+    auto image = graph.createTexture("SampleStages", makeColor2D(4, 4));
+    graph.addRasterPass<Data>(
+        "ColorWrite",
+        [&](render::RasterPassBuilder& b, Data&) { image = b.writeColor(0, image); },
+        [](render::RasterContext&, const Data&) {});
+    graph.addRasterPass<Data>(
+        "FragmentRead",
+        [&](render::RasterPassBuilder& b, Data&) {
+            (void)b.readTexture(image);
+            b.markSideEffect();
+        },
+        [](render::RasterContext&, const Data&) {});
+    auto compute = graph.addComputePass<Data>(
+        "ComputeRead",
+        [&](render::ComputePassBuilder& b, Data&) {
+            (void)b.readTexture(image);
+            b.markSideEffect();
+        },
+        [](render::ComputeContext&, const Data&) {});
+    auto repeat = graph.addComputePass<Data>(
+        "SameComputeRead",
+        [&](render::ComputePassBuilder& b, Data&) {
+            (void)b.readTexture(image);
+            b.markSideEffect();
+        },
+        [](render::ComputeContext&, const Data&) {});
+    REQUIRE(graph.compile());
+    const auto counts = graph.passBufferBarriers(copy);
+    CHECK(counts.size() == 1);
+    if (!counts.empty()) {
+        CHECK(core::hasAny(counts[0].srcStage, rhi::PipelineStage::Transfer));
+        CHECK(core::hasAny(counts[0].srcStage, rhi::PipelineStage::ComputeShader));
+        CHECK(core::hasAny(counts[0].srcAccess, rhi::AccessFlags::TransferWrite));
+        CHECK(core::hasAny(counts[0].srcAccess, rhi::AccessFlags::ShaderStorageWrite));
+    }
+    const auto readers = graph.passImageBarriers(compute);
+    CHECK(readers.size() == 1);
+    if (!readers.empty()) {
+        CHECK(core::hasAny(readers[0].srcStage, rhi::PipelineStage::ColorAttachmentOutput));
+        CHECK(core::hasAny(readers[0].srcAccess, rhi::AccessFlags::ColorAttachmentWrite));
+        CHECK(readers[0].dstStage == rhi::PipelineStage::ComputeShader);
+    }
+    CHECK(graph.passImageBarriers(repeat).empty());
+}
+
+TEST_CASE(
+    "Scene candidates upload immutable resources, share textures and roll back safely",
+    "[render-deferred-pbr-ibl-shadow-pixel-parity]") {
+    auto h = RgGpuHarness::open("scene-owner", rhi::BindingBackendPreference::Auto);
+    auto& dev = *h.device;
+    const auto baseline = dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage);
+    auto mesh = std::make_shared<ar::assets::StaticMesh>();
+    mesh->vertices = {
+        {{-.5F, -.5F, .5F}, {0, 0}}, {{.5F, -.5F, .5F}, {1, 0}}, {{0, .5F, .5F}, {.5F, 1}}};
+    mesh->indices = {0, 1, 2};
+    mesh->width = mesh->height = 1;
+    mesh->rgba = {128, 64, 192, 255};
+    render::StaticRenderInput input{};
+    render::StaticDraw draw{};
+    draw.objectId = 42;
+    draw.mesh = mesh;
+    const glm::mat4 identity{1.F};
+    std::memcpy(draw.modelMatrix.data(), &identity, 64);
+    input.draws.push_back(draw);
+    draw.objectId = 43;
+    draw.castShadows = false;
+    input.draws.push_back(draw);
+    auto first = render::SceneResources::create(dev, input);
+    INFO((first ? "scene uploaded" : first.error().message));
+    REQUIRE(first);
+    CHECK((*first)->instances().size() == 2);
+    CHECK((*first)->instances(true).size() == 1);
+    CHECK((*first)->objectIds()[0] == 42);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 1);
+    auto retryInput = input;
+    retryInput.draws[0].materialOverride = render::MaterialOverride{};
+    retryInput.draws[0].materialOverride->baseColorFactor = {.5F, .5F, .5F, 1};
+    auto second = render::SceneResources::create(dev, retryInput, *first);
+    INFO((second ? "scene updated" : second.error().message));
+    REQUIRE(second);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 1);
+    auto failingInput = retryInput;
+    auto replacement = std::make_shared<ar::assets::StaticMesh>(*mesh);
+    replacement->rgba = {16, 192, 64, 255};
+    for (auto& item : failingInput.draws) {
+        item.mesh = replacement;
+    }
+    auto rejected = render::SceneResources::create(dev, failingInput, *second, true);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().category == core::ErrorCategory::InitializationFailed);
+    CHECK(rejected.error().message == "Injected candidate scene upload failure");
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 1);
+    CHECK((*second)->objectIds()[0] == 42);
+    auto retry = render::SceneResources::create(dev, failingInput, *second);
+    REQUIRE(retry);
+    retry->reset();
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 1);
+    auto invalid = input;
+    invalid.draws[0].mesh.reset();
+    CHECK_FALSE(render::SceneResources::create(dev, invalid, *second));
+    first->reset();
+    second->reset();
+    h.closeAndVerifyClean();
+}
+
+TEST_CASE(
+    "Renderer releases recording captures before cancelling or closing frame arenas",
+    "[render-deferred-pbr-ibl-shadow-pixel-parity]") {
+    auto h = RgGpuHarness::open("renderer-recording-lifetime", rhi::BindingBackendPreference::Auto);
+    auto created = render::Renderer::create(*h.device, fs::path(AR_TEST_SHADER_DIR));
+    REQUIRE(created);
+    auto renderer = std::move(*created);
+    struct Data {};
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(renderer->prepareFrame());
+        auto capture = std::make_shared<int>(i);
+        std::weak_ptr<int> weak = capture;
+        renderer->graph().addTransferPass<Data>(
+            "BorrowedCapture",
+            [](render::TransferPassBuilder& b, Data&) { b.markSideEffect(); },
+            [capture](render::TransferContext&, const Data&) {});
+        capture.reset();
+        CHECK_FALSE(weak.expired());
+        renderer->cancelFrame();
+        CHECK(weak.expired());
+    }
+    REQUIRE(renderer->prepareFrame());
+    auto capture = std::make_shared<int>(9);
+    std::weak_ptr<int> weak = capture;
+    renderer->graph().addTransferPass<Data>(
+        "ClosingCapture",
+        [](render::TransferPassBuilder& b, Data&) { b.markSideEffect(); },
+        [capture](render::TransferContext&, const Data&) {});
+    capture.reset();
+    REQUIRE(renderer->close());
+    CHECK(weak.expired());
+    CHECK_FALSE(renderer->prepareFrame());
+    renderer.reset();
+    h.closeAndVerifyClean();
+}
+
+TEST_CASE(
+    "Read visibility tracks stage and access as pairs",
+    "[render-graph-subresource-sync2-barriers]") {
+    core::FrameLinearArena arena;
+    render::RenderGraph graph;
+    graph.reset(arena);
+    auto buffer = graph.createBuffer("MixedReadScopes", {16});
+    struct Data {};
+    graph.addTransferPass<Data>(
+        "Produce",
+        [&](render::TransferPassBuilder& b, Data&) { buffer = b.writeBuffer(buffer).buffer; },
+        [](render::TransferContext&, const Data&) {});
+    graph.addRasterPass<Data>(
+        "FragmentUniform",
+        [&](render::RasterPassBuilder& b, Data&) {
+            (void)b.readBuffer(buffer, rhi::ShaderStage::Fragment, true);
+            b.markSideEffect();
+        },
+        [](render::RasterContext&, const Data&) {});
+    graph.addRasterPass<Data>(
+        "VertexStorage",
+        [&](render::RasterPassBuilder& b, Data&) {
+            (void)b.readBuffer(buffer, rhi::ShaderStage::Vertex);
+            b.markSideEffect();
+        },
+        [](render::RasterContext&, const Data&) {});
+    const auto cross = graph.addRasterPass<Data>(
+        "FragmentStorage",
+        [&](render::RasterPassBuilder& b, Data&) {
+            (void)b.readBuffer(buffer, rhi::ShaderStage::Fragment);
+            b.markSideEffect();
+        },
+        [](render::RasterContext&, const Data&) {});
+    const auto repeat = graph.addRasterPass<Data>(
+        "RepeatFragmentStorage",
+        [&](render::RasterPassBuilder& b, Data&) {
+            (void)b.readBuffer(buffer, rhi::ShaderStage::Fragment);
+            b.markSideEffect();
+        },
+        [](render::RasterContext&, const Data&) {});
+    REQUIRE(graph.compile());
+    const auto barriers = graph.passBufferBarriers(cross);
+    REQUIRE(barriers.size() == 1);
+    CHECK(barriers[0].srcAccess == rhi::AccessFlags::TransferWrite);
+    CHECK(barriers[0].dstStage == rhi::PipelineStage::FragmentShader);
+    CHECK(barriers[0].dstAccess == rhi::AccessFlags::ShaderStorageRead);
+    CHECK(graph.passBufferBarriers(repeat).empty());
 }

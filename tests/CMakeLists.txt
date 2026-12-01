@@ -392,6 +392,10 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_overlay_data.cpp
     public_headers/header_render_passes.cpp
     public_headers/header_render_scene_passes.cpp
+    public_headers/header_render_mip_chain.cpp
+    public_headers/header_render_pipeline.cpp
+    public_headers/header_render_renderer.cpp
+    public_headers/header_render_scene_resources.cpp
     public_headers/header_render_static_scene_visibility.cpp
     public_headers/header_platform_window.cpp
     public_headers/header_scene_static_scene.cpp
@@ -666,4 +670,13 @@ set_tests_properties(render-deferred-lighting-parity PROPERTIES LABELS gpu TIMEO
 add_test(NAME render-skybox-input-validation COMMAND ar_render_tests "[render-skybox-input-validation]")
 add_test(NAME render-skybox-background-parity COMMAND ar_render_tests "[render-skybox-background-parity]")
 set_tests_properties(render-skybox-background-parity PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+
+add_test(NAME render-mip-chain-input-validation COMMAND ar_render_tests "[render-mip-chain-input-validation]")
+add_test(NAME render-new-pass-zero-rhi-edit COMMAND ar_render_tests "[render-new-pass-zero-rhi-edit]")
+set_tests_properties(render-new-pass-zero-rhi-edit PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+
+add_test(NAME render-deferred-pbr-ibl-shadow-pixel-parity COMMAND ar_render_tests "[render-deferred-pbr-ibl-shadow-pixel-parity]")
+set_tests_properties(render-deferred-pbr-ibl-shadow-pixel-parity PROPERTIES LABELS gpu TIMEOUT 120
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")

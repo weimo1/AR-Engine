@@ -48,6 +48,10 @@ EXPECTED_STEMS = (
     "header_render_overlay_data",
     "header_render_passes",
     "header_render_scene_passes",
+    "header_render_mip_chain",
+    "header_render_pipeline",
+    "header_render_renderer",
+    "header_render_scene_resources",
     "header_platform_window",
 )
 

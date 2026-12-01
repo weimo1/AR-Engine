@@ -8,6 +8,10 @@ add_library(ar_render STATIC
     src/OpaqueMaterial.cpp
     src/PresentationGraph.cpp
     src/PresentationSpec.cpp
+    src/RenderPipeline.cpp
+    src/Renderer.cpp
+    src/world/GpuResources.cpp
+    src/world/SceneResources.cpp
     src/RenderGraph.cpp
     src/graph/RgCompiler.cpp
     src/graph/RgExecutor.cpp
@@ -21,6 +25,7 @@ add_library(ar_render STATIC
     src/passes/DeferredLightingPass.cpp
     src/passes/DisplayPass.cpp
     src/passes/DisplayPassNode.cpp
+    src/passes/MipChainPass.cpp
     src/passes/GBufferPass.cpp
     src/passes/GBufferPassNode.cpp
     src/passes/OverlayPass.cpp
@@ -41,3 +46,7 @@ target_link_libraries(ar_render
     PRIVATE ar_assets glm::glm
 )
 set_target_properties(ar_render PROPERTIES FOLDER "Engine")
+
+if(AR_ENABLE_TEST_HOOKS)
+    target_compile_definitions(ar_render PRIVATE AR_ENABLE_TEST_HOOKS=1)
+endif()

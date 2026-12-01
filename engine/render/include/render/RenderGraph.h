@@ -201,6 +201,9 @@ public:
     // handles and tokens). Does not reset `arena` itself so callers may share one frame arena
     // across multiple subsystems.
     void reset(core::FrameLinearArena& arena);
+    // Releases callback captures and invalidates handles before the bound arena is reset.
+    // Does not allocate; call reset() before declaring the next graph.
+    void clear() noexcept;
 
     [[nodiscard]] std::uint32_t generation() const noexcept;
 

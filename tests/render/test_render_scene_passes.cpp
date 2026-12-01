@@ -2,6 +2,7 @@
 #include <type_traits>
 #include <catch2/catch_test_macros.hpp>
 #include "render/ScenePasses.h"
+#include "render/MipChainPass.h"
 
 TEST_CASE(
     "Scene culling uses Vulkan clip volume and preserves source instance indices",
@@ -88,3 +89,13 @@ TEST_CASE("Skybox rejects use before preparation", "[render-skybox-input-validat
     CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
 }
 static_assert(!std::is_copy_constructible_v<ar::render::SkyboxPass>);
+
+TEST_CASE("Mip postprocess requires preparation", "[render-mip-chain-input-validation]") {
+    ar::core::FrameLinearArena arena;
+    ar::render::RenderGraph graph;
+    graph.reset(arena);
+    ar::render::MipChainPass pass;
+    auto result = pass.addToGraph(graph, {});
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
+}

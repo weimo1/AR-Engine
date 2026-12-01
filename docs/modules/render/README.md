@@ -70,3 +70,20 @@ DeferredLightingPass 声明五张 GBuffer、FrameGpu/LightGpu 以及启用的阴
 ## 自治天空盒合成
 
 SkyboxPass 读取主深度、同帧 FrameGpu 与环境 cube，通过 Load/Store 和预乘 alpha-over 更新已有线性 HDR；只覆盖 Reverse-Z 清值 0 的背景，前景 RGB 与 alpha 保持不变。使用近面齐次点减 cameraPos*w 还原射线，匹配主视图负高度约定，忽略透视相机平移并保留旋转；环境采样为 lod0，不参与曝光。没有天空时由调用方省略该 Pass。PSO/sampler 由设备缓存持有，Pass 只登记一个采样器绑定并在设备绑定系统关闭前 release；HDR/深度/cube 的访问与存活由 Graph 管理。当前只支持已有透视相机，FrameGpu 的位置和逆视图投影矩阵必须一致。完整产品调用链仍随 T77 接入。
+
+
+## R4 组合管线与帧资源所有权
+
+自治效果由 [RenderPipeline](../../../engine/render/include/render/RenderPipeline.h) 组合，
+[Renderer](../../../engine/render/include/render/Renderer.h) 借用公开 `rhi::Device`，负责帧槽、视图上传、Graph 和提交。
+窗口、编辑器输入和场景权威仍归上层。当前组合根已进入集成 GPU 验证；真实 Runtime 入口切换和旧 Vulkan 效果删除按 T77 单独核对，不能用本节接口存在代替迁移完成。
+
+| 持有者 | 拥有的状态 | 关闭及失败边界 |
+| --- | --- | --- |
+| `Renderer` | 每槽命令上下文、arena、每视图 FrameGpu；按输出格式缓存的组合管线 | 槽复用前等待其完成点；先清理 Graph 回调，再 reset arena。关闭先收敛提交，再注销绑定；Device 必须晚于 Renderer 销毁。 |
+| `RenderPipeline` | Cull/Shadow/GBuffer/Lighting/Skybox/Display/Overlay 的 PSO 引用与效果采样器绑定 | 编排主相机和光源独立可见集合；不拥有物理附件；`release` 在 BindingSystem 关闭前执行。 |
+| `SceneResources` | 不可变 CPU 打包结果、GPU 几何/实例/材质及纹理引用 | 完成候选上传后才交给调用方发布；失败释放本次取得的对象，旧版本保持可用；共享几何和同来源同用途纹理。 |
+| `RenderGraph` | 本帧虚拟资源、声明、回调与同步计划 | `clear()` 释放回调捕获并使句柄失效，必须早于绑定 arena 的 reset/销毁；提交成功才发布外部终态。 |
+| RHI stores/RetireQueue | 原生资源、录制借用、提交完成点 | 外层析构只使句柄退役，物理释放仍受录制借用和实际队列完成点保护。 |
+
+[多 mip 演示](../../../engine/render/include/render/MipChainPass.h) 只消费 Graph 原语，不改变 RHI；每级声明上一 mip 的读取和本级写入，消费者只需首级时其余节点应裁剪。奇数尺寸覆盖尾行和尾列，启停及每级数值由 CPU 参考与 Heap/Set 整图对照验证。具体布局、时序和本批验收见 [R4 设计](../../../openspec/changes/r4-render-graph-and-passes/design.md)。

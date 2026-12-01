@@ -242,6 +242,36 @@ void RenderGraph::reset(core::FrameLinearArena& arena) {
     m_state->rebindToArena(arena);
 }
 
+void RenderGraph::clear() noexcept {
+    if (!m_state) {
+        return;
+    }
+    m_state->destroyArenaObjects();
+    m_state->textures.clear();
+    m_state->buffers.clear();
+    m_state->initialSubresourceStates.clear();
+    m_state->reuseSubresourceScopes.clear();
+    m_state->bindlessGroups.clear();
+    m_state->bindlessGroupTextures.clear();
+    m_state->passes.clear();
+    m_state->textureAccesses.clear();
+    m_state->bufferAccesses.clear();
+    m_state->bindlessReads.clear();
+    m_state->explicitDeps.clear();
+    m_state->alivePassOrder.clear();
+    m_state->passImageBarriers.clear();
+    m_state->passBufferBarriers.clear();
+    m_state->epilogueImageBarriers.clear();
+    m_state->epilogueBufferBarriers.clear();
+    m_state->compiled = false;
+    m_state->setupError.reset();
+    m_state->stats = {};
+    m_state->arena = nullptr;
+    if (++m_state->graphGen == 0u) {
+        ++m_state->graphGen;
+    }
+}
+
 std::uint32_t RenderGraph::generation() const noexcept {
     return m_state->graphGen;
 }
