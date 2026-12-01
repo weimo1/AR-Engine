@@ -69,9 +69,12 @@ struct SceneGeometryInputs {
     std::uint32_t materialCount = 0u;
     // Borrows immutable CPU commands until graph execution finishes.
     std::span<const SceneDrawCommand> directDraws{};
-    // When set, consumes emitted count at byte offset 4. Capacity is the producer's command limit.
+    // When set, consumes emitted count at byte offset 4 (or batches drawIndexedIndirect when
+    // indirectDrawCount exceeds maxDrawIndirectCount). Capacity is the command buffer limit.
     std::optional<GpuCullOutputs> indirect{};
     std::uint32_t capacity = 0u;
+    // Optional CPU-known draw count for CPU-culled indirect command buffers.
+    std::optional<std::uint32_t> indirectDrawCount{};
 };
 
 // Opaque shadow casters only. Reads geometry + instances, never camera/material inputs.
@@ -118,7 +121,9 @@ public:
     DeferredLightingPass() = default;
     DeferredLightingPass(const DeferredLightingPass&) = delete;
     DeferredLightingPass& operator=(const DeferredLightingPass&) = delete;
-    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
+    [[nodiscard]] std::expected<void, core::Error> prepare(
+        PassPrepareContext& ctx,
+        std::optional<std::array<std::uint32_t, 2>> sharedSamplerSlots = std::nullopt);
     [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
         RenderGraph& graph, const DeferredLightingInputs& inputs, rhi::Extent2D extent) const;
     void release(rhi::BindingSystem& binding) noexcept;
@@ -141,7 +146,8 @@ public:
     SkyboxPass() = default;
     SkyboxPass(const SkyboxPass&) = delete;
     SkyboxPass& operator=(const SkyboxPass&) = delete;
-    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& context);
+    [[nodiscard]] std::expected<void, core::Error> prepare(
+        PassPrepareContext& context, std::optional<std::uint32_t> sharedSamplerSlot = std::nullopt);
     [[nodiscard]] std::expected<RgTexture, core::Error>
     addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const;
     void release(rhi::BindingSystem& binding) noexcept;
@@ -161,7 +167,8 @@ public:
     ~GBufferPass() = default;
     GBufferPass(const GBufferPass&) = delete;
     GBufferPass& operator=(const GBufferPass&) = delete;
-    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
+    [[nodiscard]] std::expected<void, core::Error>
+    prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedSamplerSlot = std::nullopt);
     [[nodiscard]] std::expected<GBufferOutputs, core::Error>
     addToGraph(RenderGraph& graph, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const;
     void release(rhi::BindingSystem& binding) noexcept;

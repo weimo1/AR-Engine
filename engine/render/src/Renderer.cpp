@@ -1,18 +1,37 @@
 #include "render/Renderer.h"
+
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <utility>
 #include <vector>
+
 #include "FrameGpu.h"
+#include "RenderTestHooks.h"
 #include "core/Memory.h"
+
 namespace ar::render {
+
 namespace {
+
+#ifdef AR_ENABLE_TEST_HOOKS
+std::atomic<bool> gFailNextRendererCloseWait{false};
+#endif
+
 std::unexpected<core::Error> stateError(const char* message) {
     return std::unexpected(
         core::Error{core::ErrorCategory::InvalidState, core::ErrorStage::Validation, message});
 }
+
+std::unexpected<core::Error> argError(const char* message) {
+    return std::unexpected(
+        core::Error{core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, message});
+}
+
 bool finite(const glm::mat4& matrix) {
     for (int c = 0; c < 4; ++c) {
         for (int r = 0; r < 4; ++r) {
@@ -23,12 +42,101 @@ bool finite(const glm::mat4& matrix) {
     }
     return true;
 }
+
+bool validateDirectDraws(const SceneGeometryInputs& geometry) noexcept {
+    for (const auto& draw : geometry.directDraws) {
+        if (draw.firstIndex > geometry.indexCount ||
+            draw.indexCount > geometry.indexCount - draw.firstIndex ||
+            draw.firstInstance > geometry.instanceCount ||
+            draw.instanceCount > geometry.instanceCount - draw.firstInstance) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
+
+#ifdef AR_ENABLE_TEST_HOOKS
+namespace detail {
+void failNextRendererCloseWaitForTesting() noexcept {
+    gFailNextRendererCloseWait.store(true, std::memory_order_relaxed);
+}
+} // namespace detail
+#endif
+
 struct Renderer::Impl {
+    struct CpuIndirectBuffers {
+        rhi::Device& device;
+        rhi::BufferHandle commands{};
+        rhi::BufferHandle counts{};
+        std::uint32_t commandCapacity = 0u;
+
+        explicit CpuIndirectBuffers(rhi::Device& owner) : device(owner) {}
+        CpuIndirectBuffers(const CpuIndirectBuffers&) = delete;
+        CpuIndirectBuffers& operator=(const CpuIndirectBuffers&) = delete;
+
+        ~CpuIndirectBuffers() {
+            if (commands.valid()) {
+                static_cast<void>(device.buffers().destroy(commands));
+            }
+            if (counts.valid()) {
+                static_cast<void>(device.buffers().destroy(counts));
+            }
+        }
+
+        std::expected<void, core::Error> upload(std::span<const SceneDrawCommand> draws) {
+            if (!counts.valid()) {
+                auto created = device.buffers().create(
+                    {8u,
+                     rhi::BufferUsage::IndirectBuffer | rhi::BufferUsage::TransferSrc,
+                     rhi::MemoryDomain::CpuToGpu});
+                if (!created) {
+                    return std::unexpected(created.error());
+                }
+                counts = *created;
+            }
+            const auto drawCount = static_cast<std::uint32_t>(draws.size());
+            const std::uint32_t needed = (std::max)(1u, drawCount);
+            if (!commands.valid() || commandCapacity < needed) {
+                const std::uint32_t nextCapacity = (std::max)(needed, commandCapacity * 2u);
+                auto created = device.buffers().create(
+                    {std::uint64_t{nextCapacity} * sizeof(SceneDrawCommand),
+                     rhi::BufferUsage::IndirectBuffer | rhi::BufferUsage::TransferSrc,
+                     rhi::MemoryDomain::CpuToGpu});
+                if (!created) {
+                    return std::unexpected(created.error());
+                }
+                if (commands.valid()) {
+                    static_cast<void>(device.buffers().destroy(commands));
+                }
+                commands = *created;
+                commandCapacity = nextCapacity;
+            }
+            const std::array<std::uint32_t, 2> countValues{drawCount, drawCount};
+            if (auto written =
+                    device.buffers().write(counts, 0u, std::as_bytes(std::span{countValues}));
+                !written) {
+                return std::unexpected(written.error());
+            }
+            if (!draws.empty()) {
+                if (auto written = device.buffers().write(commands, 0u, std::as_bytes(draws));
+                    !written) {
+                    return std::unexpected(written.error());
+                }
+            }
+            return {};
+        }
+    };
+
     struct ViewBuffers {
         rhi::Device& device;
         rhi::BufferHandle frame{}, shadow{};
-        explicit ViewBuffers(rhi::Device& owner) : device(owner) {}
+        CpuIndirectBuffers mainIndirect;
+        CpuIndirectBuffers shadowIndirect;
+
+        explicit ViewBuffers(rhi::Device& owner)
+            : device(owner), mainIndirect(owner), shadowIndirect(owner) {}
         ~ViewBuffers() {
             if (frame.valid()) {
                 static_cast<void>(device.buffers().destroy(frame));
@@ -38,31 +146,37 @@ struct Renderer::Impl {
             }
         }
     };
+
     struct Slot {
         core::FrameLinearArena arena;
         std::unique_ptr<rhi::CommandContext> command;
         std::vector<std::unique_ptr<ViewBuffers>> views;
-        std::size_t usedViews = 0;
+        std::size_t usedViews = 0u;
         rhi::SyncPoint submitted{};
     };
+
     rhi::Device& device;
     // Graph callbacks must die before their arenas. Member destruction follows reverse order.
     std::vector<std::unique_ptr<Slot>> slots;
     RenderGraph graph;
     TransientBindingCache bindings;
-    std::array<std::unique_ptr<RenderPipeline>, rhi::kFormatCount> pipelines{};
+    RenderPipeline pipeline;
     Slot* current = nullptr;
-    std::uint64_t frameIndex = 0;
+    std::uint64_t frameIndex = 0u;
     bool active = false, closed = false;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+
     explicit Impl(rhi::Device& owner) : device(owner) {}
 };
+
 Renderer::Renderer(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
+
 Renderer::~Renderer() {
     // RHI retirement protects submitted records even if a queue wait fails.
     // Owner must keep Device alive through this destruction and close Device afterwards.
     static_cast<void>(close());
 }
+
 std::expected<std::unique_ptr<Renderer>, core::Error>
 Renderer::create(rhi::Device& device, const std::filesystem::path& shaders) {
     if (device.isClosed()) {
@@ -72,7 +186,7 @@ Renderer::create(rhi::Device& device, const std::filesystem::path& shaders) {
         return std::unexpected(loaded.error());
     }
     auto impl = std::make_unique<Impl>(device);
-    for (std::uint32_t i = 0; i < device.frameClock().maxFramesInFlight(); ++i) {
+    for (std::uint32_t i = 0u; i < device.frameClock().maxFramesInFlight(); ++i) {
         auto slot = std::make_unique<Impl::Slot>();
         auto command = device.createCommandContext();
         if (!command) {
@@ -83,26 +197,15 @@ Renderer::create(rhi::Device& device, const std::filesystem::path& shaders) {
     }
     return std::unique_ptr<Renderer>(new Renderer(std::move(impl)));
 }
+
 std::expected<void, core::Error> Renderer::prepareOutput(rhi::Format format) {
     if (m_impl->active || m_impl->closed) {
         return stateError("Renderer output preparation requires an idle live renderer");
     }
-    const auto index = static_cast<std::size_t>(format);
-    if (index >= m_impl->pipelines.size() || format == rhi::Format::Undefined) {
-        return stateError("Renderer invalid output format");
-    }
-    if (m_impl->pipelines[index]) {
-        return {};
-    }
-    auto pipeline = std::make_unique<RenderPipeline>();
     PassPrepareContext context(m_impl->device);
-    if (auto ready = pipeline->prepare(context, format); !ready) {
-        pipeline->release(m_impl->device.binding());
-        return std::unexpected(ready.error());
-    }
-    m_impl->pipelines[index] = std::move(pipeline);
-    return {};
+    return m_impl->pipeline.prepare(context, format);
 }
+
 std::expected<std::uint64_t, core::Error> Renderer::prepareFrame() {
     if (m_impl->active || m_impl->closed) {
         return stateError("Renderer frame already active or closed");
@@ -114,23 +217,24 @@ std::expected<std::uint64_t, core::Error> Renderer::prepareFrame() {
     m_impl->frameIndex = *frame;
     m_impl->current = m_impl->slots[m_impl->device.frameClock().currentFrameSlot()].get();
     auto& slot = *m_impl->current;
-    slot.usedViews = 0;
+    slot.usedViews = 0u;
     m_impl->graph.clear();
     slot.arena.reset();
     m_impl->graph.reset(slot.arena);
     m_impl->active = true;
     return *frame;
 }
+
 RenderGraph& Renderer::graph() noexcept {
     return m_impl->graph;
 }
+
 std::expected<RenderPipelineOutputs, core::Error>
 Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
     if (!m_impl->active || m_impl->closed) {
         return stateError("Renderer requires an active frame");
     }
-    const auto format = static_cast<std::size_t>(view.output.format);
-    if (format >= m_impl->pipelines.size() || !m_impl->pipelines[format]) {
+    if (!m_impl->pipeline.isOutputPrepared(view.output.format)) {
         return stateError("Renderer output format must be prepared before the frame");
     }
     const auto image = m_impl->device.images().info(view.output.image);
@@ -140,12 +244,9 @@ Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
         !finite(view.camera.invViewProj) || !std::isfinite(view.camera.position.x) ||
         !std::isfinite(view.camera.position.y) || !std::isfinite(view.camera.position.z) ||
         !std::isfinite(view.config.exposureEV)) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "Renderer invalid output image or camera"});
+        return argError("Renderer invalid output image or camera");
     }
+
     auto& slot = *m_impl->current;
     if (slot.usedViews == slot.views.size()) {
         auto buffers = std::make_unique<Impl::ViewBuffers>(m_impl->device);
@@ -164,6 +265,7 @@ Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
         slot.views.push_back(std::move(buffers));
     }
     auto& buffers = *slot.views[slot.usedViews++];
+
     gpu::FrameGpu frame{};
     frame.view = view.camera.view;
     frame.proj = view.camera.proj;
@@ -185,16 +287,49 @@ Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
     frame.frameMeta = {
         static_cast<std::uint32_t>(m_impl->frameIndex),
         static_cast<std::uint32_t>(view.config.debugView),
-        0,
-        0};
+        0u,
+        0u};
     if (auto written =
-            m_impl->device.buffers().write(buffers.frame, 0, std::as_bytes(std::span{&frame, 1u}));
+            m_impl->device.buffers().write(buffers.frame, 0u, std::as_bytes(std::span{&frame, 1u}));
         !written) {
         return std::unexpected(written.error());
     }
+
     const RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
     inputs.geometry.frame =
         m_impl->graph.importBuffer("FrameView", m_impl->device.buffers(), buffers.frame, host);
+
+    const auto uploadCpuIndirect = [&](SceneGeometryInputs& geom,
+                                       Impl::CpuIndirectBuffers& indirectBuf,
+                                       const char* commandsName,
+                                       const char* countsName) -> std::expected<void, core::Error> {
+        if (view.config.enableGpuCull || !m_impl->pipeline.supportsIndirect() ||
+            geom.indirect.has_value()) {
+            return {};
+        }
+        if (!validateDirectDraws(geom)) {
+            return argError("Renderer CPU-cull draw range is outside geometry");
+        }
+        if (auto uploaded = indirectBuf.upload(geom.directDraws); !uploaded) {
+            return std::unexpected(uploaded.error());
+        }
+        const auto drawCount = static_cast<std::uint32_t>(geom.directDraws.size());
+        geom.indirect = GpuCullOutputs{
+            m_impl->graph.importBuffer(
+                commandsName, m_impl->device.buffers(), indirectBuf.commands, host),
+            m_impl->graph.importBuffer(
+                countsName, m_impl->device.buffers(), indirectBuf.counts, host)};
+        geom.capacity = drawCount;
+        geom.indirectDrawCount = drawCount;
+        return {};
+    };
+
+    if (auto ok = uploadCpuIndirect(
+            inputs.geometry, buffers.mainIndirect, "CpuIndirectCommands", "CpuIndirectCounts");
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+
     if (view.config.enableShadows) {
         gpu::FrameGpu lightFrame{};
         std::memcpy(
@@ -202,18 +337,49 @@ Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
             inputs.shadowView.lightViewProj.data(),
             sizeof(lightFrame.viewProj));
         if (auto written = m_impl->device.buffers().write(
-                buffers.shadow, 0, std::as_bytes(std::span{&lightFrame, 1u}));
+                buffers.shadow, 0u, std::as_bytes(std::span{&lightFrame, 1u}));
             !written) {
             return std::unexpected(written.error());
         }
         inputs.shadowFrame = m_impl->graph.importBuffer(
             "ShadowView", m_impl->device.buffers(), buffers.shadow, host);
+        if (inputs.shadowCasters) {
+            if (auto ok = uploadCpuIndirect(
+                    *inputs.shadowCasters,
+                    buffers.shadowIndirect,
+                    "CpuShadowIndirectCommands",
+                    "CpuShadowIndirectCounts");
+                !ok) {
+                return std::unexpected(ok.error());
+            }
+        }
     }
+
     auto output = m_impl->graph.importTexture(
         "ViewOutput", m_impl->device.images(), view.output.image, view.output.finalLayout);
-    return m_impl->pipelines[format]->addToGraph(m_impl->graph, view, inputs, output);
+    return m_impl->pipeline.addToGraph(m_impl->graph, view, inputs, output);
 }
-std::expected<rhi::SyncPoint, core::Error> Renderer::endFrame(rhi::Swapchain* swapchain) {
+
+std::expected<RgTexture, core::Error>
+Renderer::renderOverlay(const RenderOutputTarget& target, const OverlayPassInputs& overlay) {
+    if (!m_impl->active || m_impl->closed) {
+        return stateError("Renderer requires an active frame");
+    }
+    if (!m_impl->pipeline.isOutputPrepared(target.format)) {
+        return stateError("Renderer overlay output format must be prepared before the frame");
+    }
+    const auto image = m_impl->device.images().info(target.image);
+    if (!image || image->format != target.format || image->width == 0u || image->height == 0u ||
+        image->width != target.extent.width || image->height != target.extent.height) {
+        return argError("Renderer invalid overlay output image");
+    }
+    auto output = m_impl->graph.importTexture(
+        "OverlayOutput", m_impl->device.images(), target.image, target.finalLayout);
+    return m_impl->pipeline.addOverlayToGraph(m_impl->graph, target, overlay, output);
+}
+
+std::expected<rhi::SyncPoint, core::Error>
+Renderer::endFrame(rhi::Swapchain* swapchain, std::span<const rhi::QueueWait> waits) {
     if (!m_impl->active || m_impl->closed) {
         return stateError("Renderer has no active frame");
     }
@@ -222,7 +388,7 @@ std::expected<rhi::SyncPoint, core::Error> Renderer::endFrame(rhi::Swapchain* sw
         return std::unexpected(compiled.error());
     }
     auto submitted = m_impl->graph.executeAndSubmit(
-        m_impl->device, *m_impl->current->command, m_impl->bindings, {}, swapchain);
+        m_impl->device, *m_impl->current->command, m_impl->bindings, waits, swapchain);
     if (!submitted) {
         cancelFrame();
         return std::unexpected(submitted.error());
@@ -232,6 +398,7 @@ std::expected<rhi::SyncPoint, core::Error> Renderer::endFrame(rhi::Swapchain* sw
     m_impl->active = false;
     return *submitted;
 }
+
 void Renderer::cancelFrame() noexcept {
     if (m_impl->active) {
         m_impl->graph.clear();
@@ -239,31 +406,56 @@ void Renderer::cancelFrame() noexcept {
         m_impl->active = false;
     }
 }
+
+const rhi::GpuTimingFrame& Renderer::lastGpuTimings() const noexcept {
+    return m_impl->device.lastGpuTimings();
+}
+
+const rhi::GpuTimingFrame& Renderer::harvestGpuTimings() {
+    return m_impl->device.harvestGpuTimings();
+}
+
 std::expected<void, core::Error> Renderer::close() {
     if (m_impl->closed) {
         return {};
     }
     cancelFrame();
+    std::optional<core::Error> firstWaitError;
     for (auto& slot : m_impl->slots) {
         if (slot->submitted.valid()) {
-            if (auto waited = m_impl->device.queues().wait(slot->submitted); !waited) {
-                return std::unexpected(waited.error());
+            std::expected<void, core::Error> waited{};
+#ifdef AR_ENABLE_TEST_HOOKS
+            if (gFailNextRendererCloseWait.exchange(false, std::memory_order_relaxed)) {
+                waited = std::unexpected(
+                    core::Error{
+                        core::ErrorCategory::OutputFailed,
+                        core::ErrorStage::Output,
+                        "Injected Renderer::close queue wait failure"});
+            } else {
+                waited = m_impl->device.queues().wait(slot->submitted);
+            }
+#else
+            waited = m_impl->device.queues().wait(slot->submitted);
+#endif
+            if (!waited && !firstWaitError.has_value()) {
+                firstWaitError = std::move(waited.error());
             }
         }
     }
     m_impl->graph.clear();
     m_impl->bindings.clear(m_impl->device.binding());
-    for (auto& pipeline : m_impl->pipelines) {
-        if (pipeline) {
-            pipeline->release(m_impl->device.binding());
-            pipeline.reset();
-        }
-    }
+    m_impl->pipeline.release(m_impl->device.binding());
     for (auto& slot : m_impl->slots) {
         slot->command.reset();
         slot->views.clear();
+        slot->submitted = {};
     }
+    m_impl->current = nullptr;
     m_impl->closed = true;
+    if (firstWaitError.has_value()) {
+        return std::unexpected(std::move(*firstWaitError));
+    }
     return {};
 }
+
 } // namespace ar::render

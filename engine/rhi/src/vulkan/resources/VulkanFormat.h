@@ -34,6 +34,8 @@ namespace ar::rhi::detail {
         return VK_FORMAT_R32_SFLOAT;
     case Format::Rg32Float:
         return VK_FORMAT_R32G32_SFLOAT;
+    case Format::Rgb32Float:
+        return VK_FORMAT_R32G32B32_SFLOAT;
     case Format::Rgba32Float:
         return VK_FORMAT_R32G32B32A32_SFLOAT;
     case Format::R32Uint:
@@ -82,6 +84,8 @@ namespace ar::rhi::detail {
         return Format::R32Float;
     case VK_FORMAT_R32G32_SFLOAT:
         return Format::Rg32Float;
+    case VK_FORMAT_R32G32B32_SFLOAT:
+        return Format::Rgb32Float;
     case VK_FORMAT_R32G32B32A32_SFLOAT:
         return Format::Rgba32Float;
     case VK_FORMAT_R32_UINT:

@@ -6,14 +6,14 @@ namespace ar::render {
 struct SceneGeometryViews {
     SceneGeometryInputs main{}, casters{};
 };
-// Immutable published GPU scene. Device is borrowed; candidate failure cannot modify the old scene.
+// Transitional T77 immutable GPU scene snapshot (to be replaced by Phase 5a RenderWorld sub-pools).
+// Device is borrowed; candidate upload failure cannot modify the previously published scene.
 class SceneResources {
 public:
     static std::expected<std::shared_ptr<SceneResources>, core::Error> create(
         rhi::Device& device,
         const StaticRenderInput& input,
-        std::shared_ptr<const SceneResources> previous = {},
-        bool verifyRollback = false);
+        std::shared_ptr<const SceneResources> previous = {});
     ~SceneResources();
     [[nodiscard]] std::span<const gpu::InstanceGpu> instances(bool casters = false) const noexcept;
     [[nodiscard]] std::span<const std::uint64_t> objectIds() const noexcept;

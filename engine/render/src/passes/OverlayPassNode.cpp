@@ -13,8 +13,10 @@
 
 namespace ar::render {
 
-std::expected<void, core::Error>
-OverlayPass::prepare(PassPrepareContext& ctx, rhi::Format outputFormat) {
+std::expected<void, core::Error> OverlayPass::prepare(
+    PassPrepareContext& ctx,
+    rhi::Format outputFormat,
+    std::optional<std::uint32_t> sharedLinearSamplerSlot) {
     if (outputFormat == rhi::Format::Undefined) {
         return std::unexpected(
             core::Error{
@@ -22,8 +24,21 @@ OverlayPass::prepare(PassPrepareContext& ctx, rhi::Format outputFormat) {
                 core::ErrorStage::Validation,
                 "OverlayPass::prepare requires a valid output color format"});
     }
+    if (sharedLinearSamplerSlot.has_value() && *sharedLinearSamplerSlot == 0u) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "OverlayPass shared sampler slot must be non-zero"});
+    }
 
-    if (!m_linearSamplerBinding.valid()) {
+    if (sharedLinearSamplerSlot.has_value()) {
+        if (m_linearSamplerBinding.valid()) {
+            ctx.binding().unregister(m_linearSamplerBinding);
+            m_linearSamplerBinding = {};
+        }
+        m_linearSamplerSlot = *sharedLinearSamplerSlot;
+    } else if (!m_linearSamplerBinding.valid()) {
         const rhi::SamplerHandle linearSampler =
             ctx.samplers().preset(rhi::SamplerPreset::LinearClamp);
         if (!linearSampler.valid()) {
@@ -231,8 +246,8 @@ void OverlayPass::release(rhi::BindingSystem& binding) noexcept {
             binding.unregister(m_linearSamplerBinding);
         }
         m_linearSamplerBinding = {};
-        m_linearSamplerSlot = 0u;
     }
+    m_linearSamplerSlot = 0u;
     m_pipeline = {};
     m_preparedFormat = rhi::Format::Undefined;
 }

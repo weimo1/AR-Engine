@@ -37,8 +37,10 @@ public:
     DisplayPass(const DisplayPass&) = delete;
     DisplayPass& operator=(const DisplayPass&) = delete;
 
-    [[nodiscard]] std::expected<void, core::Error>
-    prepare(PassPrepareContext& ctx, rhi::Format outputFormat);
+    [[nodiscard]] std::expected<void, core::Error> prepare(
+        PassPrepareContext& ctx,
+        rhi::Format outputFormat,
+        std::optional<std::uint32_t> sharedLinearSamplerSlot = std::nullopt);
 
     [[nodiscard]] RgTexture addToGraph(
         RenderGraph& graph,
@@ -77,8 +79,10 @@ public:
     OverlayPass(const OverlayPass&) = delete;
     OverlayPass& operator=(const OverlayPass&) = delete;
 
-    [[nodiscard]] std::expected<void, core::Error>
-    prepare(PassPrepareContext& ctx, rhi::Format outputFormat);
+    [[nodiscard]] std::expected<void, core::Error> prepare(
+        PassPrepareContext& ctx,
+        rhi::Format outputFormat,
+        std::optional<std::uint32_t> sharedLinearSamplerSlot = std::nullopt);
 
     [[nodiscard]] RgTexture addToGraph(
         RenderGraph& graph,

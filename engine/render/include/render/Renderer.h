@@ -1,8 +1,17 @@
 #pragma once
+
+#include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <memory>
+#include <span>
+
 #include "render/RenderPipeline.h"
+#include "rhi/GpuTimings.h"
+#include "rhi/Queue.h"
+
 namespace ar::render {
+
 // Device is borrowed and must outlive this object. Close Renderer before closing Device.
 class Renderer {
 public:
@@ -11,16 +20,30 @@ public:
     ~Renderer();
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
-    // Cold preparation, outside an active frame; caches one composition per output format.
+
+    // Cold preparation outside an active frame. Format-independent passes and shared samplers are
+    // prepared once; only Display/Overlay PSOs are cached per output format.
     [[nodiscard]] std::expected<void, core::Error> prepareOutput(rhi::Format format);
     [[nodiscard]] std::expected<std::uint64_t, core::Error> prepareFrame();
+
     // Extension point for resource imports and custom passes; valid until next prepareFrame.
     [[nodiscard]] RenderGraph& graph() noexcept;
+
     [[nodiscard]] std::expected<RenderPipelineOutputs, core::Error>
     renderView(const ViewDesc& view, RenderPipelineInputs inputs);
+
+    // Overlay-only composite into `target` (for EditorViewport Swapchain composition and 0x0
+    // collapsed viewports where no 3D scene pass executes).
+    [[nodiscard]] std::expected<RgTexture, core::Error>
+    renderOverlay(const RenderOutputTarget& target, const OverlayPassInputs& overlay);
+
     [[nodiscard]] std::expected<rhi::SyncPoint, core::Error>
-    endFrame(rhi::Swapchain* swapchain = nullptr);
+    endFrame(rhi::Swapchain* swapchain = nullptr, std::span<const rhi::QueueWait> waits = {});
     void cancelFrame() noexcept;
+
+    [[nodiscard]] const rhi::GpuTimingFrame& lastGpuTimings() const noexcept;
+    [[nodiscard]] const rhi::GpuTimingFrame& harvestGpuTimings();
+
     [[nodiscard]] std::expected<void, core::Error> close();
 
 private:
@@ -28,4 +51,5 @@ private:
     explicit Renderer(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> m_impl;
 };
+
 } // namespace ar::render

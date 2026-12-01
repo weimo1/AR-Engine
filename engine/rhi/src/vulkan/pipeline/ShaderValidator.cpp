@@ -129,6 +129,7 @@ VertexFormatTraits describeRhiVertexFormat(Format fmt) noexcept {
     case Format::Rg16Float:
     case Format::Rg32Float:
         return {VertexNumericKind::Float, 2u, 32u};
+    case Format::Rgb32Float:
     case Format::B10G11R11Ufloat:
         return {VertexNumericKind::Float, 3u, 32u};
     case Format::Rgba8Unorm:

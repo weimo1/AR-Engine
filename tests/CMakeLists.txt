@@ -504,10 +504,14 @@ add_executable(ar_render_tests
     render/test_static_scene_visibility.cpp
 )
 target_link_libraries(ar_render_tests PRIVATE ar_render ar_assets ar_scene Catch2::Catch2WithMain)
+target_include_directories(ar_render_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/render/src")
 add_dependencies(ar_render_tests ar_triangle_shaders)
 target_compile_definitions(ar_render_tests PRIVATE
     AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
 )
+if(AR_ENABLE_TEST_HOOKS)
+    target_compile_definitions(ar_render_tests PRIVATE AR_ENABLE_TEST_HOOKS=1)
+endif()
 set_target_properties(ar_render_tests PROPERTIES
     FOLDER "Tests"
     VS_DEBUGGER_ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"

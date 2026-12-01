@@ -28,6 +28,7 @@
 #include "render/RenderPipeline.h"
 #include "render/Renderer.h"
 #include "render/SceneResources.h"
+#include "RenderTestHooks.h"
 #include "assets/StaticAssetCache.h"
 #include "core/Diagnostics.h"
 #include "core/Memory.h"
@@ -1839,7 +1840,26 @@ TEST_CASE(
         CHECK(capture(true, 3u, false) == direct);
         CHECK(capture(true, 2u, true) == capture(false, 2u, true));
         const auto empty = capture(true, 0u, false);
-        CHECK(std::ranges::all_of(empty, [](std::byte b) { return b == std::byte{}; }));
+        // baseColor/normal/material and depth clear to zero; emissiveAo clears to (0, 0, 0, 1).
+        const auto zeroRange = [&](std::size_t begin, std::size_t end) {
+            return std::ranges::all_of(
+                std::span(empty).subspan(begin, end - begin),
+                [](std::byte b) { return b == std::byte{}; });
+        };
+        CHECK(zeroRange(0u, offsets[3]));
+        CHECK(zeroRange(offsets[4], empty.size()));
+        bool emissiveAoDefaultOne = true;
+        for (std::size_t p = 0u; p < static_cast<std::size_t>(width) * width; ++p) {
+            const std::size_t px = offsets[3] + p * 8u;
+            std::uint16_t rgba[4]{};
+            std::memcpy(rgba, empty.data() + px, sizeof(rgba));
+            if (rgba[0] != 0u || rgba[1] != 0u || rgba[2] != 0u ||
+                std::fabs(render::halfToFloat(rgba[3]) - 1.0F) >= 1e-3F) {
+                emissiveAoDefaultOne = false;
+                break;
+            }
+        }
+        CHECK(emissiveAoDefaultOne);
         if (heapReference.empty()) {
             heapReference = direct;
         } else {
@@ -3337,6 +3357,9 @@ TEST_CASE(
             INFO((result ? "pipeline declared" : result.error().message));
             REQUIRE(result);
             CHECK(result->gpuCulled == (mode != 0));
+            // Both GPU cull and CPU cull route through indirect command buffers on capable GPUs.
+            CHECK(result->visible.has_value());
+            CHECK(result->shadowVisible.has_value());
             auto readback = graph.importBuffer(
                 "Readback",
                 dev.buffers(),
@@ -3543,7 +3566,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "Scene candidates upload immutable resources, share textures and roll back safely",
+    "Scene candidates batch GPU uploads, detect in-place texture edits and roll back safely",
     "[render-deferred-pbr-ibl-shadow-pixel-parity]") {
     auto h = RgGpuHarness::open("scene-owner", rhi::BindingBackendPreference::Auto);
     auto& dev = *h.device;
@@ -3554,6 +3577,8 @@ TEST_CASE(
     mesh->indices = {0, 1, 2};
     mesh->width = mesh->height = 1;
     mesh->rgba = {128, 64, 192, 255};
+    mesh->material.normalTexture = ar::assets::TexturePixels{1u, 1u, {128, 128, 255, 255}};
+    mesh->material.emissiveTexture = ar::assets::TexturePixels{1u, 1u, {255, 128, 0, 255}};
     render::StaticRenderInput input{};
     render::StaticDraw draw{};
     draw.objectId = 42;
@@ -3564,36 +3589,59 @@ TEST_CASE(
     draw.objectId = 43;
     draw.castShadows = false;
     input.draws.push_back(draw);
+
+    // Whole scene (vertices + indices + 3 textures + main + shadow + materials) settles in 1 flush.
+    render::detail::resetUploadFlushCountForTesting();
     auto first = render::SceneResources::create(dev, input);
     INFO((first ? "scene uploaded" : first.error().message));
     REQUIRE(first);
+    CHECK(render::detail::uploadFlushCountForTesting() == 1u);
     CHECK((*first)->instances().size() == 2);
     CHECK((*first)->instances(true).size() == 1);
     CHECK((*first)->objectIds()[0] == 42);
-    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 1);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 3);
+
+    // Material-factor-only edit reuses all 3 cached textures (zero new sampled-image slots).
     auto retryInput = input;
     retryInput.draws[0].materialOverride = render::MaterialOverride{};
     retryInput.draws[0].materialOverride->baseColorFactor = {.5F, .5F, .5F, 1};
+    render::detail::resetUploadFlushCountForTesting();
     auto second = render::SceneResources::create(dev, retryInput, *first);
     INFO((second ? "scene updated" : second.error().message));
     REQUIRE(second);
-    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 1);
+    CHECK(render::detail::uploadFlushCountForTesting() == 1u);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 3);
+
+    // Mutating pixel contents in-place under the SAME StaticMesh pointer must invalidate the
+    // fingerprint cache and upload a fresh texture slot instead of reusing stale pixels.
+    mesh->rgba = {32, 224, 96, 255};
+    auto mutated = render::SceneResources::create(dev, retryInput, *second);
+    REQUIRE(mutated);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 4);
+    mutated->reset();
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 3);
+
+    // Candidate rollback via private test hook leaves zero queued uploads and preserves old scene.
     auto failingInput = retryInput;
     auto replacement = std::make_shared<ar::assets::StaticMesh>(*mesh);
     replacement->rgba = {16, 192, 64, 255};
     for (auto& item : failingInput.draws) {
         item.mesh = replacement;
     }
-    auto rejected = render::SceneResources::create(dev, failingInput, *second, true);
+    render::detail::failNextSceneUploadForTesting();
+    auto rejected = render::SceneResources::create(dev, failingInput, *second);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().category == core::ErrorCategory::InitializationFailed);
     CHECK(rejected.error().message == "Injected candidate scene upload failure");
-    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 1);
+    CHECK(dev.uploader().queuedUploadCount() == 0u);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 3);
     CHECK((*second)->objectIds()[0] == 42);
+
     auto retry = render::SceneResources::create(dev, failingInput, *second);
     REQUIRE(retry);
     retry->reset();
-    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 1);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 3);
+
     auto invalid = input;
     invalid.draws[0].mesh.reset();
     CHECK_FALSE(render::SceneResources::create(dev, invalid, *second));
@@ -3685,4 +3733,340 @@ TEST_CASE(
     CHECK(barriers[0].dstStage == rhi::PipelineStage::FragmentShader);
     CHECK(barriers[0].dstAccess == rhi::AccessFlags::ShaderStorageRead);
     CHECK(graph.passBufferBarriers(repeat).empty());
+}
+
+TEST_CASE(
+    "Renderer shares samplers across formats, supports EditorViewport overlay-only composite, "
+    "preserves emissiveAo clear=1, exposes GPU timings and cleans up on DeviceLost close",
+    "[render-deferred-pbr-ibl-shadow-pixel-parity]") {
+    auto h = RgGpuHarness::open("renderer-arch-upgrade", rhi::BindingBackendPreference::Auto);
+    auto& dev = *h.device;
+    const auto baselineSamplers = dev.binding().activeSlotCount(rhi::BindlessKind::Sampler);
+
+    auto created = render::Renderer::create(dev, fs::path(AR_TEST_SHADER_DIR));
+    REQUIRE(created);
+    auto renderer = std::move(*created);
+
+    // Preparing 3 distinct output formats must register only the 4 shared Bindless samplers once.
+    REQUIRE(renderer->prepareOutput(rhi::Format::Rgba8Unorm));
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::Sampler) == baselineSamplers + 4u);
+    REQUIRE(renderer->prepareOutput(rhi::Format::Rgba8Srgb));
+    REQUIRE(renderer->prepareOutput(rhi::Format::Bgra8Srgb));
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::Sampler) == baselineSamplers + 4u);
+
+    auto makeImage = [&](rhi::Format fmt, rhi::ImageUsage usage) {
+        rhi::ImageDesc d{};
+        d.format = fmt;
+        d.width = 16u;
+        d.height = 16u;
+        d.usage = usage;
+        auto img = dev.images().create(d);
+        REQUIRE(img);
+        return *img;
+    };
+    const auto viewportColor = makeImage(
+        rhi::Format::Rgba8Unorm,
+        rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::Sampled | rhi::ImageUsage::TransferSrc);
+    const auto swapSim = makeImage(
+        rhi::Format::Rgba8Srgb, rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc);
+
+    auto mesh = std::make_shared<ar::assets::StaticMesh>();
+    mesh->vertices = {
+        {{-.8F, -.8F, .5F}, {0, 0}}, {{.8F, -.8F, .5F}, {1, 0}}, {{0, .8F, .5F}, {.5F, 1}}};
+    mesh->indices = {0, 1, 2};
+    mesh->normals = {{0, 0, -1}, {0, 0, -1}, {0, 0, -1}};
+    mesh->width = mesh->height = 1u;
+    mesh->rgba = {255, 255, 255, 255};
+    mesh->material.baseColorFactor = {.8F, .2F, .1F, 1.F};
+    mesh->material.metallicFactor = 0.F;
+    mesh->material.roughnessFactor = .5F;
+    mesh->material.emissiveFactor = {.2F, .1F, .05F};
+    render::StaticRenderInput source{};
+    render::StaticDraw draw{};
+    draw.objectId = 1u;
+    draw.mesh = mesh;
+    const glm::mat4 identity{1.F};
+    std::memcpy(draw.modelMatrix.data(), &identity, 64u);
+    source.draws.push_back(draw);
+    auto scene = render::SceneResources::create(dev, source);
+    REQUIRE(scene);
+
+    gpu::LightGpu light{};
+    light.directionAndIntensity = {0, 0, -1, 4};
+    light.colorAndShadowBias = {1, 1, 1, 0};
+    light.lightViewProj = identity;
+    light.envParams = {0, 0, 0, 1};
+    auto lightBuf = dev.buffers().create(
+        {sizeof(light), rhi::BufferUsage::StorageBuffer, rhi::MemoryDomain::CpuToGpu});
+    REQUIRE(lightBuf);
+    REQUIRE(dev.buffers().write(*lightBuf, 0u, std::as_bytes(std::span{&light, 1u})));
+
+    // Overlay quad covering the right half [8..16, 0..16] of the simulated Swapchain.
+    const std::array<render::OverlayVertex, 4> ovVerts{{
+        {8.F, 0.F, 0.F, 0.F, 0xFFFFFFFFu},
+        {16.F, 0.F, 1.F, 0.F, 0xFFFFFFFFu},
+        {16.F, 16.F, 1.F, 1.F, 0xFFFFFFFFu},
+        {8.F, 16.F, 0.F, 1.F, 0xFFFFFFFFu},
+    }};
+    const std::array<std::uint16_t, 6> ovIndices{0u, 1u, 2u, 0u, 2u, 3u};
+    auto ovVb = dev.buffers().create(
+        {sizeof(ovVerts), rhi::BufferUsage::VertexBuffer, rhi::MemoryDomain::CpuToGpu});
+    auto ovIb = dev.buffers().create(
+        {sizeof(ovIndices), rhi::BufferUsage::IndexBuffer, rhi::MemoryDomain::CpuToGpu});
+    REQUIRE(ovVb);
+    REQUIRE(ovIb);
+    REQUIRE(dev.buffers().write(*ovVb, 0u, std::as_bytes(std::span{ovVerts})));
+    REQUIRE(dev.buffers().write(*ovIb, 0u, std::as_bytes(std::span{ovIndices})));
+
+    auto readbackBuf =
+        dev.buffers().create({4096u, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+    REQUIRE(readbackBuf);
+
+    // Frame 1: EditorViewport mode — View 1 renders 3D scene to ViewportColor (no overlay), View 2
+    // clears Swapchain via renderOverlay() and samples ViewportColor into right half. Also verify
+    // emissiveAo background alpha is cleared to 1.0 (legacy GBuffer parity).
+    REQUIRE(renderer->prepareFrame());
+    auto& graph = renderer->graph();
+    const render::RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+    const auto mainRef = render::cpuCullReference((*scene)->instances(), identity, 1u);
+    auto geom = (*scene)->import(graph, mainRef.commands, {}, 1u);
+
+    render::RenderPipelineInputs sceneInputs{};
+    sceneInputs.geometry = geom.main;
+    sceneInputs.light = graph.importBuffer("Light", dev.buffers(), *lightBuf, host);
+
+    render::ViewDesc vpView{};
+    vpView.renderExtent = {16u, 16u};
+    vpView.output.image = viewportColor;
+    vpView.output.format = rhi::Format::Rgba8Unorm;
+    vpView.output.extent = {16u, 16u};
+    vpView.output.finalLayout = rhi::ImageLayout::ShaderReadOnly;
+    vpView.output.isSrgbFormat = false;
+    vpView.config.enableShadows = false;
+    vpView.config.enableIbl = false;
+    vpView.config.enableSkybox = false;
+    vpView.config.enableOverlay = false;
+    vpView.config.enableGpuCull = false; // Exercises CPU-cull indirect path too.
+    vpView.camera.view = vpView.camera.proj = vpView.camera.viewProj = vpView.camera.invViewProj =
+        identity;
+
+    auto sceneOut = renderer->renderView(vpView, sceneInputs);
+    REQUIRE(sceneOut);
+    CHECK_FALSE(sceneOut->gpuCulled);
+    CHECK(sceneOut->visible.has_value());
+
+    const std::array<render::OverlayTextureBinding, 1> ovTex{
+        render::OverlayTextureBinding{sceneOut->color, true}};
+    const std::array<render::OverlayDrawCommand, 1> ovCmd{
+        render::OverlayDrawCommand{0u, 6u, 0, 8, 0, 8u, 16u, 0u}};
+    render::OverlayPassInputs ovInputs{};
+    ovInputs.vertexBuffer = graph.importBuffer("OvVb", dev.buffers(), *ovVb, host);
+    ovInputs.indexBuffer = graph.importBuffer("OvIb", dev.buffers(), *ovIb, host);
+    ovInputs.textures = ovTex;
+    ovInputs.drawData = {16.F, 16.F, ovVerts, ovIndices, ovCmd};
+
+    render::RenderOutputTarget swapTarget{};
+    swapTarget.image = swapSim;
+    swapTarget.format = rhi::Format::Rgba8Srgb;
+    swapTarget.extent = {16u, 16u};
+    swapTarget.finalLayout = rhi::ImageLayout::TransferSrc;
+    swapTarget.isSrgbFormat = true;
+    swapTarget.clearBeforeOverlay = true;
+    auto composed = renderer->renderOverlay(swapTarget, ovInputs);
+    REQUIRE(composed);
+
+    struct CopyData {
+        render::RgTransferTexture swapImg;
+        render::RgTransferTexture emissiveAoImg;
+        render::RgTransferBuffer dst;
+    };
+    auto rbRg = graph.importBuffer(
+        "Readback",
+        dev.buffers(),
+        *readbackBuf,
+        {},
+        render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+    graph.addTransferPass<CopyData>(
+        "EditorCompositeReadback",
+        [&](render::TransferPassBuilder& b, CopyData& d) {
+            d.swapImg = b.readTexture(*composed);
+            d.emissiveAoImg = b.readTexture(sceneOut->gbuffer.emissiveAo);
+            d.dst = b.writeBuffer(rbRg).token;
+        },
+        [](render::TransferContext& ctx, const CopyData& d) {
+            const rhi::BufferImageCopyRegion swapReg{
+                0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {16u, 16u, 1u}};
+            const rhi::BufferImageCopyRegion aoReg{
+                1024u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {16u, 16u, 1u}};
+            ctx.copyImageToBuffer(d.swapImg, d.dst, std::span{&swapReg, 1u});
+            ctx.copyImageToBuffer(d.emissiveAoImg, d.dst, std::span{&aoReg, 1u});
+        });
+
+    auto sp1 = renderer->endFrame();
+    REQUIRE(sp1);
+    REQUIRE(dev.queues().wait(*sp1));
+    REQUIRE(dev.buffers().invalidate(*readbackBuf));
+    std::vector<std::byte> bytes(4096u);
+    REQUIRE(dev.buffers().read(*readbackBuf, 0u, bytes));
+
+    // Left pixel (x=2, y=8) must be cleared black; right pixel (x=12, y=8) must show lit triangle.
+    const auto swapPixel = [&](std::size_t x, std::size_t y) {
+        const std::size_t off = (y * 16u + x) * 4u;
+        return std::array<std::uint8_t, 4>{
+            std::to_integer<std::uint8_t>(bytes[off + 0u]),
+            std::to_integer<std::uint8_t>(bytes[off + 1u]),
+            std::to_integer<std::uint8_t>(bytes[off + 2u]),
+            std::to_integer<std::uint8_t>(bytes[off + 3u])};
+    };
+    const auto leftPx = swapPixel(2u, 8u);
+    const auto rightPx = swapPixel(12u, 8u);
+    CHECK(leftPx[0] == 0u);
+    CHECK(leftPx[1] == 0u);
+    CHECK(leftPx[2] == 0u);
+    CHECK(rightPx[0] > 40u);
+
+    // Background pixel (x=0, y=0) of emissiveAo must have alpha == 1.0f (legacy GBuffer parity).
+    std::uint16_t aoHalfBits = 0u;
+    std::memcpy(&aoHalfBits, bytes.data() + 1024u + 6u, sizeof(aoHalfBits));
+    CHECK(std::fabs(render::halfToFloat(aoHalfBits) - 1.0F) < 1e-3F);
+
+    if (dev.caps().graphicsSupportsTimestamps) {
+        const auto& timings = renderer->harvestGpuTimings();
+        CHECK(timings.available);
+        CHECK_FALSE(timings.passes.empty());
+    }
+
+    // Frame 2: 0x0 collapsed EditorViewport (Overlay-only, no renderView) + QueueWait forwarding.
+    REQUIRE(renderer->prepareFrame());
+    render::OverlayPassInputs emptyOv{};
+    emptyOv.vertexBuffer = graph.importBuffer("OvVb2", dev.buffers(), *ovVb, host);
+    emptyOv.indexBuffer = graph.importBuffer("OvIb2", dev.buffers(), *ovIb, host);
+    emptyOv.drawData = {16.F, 16.F, ovVerts, ovIndices, {}};
+    REQUIRE(renderer->renderOverlay(swapTarget, emptyOv));
+    const std::array<rhi::QueueWait, 1> waits{
+        rhi::QueueWait{*sp1, rhi::PipelineStage::AllCommands}};
+    auto sp2 = renderer->endFrame(nullptr, waits);
+    REQUIRE(sp2);
+    REQUIRE(dev.queues().wait(*sp2));
+
+    // Simulate DeviceLost queue wait failure inside Renderer::close(): must still release all
+    // shared samplers, graph callbacks, pipelines, and slots so Device closes with zero leaks.
+    render::detail::failNextRendererCloseWaitForTesting();
+    auto closed = renderer->close();
+    REQUIRE_FALSE(closed);
+    CHECK(closed.error().category == core::ErrorCategory::OutputFailed);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::Sampler) == baselineSamplers);
+    CHECK_FALSE(renderer->prepareFrame());
+    CHECK(renderer->close().has_value());
+
+    renderer.reset();
+    scene->reset();
+    REQUIRE(dev.images().destroy(viewportColor));
+    REQUIRE(dev.images().destroy(swapSim));
+    REQUIRE(dev.buffers().destroy(*lightBuf));
+    REQUIRE(dev.buffers().destroy(*ovVb));
+    REQUIRE(dev.buffers().destroy(*ovIb));
+    REQUIRE(dev.buffers().destroy(*readbackBuf));
+    h.closeAndVerifyClean();
+}
+
+TEST_CASE(
+    "GBufferPass and ShadowPass execute batched known-count indirect draws and reject overflow",
+    "[render-deferred-pbr-ibl-shadow-pixel-parity]") {
+    auto h = RgGpuHarness::open("batched-known-indirect", rhi::BindingBackendPreference::Auto);
+    auto& dev = *h.device;
+    render::PassPrepareContext prep(dev);
+    REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)));
+
+    render::GBufferPass gbuffer;
+    render::ShadowPass shadow;
+    REQUIRE(gbuffer.prepare(prep));
+    REQUIRE(shadow.prepare(prep));
+
+    auto mesh = std::make_shared<ar::assets::StaticMesh>();
+    mesh->vertices = {
+        {{-.5F, -.5F, .5F}, {0, 0}}, {{.5F, -.5F, .5F}, {1, 0}}, {{0, .5F, .5F}, {.5F, 1}}};
+    mesh->indices = {0, 1, 2};
+    mesh->normals = {{0, 0, -1}, {0, 0, -1}, {0, 0, -1}};
+    mesh->width = mesh->height = 1u;
+    mesh->rgba = {255, 255, 255, 255};
+    render::StaticRenderInput source{};
+    render::StaticDraw draw{};
+    draw.objectId = 1u;
+    draw.mesh = mesh;
+    const glm::mat4 identity{1.F};
+    std::memcpy(draw.modelMatrix.data(), &identity, 64u);
+    source.draws.push_back(draw);
+    auto scene = render::SceneResources::create(dev, source);
+    REQUIRE(scene);
+
+    gpu::FrameGpu frame{};
+    frame.view = frame.proj = frame.viewProj = frame.invViewProj = identity;
+    auto frameBuf = dev.buffers().create(
+        {sizeof(frame), rhi::BufferUsage::StorageBuffer, rhi::MemoryDomain::CpuToGpu});
+    REQUIRE(frameBuf);
+    REQUIRE(dev.buffers().write(*frameBuf, 0u, std::as_bytes(std::span{&frame, 1u})));
+
+    const render::SceneDrawCommand cmd{3u, 1u, 0u, 0, 0u};
+    auto cmdBuf = dev.buffers().create(
+        {sizeof(cmd), rhi::BufferUsage::IndirectBuffer, rhi::MemoryDomain::CpuToGpu});
+    REQUIRE(cmdBuf);
+    REQUIRE(dev.buffers().write(*cmdBuf, 0u, std::as_bytes(std::span{&cmd, 1u})));
+
+    core::FrameLinearArena arena;
+    render::RenderGraph graph;
+    graph.reset(arena);
+    const render::RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+    auto geom = (*scene)->import(graph, {}, {}, 1u);
+    geom.main.frame = graph.importBuffer("Frame", dev.buffers(), *frameBuf, host);
+    geom.main.indirect = render::GpuCullOutputs{
+        graph.importBuffer("KnownIndirect", dev.buffers(), *cmdBuf, host), {}};
+    geom.main.capacity = 1u;
+    // Reject indirectDrawCount > capacity explicitly.
+    geom.main.indirectDrawCount = 2u;
+    CHECK_FALSE(gbuffer.addToGraph(graph, geom.main, {8u, 8u}));
+
+    // Valid batched drawIndexedIndirect path (counts omitted -> exercises drawIndexedIndirect).
+    geom.main.indirectDrawCount = 1u;
+    geom.casters.indirect = geom.main.indirect;
+    geom.casters.capacity = 1u;
+    geom.casters.indirectDrawCount = 1u;
+    render::DirectionalShadowView lightView{};
+    lightView.resolution = render::kMinShadowResolution;
+    std::memcpy(lightView.lightViewProj.data(), &identity, 64u);
+    auto shadowOut = shadow.addToGraph(graph, geom.casters, lightView);
+    REQUIRE(shadowOut);
+    auto gbOut = gbuffer.addToGraph(graph, geom.main, {8u, 8u});
+    REQUIRE(gbOut);
+
+    struct KeepAlive {
+        render::RgTransferTexture depth;
+        render::RgTransferTexture shadowDepth;
+    };
+    graph.addTransferPass<KeepAlive>(
+        "KeepAlive",
+        [&](render::TransferPassBuilder& b, KeepAlive& d) {
+            d.depth = b.readTexture(gbOut->depth);
+            d.shadowDepth = b.readTexture(*shadowOut);
+            b.markSideEffect();
+        },
+        [](render::TransferContext&, const KeepAlive&) {});
+
+    REQUIRE(graph.compile());
+    auto cmdCtx = dev.createCommandContext();
+    REQUIRE(cmdCtx);
+    render::TransientBindingCache bindingCache;
+    REQUIRE(dev.beginFrame());
+    auto sp = graph.executeAndSubmit(dev, **cmdCtx, bindingCache);
+    REQUIRE(sp);
+    dev.endFrame(*sp);
+    REQUIRE(dev.queues().wait(*sp));
+
+    bindingCache.clear(dev.binding());
+    gbuffer.release(dev.binding());
+    cmdCtx->reset();
+    scene->reset();
+    REQUIRE(dev.buffers().destroy(*frameBuf));
+    REQUIRE(dev.buffers().destroy(*cmdBuf));
+    h.closeAndVerifyClean();
 }

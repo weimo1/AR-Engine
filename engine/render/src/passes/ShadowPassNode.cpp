@@ -14,7 +14,7 @@ std::expected<void, core::Error> ShadowPass::prepare(PassPrepareContext& context
     rhi::GraphicsPipelineDesc desc{};
     desc.vertexShader = *shader;
     desc.vertexInput.bindings = {{0, sizeof(PackedStaticVertex), rhi::VertexInputRate::PerVertex}};
-    desc.vertexInput.attributes = {{0, 0, rhi::Format::Rgba32Float, 0}};
+    desc.vertexInput.attributes = {{0, 0, rhi::Format::Rgb32Float, 0}};
     desc.colorFormatCount = 0;
     desc.depthFormat = rhi::Format::D32Sfloat;
     desc.raster.cullMode = rhi::CullMode::None;
@@ -65,6 +65,9 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
             casters.instances, std::uint64_t{casters.instanceCount} * sizeof(gpu::InstanceGpu))) {
         return invalid("ShadowPass light or geometry extent is invalid");
     }
+    const bool batchedKnownIndirect =
+        casters.indirect && casters.indirectDrawCount.has_value() &&
+        (*casters.indirectDrawCount > m_maxIndirectDraws || !casters.indirect->counts.valid());
     if (casters.indirect) {
         if (!m_supportsIndirect || m_maxIndirectDraws == 0) {
             return std::unexpected(
@@ -73,11 +76,15 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                     core::ErrorStage::Capability,
                     "ShadowPass indexed indirect count is unavailable"});
         }
-        if (casters.capacity > m_maxIndirectDraws ||
+        if (casters.indirectDrawCount.has_value() &&
+            *casters.indirectDrawCount > casters.capacity) {
+            return invalid("ShadowPass indirect draw count exceeds capacity");
+        }
+        if ((!batchedKnownIndirect && casters.capacity > m_maxIndirectDraws) ||
             !hasBytes(
                 casters.indirect->commands,
                 std::uint64_t{casters.capacity} * sizeof(SceneDrawCommand)) ||
-            !hasBytes(casters.indirect->counts, 8)) {
+            (!batchedKnownIndirect && !hasBytes(casters.indirect->counts, 8))) {
             return invalid("ShadowPass indirect capacity exceeds its buffer or device limit");
         }
     } else {
@@ -103,6 +110,7 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
     };
     RgTexture output{};
     const auto pipeline = m_pipeline;
+    const auto maxIndirectDraws = m_maxIndirectDraws;
     graph.addRasterPass<Data>(
         "Shadow",
         [&](RasterPassBuilder& builder, Data& data) {
@@ -111,7 +119,9 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
             data.instances = builder.readBuffer(casters.instances, rhi::ShaderStage::Vertex);
             if (casters.indirect) {
                 data.commands = builder.useIndirectBuffer(casters.indirect->commands);
-                data.counts = builder.useIndirectBuffer(casters.indirect->counts);
+                if (!batchedKnownIndirect) {
+                    data.counts = builder.useIndirectBuffer(casters.indirect->counts);
+                }
             }
             output = builder.writeDepth(
                 target,
@@ -119,7 +129,8 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 rhi::StoreOp::Store,
                 rhi::ClearDepthStencilValue{1.F, 0});
         },
-        [pipeline, casters, light](RasterContext& context, const Data& data) {
+        [pipeline, casters, light, maxIndirectDraws, batchedKnownIndirect](
+            RasterContext& context, const Data& data) {
             gpu::RenderShadowPushParams push{};
             std::copy_n(light.lightViewProj.begin(), 16, &push.lightViewProj[0][0]);
             push.instancesSlot = context.bufferSlot(data.instances);
@@ -138,7 +149,19 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
             context.bindIndexBuffer(data.indices);
             context.pushConstants(push);
             if (casters.indirect) {
-                if (casters.capacity != 0) {
+                if (batchedKnownIndirect) {
+                    const std::uint32_t total = *casters.indirectDrawCount;
+                    std::uint32_t offset = 0u;
+                    while (offset < total) {
+                        const std::uint32_t chunk = (std::min)(maxIndirectDraws, total - offset);
+                        context.drawIndexedIndirect(
+                            data.commands,
+                            static_cast<std::uint64_t>(offset) * sizeof(SceneDrawCommand),
+                            chunk,
+                            sizeof(SceneDrawCommand));
+                        offset += chunk;
+                    }
+                } else if (casters.capacity != 0) {
                     context.drawIndexedIndirectCount(
                         data.commands,
                         0,

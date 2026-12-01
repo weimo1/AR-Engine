@@ -3,7 +3,15 @@
 #include "FrameGpu.h"
 #include "PushConstants.h"
 namespace ar::render {
-std::expected<void, core::Error> SkyboxPass::prepare(PassPrepareContext& context) {
+std::expected<void, core::Error>
+SkyboxPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sharedSamplerSlot) {
+    if (sharedSamplerSlot.has_value() && *sharedSamplerSlot == 0u) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "SkyboxPass shared sampler slot must be non-zero"});
+    }
     auto vert = context.shaders().getOrLoad("fullscreen.vert");
     if (!vert) {
         return std::unexpected(vert.error());
@@ -31,7 +39,13 @@ std::expected<void, core::Error> SkyboxPass::prepare(PassPrepareContext& context
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }
-    if (!m_sampler.valid()) {
+    if (sharedSamplerSlot.has_value()) {
+        if (m_sampler.valid()) {
+            context.binding().unregister(m_sampler);
+            m_sampler = {};
+        }
+        m_samplerSlot = *sharedSamplerSlot;
+    } else if (!m_sampler.valid()) {
         auto binding = context.binding().registerSampler(
             context.samplers().preset(rhi::SamplerPreset::LinearMipClamp));
         if (!binding) {

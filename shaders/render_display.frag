@@ -6,7 +6,6 @@ layout(push_constant) uniform RenderDisplayPush {
     RenderDisplayPushParams params;
 } pc;
 
-layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 displayColor;
 
 // Rows of the color transforms are passed as GLSL columns for row-vector multiplication.

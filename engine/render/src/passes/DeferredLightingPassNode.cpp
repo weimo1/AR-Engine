@@ -5,7 +5,16 @@
 #include "LightGpu.h"
 #include "PushConstants.h"
 namespace ar::render {
-std::expected<void, core::Error> DeferredLightingPass::prepare(PassPrepareContext& ctx) {
+std::expected<void, core::Error> DeferredLightingPass::prepare(
+    PassPrepareContext& ctx, std::optional<std::array<std::uint32_t, 2>> sharedSamplerSlots) {
+    if (sharedSamplerSlots.has_value() &&
+        ((*sharedSamplerSlots)[0] == 0u || (*sharedSamplerSlots)[1] == 0u)) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "DeferredLightingPass shared sampler slots must be non-zero"});
+    }
     auto vs = ctx.shaders().getOrLoad("fullscreen.vert");
     if (!vs) {
         return std::unexpected(vs.error());
@@ -25,7 +34,15 @@ std::expected<void, core::Error> DeferredLightingPass::prepare(PassPrepareContex
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }
-    if (!m_samplers[0].valid()) {
+    if (sharedSamplerSlots.has_value()) {
+        for (auto& handle : m_samplers) {
+            if (handle.valid()) {
+                ctx.binding().unregister(handle);
+                handle = {};
+            }
+        }
+        m_samplerSlots = *sharedSamplerSlots;
+    } else if (!m_samplers[0].valid()) {
         rhi::SamplerDesc shadow{};
         // D32 linear filtering is optional; explicit 3x3 PCF also works with nearest comparison.
         const auto filtering =

@@ -1252,6 +1252,28 @@ TEST_CASE(
         dev.shaders().destroy(*sh);
     }
 
+    // 12. Rgb32Float (12B) matches reflected vec3 (VK_FORMAT_R32G32B32_SFLOAT=106) and rejects
+    // uvec3 (104) numeric mismatch.
+    {
+        CHECK(rhi::formatBytesPerPixel(rhi::Format::Rgb32Float) == 12u);
+        rhi::ShaderMeta m{};
+        m.debugId = "uvec3_in.vert";
+        m.stage = rhi::ShaderStage::Vertex;
+        m.vertexInputs.push_back(rhi::ShaderVertexInputDesc{0u, 104u, "inUvec3"});
+        auto sh = dev.shaders().createFromSpirv(vsWords, m);
+        REQUIRE(sh.has_value());
+        rhi::GraphicsPipelineDesc gd{};
+        gd.vertexShader = *sh;
+        gd.vertexInput.bindings.push_back({0u, 12u, rhi::VertexInputRate::PerVertex});
+        gd.vertexInput.attributes.push_back({0u, 0u, rhi::Format::Rgb32Float, 0u});
+        gd.colorFormatCount = 1u;
+        gd.colorFormats[0] = rhi::Format::Rgba8Unorm;
+        auto p = dev.pipelines().getOrCreateGraphicsPipeline(gd);
+        REQUIRE_FALSE(p.has_value());
+        CHECK(p.error().message.find("numeric type mismatch") != std::string::npos);
+        dev.shaders().destroy(*sh);
+    }
+
     CHECK(dev.pipelines().cachedPipelineCount() == 0u);
     dev.shaders().destroy(*validVs);
     h.closeAndCheckClean();

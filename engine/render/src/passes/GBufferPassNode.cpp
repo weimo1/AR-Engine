@@ -9,7 +9,15 @@
 
 namespace ar::render {
 
-std::expected<void, core::Error> GBufferPass::prepare(PassPrepareContext& ctx) {
+std::expected<void, core::Error>
+GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedSamplerSlot) {
+    if (sharedSamplerSlot.has_value() && *sharedSamplerSlot == 0u) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "GBufferPass shared sampler slot must be non-zero"});
+    }
     auto vertex = ctx.shaders().getOrLoad("render_scene_gbuffer.vert");
     if (!vertex) {
         return std::unexpected(vertex.error());
@@ -23,9 +31,9 @@ std::expected<void, core::Error> GBufferPass::prepare(PassPrepareContext& ctx) {
     desc.fragmentShader = *fragment;
     desc.vertexInput.bindings = {{0u, sizeof(PackedStaticVertex), rhi::VertexInputRate::PerVertex}};
     desc.vertexInput.attributes = {
-        {0u, 0u, rhi::Format::Rgba32Float, 0u},
+        {0u, 0u, rhi::Format::Rgb32Float, 0u},
         {1u, 0u, rhi::Format::Rg32Float, 12u},
-        {2u, 0u, rhi::Format::Rgba32Float, 20u},
+        {2u, 0u, rhi::Format::Rgb32Float, 20u},
         {3u, 0u, rhi::Format::Rgba32Float, 32u}};
     desc.colorFormatCount = 4u;
     desc.colorFormats[0] = rhi::Format::Rgba8Unorm;
@@ -40,7 +48,13 @@ std::expected<void, core::Error> GBufferPass::prepare(PassPrepareContext& ctx) {
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }
-    if (!m_sampler.valid()) {
+    if (sharedSamplerSlot.has_value()) {
+        if (m_sampler.valid()) {
+            ctx.binding().unregister(m_sampler);
+            m_sampler = {};
+        }
+        m_samplerSlot = *sharedSamplerSlot;
+    } else if (!m_sampler.valid()) {
         const auto sampler = ctx.samplers().preset(rhi::SamplerPreset::PointRepeat);
         auto registered = ctx.binding().registerSampler(sampler);
         if (!registered) {
@@ -87,6 +101,9 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
                 core::ErrorStage::Validation,
                 "GBufferPass geometry buffer extent or texture group is invalid"});
     }
+    const bool batchedKnownIndirect =
+        inputs.indirect && inputs.indirectDrawCount.has_value() &&
+        (*inputs.indirectDrawCount > m_maxIndirectDraws || !inputs.indirect->counts.valid());
     if (inputs.indirect) {
         if (!m_supportsIndirect || m_maxIndirectDraws == 0u) {
             return std::unexpected(
@@ -95,10 +112,24 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
                     core::ErrorStage::Capability,
                     "GBufferPass indexed indirect count is unavailable"});
         }
+        if (inputs.indirectDrawCount.has_value() && *inputs.indirectDrawCount > inputs.capacity) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidArguments,
+                    core::ErrorStage::Validation,
+                    "GBufferPass indirect draw count exceeds capacity"});
+        }
+        if (!batchedKnownIndirect && inputs.capacity > m_maxIndirectDraws) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidArguments,
+                    core::ErrorStage::Capability,
+                    "GBufferPass indirect capacity exceeds device maxDrawIndirectCount"});
+        }
         if (!hasBytes(
                 inputs.indirect->commands,
                 std::uint64_t{inputs.capacity} * sizeof(SceneDrawCommand)) ||
-            !hasBytes(inputs.indirect->counts, 8u)) {
+            (!batchedKnownIndirect && !hasBytes(inputs.indirect->counts, 8u))) {
             return std::unexpected(
                 core::Error{
                     core::ErrorCategory::InvalidArguments,
@@ -141,7 +172,7 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
     GBufferOutputs written{};
     const auto pipeline = m_pipeline;
     const auto samplerSlot = m_samplerSlot;
-    const auto drawLimit = (std::min)(inputs.capacity, m_maxIndirectDraws);
+    const auto maxIndirectDraws = m_maxIndirectDraws;
     static_cast<void>(graph.addRasterPass<Data>(
         "GBuffer",
         [&](RasterPassBuilder& builder, Data& data) {
@@ -153,7 +184,9 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
             builder.readBindlessGroup(inputs.materialTextures);
             if (inputs.indirect) {
                 data.commands = builder.useIndirectBuffer(inputs.indirect->commands);
-                data.counts = builder.useIndirectBuffer(inputs.indirect->counts);
+                if (!batchedKnownIndirect) {
+                    data.counts = builder.useIndirectBuffer(inputs.indirect->counts);
+                }
             }
             written.baseColor = builder.writeColor(
                 0u,
@@ -178,10 +211,11 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
                 targets.emissiveAo,
                 rhi::LoadOp::Clear,
                 rhi::StoreOp::Store,
-                rhi::ClearColorValue{{0.F, 0.F, 0.F, 0.F}});
+                rhi::ClearColorValue{{0.F, 0.F, 0.F, 1.F}});
             written.depth = builder.writeDepth(targets.depth);
         },
-        [pipeline, samplerSlot, inputs, drawLimit](RasterContext& ctx, const Data& data) {
+        [pipeline, samplerSlot, inputs, maxIndirectDraws, batchedKnownIndirect](
+            RasterContext& ctx, const Data& data) {
             gpu::RenderGeometryPushParams push{};
             push.instancesSlot = ctx.bufferSlot(data.instances);
             push.materialsSlot = ctx.bufferSlot(data.materials);
@@ -203,9 +237,26 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
             ctx.bindIndexBuffer(data.indices);
             ctx.pushConstants(push);
             if (inputs.indirect) {
-                if (drawLimit != 0u) {
+                if (batchedKnownIndirect) {
+                    const std::uint32_t total = *inputs.indirectDrawCount;
+                    std::uint32_t offset = 0u;
+                    while (offset < total) {
+                        const std::uint32_t chunk = (std::min)(maxIndirectDraws, total - offset);
+                        ctx.drawIndexedIndirect(
+                            data.commands,
+                            static_cast<std::uint64_t>(offset) * sizeof(SceneDrawCommand),
+                            chunk,
+                            sizeof(SceneDrawCommand));
+                        offset += chunk;
+                    }
+                } else if (inputs.capacity != 0u) {
                     ctx.drawIndexedIndirectCount(
-                        data.commands, 0u, data.counts, 4u, drawLimit, sizeof(SceneDrawCommand));
+                        data.commands,
+                        0u,
+                        data.counts,
+                        4u,
+                        inputs.capacity,
+                        sizeof(SceneDrawCommand));
                 }
             } else {
                 for (const auto& draw : inputs.directDraws) {

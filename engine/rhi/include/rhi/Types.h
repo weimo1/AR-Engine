@@ -69,6 +69,7 @@ enum class Format : std::uint16_t {
     Rgba16Float,
     R32Float,
     Rg32Float,
+    Rgb32Float,
     Rgba32Float,
     R32Uint,
     Rg32Uint,
@@ -117,6 +118,8 @@ inline constexpr std::size_t kFormatCount = static_cast<std::size_t>(Format::D32
     case Format::Rg32Uint:
     case Format::D32SfloatS8Uint:
         return 8u;
+    case Format::Rgb32Float:
+        return 12u;
     case Format::Rgba32Float:
     case Format::Rgba32Uint:
         return 16u;
