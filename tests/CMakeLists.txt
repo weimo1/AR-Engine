@@ -348,6 +348,14 @@ endforeach()
 # the self-containment proof. The test only asserts the objects for this configuration exist.
 add_library(ar_public_header_probe OBJECT
     public_headers/header_assets_requests.cpp
+    public_headers/header_assets_asset_types.cpp
+    public_headers/header_assets_asset_id.cpp
+    public_headers/header_assets_texture_asset.cpp
+    public_headers/header_assets_material_asset.cpp
+    public_headers/header_assets_mesh_asset.cpp
+    public_headers/header_assets_environment_asset.cpp
+    public_headers/header_assets_asset_importer.cpp
+    public_headers/header_assets_asset_store.cpp
     public_headers/header_error.cpp
     public_headers/header_build_info.cpp
     public_headers/header_diagnostics.cpp
@@ -585,9 +593,10 @@ set_target_properties(ar_assets_tests PROPERTIES
     VS_DEBUGGER_ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
 )
 add_test(NAME assets-static-gltf COMMAND ar_assets_tests "[assets-static-gltf]")
+add_test(NAME assets-immutable-and-versions COMMAND ar_assets_tests "[assets-immutable-and-versions]")
 add_test(NAME assets-opaque-material COMMAND ar_assets_tests "[assets-opaque-material]")
 add_test(NAME assets-hdr-and-pbr-material COMMAND ar_assets_tests "[assets-hdr-and-pbr-material]")
-set_tests_properties(assets-static-gltf assets-opaque-material assets-hdr-and-pbr-material PROPERTIES
+set_tests_properties(assets-static-gltf assets-immutable-and-versions assets-opaque-material assets-hdr-and-pbr-material PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>")
 add_test(NAME scene-static-roundtrip COMMAND ar_assets_tests "[scene-static-roundtrip]")
 add_test(NAME scene-hierarchy-and-migration COMMAND ar_assets_tests "[scene-hierarchy-and-migration]")

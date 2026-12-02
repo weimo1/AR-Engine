@@ -1,5 +1,7 @@
 #include "assets/StaticAssetCache.h"
 #include "assets/AssetRequests.h"
+#include "assets/AssetImporter.h"
+#include "assets/AssetStore.h"
 #include "core/JobSystem.h"
 #include "render/OpaqueMaterial.h"
 #include "render/StaticSceneDrawData.h"
@@ -110,6 +112,198 @@ void writeQuad(const fs::path& models) {
     writeModel(models / "quad.gltf");
 }
 } // namespace
+
+TEST_CASE("Split assets preserve texture roles", "[assets-immutable-and-versions]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    writeModel(
+        root / "models/quad.gltf",
+        "quad.bin",
+        "colors.png",
+        R"({"mesh":0})",
+        "0",
+        R"({"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.6,0.7,0.8],"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":0},"roughnessFactor":0.4,"metallicFactor":0.3},"normalTexture":{"index":0,"scale":0.7},"emissiveTexture":{"index":0},"emissiveFactor":[0.1,0.2,0.3],"occlusionTexture":{"index":0,"strength":0.9},"doubleSided":true,"alphaCutoff":0.3})");
+    auto importer = AssetImporter::create(root);
+    REQUIRE(importer);
+    auto loaded = importer->loadMesh("models/quad.gltf");
+    REQUIRE(loaded);
+    const auto& bundle = **loaded;
+    REQUIRE(bundle.mesh);
+    REQUIRE(bundle.material);
+    REQUIRE(bundle.textures.size() == 1);
+    // NORMAL is absent: tangent generation expands the two flat-shaded triangles to six corners.
+    CHECK(bundle.mesh->vertices.size() == 6);
+    CHECK(bundle.mesh->indices.size() == 6);
+    CHECK(bundle.mesh->boundsMax == std::array{1.F, 1.F, 0.F});
+    CHECK(bundle.mesh->defaultMaterial == bundle.material->id);
+    REQUIRE(bundle.material->baseColor);
+    REQUIRE(bundle.material->metallicRoughness);
+    CHECK(bundle.material->baseColor->texture == bundle.material->metallicRoughness->texture);
+    CHECK(bundle.material->baseColor->texture == bundle.textures[0]->id);
+    CHECK(bundle.material->baseColor->colorSpace == TextureColorSpace::Srgb);
+    CHECK(bundle.material->metallicRoughness->colorSpace == TextureColorSpace::Linear);
+    CHECK(bundle.material->roughnessFactor == Catch::Approx(0.4F));
+    CHECK(bundle.material->metallicFactor == Catch::Approx(0.3F));
+    CHECK(bundle.material->baseColorFactor == std::array{0.5F, 0.6F, 0.7F, 0.8F});
+    REQUIRE(bundle.material->normal);
+    REQUIRE(bundle.material->emissive);
+    REQUIRE(bundle.material->occlusion);
+    CHECK(bundle.material->normal->texture == bundle.textures[0]->id);
+    CHECK(bundle.material->emissive->texture == bundle.textures[0]->id);
+    CHECK(bundle.material->occlusion->texture == bundle.textures[0]->id);
+    CHECK(bundle.material->normal->colorSpace == TextureColorSpace::Linear);
+    CHECK(bundle.material->emissive->colorSpace == TextureColorSpace::Srgb);
+    CHECK(bundle.material->occlusion->colorSpace == TextureColorSpace::Linear);
+    CHECK(bundle.material->normalScale == Catch::Approx(0.7F));
+    CHECK(bundle.material->emissiveFactor == std::array{0.1F, 0.2F, 0.3F});
+    CHECK(bundle.material->occlusionStrength == Catch::Approx(0.9F));
+    CHECK(bundle.material->doubleSided);
+    CHECK(bundle.material->alphaCutoff == Catch::Approx(0.3F));
+    CHECK(bundle.material->uvScaleOffset == std::array{1.F, 1.F, 0.F, 0.F});
+    CHECK(bundle.mesh->tangents.size() == 6);
+    CHECK(bundle.textures[0]->rgba == std::vector<std::uint8_t>{255, 0, 0, 255, 0, 0, 255, 255});
+    writeModel(
+        root / "models/default.gltf", "quad.bin", "colors.png", R"({"mesh":0})", "0", "{}", "");
+    auto defaults = importer->loadMesh("models/default.gltf");
+    REQUIRE(defaults);
+    CHECK((*defaults)->textures.empty());
+    CHECK_FALSE((*defaults)->material->baseColor);
+    CHECK((*defaults)->material->baseColorFactor == std::array{1.F, 1.F, 1.F, 1.F});
+}
+
+TEST_CASE(
+    "Asset versions publish atomically and unload invalidates late candidates",
+    "[assets-immutable-and-versions]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    writeModel(root / "models/other.gltf");
+    auto importer = AssetImporter::create(root);
+    auto store = AssetStore::create(root, 2);
+    REQUIRE(importer);
+    REQUIRE(store);
+    auto first = importer->loadMesh("models/quad.gltf");
+    REQUIRE(first);
+    const auto id = (*first)->mesh->id;
+    auto v1 = (*store)->publishMesh(*first, 0);
+    REQUIRE(v1);
+    CHECK((*v1)->number == 1);
+    auto other = importer->loadMesh("models/other.gltf");
+    REQUIRE(other);
+    auto vOther = (*store)->publishMesh(*other, 0);
+    REQUIRE(vOther);
+    CHECK((*v1)->assets->textures[0] == (*vOther)->assets->textures[0]);
+    CHECK((*v1)->assets->mesh != (*vOther)->assets->mesh);
+    writeModel(
+        root / "models/quad.gltf",
+        "quad.bin",
+        "colors.png",
+        R"({"mesh":0})",
+        "0",
+        R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"roughnessFactor":0.25}})");
+    auto reloaded = importer->loadMesh("models/quad.gltf");
+    REQUIRE(reloaded);
+    auto v2 = (*store)->publishMesh(*reloaded, 1);
+    REQUIRE(v2);
+    CHECK((*v2)->number == 2);
+    CHECK((*v2)->assets->material->roughnessFactor == Catch::Approx(0.25F));
+    CHECK((*v1)->assets->material->roughnessFactor == 1.F);
+    CHECK((*v2)->assets->textures[0] == (*v1)->assets->textures[0]);
+    CHECK_FALSE((*store)->publishMesh(*first, 1));
+    auto bad = std::make_shared<MeshAssetBundle>(**reloaded);
+    bad->textures.clear();
+    CHECK_FALSE((*store)->publishMesh(bad, 2));
+    bad = std::make_shared<MeshAssetBundle>(**reloaded);
+    bad->root = fixture.directory;
+    CHECK_FALSE((*store)->publishMesh(bad, 2));
+    // A real failed reload never reaches publication and cannot change the active version.
+    writeModel(root / "models/quad.gltf", "missing.bin");
+    CHECK_FALSE(importer->loadMesh("models/quad.gltf"));
+    CHECK((*store)->currentMesh(id) == *v2);
+    CHECK((*store)->revision(id) == 2);
+    CHECK_FALSE(importer->loadMesh("../outside.gltf"));
+    REQUIRE((*store)->unload(id));
+    CHECK_FALSE((*store)->currentMesh(id));
+    CHECK((*store)->revision(id) == 3);
+    CHECK_FALSE((*store)->publishMesh(*reloaded, 2));
+    auto v4 = (*store)->publishMesh(*reloaded, 3);
+    REQUIRE(v4);
+    CHECK((*v4)->number == 4);
+    writeModel(root / "models/third.gltf");
+    auto third = importer->loadMesh("models/third.gltf");
+    REQUIRE(third);
+    CHECK_FALSE((*store)->publishMesh(*third, 0));
+    REQUIRE((*store)->unload(id));
+    CHECK_FALSE((*store)->unload(id));
+    CHECK_FALSE((*store)->publishMesh(*third, 0)); // Tombstone does not reset capacity or revision.
+    (*store).reset();
+    CHECK((*v1)->assets->textures[0]->rgba[0] == 255);
+    CHECK((*v2)->assets->material->roughnessFactor == Catch::Approx(0.25F));
+}
+
+TEST_CASE(
+    "Changed texture content makes a new immutable payload and environment versions retain old "
+    "data",
+    "[assets-immutable-and-versions]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    auto importer = AssetImporter::create(root);
+    auto store = AssetStore::create(root);
+    REQUIRE(importer);
+    REQUIRE(store);
+    auto loaded = importer->loadMesh("models/quad.gltf");
+    REQUIRE(loaded);
+    auto v1 = (*store)->publishMesh(*loaded, 0);
+    REQUIRE(v1);
+    // Prepared immutable candidate with changed bytes at the same logical texture identity.
+    auto changed = std::make_shared<MeshAssetBundle>(**loaded);
+    auto pixels = std::make_shared<TextureAsset>(*changed->textures[0]);
+    pixels->rgba[0] = 42;
+    changed->textures[0] = pixels;
+    auto v2 = (*store)->publishMesh(changed, 1);
+    REQUIRE(v2);
+    CHECK((*v2)->assets->textures[0] != (*v1)->assets->textures[0]);
+    CHECK((*v2)->assets->textures[0]->rgba[0] == 42);
+    CHECK((*v1)->assets->textures[0]->rgba[0] == 255);
+    {
+        std::ofstream hdr(root / "small.hdr", std::ios::binary);
+        hdr << "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n";
+        const std::array<unsigned char, 4> rgbe{128, 64, 32, 129};
+        hdr.write(reinterpret_cast<const char*>(rgbe.data()), rgbe.size());
+        REQUIRE(hdr.good());
+    }
+    auto environment = importer->loadEnvironment("small.hdr");
+    REQUIRE(environment);
+    CHECK((*environment)->image.rgb == std::vector<float>{1.F, 0.5F, 0.25F});
+    auto env1 = (*store)->publishEnvironment(*environment, 0);
+    REQUIRE(env1);
+    CHECK((*env1)->number == 1);
+    const auto id = (*environment)->id;
+    auto invalidSize = std::make_shared<EnvironmentAsset>(**environment);
+    invalidSize->image.width = UINT32_MAX;
+    invalidSize->image.height = UINT32_MAX;
+    CHECK_FALSE((*store)->publishEnvironment(invalidSize, 1));
+    {
+        std::ofstream corrupt(root / "small.hdr", std::ios::binary | std::ios::trunc);
+        corrupt << "bad HDR";
+    }
+    CHECK_FALSE(importer->loadEnvironment("small.hdr"));
+    CHECK((*store)->currentEnvironment(id) == *env1);
+    CHECK_FALSE((*store)->publishEnvironment(*environment, 0));
+    CHECK_FALSE(importer->loadEnvironment("../outside.hdr"));
+    REQUIRE((*store)->unload(id));
+    CHECK_FALSE((*store)->publishEnvironment(*environment, 1));
+    auto env3 = (*store)->publishEnvironment(*environment, 2);
+    REQUIRE(env3);
+    CHECK((*env3)->number == 3);
+    (*store).reset();
+    CHECK((*env1)->asset->image.rgb[0] == 1.F);
+}
 
 namespace {
 // Occupy the sole background worker before queuing real decoder work. Destructor always unblocks

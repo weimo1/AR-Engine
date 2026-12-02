@@ -47,3 +47,22 @@ generation=0 不检查场景，target=0 不检查目标；否则 generation 相�
 ## 验证与边界
 
 私有 glTF/PNG 夹具、单后台 worker 阻塞控制共享交错；同步 JobSystem 验证完成后不可加入。无生产测试钩子，Runtime 仍同步。见 [验证计划](test-plan.md)。
+
+## T90：独立资产与事务版本发布
+
+AssetImporter 固定 canonical 根和导入模式，每次仅局部解码状态；返回独立 MeshAssetBundle 或 EnvironmentAsset，不缓存/发布。AssetStore 在 owner 线程发布完整不可变版本闭包。复用既有 glTF/HDR 解码，不建立第二份解析器。
+
+MeshAsset 仅几何、局部 AABB 和默认材质 AssetId；MaterialAsset 仅因子和纹理逻辑引用，不含像素；TextureAsset 持 RGBA8 字节，sRGB/线性用途在材质绑定，因此同 PNG 可同时作基础色和数据图。EnvironmentAsset 包装 DecodedEnvironment。AssetId 为固定根作用域内路径、类型和子资源编号，不是跨根全局身份。bundle 记录根并拥有完整依赖。
+
+```mermaid
+flowchart LR
+  Caller --> Importer[AssetImporter：局部解码]
+  Importer --> Bundle[完整候选闭包]
+  Caller --> Store[AssetStore：owner 线程发布]
+  Store --> Version[不可变版本]
+  Version --> Mesh[几何]
+  Version --> Material[材质引用]
+  Version --> Texture[共享像素]
+```
+
+publish 核对根、身份、依赖闭包和 expectedRevision，全部准备成功才一次替换当前版本。glTF 及材质/纹理以一个版本闭包发布，不承诺纹理独立请求/版本。纹理按完整 AssetId、尺寸和内容复用；弱缓存不保活卸载数据，候选缓存与版本一起发布。unload 清当前版本并推进修订，迟到候选不能复活资产；外部 shared_ptr 保活旧闭包。修订单调，卸载留 tombstone，容量含 tombstone。T90 不改变 T89 请求载荷和 Runtime；T91 才将后台候选交 Store 发布。失败保旧，不声明磁盘快照原子性和性能收益。

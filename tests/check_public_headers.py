@@ -13,6 +13,14 @@ from pathlib import Path
 
 EXPECTED_STEMS = (
     "header_assets_requests",
+    "header_assets_asset_types",
+    "header_assets_asset_id",
+    "header_assets_texture_asset",
+    "header_assets_material_asset",
+    "header_assets_mesh_asset",
+    "header_assets_environment_asset",
+    "header_assets_asset_importer",
+    "header_assets_asset_store",
     "header_error",
     "header_build_info",
     "header_diagnostics",

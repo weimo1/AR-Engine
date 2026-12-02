@@ -2,6 +2,8 @@ find_package(fastgltf CONFIG REQUIRED)
 find_package(Stb REQUIRED)
 
 add_library(ar_assets STATIC
+    src/AssetImporter.cpp
+    src/AssetStore.cpp
     src/AssetRequests.cpp
     src/EnvironmentAsset.cpp
     src/StaticAssetCache.cpp

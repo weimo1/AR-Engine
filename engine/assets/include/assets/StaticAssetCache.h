@@ -9,14 +9,9 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "assets/AssetTypes.h"
 
 namespace ar::assets {
-
-struct StaticVertex {
-    std::array<float, 3> position;
-    std::array<float, 2> uv;
-    bool operator==(const StaticVertex&) const = default;
-};
 
 struct TexturePixels {
     std::uint32_t width = 0;
@@ -65,15 +60,6 @@ struct StaticMesh {
     std::filesystem::path baseColorSource;
     OpaqueMaterial material;
     bool operator==(const StaticMesh&) const = default;
-};
-
-enum class AssetStage { Resolve, Read, Parse, Geometry, Decode, Material };
-enum class StaticMaterialMode { BaseColorOnly, Opaque };
-
-struct AssetError {
-    AssetStage stage;
-    std::filesystem::path source;
-    std::string message;
 };
 
 class StaticAssetCache {

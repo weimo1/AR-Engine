@@ -30,4 +30,11 @@ AssetRequests SHALL 按固定根、模式和规范路径共享未完成且未取
 ### Requirement: 路径与关闭
 
 请求 SHALL 复用同步加载器的根约束，拒绝越根及非 glTF 引用。服务仅 owner 线程使用，每作业私有解码器；JobSystem 必须后销毁。关闭 SHALL 取消并等待已接受工作而不依赖 pump，关闭后拒绝请求、旧句柄失效，外部 CPU 结果继续有效。
+### Requirement: 独立资产与版本发布
+
+AssetImporter SHALL 复用现有解码器产出独立几何、材质引用、纹理和环境数据；材质不内嵌像素，颜色用途随引用表达。AssetStore SHALL 在固定根内发布依赖闭包的不可变版本，expectedRevision 拒绝迟到候选，全部准备成功才替换当前版本，失败保旧且旧快照保持有效。
+
+#### Scenario: 拆分、重载与卸载
+- **WHEN** 运行 assets-immutable-and-versions
+- **THEN** 同 PNG 的不同颜色用途共享像素，跨模型未变化纹理复用；成功重载推进修订、旧快照不变，坏输入/旧修订/跨根拒绝保旧；卸载使迟到候选失效，旧版本保活；HDR 复用既有校验
 <!-- /AR:CONTRACT -->

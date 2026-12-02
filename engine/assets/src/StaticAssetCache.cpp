@@ -12,6 +12,7 @@
 
 #include "TangentSpace.h"
 #include "AssetPath.h"
+#include "GltfImporter.h"
 
 namespace ar::assets {
 namespace {
@@ -643,10 +644,18 @@ loadMesh(const fs::path& root, const fs::path& model, StaticMaterialMode mode) {
 
 std::expected<fs::path, AssetError>
 detail::resolveAssetPath(const fs::path& root, const fs::path& reference) {
-    if (reference.extension() != ".gltf") {
-        return failure(AssetStage::Resolve, reference, "expected a .gltf reference");
+    return resolveAssetPath(root, reference, ".gltf");
+}
+std::expected<fs::path, AssetError> detail::resolveAssetPath(
+    const fs::path& root, const fs::path& reference, const fs::path& extension) {
+    if (reference.extension() != extension) {
+        return failure(AssetStage::Resolve, reference, "unexpected asset file extension");
     }
     return resolve(root, root, reference);
+}
+std::expected<StaticMesh, AssetError>
+detail::decodeResolvedMesh(const fs::path& root, const fs::path& path, StaticMaterialMode mode) {
+    return loadMesh(root, path, mode);
 }
 
 StaticAssetCache::StaticAssetCache(std::filesystem::path root, StaticMaterialMode materialMode)
@@ -666,7 +675,7 @@ StaticAssetCache::load(const std::filesystem::path& reference) {
     if (const auto cached = m_meshes.find(*path); cached != m_meshes.end()) {
         return cached->second;
     }
-    auto loaded = loadMesh(root, *path, m_materialMode);
+    auto loaded = detail::decodeResolvedMesh(root, *path, m_materialMode);
     if (!loaded) {
         return std::unexpected(loaded.error());
     }

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/Error.h"
+#include "assets/AssetId.h"
 
 namespace ar::assets {
 
@@ -41,6 +42,12 @@ struct DecodedEnvironment {
     // Deterministic SHA-256 hex digest of the encoded source bytes.
     std::string contentIdentity;
     std::filesystem::path source;
+};
+
+struct EnvironmentAsset {
+    std::filesystem::path root;
+    AssetId id;
+    DecodedEnvironment image;
 };
 
 // Validates decoded linear RGB pixels in-place: rejects NaN, +/-Inf, or strictly negative values,
