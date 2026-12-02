@@ -6,30 +6,17 @@
 #include <utility>
 
 #include "assets/StaticAssetCache.h"
+#include "SceneAssetLoader.h"
+#include "core/JobSystem.h"
+#include <thread>
+#include <chrono>
 #include "core/Profile.h"
 #include "scene/StaticScene.h"
 
 namespace ar::runtime {
 namespace {
 
-StaticSceneError sceneError(scene::FileError error) {
-    using enum scene::FileStage;
-    StaticSceneStage stage = StaticSceneStage::Validate;
-    switch (error.stage) {
-    case Read:
-        stage = StaticSceneStage::Read;
-        break;
-    case Parse:
-        stage = StaticSceneStage::Parse;
-        break;
-    case Validate:
-        break;
-    case Save:
-        stage = StaticSceneStage::Save;
-        break;
-    }
-    return {stage, std::move(error.source), std::move(error.message)};
-}
+using detail::sceneError;
 
 MaterialParameters materialParametersFromAsset(const assets::OpaqueMaterial& mat) noexcept {
     return MaterialParameters{
@@ -104,15 +91,33 @@ struct StaticSceneSession::State {
         std::unordered_map<std::uint64_t, bool> isOverrideByNodeId;
         std::uint32_t nextMaterialId = 1u;
         std::shared_ptr<const render::StaticRenderInput> input;
+        std::vector<std::shared_ptr<const assets::MeshAssetVersion>> versions;
     };
 
-    State(std::filesystem::path assetRoot, bool opaqueMaterials)
-        : assets(
-              std::move(assetRoot),
-              opaqueMaterials ? assets::StaticMaterialMode::Opaque
-                              : assets::StaticMaterialMode::BaseColorOnly) {}
+    State(std::filesystem::path assetRoot, bool opaqueMaterials, core::JobSystem* jobs) {
+        if (!jobs) {
+            auto pool = core::JobSystem::create({});
+            if (!pool) {
+                loaderError =
+                    StaticSceneError{StaticSceneStage::Asset, assetRoot, pool.error().message};
+                return;
+            }
+            ownedJobs = std::move(*pool);
+            jobs = ownedJobs.get();
+        }
+        auto created =
+            detail::SceneAssetLoader::create(std::move(assetRoot), opaqueMaterials, *jobs);
+        if (!created) {
+            loaderError = created.error();
+        } else {
+            loader = std::move(*created);
+        }
+    }
 
-    assets::StaticAssetCache assets;
+    // Destruction order: loader joins borrowed work before the optional owned pool is destroyed.
+    std::unique_ptr<core::JobSystem> ownedJobs;
+    std::unique_ptr<detail::SceneAssetLoader> loader;
+    std::optional<StaticSceneError> loaderError;
     std::unique_ptr<Active> active;
     std::uint64_t sceneGeneration = 0u;
     std::uint64_t revision = 0u;
@@ -303,19 +308,86 @@ struct StaticSceneSession::State {
     }
 };
 
-StaticSceneSession::StaticSceneSession(std::filesystem::path assetRoot, bool opaqueMaterials)
-    : m_state(std::make_unique<State>(std::move(assetRoot), opaqueMaterials)) {}
+StaticSceneSession::StaticSceneSession(
+    std::filesystem::path assetRoot, bool opaqueMaterials, core::JobSystem* jobs)
+    : m_state(std::make_unique<State>(std::move(assetRoot), opaqueMaterials, jobs)) {}
 StaticSceneSession::~StaticSceneSession() = default;
 
-std::expected<void, StaticSceneError>
-StaticSceneSession::open(const std::filesystem::path& source, const PrepareRender& prepareRender) {
+std::expected<std::uint64_t, StaticSceneError>
+StaticSceneSession::requestOpen(const std::filesystem::path& source) {
     if (m_state->publishing) {
         return std::unexpected(m_state->busyError());
     }
-    auto candidate = scene::StaticScene::load(source);
-    if (!candidate) {
-        return std::unexpected(sceneError(std::move(candidate.error())));
+    if (!m_state->loader) {
+        return std::unexpected(m_state->loaderError.value_or(
+            StaticSceneError{
+                StaticSceneStage::Validate, source, "scene asset requests are closed"}));
     }
+    return m_state->loader->begin(source);
+}
+std::expected<bool, StaticSceneError>
+StaticSceneSession::pollOpen(const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->loader) {
+        return false;
+    }
+    auto ready = m_state->loader->takeReady();
+    if (!ready) {
+        return std::unexpected(ready.error());
+    }
+    if (!*ready) {
+        return false;
+    }
+    auto published = commitPrepared(std::move(**ready), prepareRender);
+    if (!published) {
+        return std::unexpected(published.error());
+    }
+    return true;
+}
+bool StaticSceneSession::hasPendingOpen() const noexcept {
+    return m_state->loader && m_state->loader->pending();
+}
+void StaticSceneSession::cancelOpen() {
+    if (!m_state->publishing && m_state->loader) {
+        m_state->loader->cancel();
+    }
+}
+void StaticSceneSession::closeAssetRequests() {
+    if (m_state->publishing) {
+        return;
+    }
+    m_state->loader.reset();
+    m_state->ownedJobs.reset();
+}
+std::expected<void, StaticSceneError>
+StaticSceneSession::open(const std::filesystem::path& source, const PrepareRender& prepareRender) {
+    auto requested = requestOpen(source);
+    if (!requested) {
+        return std::unexpected(requested.error());
+    }
+    while (hasPendingOpen()) {
+        auto published = pollOpen(prepareRender);
+        if (!published) {
+            return std::unexpected(published.error());
+        }
+        if (*published) {
+            return {};
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return std::unexpected(
+        StaticSceneError{StaticSceneStage::Validate, source, "scene request cancelled"});
+}
+
+std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
+    detail::PreparedSceneAssets&& prepared, const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    auto* candidate = &prepared.scene;
+    const auto& source = prepared.source;
     const auto camera = candidate->camera();
     render::StaticRenderInput input{
         {camera.position,
@@ -355,15 +427,15 @@ StaticSceneSession::open(const std::filesystem::path& source, const PrepareRende
             mesh = cached->second;
             materialId = materialIdByAsset.at(assetKey);
         } else {
-            auto loaded = m_state->assets.load(node.mesh->asset);
-            if (!loaded) {
+            const auto loaded = prepared.meshes.find(assetKey);
+            if (loaded == prepared.meshes.end()) {
                 return std::unexpected(
                     StaticSceneError{
                         StaticSceneStage::Asset,
-                        loaded.error().source,
-                        "object " + std::to_string(node.id) + ": " + loaded.error().message});
+                        node.mesh->asset,
+                        "missing prepared mesh for object " + std::to_string(node.id)});
             }
-            mesh = std::move(*loaded);
+            mesh = loaded->second;
             materialId = nextMaterialId++;
             loadedMeshes.emplace(assetKey, mesh);
             materialIdByAsset.emplace(assetKey, materialId);
@@ -391,13 +463,14 @@ StaticSceneSession::open(const std::filesystem::path& source, const PrepareRende
         std::move(materialIdByNodeId),
         std::move(isOverrideByNodeId),
         nextMaterialId,
-        std::make_shared<const render::StaticRenderInput>(std::move(input))});
+        std::make_shared<const render::StaticRenderInput>(std::move(input)),
+        std::move(prepared.versions)});
     auto initialChanges = ready->scene.prepareChanges();
     if (!initialChanges) {
         return std::unexpected(sceneError(initialChanges.error()));
     }
-    if (auto prepared = m_state->callPrepare(*ready->input, prepareRender); !prepared) {
-        return prepared;
+    if (auto accepted = m_state->callPrepare(*ready->input, prepareRender); !accepted) {
+        return accepted;
     }
     if (auto ack = ready->scene.acknowledgeChanges(*initialChanges); !ack) {
         return std::unexpected(sceneError(ack.error()));

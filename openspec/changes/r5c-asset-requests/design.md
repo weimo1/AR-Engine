@@ -76,3 +76,15 @@ publish 核对根、身份、依赖闭包和 expectedRevision，全部准备成�
 Reload 显式起新作业，接受提交后才将同资产旧作业标为 superseded、禁止加入；旧订阅在 pump 标 Stale。队列拒绝不影响旧作业。Reload 捕获 expectedRevision，提交/解码失败或全部订阅过期不改变当前版本；成功且至少一个订阅有效才发布一次。外部旧版本照常保活。不同 target 的 editSequence 过滤继续逐订阅执行，不用作业整体 sceneGeneration 取消新场景的订阅。
 
 unload 取消该身份的全部待交付请求/作业，再撤销 Store 当前版本并推进修订；迟到结果不复活。Store 不对外暴露可变入口，候选只来自已验证的 Importer。关闭先取消并等待借用 JobSystem 的任务，再清请求与 Store；外部版本保持有效。maxRequests 包括缓存待交付和终态未释放请求，maxJobs 包括未泵出的取消/完成作业，maxAssets 包括版本 tombstone。
+
+## T91 第二段：Runtime 场景入口
+
+StaticSceneSession 增加 requestOpen/pollOpen/cancelOpen，原 open 作为阻塞兼容适配驱动同一条管线，不保留另一份同步资产解码路径。scene JSON 校验仍在 owner 线程（有既定大小上限），网格解码经 AssetRequests 到借用的 JobSystem。Runtime 为场景与现有环境任务共享同一池，关闭顺序为场景请求服务先销毁，再停止/等待任务池，最后释放渲染/窗口。
+
+私有 SceneAssetLoader 负责待加载候选、资产订阅、版本闭包与兼容 StaticMesh 适配；StaticSceneSession 只负责权威场景、提取和提交。新候选初始窗口订阅成功后才取消旧候选，先加新订阅再移除旧订阅以保留窗口中共享的作业；其余引用按四个在途请求的小窗口推进，不将所有场景引用同时塞入有界队列。窗口外旧作业可能取消后再请求，不宣称最优去重。提交失败只撤销新订阅，活动场景不变。请求 attempt ID 与成功后的 sceneGeneration 分开，pump 按当前候选 attempt 过滤。隐藏节点同样加载资源，维持恢复可见性的语义。
+
+资产全部 CpuReady 后仅在 owner 的 pollOpen 调用 PrepareRender。CPU 版本发布不等于 GPU 场景发布；PrepareRender 成功后才确认候选 scene 的初始变化、切换活动输入并推进 sceneGeneration；失败或取消保留旧输入/相机/光照。旧输入和捕获继续持有原 CPU 数据。
+
+为兼容现有 render::StaticDraw，版本闭包由一个私有适配器生成 StaticMesh，按版本复用；这会复制几何/像素，属于过渡成本，不宣称零拷贝或性能收益。完整 AssetVersion 由活动场景保活，适配器只使用弱缓存。后续 render 输入迁移另行收口，不在此批改 Shader/GPU ABI。
+
+RuntimeSession 提供 requestStaticScene/pollStaticSceneUpdates、pending/error 查询，presentFrame 在帧边界 pump；首个场景尚未就绪时返回 Paused，初次加载失败时返回该错误以便重试。原 openStaticScene 保持阻塞返回约定，启动/基准沿同一路径。后台不调用 GPU 或写 Scene。当前仅场景入口迁移，旧环境烘焙的解码入口留 T91 下一段迁移，不代表 T91 整体完成。

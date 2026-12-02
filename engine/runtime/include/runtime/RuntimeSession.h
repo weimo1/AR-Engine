@@ -77,6 +77,13 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error>
     openStaticScene(const std::filesystem::path& source, bool verifyRollback = false);
+    // Stages loading while the old scene remains active. poll/presentFrame performs owner-thread
+    // preparation and publication. A failed async request is retained in lastSceneLoadError().
+    [[nodiscard]] std::expected<std::uint64_t, core::Error>
+    requestStaticScene(const std::filesystem::path& source, bool verifyRollback = false);
+    [[nodiscard]] std::expected<bool, core::Error> pollStaticSceneUpdates();
+    [[nodiscard]] bool hasPendingStaticScene() const noexcept;
+    [[nodiscard]] std::optional<core::Error> lastSceneLoadError() const;
     [[nodiscard]] std::expected<void, core::Error> setCamera(const render::StaticCamera& camera);
     [[nodiscard]] std::optional<render::StaticCamera> activeCamera() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>

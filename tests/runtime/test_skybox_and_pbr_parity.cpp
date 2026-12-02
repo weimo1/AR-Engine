@@ -627,7 +627,18 @@ TEST_CASE(
             REQUIRE(started.has_value());
             auto& session = **started;
 
-            REQUIRE(session.openStaticScene(mainScenePath).has_value());
+            auto initialRequest = session.requestStaticScene(mainScenePath);
+            REQUIRE(initialRequest);
+            CHECK(session.hasPendingStaticScene());
+            const auto sceneDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (session.hasPendingStaticScene() &&
+                   std::chrono::steady_clock::now() < sceneDeadline) {
+                auto published = session.pollStaticSceneUpdates();
+                REQUIRE(published);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            REQUIRE_FALSE(session.hasPendingStaticScene());
+            REQUIRE_FALSE(session.lastSceneLoadError());
 
             // 1. Load directional HDR sky + IBL asynchronously with skybox enabled.
             runtime::EnvironmentRequest dirReq{};
@@ -650,6 +661,43 @@ TEST_CASE(
             rhi::FrameScreenshot warmup{};
             captureOne(session, warmup);
             captureOne(session, out.pbrAndSky);
+
+            // Frame-boundary async scene publication and real GPU rejection preserve the old image.
+            const Json badScene = [&] {
+                auto value = altScene;
+                value["objects"][0]["asset"] = "missing-mesh.gltf";
+                return value;
+            }();
+            const auto badScenePath = root / "scene_missing_mesh.json";
+            writeText(badScenePath, badScene.dump(2));
+            auto pumpSceneFrames = [&] {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                rhi::FrameScreenshot frame;
+                while (session.hasPendingStaticScene() &&
+                       std::chrono::steady_clock::now() < deadline) {
+                    captureOne(session, frame);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                REQUIRE_FALSE(session.hasPendingStaticScene());
+                captureOne(session, frame);
+                return frame;
+            };
+            REQUIRE(session.requestStaticScene(badScenePath));
+            const auto failedAssetFrame = pumpSceneFrames();
+            CHECK(session.lastSceneLoadError().has_value());
+            CHECK(failedAssetFrame.rgba == out.pbrAndSky.rgba);
+            REQUIRE(session.requestStaticScene(altScenePath, true));
+            const auto rejectedGpuFrame = pumpSceneFrames();
+            CHECK(session.lastSceneLoadError().has_value());
+            CHECK(rejectedGpuFrame.rgba == out.pbrAndSky.rgba);
+            REQUIRE(session.requestStaticScene(altScenePath));
+            const auto altFrame = pumpSceneFrames();
+            CHECK_FALSE(session.lastSceneLoadError());
+            CHECK(altFrame.rgba != out.pbrAndSky.rgba);
+            REQUIRE(session.requestStaticScene(mainScenePath));
+            const auto restoredFrame = pumpSceneFrames();
+            CHECK_FALSE(session.lastSceneLoadError());
+            CHECK(restoredFrame.rgba == out.pbrAndSky.rgba);
 
             const auto timings = session.drainCompletedGpuTimings();
             REQUIRE(timings.has_value());

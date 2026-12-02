@@ -124,3 +124,11 @@ lastExtractionNodeCount 记录最近成功提取实际处理的节点数，失�
 
 
 R5b T87 已通过独立评审（0cf79183），在 PrepareRender 期间提供 pendingRenderDelta() 借用，回调外为空，不能跨回调保存裸指针；delta 向量归提取候选所有。现代产品编辑调用 RuntimeRenderer::applyStaticSceneDelta，首次资源/资产替换回退完整候选。RuntimeSession 的 setNodeTransform/setNodeParent/setNodeVisibility 共享边界与光源预计算，再接受世界候选；材质同样转发局部变化，捕获及帧槽事务仍归 render。
+
+## R5c：场景资产请求与帧边界提交
+
+按 [R5c 设计](../../../openspec/changes/r5c-asset-requests/design.md)，StaticSceneSession 的 requestOpen/pollOpen 分离 CPU 加载与 PrepareRender 发布；open 驱动同一管线保持阻塞兼容，不再自己调用同步资产缓存。私有 SceneAssetLoader 管候选、四请求窗口及版本闭包，已验证的 CPU 版本经过过渡适配生成 StaticMesh，按版本复用；有复制成本，不声称零拷贝或热路径性能收益。
+
+RuntimeSession 暴露 requestStaticScene/pollStaticSceneUpdates 与 pending/error 查询，presentFrame 在帧边界推进。资产失败、取消或 GPU 准备拒绝时活动场景/相机/光照不替换；成功才更新场景代际并处理旧环境请求。首个场景未就绪时帧循环 Paused，失败可查询错误并重试。Scene JSON 仍在所属线程校验，后台不触碰权威 ECS 或 GPU。
+
+场景与现有环境任务借用同一 JobSystem；关闭先销毁场景请求服务，再停池和等待，随后关闭后端/窗口。外部旧快照的数据继续有效。Runtime 环境烘焙的旧解码入口仍待 T91 后段迁移，不把本段计为 T91/T92 完成；验证与独立评审状态见 TASK.md。

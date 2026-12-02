@@ -13,3 +13,5 @@ T89 复用 CTest assets-static-gltf，无新增 GPU 用例；测试使用任务�
 T90 新增 CPU assets-immutable-and-versions：真实 glTF 拆分 RED，验证不同颜色用途共享像素、跨模型纹理复用、成功重载旧快照不变、坏输入保旧、旧修订/跨根拒绝、卸载防迟到复活/容量、HDR 已知像素和失败保旧。源码/公开头新增后一次双配置干净门禁；不含 Runtime/GPU 接线。
 
 T91 首段复用 assets-static-gltf：缓存 identity RED，补 Reload 成功/失败/淘汰旧候选、全过期不发布、HDR 共享版本、unload 和容量。无 CMake/依赖/Shader 变化，双配置增量构建与回归；Runtime/环境烘焙/产品入口后段再迁移。
+
+T91 第二段：以 scene-hierarchy-and-migration 锁定 request 延迟提交 RED，验证拒绝保旧、重试、取消、请求覆盖、借用池关闭和版本适配复用。sample-skybox-and-pbr-parity 验真实 Runtime request/present 提交与失败后旧画面保留；新增内部源码后一次双配置干净门禁。仅场景入口，不算环境烘焙迁移或 T92 通过。

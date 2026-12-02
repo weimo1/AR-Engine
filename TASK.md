@@ -358,10 +358,13 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
 - [x] T90 不可变资产拆分与版本仓库，重载失败保旧。
   - 工程完成，DSH 对树 b893221e 的 33 文件独立评审 PASS：AssetImporter 复用现有 glTF/HDR 解码；几何、材质引用、纹理像素与环境分离，AssetStore 按根/依赖闭包/expectedRevision 事务发布、内容校验共享纹理、卸载推进修订且旧版本保活。代表性拆分 RED 后转绿；增加法线贴图夹具时按既有平面展开算法将顶点/切线预期从 4 修正为 6，未改算法。双配置干净构建零警告，各 180/180、14/14 命令和输入身份通过；新 CPU 用例 3 case/124 assertions，暂存内容 23 个 C++ 文件格式/规则通过。T89 请求载荷和 Runtime 未接线，T91/T92 未完成，无性能量化。
 - [ ] T91 Runtime 统一异步请求与产品回归。
+  - 第二段工程完成，DSH 对树 723caa46 的 16/16 文件评审 PASS（仍不代表 T91 完成）：私有 SceneAssetLoader 四请求窗口接通 requestOpen/pollOpen，原 open 复用同管线；Runtime 增加异步场景请求、帧边界准备/发布、失败保旧及共享池关闭顺序。兼容 StaticMesh 按版本适配复用，有 CPU 复制成本。代表性场景请求 RED 后转绿；双配置干净构建零警告，各 180/180、14/14 命令和输入身份通过，scene-hierarchy 为 5 case（Debug 386 assertions）；Set/Heap 真机验证资产失败/GPU拒绝保留旧像素、成功切换并恢复一致，8 个暂存 C++ 文件格式/规则通过。此次干净重编也补齐 AssetRequests.cpp 的 Debug 编译记录。环境烘焙旧解码入口仍待迁移，T92 未验收，无性能量化或 RenderDoc。
   - 首段工程完成，DSH 对树 bd65d9ba 的 9/9 文件评审 PASS（不代表 T91 完成）：单一 AssetRequests 接 Importer/Store，网格与 HDR 共用订阅、取消、版本和关闭；UsePublished 捕获缓存但 pump 才交付，Reload 接受后才淘汰旧作业，失败保旧，全过期不发布，unload 取消缓存/候选并推进修订。缓存身份 RED 已复现并转绿；双配置增量构建零警告，各 180/180、12/12 命令及输入身份通过，assets-static-gltf 为 8 case/274 assertions，3 个暂存 C++ 文件格式/规则通过。Runtime、环境烘焙及产品入口尚未迁移，T92 未验收；clcmd-* 为 T90 历史干净日志，当前编译证据为 build-*.log，无性能量化。
 - [ ] T92 [人工] 资产请求里程碑验收。
 
 ## 待办池（建议级，不阻塞）
+
+- T91 第二段观察：四请求按波次补充，不声称滑动窗口吞吐；旧 RhiSession 的场景/光照原子性、Prepare 后确认异常和重入关闭未做注入。无请求时可渲染空世界，Paused 仅指首次请求 pending 且无活动输入；SceneAssetLoader 只用 StaticMesh 前置声明持 shared_ptr，源文件先包含本头的编译已验证自包含。
 
 - T91 首段回执观察 1 与评审树不符：catch 已有 if(job) 防护，且不取消既有 job，故未按该描述修改；容量边界和分配失败注入仍未穷举。Debug AssetRequests.cpp 的首次增量日志未保留，后续 build-Debug.log 只重编测试，未宣称干净全编译。
 

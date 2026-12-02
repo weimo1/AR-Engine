@@ -44,4 +44,11 @@ AssetRequests SHALL 通过同一调度器导入网格与 HDR 并在 pump 发布�
 #### Scenario: 缓存、重载、过滤与环境
 - **WHEN** 运行 assets-static-gltf 中的版本请求用例
 - **THEN** 缓存不重复解码且保留版本身份；失败/旧 Reload 不覆盖当前版本，过期请求不发布；网格与 HDR 共用关闭/取消协议，卸载阻止迟到结果复活
+### Requirement: Runtime 可重试场景请求
+
+Runtime SHALL 通过 request/poll 在所属线程提交候选场景，资产解码通过统一 AssetRequests；原阻塞入口驱动同一管线。活动场景 SHALL 仅在全部资产就绪且 PrepareRender 成功后替换；候选取消、资产失败或 GPU 拒绝保留原场景。新请求先订阅再移除旧请求，关闭服务先于借用任务池。
+
+#### Scenario: 延迟提交、失败保旧与产品入口
+- **WHEN** 运行 scene-hierarchy-and-migration 和 sample-skybox-and-pbr-parity 的场景请求用例
+- **THEN** request 不内联发布；poll 准备失败保旧，重试成功推进场景代际；被取代/取消请求不发布，关闭使新请求拒绝；真实 Runtime 帧边界切换和阻塞入口兼容，Set/Heap 画面与资源检查不退化
 <!-- /AR:CONTRACT -->

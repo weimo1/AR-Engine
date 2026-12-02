@@ -6,6 +6,7 @@ add_library(ar_runtime STATIC
     src/ObservationSettings.cpp
     src/RuntimeRenderer.cpp
     src/RuntimeSession.cpp
+    src/SceneAssetLoader.cpp
     src/StaticSceneSession.cpp
 )
 

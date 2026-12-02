@@ -12,7 +12,13 @@
 #include "runtime/SceneOutline.h"
 #include "scene/StaticScene.h"
 
+namespace ar::core {
+class JobSystem;
+}
 namespace ar::runtime {
+namespace detail {
+struct PreparedSceneAssets;
+}
 
 enum class StaticSceneStage { Read, Parse, Validate, Asset, Save };
 
@@ -24,7 +30,12 @@ struct StaticSceneError {
 
 class StaticSceneSession {
 public:
-    explicit StaticSceneSession(std::filesystem::path assetRoot, bool opaqueMaterials = false);
+    // A borrowed pool must outlive closeAssetRequests/destruction. Without one, uses a private
+    // deterministic synchronous pool for the existing standalone API.
+    explicit StaticSceneSession(
+        std::filesystem::path assetRoot,
+        bool opaqueMaterials = false,
+        core::JobSystem* jobs = nullptr);
     ~StaticSceneSession();
 
     // Borrowed only within PrepareRender; null for full open and outside the callback.
@@ -33,6 +44,12 @@ public:
         std::function<std::expected<void, StaticSceneError>(const render::StaticRenderInput&)>;
     std::expected<void, StaticSceneError>
     open(const std::filesystem::path& source, const PrepareRender& prepareRender = {});
+    // Request only stages CPU work; publishing happens through pollOpen on the owner thread.
+    std::expected<std::uint64_t, StaticSceneError> requestOpen(const std::filesystem::path& source);
+    std::expected<bool, StaticSceneError> pollOpen(const PrepareRender& prepareRender = {});
+    [[nodiscard]] bool hasPendingOpen() const noexcept;
+    void cancelOpen();
+    void closeAssetRequests();
     std::expected<void, StaticSceneError> save(const std::filesystem::path& destination) const;
     [[nodiscard]] std::shared_ptr<const render::StaticRenderInput> input() const;
     [[nodiscard]] const scene::StaticScene* scene() const noexcept;
@@ -60,6 +77,8 @@ public:
     updateNodeMaterial(const MaterialEditRequest& request, const PrepareRender& prepareRender = {});
 
 private:
+    std::expected<void, StaticSceneError>
+    commitPrepared(detail::PreparedSceneAssets&& prepared, const PrepareRender& prepareRender);
     struct State;
     std::unique_ptr<State> m_state;
 };

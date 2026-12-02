@@ -1,0 +1,52 @@
+#pragma once
+#include <map>
+#include "assets/AssetRequests.h"
+#include "runtime/StaticSceneSession.h"
+
+namespace ar::runtime::detail {
+StaticSceneError sceneError(scene::FileError error);
+struct PreparedSceneAssets {
+    scene::StaticScene scene;
+    std::filesystem::path source;
+    std::map<std::u8string, std::shared_ptr<const assets::StaticMesh>> meshes;
+    std::vector<std::shared_ptr<const assets::MeshAssetVersion>> versions;
+};
+// Owner-thread CPU candidate coordinator. No GPU callbacks or mutable Scene access on workers.
+class SceneAssetLoader {
+public:
+    static std::expected<std::unique_ptr<SceneAssetLoader>, StaticSceneError>
+    create(std::filesystem::path root, bool opaque, core::JobSystem& jobs);
+    ~SceneAssetLoader();
+    std::expected<std::uint64_t, StaticSceneError> begin(const std::filesystem::path& source);
+    std::expected<std::optional<PreparedSceneAssets>, StaticSceneError> takeReady();
+    [[nodiscard]] bool pending() const noexcept {
+        return m_pending != nullptr;
+    }
+    void cancel();
+
+private:
+    struct Resource {
+        std::filesystem::path reference;
+        std::uint64_t firstNode = 0;
+        std::optional<assets::AssetRequestHandle> handle;
+        std::shared_ptr<const assets::MeshAssetVersion> version;
+    };
+    struct Pending {
+        scene::StaticScene scene;
+        std::filesystem::path source;
+        std::uint64_t attempt;
+        std::map<std::u8string, Resource> resources;
+    };
+    struct Cached {
+        std::weak_ptr<const assets::MeshAssetVersion> version;
+        std::weak_ptr<const assets::StaticMesh> mesh;
+    };
+    explicit SceneAssetLoader(std::unique_ptr<assets::AssetRequests> requests);
+    std::expected<void, StaticSceneError> schedule(Pending& candidate);
+    void release(Pending& candidate);
+    std::unique_ptr<assets::AssetRequests> m_requests;
+    std::unique_ptr<Pending> m_pending;
+    std::map<assets::AssetId, Cached> m_cache;
+    std::uint64_t m_nextAttempt = 1;
+};
+} // namespace ar::runtime::detail

@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <thread>
 
 #include "CapabilityJson.h"
 #include "RuntimeRenderer.h"
@@ -183,7 +184,11 @@ struct RuntimeSession::Impl {
     std::unique_ptr<platform::Window> window;
     std::unique_ptr<rhi::RhiSession> rhi;
     std::unique_ptr<detail::RuntimeRenderer> modern;
+    std::unique_ptr<core::JobSystem> envJobs; // Shared by scene imports and environment work.
     std::unique_ptr<StaticSceneSession> staticScene;
+    std::filesystem::path pendingSceneSource;
+    bool pendingSceneVerifyRollback = false;
+    std::optional<core::Error> sceneLoadError;
 
     [[nodiscard]] bool hasBackend() const noexcept {
         return modern != nullptr || rhi != nullptr;
@@ -206,7 +211,6 @@ struct RuntimeSession::Impl {
         }
         return {};
     }
-    std::unique_ptr<core::JobSystem> envJobs;
     std::mutex envMutex;
     std::optional<CompletedEnvironment> envMailbox;
     std::atomic<EnvironmentRequestId> latestEnvRequestId{0u};
@@ -229,6 +233,9 @@ struct RuntimeSession::Impl {
         envShuttingDown.store(true, std::memory_order_release);
         if (currentEnvCancel) {
             currentEnvCancel->cancel();
+        }
+        if (staticScene) {
+            staticScene->closeAssetRequests();
         }
         if (envJobs) {
             envJobs->stopAccepting();
@@ -454,8 +461,6 @@ RuntimeSession::start(const RuntimeConfig& config) {
     }
     if (config.staticAssetRoot) {
         query.enableStaticScene = true;
-        session->staticScene =
-            std::make_unique<StaticSceneSession>(*config.staticAssetRoot, query.enableGBuffer);
     }
 
     const auto failStart = [&](rhi::QueryFailure failure) -> StartFailure {
@@ -536,7 +541,8 @@ RuntimeSession::start(const RuntimeConfig& config) {
         return std::unexpected(std::move(failure));
     }
 
-    if (query.deferredLighting && query.deferredLighting->environmentLighting) {
+    if (config.staticAssetRoot ||
+        (query.deferredLighting && query.deferredLighting->environmentLighting)) {
         const std::size_t workers = config.environmentWorkerCount.value_or(2u);
         auto pool = core::JobSystem::create(core::JobSystemConfig{workers, 64u, "ar-env"});
         if (!pool) {
@@ -564,6 +570,11 @@ RuntimeSession::start(const RuntimeConfig& config) {
             return std::unexpected(std::move(failure));
         }
         session->envJobs = std::move(*pool);
+    }
+
+    if (config.staticAssetRoot) {
+        session->staticScene = std::make_unique<StaticSceneSession>(
+            *config.staticAssetRoot, query.enableGBuffer, session->envJobs.get());
     }
 
     return std::unique_ptr<RuntimeSession>(new RuntimeSession(std::move(session)));
@@ -597,7 +608,17 @@ std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
         return window.shouldClose() ? FrameStatus::Closed : FrameStatus::Paused;
     }
     // Publish any completed async environment bake at frame boundary before rendering.
+    static_cast<void>(pollStaticSceneUpdates());
     static_cast<void>(pollEnvironmentUpdates());
+    if (m_impl->staticScene && !m_impl->staticScene->input()) {
+        if (hasPendingStaticScene()) {
+            window.waitEvents(kWindowEventWaitSeconds);
+            return FrameStatus::Paused;
+        }
+        if (m_impl->sceneLoadError) {
+            return std::unexpected(*m_impl->sceneLoadError);
+        }
+    }
     const auto presented = [&]() {
         if (m_impl->modern) {
             detail::FrameParams params{};
@@ -648,19 +669,74 @@ std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
     return FrameStatus::Presented;
 }
 
-std::expected<void, core::Error>
-RuntimeSession::openStaticScene(const std::filesystem::path& source, bool verifyRollback) {
+std::expected<std::uint64_t, core::Error>
+RuntimeSession::requestStaticScene(const std::filesystem::path& source, bool verifyRollback) {
     if (m_impl->closed || !m_impl->staticScene) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active static scene session"));
     }
+    auto pendingSource = source;
+    auto request = m_impl->staticScene->requestOpen(source);
+    if (!request) {
+        const auto path = request.error().source.u8string();
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            std::string(path.begin(), path.end()) + ": " + request.error().message));
+    }
+    m_impl->pendingSceneSource = std::move(pendingSource);
+    m_impl->pendingSceneVerifyRollback = verifyRollback;
+    m_impl->sceneLoadError.reset();
+    if (m_impl->diagnostics) {
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Info,
+             "runtime",
+             "runtime.scene.requested",
+             "accepted scene request " + std::to_string(*request),
+             std::nullopt}));
+    }
+    return *request;
+}
+bool RuntimeSession::hasPendingStaticScene() const noexcept {
+    return !m_impl->closed && m_impl->staticScene && m_impl->staticScene->hasPendingOpen();
+}
+std::optional<core::Error> RuntimeSession::lastSceneLoadError() const {
+    return m_impl->sceneLoadError;
+}
+std::expected<void, core::Error>
+RuntimeSession::openStaticScene(const std::filesystem::path& source, bool verifyRollback) {
+    auto request = requestStaticScene(source, verifyRollback);
+    if (!request) {
+        return std::unexpected(request.error());
+    }
+    while (hasPendingStaticScene()) {
+        auto published = pollStaticSceneUpdates();
+        if (!published) {
+            return std::unexpected(published.error());
+        }
+        if (*published) {
+            return {};
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return std::unexpected(makeError(
+        core::ErrorCategory::InvalidState,
+        core::ErrorStage::Validation,
+        "scene request cancelled"));
+}
+
+std::expected<bool, core::Error> RuntimeSession::pollStaticSceneUpdates() {
+    if (m_impl->closed || !m_impl->staticScene || !m_impl->staticScene->hasPendingOpen()) {
+        return false;
+    }
+    const auto source = m_impl->pendingSceneSource;
+    const auto verifyRollback = m_impl->pendingSceneVerifyRollback;
     std::optional<core::Error> gpuError;
     std::optional<render::SceneWorldBounds> pendingBounds;
     std::optional<render::EffectiveDirectionalLight> pendingLight;
-    auto opened = m_impl->staticScene->open(
-        source,
+    auto opened = m_impl->staticScene->pollOpen(
         [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
             auto bounds = render::computeSceneWorldBounds(input);
             if (!bounds) {
@@ -723,14 +799,28 @@ RuntimeSession::openStaticScene(const std::filesystem::path& source, bool verify
         });
     if (!opened) {
         if (gpuError) {
-            return std::unexpected(std::move(*gpuError));
+            m_impl->sceneLoadError = std::move(*gpuError);
+        } else {
+            const auto path = opened.error().source.u8string();
+            m_impl->sceneLoadError = makeError(
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                std::string(path.begin(), path.end()) + ": " + opened.error().message);
         }
-        const auto path = opened.error().source.u8string();
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidArguments,
-            core::ErrorStage::Validation,
-            std::string(path.begin(), path.end()) + ": " + opened.error().message));
+        if (m_impl->diagnostics) {
+            static_cast<void>(m_impl->diagnostics->emit(
+                {core::LogLevel::Error,
+                 "runtime",
+                 "runtime.scene.failed",
+                 m_impl->sceneLoadError->message,
+                 std::nullopt}));
+        }
+        return std::unexpected(*m_impl->sceneLoadError);
     }
+    if (!*opened) {
+        return false;
+    }
+    m_impl->sceneLoadError.reset();
     if (const auto input = m_impl->staticScene->input()) {
         m_impl->activeCamera = input->camera;
         m_impl->activeInstanceCount = static_cast<std::uint32_t>(input->draws.size());
@@ -760,7 +850,15 @@ RuntimeSession::openStaticScene(const std::filesystem::path& source, bool verify
             static_cast<void>(m_impl->diagnostics->emit(evt));
         }
     }
-    return {};
+    if (m_impl->diagnostics) {
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Info,
+             "runtime",
+             "runtime.scene.ready",
+             "candidate scene published",
+             std::nullopt}));
+    }
+    return true;
 }
 
 std::expected<void, core::Error> RuntimeSession::setCamera(const render::StaticCamera& camera) {

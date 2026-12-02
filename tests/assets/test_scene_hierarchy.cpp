@@ -4,6 +4,10 @@
 #include "render/StaticSceneVisibility.h"
 #include "runtime/StaticSceneSession.h"
 #include "scene/StaticScene.h"
+#include "assets/StaticAssetCache.h"
+#include "core/JobSystem.h"
+#include <atomic>
+#include <thread>
 
 #include <array>
 #include <chrono>
@@ -529,4 +533,109 @@ TEST_CASE(
     REQUIRE(session.open(saved));
     CHECK(session.scene()->prepareChanges()->entries().empty());
     CHECK(session.scene()->findNode(101)->parentId == 3);
+}
+
+TEST_CASE(
+    "Scene request defers publication and GPU rejection preserves active scene",
+    "[scene-hierarchy-and-migration]") {
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const auto source = showroomDir / "scene.json";
+    ar::runtime::StaticSceneSession session(showroomDir / "assets", true);
+    REQUIRE(session.open(source));
+    const auto old = session.input();
+    ar::assets::StaticAssetCache originalLoader(
+        showroomDir / "assets", ar::assets::StaticMaterialMode::Opaque);
+    for (const auto& node : session.scene()->nodes()) {
+        if (!node.mesh || !node.mesh->visible) {
+            continue;
+        }
+        auto original = originalLoader.load(node.mesh->asset);
+        REQUIRE(original);
+        CHECK(*findDraw(*old, node.id).mesh == **original);
+    }
+    const auto generation = session.sceneGeneration();
+    auto request = session.requestOpen(source);
+    REQUIRE(request);
+    CHECK(session.hasPendingOpen());
+    CHECK(session.input() == old);
+    CHECK(session.sceneGeneration() == generation);
+    auto rejected =
+        session.pollOpen([](const auto&) -> std::expected<void, ar::runtime::StaticSceneError> {
+            return std::unexpected(
+                ar::runtime::StaticSceneError{
+                    ar::runtime::StaticSceneStage::Asset, {}, "GPU prepare rejected"});
+        });
+    REQUIRE_FALSE(rejected);
+    CHECK(session.input() == old);
+    CHECK(session.sceneGeneration() == generation);
+    REQUIRE(session.requestOpen(source));
+    auto committed = session.pollOpen();
+    REQUIRE(committed);
+    CHECK(*committed);
+    CHECK(session.sceneGeneration() == generation + 1);
+    CHECK(session.input()->draws.front().mesh == old->draws.front().mesh);
+    REQUIRE(session.requestOpen(source));
+    session.cancelOpen();
+    CHECK_FALSE(session.hasPendingOpen());
+    CHECK_FALSE(*session.pollOpen());
+    session.closeAssetRequests();
+    CHECK_FALSE(session.requestOpen(source));
+    CHECK(session.input()->draws.size() == old->draws.size());
+}
+
+TEST_CASE(
+    "Background scene replacement shares work and publishes only the latest request",
+    "[scene-hierarchy-and-migration]") {
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const auto source = showroomDir / "scene.json";
+    auto jobs = ar::core::JobSystem::create({.backgroundWorkerCount = 1});
+    REQUIRE(jobs);
+    ar::runtime::StaticSceneSession session(showroomDir / "assets", true, jobs->get());
+    auto released = std::make_shared<std::atomic<bool>>(false);
+    auto gate = (*jobs)->submitTask<void>({}, [released](const ar::core::CancelToken&) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!released->load() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return std::expected<void, ar::core::Error>{};
+    });
+    REQUIRE(gate);
+    struct Release {
+        std::shared_ptr<std::atomic<bool>> flag;
+        ~Release() {
+            flag->store(true);
+        }
+    } unblock{released};
+    auto first = session.requestOpen(source);
+    REQUIRE(first);
+    auto early = session.pollOpen();
+    REQUIRE(early);
+    CHECK_FALSE(*early);
+    CHECK_FALSE(session.input());
+    auto replacement = session.requestOpen(source);
+    REQUIRE(replacement);
+    CHECK(*replacement > *first);
+    released->store(true);
+    int calls = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (session.hasPendingOpen() && std::chrono::steady_clock::now() < deadline) {
+        auto result = session.pollOpen(
+            [&](const auto&) -> std::expected<void, ar::runtime::StaticSceneError> {
+                ++calls;
+                CHECK_FALSE(
+                    session.requestOpen(source)); // Prepare callback cannot reenter publication.
+                return {};
+            });
+        REQUIRE(result);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE_FALSE(session.hasPendingOpen());
+    REQUIRE(session.input());
+    CHECK(session.sceneGeneration() == 1);
+    CHECK(calls == 1);
+    session.closeAssetRequests();
+    auto stillUsable = (*jobs)->submitTask<void>(
+        {}, [](const auto&) { return std::expected<void, ar::core::Error>{}; });
+    REQUIRE(stillUsable);
+    (*jobs)->wait(stillUsable->token()); // Scene close did not shut down the borrowed pool.
 }
