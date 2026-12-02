@@ -516,8 +516,8 @@ class BuildChecksParallelismTests(unittest.TestCase):
     def test_default_parallelism_caps_build_and_gpu_tests(self):
         import build_checks
 
-        self.assertEqual(build_checks.default_parallelism(no_gpu=False, cpu_count=32), (8, 4))
-        self.assertEqual(build_checks.default_parallelism(no_gpu=True, cpu_count=32), (8, 8))
+        self.assertEqual(build_checks.default_parallelism(no_gpu=False, cpu_count=32), (2, 4))
+        self.assertEqual(build_checks.default_parallelism(no_gpu=True, cpu_count=32), (2, 8))
         self.assertEqual(build_checks.default_parallelism(no_gpu=False, cpu_count=2), (2, 2))
 
     def test_apply_parallelism_updates_build_and_ctest_commands(self):

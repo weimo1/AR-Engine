@@ -67,7 +67,9 @@ def without_gpu(table: dict) -> None:
 def default_parallelism(no_gpu: bool, cpu_count: int | None = None) -> tuple[int, int]:
     """Choose safe default (build_jobs, test_jobs) for this machine."""
     cores = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 4))
-    build_jobs = min(cores, 8)
+    # Each MSBuild project may also spawn parallel compiler processes.
+    # Keep the default aligned with dev.py; larger runners can use --jobs.
+    build_jobs = min(cores, 2)
     test_jobs = min(cores, 8 if no_gpu else 4)
     return build_jobs, test_jobs
 
@@ -124,7 +126,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument('--no-gpu', action='store_true',
                         help='skip the CTest cases labelled gpu (no Vulkan loader or device here)')
     parser.add_argument('--jobs', type=int, default=None,
-                        help='MSBuild project parallelism (default: min(cpu_count, 8))')
+                        help='MSBuild project parallelism (default: min(cpu_count, 2))')
     parser.add_argument('--test-jobs', type=int, default=None,
                         help='CTest parallelism (default: min(cpu_count, 4) or 8 with --no-gpu)')
     args = parser.parse_args(argv)
