@@ -311,6 +311,15 @@ TEST_CASE(
         Harness h(backend, "material-pool");
         auto pool = render::MaterialPool::create(*h.device, 2);
         REQUIRE(pool);
+        CHECK_FALSE(render::MaterialPool::create(*h.device, 0));
+        REQUIRE((*pool)->view(0));
+        CHECK_FALSE((*pool)->view(0)->buffer.valid());
+        CHECK_FALSE((*pool)->view(2));
+        CHECK_FALSE((*pool)->recordUse(0, {}));
+        auto cpuFork = (*pool)->fork();
+        REQUIRE(cpuFork);
+        CHECK_FALSE((*cpuFork)->view(0)->buffer.valid());
+        cpuFork->reset();
         render::StaticDrawMaterial desc{};
         desc.source = triangle();
         REQUIRE((*pool)->upsert(10, desc));

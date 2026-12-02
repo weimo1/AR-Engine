@@ -143,12 +143,11 @@ std::expected<std::unique_ptr<MaterialPool>, core::Error> MaterialPool::fork(boo
 }
 std::expected<std::unique_ptr<MaterialPool>, core::Error>
 MaterialPool::create(rhi::Device& d, std::uint32_t count) {
-    auto p = std::make_unique<Impl>(d, count);
-    auto slots = detail::GpuRecordSlots::create(d, count, sizeof(gpu::MaterialGpu));
-    if (!slots) {
-        return std::unexpected(slots.error());
+    if (!count || d.isClosed()) {
+        return detail::GpuRecordSlots::error(
+            "Material pool requires a live Device and frame slots");
     }
-    p->gpu = std::move(*slots);
+    auto p = std::make_unique<Impl>(d, count);
     return std::unique_ptr<MaterialPool>(new MaterialPool(std::move(p)));
 }
 std::optional<std::uint32_t> MaterialPool::indexOf(std::uint64_t id) const {
@@ -305,6 +304,13 @@ MaterialPool::upsert(std::uint64_t id, const StaticDrawMaterial& material) {
     return *index;
 }
 std::expected<MaterialBufferView, core::Error> MaterialPool::view(std::uint32_t slot) const {
+    m_impl->thread.assertOwnerThread();
+    if (slot >= m_impl->published.size()) {
+        return detail::GpuRecordSlots::error("Material slot outside frame window");
+    }
+    if (!m_impl->gpu) {
+        return MaterialBufferView{};
+    }
     auto v = m_impl->gpu->view(slot);
     if (!v) {
         return std::unexpected(v.error());
@@ -313,6 +319,10 @@ std::expected<MaterialBufferView, core::Error> MaterialPool::view(std::uint32_t 
         v->buffer, v->capacity, v->count, v->revision, m_impl->published[slot].images};
 }
 std::expected<void, core::Error> MaterialPool::recordUse(std::uint32_t slot, rhi::SyncPoint point) {
+    m_impl->thread.assertOwnerThread();
+    if (!m_impl->gpu) {
+        return detail::GpuRecordSlots::error("Material GPU mirror has not been uploaded");
+    }
     return m_impl->gpu->recordUse(slot, point);
 }
 std::uint64_t MaterialPool::textureUploadBytes() const noexcept {
@@ -322,6 +332,17 @@ std::expected<MaterialBufferUpdate, core::Error> MaterialPool::update(
     std::uint32_t slot, std::span<const std::uint64_t, rhi::kMaxPhysicalQueues> completed) {
     auto& p = *m_impl;
     p.thread.assertOwnerThread();
+    if (slot >= p.published.size()) {
+        return detail::GpuRecordSlots::error("Material slot outside frame window");
+    }
+    if (!p.gpu) {
+        auto gpu = detail::GpuRecordSlots::create(
+            p.device, static_cast<std::uint32_t>(p.published.size()), sizeof(gpu::MaterialGpu));
+        if (!gpu) {
+            return std::unexpected(gpu.error());
+        }
+        p.gpu = std::move(*gpu);
+    }
     if (auto w = p.gpu->writable(slot, completed); !w) {
         return std::unexpected(w.error());
     }

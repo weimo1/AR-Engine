@@ -45,15 +45,10 @@ public:
     }
     static std::expected<std::unique_ptr<GpuRecordSlots>, core::Error>
     create(rhi::Device& d, std::uint32_t count, std::uint32_t bytes) {
-        if (!count || !bytes) {
-            return error("Record slot count/stride must be nonzero");
+        if (!count || !bytes || d.isClosed()) {
+            return error("Record slots require a live Device and nonzero count/stride");
         }
         auto p = std::unique_ptr<GpuRecordSlots>(new GpuRecordSlots(d, count, bytes));
-        auto cmd = d.createCommandContext();
-        if (!cmd) {
-            return std::unexpected(cmd.error());
-        }
-        p->commands = std::move(*cmd);
         return p;
     }
     std::expected<RecordBufferView, core::Error> view(std::uint32_t i) const {
@@ -208,6 +203,15 @@ public:
         bool full,
         std::span<const std::uint64_t, rhi::kMaxPhysicalQueues> completed,
         bool rejectBeforeSubmit = false) {
+        thread.assertOwnerThread();
+        // World transactions supply their own recorder through stage().
+        if (!commands) {
+            auto cmd = device.createCommandContext();
+            if (!cmd) {
+                return std::unexpected(cmd.error());
+            }
+            commands = std::move(*cmd);
+        }
         if (auto begin = commands->begin(); !begin) {
             return std::unexpected(begin.error());
         }

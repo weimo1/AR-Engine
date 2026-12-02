@@ -166,3 +166,10 @@ prepareFrame 发布上传提交；onSubmitted 记录最终渲染消费者。canc
 RuntimeSession::lastWorldUpdateStats 返回最近一次接受候选的几何/纹理字节和最近一次准备帧的各表复制字节。这是成功路径逻辑复制量，失败候选清理可能产生的复制不计入，不等于总线带宽或帧时收益。普通因子修改应仅复制受影响的 128B 材质行；几何和纹理保持复用。本批 CPU 内容比较及候选整理仍为 O(N)，不声明零分配或帧耗时改善。
 
 共享几何缓冲的候选必须共享范围分配器；不能复制分配状态后分别向同一缓冲追加，否则兄弟候选会覆盖彼此的范围。提交前失败归还预约；成功上传后的范围仍不回收，即使该候选最终未发布，也保留到共享池释放或后续容量增长换池。
+
+
+### 收口后资源创建复核
+
+GpuRecordSlots 仅在独立 upload() 首次调用时创建其 CommandContext；组合事务的 stage(externalCommand, ...) 不创建私有录制器。MaterialPool 保留独立分槽 update() 供直接使用者，GPU 镜像延迟至首次 update()，RenderWorld 的 fork/snapshot 路径只创建 CPU 记录与纹理租约，不建立闲置 GPU 镜像。未 update 的合法槽 view 返回空缓冲，recordUse 返回未上传错误。
+
+窗口 extent 改变只影响 buildCameraData 的投影，不改变同一 StaticCamera 的 view。packLightGpu（含 legacyViewSpace）仅依赖 view，故 acquire 后尺寸变化的 CPU 重新打包与此前上传字节相同；无需额外上传或改变光源存储。测试分别验证横竖宽高比下值不变、相机旋转下 legacy 光源值变化。内部准备函数命名只表示 CPU 剔除与打包，避免暗示其执行 GPU 上传。

@@ -119,6 +119,8 @@ public:
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
     // Last accepted scene candidate geometry/texture bytes + last prepared frame row copies.
     // Logical successful upload bytes, not total traffic including failed candidate draining.
+    // Geometry/texture: last accepted candidate; table bytes: most recently prepared frame.
+    // Counts successful logical copies, excluding failed-candidate traffic.
     [[nodiscard]] render::WorldUploadStats lastWorldUpdateStats() const noexcept;
     [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
     [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;

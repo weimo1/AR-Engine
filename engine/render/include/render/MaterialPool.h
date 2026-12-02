@@ -37,7 +37,8 @@ struct MaterialBufferUpdate {
     std::uint64_t uploadedBytes = 0;
     bool fullUpload = false;
 };
-// Owner-thread CPU material authority and per-slot GPU mirror. Device outlives the pool.
+// Owner-thread CPU material authority; standalone per-slot GPU mirror is lazy on update().
+// RenderWorld consumes snapshot() and owns its combined GPU transaction. Device outlives the pool.
 // Material indices never move or recycle during this pool's lifetime. CPU sources are immutable.
 class MaterialPool {
 public:

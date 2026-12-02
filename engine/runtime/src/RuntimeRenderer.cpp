@@ -452,7 +452,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     const bool enableIbl = (environment != nullptr);
     const bool enableSkybox = (environment != nullptr && params.sky.renderSkybox);
 
-    const auto runCpuCullAndLightUpload =
+    const auto prepareCpuCullAndLight =
         [&](const render::CameraData& camData) -> std::expected<void, core::Error> {
         if (!useGpuCull) {
             const auto cullStart = std::chrono::steady_clock::now();
@@ -517,7 +517,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
 
     std::optional<render::RenderPipelineOutputs> sceneOut;
     if (renderScene) {
-        if (auto ok = runCpuCullAndLightUpload(cameraData); !ok) {
+        if (auto ok = prepareCpuCullAndLight(cameraData); !ok) {
             return std::unexpected(ok.error());
         }
         if (auto waited = m_impl->world->waitForSlot(slotIdx); !waited) {
@@ -639,7 +639,8 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             return std::unexpected(cam.error());
         }
         cameraData = *cam;
-        if (auto ok = runCpuCullAndLightUpload(cameraData); !ok) {
+        // Extent changes projection, not view; packLightGpu therefore remains byte-identical.
+        if (auto ok = prepareCpuCullAndLight(cameraData); !ok) {
             return std::unexpected(ok.error());
         }
     }

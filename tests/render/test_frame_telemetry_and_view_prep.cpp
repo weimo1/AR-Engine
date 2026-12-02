@@ -120,6 +120,21 @@ TEST_CASE(
     light.intensity = 2.0F;
     const auto packed = ar::render::packLightGpu(light, *built, 1.5F, 5u);
     CHECK(packed.bytes.size() == 128u);
+    auto resized = ar::render::buildCameraData(cam, ar::rhi::Extent2D{720u, 1280u});
+    REQUIRE(resized);
+    CHECK(built->proj[0][0] != resized->proj[0][0]);
+    for (bool legacy : {false, true}) {
+        light.legacyViewSpace = legacy;
+        CHECK(
+            ar::render::packLightGpu(light, *built, 1.5F, 5u).bytes ==
+            ar::render::packLightGpu(light, *resized, 1.5F, 5u).bytes);
+    }
+    cam.orientation = {0.F, .70710678F, 0.F, .70710678F};
+    auto rotated = ar::render::buildCameraData(cam, ar::rhi::Extent2D{720u, 1280u});
+    REQUIRE(rotated);
+    CHECK(
+        ar::render::packLightGpu(light, *built, 1.5F, 5u).bytes !=
+        ar::render::packLightGpu(light, *rotated, 1.5F, 5u).bytes);
 }
 
 } // namespace
