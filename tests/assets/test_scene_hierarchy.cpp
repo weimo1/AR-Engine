@@ -496,11 +496,16 @@ TEST_CASE(
         desired,
         [&](const render::StaticRenderInput&) -> std::expected<void, runtime::StaticSceneError> {
             ++callbacks;
+            const auto* delta = session.pendingRenderDelta();
+            REQUIRE(delta);
+            CHECK(delta->upserts.size() == 3);
+            CHECK(delta->removed.empty());
             CHECK_FALSE(session.setNodeVisibility(101, false, true));
             CHECK_FALSE(session.open(source));
             return {};
         }));
     CHECK(callbacks == 1);
+    CHECK(session.pendingRenderDelta() == nullptr);
     CHECK(session.lastExtractionNodeCount() == 3);
     CHECK(session.scene()->prepareChanges()->entries().empty());
     CHECK(findDraw(*session.input(), 101).modelMatrix[12] == Catch::Approx(oldChildX + 1.25F));

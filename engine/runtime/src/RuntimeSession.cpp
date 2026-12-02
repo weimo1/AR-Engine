@@ -273,6 +273,75 @@ struct RuntimeSession::Impl {
         }
         return state;
     }
+    std::expected<void, core::Error> prepareSceneInput(const render::StaticRenderInput& input) {
+        if (modern) {
+            if (const auto* delta = staticScene->pendingRenderDelta()) {
+                return modern->applyStaticSceneDelta(input, *delta);
+            }
+            return modern->replaceStaticScene(input);
+        }
+        return render::publishStaticScene(*rhi, input, false, config.query.enableGBuffer);
+    }
+    template <class Edit> std::expected<void, core::Error> editGeometry(Edit&& edit) {
+        if (closed || !staticScene || !hasBackend()) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "no active static scene session"));
+        }
+        std::optional<core::Error> gpuError;
+        std::optional<render::SceneWorldBounds> pendingBounds;
+        std::optional<rhi::DirectionalLightingState> pendingLighting;
+        auto result = edit(
+            [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
+                auto reject = [&](core::Error error) -> std::expected<void, StaticSceneError> {
+                    gpuError = std::move(error);
+                    return std::unexpected(
+                        StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
+                };
+                auto bounds = render::computeSceneWorldBounds(input);
+                if (!bounds) {
+                    return reject(bounds.error());
+                }
+                if (config.query.deferredLighting && activeDirectionalLight) {
+                    auto lighting = buildLightingState(*activeDirectionalLight, *bounds);
+                    if (!lighting) {
+                        return reject(lighting.error());
+                    }
+                    pendingLighting = *lighting;
+                }
+                // Prepare fallible derived state before accepting the modern world candidate.
+                if (auto ready = prepareSceneInput(input); !ready) {
+                    return reject(ready.error());
+                }
+                if (!modern && pendingLighting) {
+                    if (auto applied = rhi->setDirectionalLighting(*pendingLighting); !applied) {
+                        return reject(applied.error());
+                    }
+                }
+                pendingBounds = *bounds;
+                return {};
+            });
+        if (!result) {
+            if (gpuError) {
+                return std::unexpected(std::move(*gpuError));
+            }
+            return std::unexpected(makeError(
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                result.error().message));
+        }
+        if (const auto input = staticScene->input()) {
+            activeInstanceCount = static_cast<std::uint32_t>(input->draws.size());
+        }
+        if (pendingBounds) {
+            activeSceneBounds = *pendingBounds;
+        }
+        if (pendingLighting) {
+            activeLightingState = *pendingLighting;
+        }
+        return {};
+    }
     // Runtime-owned snapshot: survives close and never aliases the rhi report.
     rhi::CapabilityReport report;
     std::optional<core::Error> frameError;
@@ -1214,10 +1283,7 @@ RuntimeSession::updateNodeMaterial(const MaterialEditRequest& request) {
     auto updated = m_impl->staticScene->updateNodeMaterial(
         request,
         [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto ready = m_impl->modern
-                             ? m_impl->modern->replaceStaticScene(input, false)
-                             : render::publishStaticScene(
-                                   *m_impl->rhi, input, false, m_impl->config.query.enableGBuffer);
+            auto ready = m_impl->prepareSceneInput(input);
             if (!ready) {
                 gpuError = std::move(ready.error());
                 return std::unexpected(
@@ -1239,71 +1305,21 @@ RuntimeSession::updateNodeMaterial(const MaterialEditRequest& request) {
 
 std::expected<void, core::Error>
 RuntimeSession::setNodeVisibility(std::uint64_t id, bool visible, bool castShadows) {
-    if (m_impl->closed || !m_impl->staticScene || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
-    }
-    std::optional<core::Error> gpuError;
-    std::optional<render::SceneWorldBounds> pendingBounds;
-    auto updated = m_impl->staticScene->setNodeVisibility(
-        id,
-        visible,
-        castShadows,
-        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto bounds = render::computeSceneWorldBounds(input);
-            if (!bounds) {
-                gpuError = std::move(bounds.error());
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
-            }
-            auto ready = m_impl->modern
-                             ? m_impl->modern->replaceStaticScene(input, false)
-                             : render::publishStaticScene(
-                                   *m_impl->rhi, input, false, m_impl->config.query.enableGBuffer);
-            if (!ready) {
-                gpuError = std::move(ready.error());
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
-            }
-            if (m_impl->config.query.deferredLighting && m_impl->activeDirectionalLight) {
-                auto built = m_impl->buildLightingState(*m_impl->activeDirectionalLight, *bounds);
-                if (!built) {
-                    gpuError = std::move(built.error());
-                    return std::unexpected(
-                        StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
-                }
-                if (m_impl->modern) {
-                    m_impl->activeLightingState = *built;
-                } else {
-                    auto applied = m_impl->rhi->setDirectionalLighting(*built);
-                    if (!applied) {
-                        gpuError = std::move(applied.error());
-                        return std::unexpected(
-                            StaticSceneError{StaticSceneStage::Asset, {}, gpuError->message});
-                    }
-                }
-            }
-            pendingBounds = *bounds;
-            return {};
-        });
-    if (!updated) {
-        if (gpuError) {
-            return std::unexpected(std::move(*gpuError));
-        }
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidArguments,
-            core::ErrorStage::Validation,
-            updated.error().message));
-    }
-    if (const auto input = m_impl->staticScene->input()) {
-        m_impl->activeInstanceCount = static_cast<std::uint32_t>(input->draws.size());
-    }
-    if (pendingBounds) {
-        m_impl->activeSceneBounds = pendingBounds;
-    }
-    return {};
+    return m_impl->editGeometry([&](const StaticSceneSession::PrepareRender& prepare) {
+        return m_impl->staticScene->setNodeVisibility(id, visible, castShadows, prepare);
+    });
+}
+std::expected<void, core::Error>
+RuntimeSession::setNodeTransform(std::uint64_t id, const scene::Transform& transform) {
+    return m_impl->editGeometry([&](const StaticSceneSession::PrepareRender& prepare) {
+        return m_impl->staticScene->setNodeTransform(id, transform, prepare);
+    });
+}
+std::expected<void, core::Error>
+RuntimeSession::setNodeParent(std::uint64_t id, std::uint64_t parent, scene::ReparentMode mode) {
+    return m_impl->editGeometry([&](const StaticSceneSession::PrepareRender& prepare) {
+        return m_impl->staticScene->setNodeParent(id, parent, mode, prepare);
+    });
 }
 
 core::LogRingSnapshot RuntimeSession::recentDiagnostics(

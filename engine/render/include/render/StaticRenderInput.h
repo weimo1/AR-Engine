@@ -44,6 +44,12 @@ struct StaticDraw {
     std::optional<MaterialOverride> materialOverride{};
 };
 
+// Owning edit values. Resource identity/content changes use full scene replacement.
+struct StaticSceneDelta {
+    std::vector<StaticDraw> upserts;
+    std::vector<std::uint64_t> removed;
+};
+
 struct DirectionalLight {
     std::array<float, 3> direction{-0.4F, -0.85F, -0.35F};
     std::array<float, 3> color{1.F, 1.F, 1.F};

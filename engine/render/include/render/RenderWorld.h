@@ -45,6 +45,9 @@ public:
     static std::expected<std::shared_ptr<RenderWorld>, core::Error> create(rhi::Device&);
     static std::expected<std::shared_ptr<RenderWorld>, core::Error> create(
         rhi::Device&, const StaticRenderInput&, std::shared_ptr<const RenderWorld> previous = {});
+    // Existing immutable resource identities only; no active prepared frame.
+    [[nodiscard]] bool supportsDelta(const StaticSceneDelta&) const noexcept;
+    [[nodiscard]] std::expected<void, core::Error> applyDelta(const StaticSceneDelta&);
     ~RenderWorld();
     RenderWorld(const RenderWorld&) = delete;
     RenderWorld& operator=(const RenderWorld&) = delete;

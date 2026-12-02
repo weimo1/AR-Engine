@@ -81,6 +81,8 @@ public:
     [[nodiscard]] bool shadowMappingEnabled() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
 
+    [[nodiscard]] std::expected<void, core::Error>
+    applyStaticSceneDelta(const render::StaticRenderInput&, const render::StaticSceneDelta&);
     [[nodiscard]] render::WorldUploadStats lastWorldUpdateStats() const noexcept;
 
     rhi::CloseResult close();

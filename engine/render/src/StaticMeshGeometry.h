@@ -20,6 +20,9 @@
 
 namespace ar::render::detail {
 
+std::expected<StaticDrawMaterial, core::Error>
+buildStaticDrawMaterial(const StaticDraw&, std::uint32_t fallbackMaterialId);
+
 inline std::unexpected<core::Error> invalidStaticGeometry(const char* message) {
     return std::unexpected(
         core::Error{

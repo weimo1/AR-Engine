@@ -452,7 +452,25 @@ TEST_CASE(
            {"scale", {1.4, 1.4, 1.0}},
            {"cast_shadows", false}}}}};
     const fs::path mainScenePath = root / "scene_pbr.json";
-    writeText(mainScenePath, mainScene.dump(2));
+    auto hierarchyScene = mainScene;
+    hierarchyScene["objects"].push_back(
+        Json{
+            {"id", 500},
+            {"name", "EditGroup"},
+            {"position", {0, 0, 0}},
+            {"rotation", {0, 0, 0, 1}},
+            {"scale", {1, 1, 1}}});
+    hierarchyScene["objects"].push_back(
+        Json{
+            {"id", 600},
+            {"name", "InitiallyHidden"},
+            {"asset", "quad_uv.gltf"},
+            {"visible", false},
+            {"cast_shadows", false},
+            {"position", {100, 0, 0}},
+            {"rotation", {0, 0, 0, 1}},
+            {"scale", {1, 1, 1}}});
+    writeText(mainScenePath, hierarchyScene.dump(2));
 
     const Json altScene = {
         {"version", 2},
@@ -546,6 +564,7 @@ TEST_CASE(
         rhi::FrameScreenshot aoView;
         rhi::FrameScreenshot sharedEditFrame;
         rhi::FrameScreenshot overrideEditFrame;
+        rhi::FrameScreenshot deltaMoved;
         rhi::FrameScreenshot syncWorkerFrame;
     };
 
@@ -858,6 +877,46 @@ TEST_CASE(
                 CHECK(out.overrideEditFrame.gbuffer[5].baseColor[0] < 0.20F);
             }
 
+            // Delta hierarchy edits exercise both frame slots through the product entry.
+            {
+                REQUIRE(session.setNodeParent(101u, 500u, ar::scene::ReparentMode::KeepWorld));
+                REQUIRE(session.setNodeParent(102u, 500u, ar::scene::ReparentMode::KeepWorld));
+                auto parent = session.findSceneNode(500u);
+                REQUIRE(parent);
+                ar::scene::Transform original{parent->position, parent->rotation, parent->scale};
+                rhi::FrameScreenshot before{}, warm{}, movedSlow{}, restored{};
+                captureOne(session, before);
+                captureOne(session, warm);
+                auto changed = original;
+                changed.position[0] += .25F;
+                REQUIRE(session.setNodeTransform(500u, changed));
+                CHECK(session.lastWorldUpdateStats().geometryBytes == 0);
+                CHECK(session.lastWorldUpdateStats().textureBytes == 0);
+                captureOne(session, out.deltaMoved);
+                CHECK(session.lastWorldUpdateStats().mainInstanceBytes == 2u * 160u);
+                CHECK(session.lastWorldUpdateStats().shadowInstanceBytes == 160u);
+                CHECK(session.lastWorldUpdateStats().materialBytes == 0);
+                captureOne(session, movedSlow);
+                CHECK(session.lastWorldUpdateStats().mainInstanceBytes == 2u * 160u);
+                CHECK(out.deltaMoved.rgba != before.rgba);
+                CHECK(out.deltaMoved.rgba == movedSlow.rgba);
+                CHECK_FALSE(session.setNodeParent(500u, 101u));
+                REQUIRE(session.setNodeTransform(500u, original));
+                captureOne(session, restored);
+                CHECK(restored.rgba == before.rgba);
+                REQUIRE(session.setNodeVisibility(101u, false, true));
+                captureOne(session, warm);
+                REQUIRE(session.setNodeVisibility(101u, true, true));
+                CHECK(session.lastWorldUpdateStats().geometryBytes == 0);
+                CHECK(session.lastWorldUpdateStats().textureBytes == 0);
+                captureOne(session, warm);
+                // A node absent from the prepared world must use the full resource path first.
+                REQUIRE(session.setNodeVisibility(600u, true, false));
+                captureOne(session, warm);
+                REQUIRE(session.setNodeVisibility(600u, false, false));
+                captureOne(session, warm);
+            }
+
             // 12. Async environment resilience: double request (newest wins), corrupt/non-hdr
             //     failure, GPU upload rollback, scene-switch cancel, and in-flight close join.
             {
@@ -983,6 +1042,7 @@ TEST_CASE(
     if (supportsHeap) {
         const ParityFrames heapRun = runPath(true, "heap");
         CHECK(heapRun.pbrAndSky.rgba == setRun.pbrAndSky.rgba);
+        CHECK(heapRun.deltaMoved.rgba == setRun.deltaMoved.rgba);
         CHECK(heapRun.translatedSky.rgba == setRun.translatedSky.rgba);
         CHECK(heapRun.rotatedSky.rgba == setRun.rotatedSky.rgba);
         CHECK(heapRun.skySettingsUpdated.rgba == setRun.skySettingsUpdated.rgba);

@@ -22,6 +22,7 @@
 #include "runtime/ObservationSettings.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/SceneOutline.h"
+#include "scene/StaticScene.h"
 
 namespace ar::runtime {
 
@@ -130,6 +131,13 @@ public:
     updateNodeMaterial(const MaterialEditRequest& request);
     [[nodiscard]] std::expected<void, core::Error>
     setNodeVisibility(std::uint64_t id, bool visible, bool castShadows);
+    [[nodiscard]] std::expected<void, core::Error>
+    setNodeTransform(std::uint64_t id, const scene::Transform&);
+    [[nodiscard]] std::expected<void, core::Error> setNodeParent(
+        std::uint64_t id,
+        std::uint64_t parent,
+        scene::ReparentMode mode = scene::ReparentMode::KeepLocal);
+
     [[nodiscard]] core::LogRingSnapshot recentDiagnostics(
         std::optional<core::LogLevel> minLevel = std::nullopt, std::size_t maxEntries = 0u) const;
     std::expected<void, core::Error> emitDiagnostic(const core::Event& event);

@@ -843,6 +843,25 @@ RuntimeRenderer::replaceStaticScene(const render::StaticRenderInput& input, bool
     return {};
 }
 
+std::expected<void, core::Error> RuntimeRenderer::applyStaticSceneDelta(
+    const render::StaticRenderInput& fallback, const render::StaticSceneDelta& delta) {
+    if (m_impl->closed || !m_impl->device) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Validation,
+            "RuntimeRenderer is closed"));
+    }
+    if (!m_impl->world->supportsDelta(delta)) {
+        return replaceStaticScene(fallback);
+    }
+    if (auto applied = m_impl->world->applyDelta(delta); !applied) {
+        return applied;
+    }
+    m_impl->lastWorldUpdate = m_impl->world->candidateUploads();
+    ++m_impl->staticSceneUploads;
+    return {};
+}
+
 std::expected<rhi::ViewportSnapshot, core::Error>
 RuntimeRenderer::configureViewport(rhi::ViewportRequest request) {
     if (m_impl->closed || !m_impl->device) {

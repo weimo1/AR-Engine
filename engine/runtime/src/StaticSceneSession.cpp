@@ -121,6 +121,7 @@ struct StaticSceneSession::State {
     std::uint64_t outlineBuildCount = 0u;
     std::uint64_t extractionNodeCount = 0u;
     bool publishing = false;
+    const render::StaticSceneDelta* pendingDelta = nullptr;
 
     void rebuildOutline() {
         AR_PROFILE_SCOPE_N("Editor.SceneOutline");
@@ -153,8 +154,10 @@ struct StaticSceneSession::State {
             active ? active->source : std::filesystem::path{},
             "Scene edits cannot re-enter PrepareRender"};
     }
-    std::expected<void, StaticSceneError>
-    callPrepare(const render::StaticRenderInput& input, const PrepareRender& callback) {
+    std::expected<void, StaticSceneError> callPrepare(
+        const render::StaticRenderInput& input,
+        const PrepareRender& callback,
+        const render::StaticSceneDelta* delta = nullptr) {
         if (!callback) {
             return {};
         }
@@ -162,18 +165,21 @@ struct StaticSceneSession::State {
             return std::unexpected(busyError());
         }
         struct Reset {
-            bool& flag;
+            State& owner;
             ~Reset() {
-                flag = false;
+                owner.publishing = false;
+                owner.pendingDelta = nullptr;
             }
-        } reset{publishing};
+        } reset{*this};
         publishing = true;
+        pendingDelta = delta;
         return callback(input);
     }
     struct Extraction {
         scene::SceneChangeBatch changes;
         std::shared_ptr<const render::StaticRenderInput> input;
         std::uint64_t examined = 0;
+        render::StaticSceneDelta delta{};
     };
     std::expected<Extraction, StaticSceneError>
     extractChanges(std::optional<std::uint32_t> changedMaterial = {}) {
@@ -238,6 +244,7 @@ struct StaticSceneSession::State {
             const bool exists = draw != candidate->draws.end() && draw->objectId == id;
             if (!node->mesh || !node->mesh->visible) {
                 if (exists) {
+                    result.delta.removed.push_back(id);
                     candidate->draws.erase(draw);
                 }
                 continue;
@@ -267,6 +274,7 @@ struct StaticSceneSession::State {
                 node->mesh->castShadows,
                 material->second,
                 toMaterialOverride(params->second)};
+            result.delta.upserts.push_back(updated);
             if (exists) {
                 *draw = std::move(updated);
             } else {
@@ -280,7 +288,8 @@ struct StaticSceneSession::State {
     accept(Extraction&& extracted, const PrepareRender& callback) {
         const bool changed = extracted.examined != 0;
         if (changed) {
-            if (auto prepared = callPrepare(*extracted.input, callback); !prepared) {
+            if (auto prepared = callPrepare(*extracted.input, callback, &extracted.delta);
+                !prepared) {
                 return std::unexpected(prepared.error());
             }
         }
@@ -429,6 +438,10 @@ std::uint64_t StaticSceneSession::sceneGeneration() const noexcept {
 
 std::uint64_t StaticSceneSession::revision() const noexcept {
     return m_state->revision;
+}
+
+const render::StaticSceneDelta* StaticSceneSession::pendingRenderDelta() const noexcept {
+    return m_state->pendingDelta;
 }
 
 std::uint64_t StaticSceneSession::lastExtractionNodeCount() const noexcept {

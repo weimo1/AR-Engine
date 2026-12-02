@@ -27,6 +27,8 @@ public:
     explicit StaticSceneSession(std::filesystem::path assetRoot, bool opaqueMaterials = false);
     ~StaticSceneSession();
 
+    // Borrowed only within PrepareRender; null for full open and outside the callback.
+    [[nodiscard]] const render::StaticSceneDelta* pendingRenderDelta() const noexcept;
     using PrepareRender =
         std::function<std::expected<void, StaticSceneError>(const render::StaticRenderInput&)>;
     std::expected<void, StaticSceneError>

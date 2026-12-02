@@ -77,6 +77,14 @@ buildDrawMaterial(const StaticDraw& draw, std::uint32_t fallbackMaterialId) {
 
 } // namespace
 
+std::expected<StaticDrawMaterial, core::Error>
+detail::buildStaticDrawMaterial(const StaticDraw& draw, std::uint32_t fallbackMaterialId) {
+    if (!draw.mesh) {
+        return detail::invalidStaticGeometry("material requires a mesh");
+    }
+    return buildDrawMaterial(draw, fallbackMaterialId);
+}
+
 MaterialGpu packMaterialGpu(
     const StaticDrawMaterial& material,
     std::uint32_t baseColorSlot,

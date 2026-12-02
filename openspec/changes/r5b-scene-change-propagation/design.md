@@ -2,7 +2,7 @@
 
 ## 状态与依据
 
-依据 [场景分册](../../../docs/架构重塑/05-scene与assets.md)、[后续路线](../../../docs/架构重塑/R5之后的架构路线与方案规划.md) 与 [模块方案](../../../docs/modules/scene/README.md)。T85 已独立评审通过；T86 在本批接入 Runtime，待独立评审；T87–T88 为后续切片，尚未实现。
+依据 [场景分册](../../../docs/架构重塑/05-scene与assets.md)、[后续路线](../../../docs/架构重塑/R5之后的架构路线与方案规划.md) 与 [模块方案](../../../docs/modules/scene/README.md)。T85/T86 已独立评审通过；T87 已接入产品 delta 并独立评审 PASS（0cf79183）；T88 人工验收尚未执行。
 
 ## 职责与非目标
 
@@ -79,3 +79,19 @@ T86 增量 Extract、T87 RenderWorld applyDelta 及像素/上传量、T88 人工
 State 的 publishing 标记只覆盖 PrepareRender 回调；回调可读候选 scene 与仍未替换的已发布 input，二者在准备阶段不保证同版；新渲染值以回调参数为准。回调通过 expected 返回错误，不能重入 open、变换、重挂载、可见性或材质编辑。接受后确认批次并发布输入；失败只回滚编辑权威值，保留变化记录，重试按最终权威值重新提取。通过回滚产生的修订可能被保守再次通知，不表示编辑成功。
 
 无变化时保留原 input，不调用回调、不推进 Runtime revision。初始 open 与后续成功候选更新提取统计；失败不覆盖最近成功统计。本切片不增加 GPU 命令或更改帧槽提交边界。
+
+
+## T87：产品 delta 与存量资源
+
+StaticSceneDelta 拥有 upserts/removed，只在 PrepareRender 回调内通过 pendingRenderDelta 借用，回调外返回空。首次 open 无 delta；兼容回调仍提供完整候选供边界/阴影视图计算及新资源回退。Runtime 不把 Scene 私有批次或 EnTT 传入 render。
+
+RenderWorld 保留对象绑定及冻结资产租约。supportsDelta 仅接受已知 objectId 和原资产身份，applyDelta 处理参数及显隐变化，不检查可变原始资产的全部字节；资产内容变更必须走完整 create。隐藏后保留绑定以支持零几何重传恢复，实例句柄仍按删除/重建代数规则失效。初始未准备的隐藏资产首次显示时回退完整候选。
+
+候选实例表、材质池（仅材料有变化时）和冻结快照在发布前独立准备；任何校验或候选失败保留旧表、句柄和快照。局部入口不 fork 几何池、不扫描/重新打包其他网格。CPU 表 fork、冻结快照构造仍有 O(N) 拷贝，材质索引候选可能 O(M)，本阶段不声称整条操作 O(K) 或性能改善。
+
+GPU 仍按各槽最后确认版本差分，同次提交后确认。Runtime 先验证新边界与光源状态，再接受 RenderWorld 候选，成功后发布活动边界/光源配置；新增显式变换/重挂载入口供后续编辑器调用。运行期删除节点和资产异步仍为后续任务。
+
+
+T87 复用 StaticMeshGeometry 的材质解释和逆转置算法，不重写材质/法线语义。对象绑定保留原资产身份和已验证 GPU 范围；delta 只更新同资源参数，材质冲突/重复 ID/非法变换拒绝，全部 CPU 候选和快照分配结束后才交换发布。supportsDelta 是资源适用性查询，不能代替 applyDelta 合法性/活跃帧校验。初次引入未准备对象由 RuntimeRenderer 显式完整替换。
+
+产品 RuntimeSession 增加变换/重挂载入口，与可见性共享 editGeometry：先准备边界及光源状态，再接受渲染候选，随后发布 Runtime 派生状态。现代 Renderer 使用该顺序；保留的旧 RhiSession 兼容路径仍有独立 setDirectionalLighting 调用，其驱动失败原子性不在本批承诺。

@@ -7,6 +7,7 @@
 #include <set>
 #include <tuple>
 #include "RenderTestHooks.h"
+#include "StaticMeshGeometry.h"
 #include "assets/StaticAssetCache.h"
 #include "render/MaterialPool.h"
 #include "render/MeshPool.h"
@@ -24,6 +25,22 @@ bool sameGeometry(const assets::StaticMesh& a, const assets::StaticMesh& b) {
 std::uint32_t capacityFor(std::size_t count, std::uint32_t prior, std::uint32_t limit) {
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(
         limit, std::max<std::uint64_t>({1, std::uint64_t(count) * 2, std::uint64_t(prior) * 2})));
+}
+gpu::InstanceGpu packWorldInstance(
+    const std::array<float, 16>& model,
+    const std::array<float, 12>& normal,
+    const StaticMeshRange& range,
+    std::uint32_t materialIndex) {
+    gpu::InstanceGpu value{};
+    std::memcpy(&value.modelMatrix, model.data(), 64);
+    std::memcpy(&value.normalColumn0, normal.data(), 48);
+    value.boundsMin = {range.minimum[0], range.minimum[1], range.minimum[2], 0};
+    value.boundsMax = {range.maximum[0], range.maximum[1], range.maximum[2], 0};
+    value.firstIndex = range.firstIndex;
+    value.indexCount = range.indexCount;
+    value.vertexOffset = range.vertexOffset;
+    value.materialIndex = materialIndex;
+    return value;
 }
 struct LightPool {
     std::unique_ptr<detail::GpuRecordSlots> gpu;
@@ -87,6 +104,11 @@ struct RenderWorld::Impl {
         std::uint64_t geometryVersion = 1;
         std::shared_ptr<const MeshAllocation> lease;
     };
+    struct Binding {
+        StaticDraw draw;
+        std::uint32_t materialIndex = 0;
+    };
+    std::map<std::uint64_t, Binding> bindings;
     rhi::Device& device;
     core::ThreadOwnerGuard thread;
     std::shared_ptr<GpuWorld> gpu;
@@ -305,15 +327,9 @@ std::expected<std::shared_ptr<RenderWorld>, core::Error> RenderWorld::create(
             return detail::GpuRecordSlots::error("World object IDs must be unique and nonzero");
         }
         const auto range = p->assets.at(draw.mesh.get()).lease->range();
-        gpu::InstanceGpu value{};
-        std::memcpy(&value.modelMatrix, source.modelMatrix.data(), 64);
-        std::memcpy(&value.normalColumn0, source.normalMatrix.data(), 48);
-        value.boundsMin = {range.minimum[0], range.minimum[1], range.minimum[2], 0};
-        value.boundsMax = {range.maximum[0], range.maximum[1], range.maximum[2], 0};
-        value.firstIndex = range.firstIndex;
-        value.indexCount = range.indexCount;
-        value.vertexOffset = range.vertexOffset;
-        value.materialIndex = materialIndices[source.materialIndex];
+        auto value = packWorldInstance(
+            source.modelMatrix, source.normalMatrix, range, materialIndices[source.materialIndex]);
+        p->bindings.emplace(draw.objectId, Impl::Binding{draw, value.materialIndex});
         if (auto r = p->main->upsert(draw.objectId, value); !r) {
             return std::unexpected(r.error());
         }
@@ -372,6 +388,186 @@ std::expected<std::shared_ptr<RenderWorld>, core::Error> RenderWorld::create(
     }
 #endif
     return std::shared_ptr<RenderWorld>(new RenderWorld(std::move(p)));
+}
+bool RenderWorld::supportsDelta(const StaticSceneDelta& delta) const noexcept {
+    const auto& p = *m_impl;
+    if (!p.hasScene) {
+        return false;
+    }
+    for (const auto& draw : delta.upserts) {
+        const auto it = p.bindings.find(draw.objectId);
+        if (it == p.bindings.end() || it->second.draw.mesh != draw.mesh) {
+            return false;
+        }
+    }
+    return std::ranges::all_of(delta.removed, [&](auto id) { return p.bindings.contains(id); });
+}
+std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta& delta) {
+    auto& p = *m_impl;
+    p.thread.assertOwnerThread();
+#ifdef AR_ENABLE_TEST_HOOKS
+    const bool rejectCandidate = gFailScene.exchange(false);
+#endif
+    if (p.gpu->activeOwner.valid() || !supportsDelta(delta)) {
+        return detail::GpuRecordSlots::error(
+            "World delta requires prepared resource identities and no active frame");
+    }
+    if (delta.upserts.empty() && delta.removed.empty()) {
+        p.candidate = {};
+        return {};
+    }
+    std::set<std::uint64_t> changed;
+    bool materialChanged = false;
+    for (const auto& draw : delta.upserts) {
+        if (!draw.objectId || !changed.insert(draw.objectId).second) {
+            return detail::invalidStaticGeometry("duplicate world delta object ID");
+        }
+        const auto& previous = p.bindings.at(draw.objectId).draw;
+        materialChanged |= previous.materialId != draw.materialId ||
+                           previous.materialOverride != draw.materialOverride;
+    }
+    for (auto id : delta.removed) {
+        if (!id || !changed.insert(id).second) {
+            return detail::invalidStaticGeometry("conflicting world delta removal");
+        }
+    }
+    std::unique_ptr<MaterialPool> materials;
+    if (materialChanged) {
+        auto candidate = p.materials->fork();
+        if (!candidate) {
+            return std::unexpected(candidate.error());
+        }
+        materials = std::move(*candidate);
+    }
+    auto materialIds = materialChanged ? p.materialIds : std::map<MatKey, std::uint64_t>{};
+    auto nextMaterialId = p.nextMaterialId;
+    std::map<MatKey, const StaticDraw*> editsByMaterial;
+    auto main = p.main->fork(), casters = p.casters->fork();
+    std::vector<std::pair<std::uint64_t, Impl::Binding>> bindings;
+    bindings.reserve(delta.upserts.size());
+    for (const auto& draw : delta.upserts) {
+        const auto& asset = p.assets.at(draw.mesh.get());
+        const MatKey key{
+            asset.id,
+            draw.materialId,
+            draw.materialOverride.has_value(),
+            draw.materialOverride && draw.materialId == 0 ? draw.objectId : 0};
+        auto [shared, inserted] = editsByMaterial.emplace(key, &draw);
+        if (!inserted && shared->second->materialOverride != draw.materialOverride) {
+            return detail::invalidStaticGeometry("conflicting shared material delta values");
+        }
+        auto normal = detail::computeStaticNormalMatrix(draw.modelMatrix);
+        if (!normal) {
+            return std::unexpected(normal.error());
+        }
+        auto value = packWorldInstance(
+            draw.modelMatrix,
+            *normal,
+            asset.lease->range(),
+            p.bindings.at(draw.objectId).materialIndex);
+        if (materialChanged) {
+            auto it = materialIds.find(key);
+            std::uint64_t id;
+            if (it != materialIds.end()) {
+                id = it->second;
+            } else {
+                if (nextMaterialId == UINT64_MAX) {
+                    return detail::GpuRecordSlots::error("Material identity exhausted");
+                }
+                id = nextMaterialId++;
+                materialIds.emplace(key, id);
+            }
+            if (!draw.materialId && id > UINT32_MAX) {
+                return detail::GpuRecordSlots::error("GPU material identity exhausted");
+            }
+            auto frozenDraw = draw;
+            frozenDraw.mesh = asset.frozen;
+            auto material =
+                detail::buildStaticDrawMaterial(frozenDraw, static_cast<std::uint32_t>(id));
+            if (!material) {
+                return std::unexpected(material.error());
+            }
+            auto row = materials->upsert(id, *material);
+            if (!row) {
+                return std::unexpected(row.error());
+            }
+            value.materialIndex = *row;
+        }
+        if (auto edited = main->upsert(draw.objectId, value); !edited) {
+            return std::unexpected(edited.error());
+        }
+        if (draw.castShadows) {
+            if (auto edited = casters->upsert(draw.objectId, value); !edited) {
+                return std::unexpected(edited.error());
+            }
+        } else if (auto handle = casters->find(draw.objectId)) {
+            if (auto removed = casters->erase(*handle); !removed) {
+                return std::unexpected(removed.error());
+            }
+        }
+        bindings.emplace_back(draw.objectId, Impl::Binding{draw, value.materialIndex});
+    }
+    for (auto id : delta.removed) {
+        if (auto handle = main->find(id)) {
+            if (auto removed = main->erase(*handle); !removed) {
+                return std::unexpected(removed.error());
+            }
+        }
+        if (auto handle = casters->find(id)) {
+            if (auto removed = casters->erase(*handle); !removed) {
+                return std::unexpected(removed.error());
+            }
+        }
+    }
+    auto snapshot = std::make_shared<WorldSceneSnapshot::Impl>();
+    snapshot->main.resize(main->size());
+    snapshot->ids.resize(main->size());
+    snapshot->casters.resize(casters->size());
+    snapshot->casterIds.resize(casters->size());
+    const auto copy = [&](std::uint64_t id) {
+        if (auto handle = main->find(id)) {
+            auto index = *main->indexOf(*handle);
+            snapshot->main[index] = *main->read(*handle);
+            snapshot->ids[index] = id;
+        }
+        if (auto handle = casters->find(id)) {
+            auto index = *casters->indexOf(*handle);
+            snapshot->casters[index] = *casters->read(*handle);
+            snapshot->casterIds[index] = id;
+        }
+    };
+    for (auto id : p.snapshot->m_impl->ids) {
+        copy(id);
+    }
+    for (const auto& draw : delta.upserts) {
+        copy(draw.objectId);
+    }
+    snapshot->meshes = p.meshes;
+    snapshot->materials = materials ? materials->snapshot() : p.snapshot->m_impl->materials;
+#ifdef AR_ENABLE_TEST_HOOKS
+    if (rejectCandidate) {
+        return detail::GpuRecordSlots::error("Injected world delta rejection before publication");
+    }
+#endif
+    WorldUploadStats uploaded{};
+    if (materials) {
+        uploaded.textureBytes = materials->textureUploadBytes() - p.materials->textureUploadBytes();
+    }
+    auto frozen =
+        std::shared_ptr<const WorldSceneSnapshot>(new WorldSceneSnapshot(std::move(snapshot)));
+    p.main = std::move(main);
+    p.casters = std::move(casters);
+    if (materials) {
+        p.materials = std::move(materials);
+        p.materialIds.swap(materialIds);
+        p.nextMaterialId = nextMaterialId;
+    }
+    for (auto& [id, binding] : bindings) {
+        p.bindings.at(id) = std::move(binding);
+    }
+    p.snapshot = std::move(frozen);
+    p.candidate = uploaded;
+    return {};
 }
 bool RenderWorld::hasScene() const noexcept {
     return m_impl->hasScene;

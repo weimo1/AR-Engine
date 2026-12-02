@@ -120,4 +120,7 @@ StaticSceneSession 拥有权威 StaticScene、已解析资产/材质映射与已
 
 PrepareRender 同步返回 expected 错误，不得重入打开或编辑。回调参数为完整候选输入；此时 scene 已暂存本次编辑，input() 仍是上次发布快照，不能把两者视为同版。拒绝时回滚权威编辑，不替换 input、不确认变化；重试从最终权威值重新提取。旧 shared_ptr 输入始终保持原值。
 
-lastExtractionNodeCount 记录最近成功提取实际处理的节点数，失败保留原统计，无变化成功调用记 0 且不触发回调或推进 Runtime revision。兼容输入仍复制完整 draw 向量，材质共享查找仍扫描映射，不承诺整条链路 O(K)、零分配或帧时改善。RenderWorld 当前仍接收完整候选，T87 再迁增量入口；未扩展资产异步与 GPU 提交协议。
+lastExtractionNodeCount 记录最近成功提取实际处理的节点数，失败保留原统计，无变化成功调用记 0 且不触发回调或推进 Runtime revision。兼容输入仍复制完整 draw 向量，材质共享查找仍扫描映射，不承诺整条链路 O(K)、零分配或帧时改善。T86 阶段保留完整候选，T87 已增加存量资源 delta 入口，首次资源仍走完整候选；未扩展资产异步与 GPU 提交协议。
+
+
+R5b T87 已通过独立评审（0cf79183），在 PrepareRender 期间提供 pendingRenderDelta() 借用，回调外为空，不能跨回调保存裸指针；delta 向量归提取候选所有。现代产品编辑调用 RuntimeRenderer::applyStaticSceneDelta，首次资源/资产替换回退完整候选。RuntimeSession 的 setNodeTransform/setNodeParent/setNodeVisibility 共享边界与光源预计算，再接受世界候选；材质同样转发局部变化，捕获及帧槽事务仍归 render。

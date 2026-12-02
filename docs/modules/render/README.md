@@ -105,3 +105,6 @@ R5a T82 新增 [MeshPool](../../../engine/render/include/render/MeshPool.h) 与 
 
 
 T83 产品入口已迁至 [RenderWorld](../../../engine/render/include/render/RenderWorld.h)，旧 SceneResources 调用及实现删除。Runtime 只协调候选、槽完成等待、准备与消费者提交；LightPool/EnvironmentPool 是 RenderWorld 内部实现。捕获持有不可变 WorldSceneSnapshot；分槽 GPU 缓冲借用到该槽复用前，Device 必须长于全部世界和帧。取消不撤销已提交的上传，waitForSlot 同时保护上传与渲染消费者。WorldUploadStats 统计成功路径逻辑复制字节，不作为带宽或帧时性能结论。工程验收与集中 DSH 评审分别记录于 TASK.md。
+
+
+R5b T87 已通过独立评审（0cf79183），提供 StaticSceneDelta 与 RenderWorld::applyDelta：对已知不可变资源身份更新参数/移除实例；隐藏保留绑定，恢复复用几何/纹理。CPU 表和冻结快照作为候选，失败保留旧表/句柄，成功再发布；活跃准备帧内拒绝编辑。未知对象或资产身份替换由 Runtime 走完整 create。资产内容变化必须完整替换，局部入口不比较原始网格全部字节。CPU 表 fork/冻结数组仍有 O(N) 成本，不承诺整链零分配或帧时收益；GPU 分槽组合提交协议不变。

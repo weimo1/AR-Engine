@@ -550,3 +550,106 @@ TEST_CASE("Sibling mesh candidates never overwrite each other", "[render-world-m
         h.close();
     }
 }
+
+TEST_CASE(
+    "World delta preserves slow slots and rolls back invalid edits",
+    "[render-world-env-transactional-swap]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        Harness h(backend, "world-delta");
+        {
+            render::StaticRenderInput input{};
+            const auto mesh = triangle();
+            for (std::uint64_t id = 1; id <= 2; ++id) {
+                render::StaticDraw draw{};
+                draw.objectId = id;
+                draw.mesh = mesh;
+                draw.materialId = 7;
+                draw.materialOverride = render::MaterialOverride{};
+                glm::mat4 model{1.F};
+                std::memcpy(draw.modelMatrix.data(), &model, 64);
+                input.draws.push_back(draw);
+            }
+            auto world = render::RenderWorld::create(*h.device, input);
+            REQUIRE(world);
+            render::PackedLightGpu light{};
+            auto prepare = [&](std::uint32_t slot) {
+                REQUIRE((*world)->waitForSlot(slot));
+                auto done = h.device->queues().refreshCompletedValues();
+                REQUIRE(done);
+                return (*world)->prepareFrame(slot, light, *done);
+            };
+            auto first = prepare(0);
+            REQUIRE(first);
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(0));
+            auto slow = prepare(1);
+            REQUIRE(slow);
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(1));
+            const auto frozen = (*world)->snapshot();
+            auto handle = (*world)->findInstance(1);
+            render::StaticSceneDelta edit{};
+            edit.upserts = {input.draws[0]};
+            edit.upserts[0].modelMatrix[12] = .25F;
+            REQUIRE((*world)->supportsDelta(edit));
+            REQUIRE((*world)->applyDelta(edit));
+            CHECK((*world)->findInstance(1) == handle);
+            CHECK((*world)->candidateUploads().geometryBytes == 0);
+            CHECK((*world)->candidateUploads().textureBytes == 0);
+            auto updated = prepare(0);
+            REQUIRE(updated);
+            CHECK(updated->uploaded.mainInstanceBytes == 160);
+            CHECK(updated->uploaded.shadowInstanceBytes == 160);
+            CHECK(updated->uploaded.materialBytes == 0);
+            CHECK_FALSE((*world)->applyDelta(edit)); // Reject edits during a prepared world frame.
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(0));
+            auto bytes = readBytes(h, updated->mainInstances, 0, 160);
+            gpu::InstanceGpu row{};
+            std::memcpy(&row, bytes.data(), 160);
+            CHECK(row.modelMatrix[3].x == .25F);
+            bytes = readBytes(h, slow->mainInstances, 0, 160);
+            std::memcpy(&row, bytes.data(), 160);
+            CHECK(row.modelMatrix[3].x == 0);
+            CHECK(frozen->instances()[0].modelMatrix[3].x == 0);
+            const auto accepted = (*world)->snapshot();
+            auto invalid = edit;
+            invalid.upserts[0].modelMatrix.fill(0);
+            CHECK_FALSE((*world)->applyDelta(invalid));
+            CHECK((*world)->snapshot() == accepted);
+            render::detail::failNextSceneUploadForTesting();
+            edit.upserts[0].modelMatrix[12] = .5F;
+            CHECK_FALSE((*world)->applyDelta(edit));
+            CHECK((*world)->snapshot() == accepted);
+            REQUIRE((*world)->applyDelta(edit));
+            render::StaticSceneDelta hidden{};
+            hidden.removed = {1};
+            REQUIRE((*world)->applyDelta(hidden));
+            CHECK_FALSE((*world)->findInstance(1));
+            REQUIRE((*world)->supportsDelta(edit));
+            REQUIRE((*world)->applyDelta(edit));
+            CHECK((*world)->findInstance(1) != handle);
+            auto restored = prepare(0);
+            REQUIRE(restored);
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(0));
+            CHECK(restored->uploaded.materialBytes == 0);
+            edit.upserts = input.draws;
+            for (auto& draw : edit.upserts) {
+                draw.materialOverride->roughnessFactor = .25F;
+            }
+            REQUIRE((*world)->applyDelta(edit));
+            auto material = prepare(0);
+            REQUIRE(material);
+            CHECK(material->uploaded.materialBytes == 128);
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(0));
+            auto unknown = edit;
+            unknown.upserts[0].mesh = triangle();
+            CHECK_FALSE((*world)->supportsDelta(unknown));
+            CHECK_FALSE((*world)->applyDelta(unknown));
+        }
+        h.close();
+    }
+}
