@@ -36,6 +36,8 @@ public:
     [[nodiscard]] const scene::StaticScene* scene() const noexcept;
     [[nodiscard]] std::uint64_t sceneGeneration() const noexcept;
     [[nodiscard]] std::uint64_t revision() const noexcept;
+    // Nodes examined by the last accepted extraction, not total CPU work or GPU bytes.
+    [[nodiscard]] std::uint64_t lastExtractionNodeCount() const noexcept;
     [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
     [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
     [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const;

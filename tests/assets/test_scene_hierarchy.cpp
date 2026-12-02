@@ -454,3 +454,74 @@ TEST_CASE(
     CHECK(reopened->findNode(20)->name == "renamed");
     CHECK(reopened->prepareChanges()->entries().size() == 4);
 }
+
+TEST_CASE(
+    "Runtime retries only the changed scene subtree and rejects callback edits",
+    "[scene-hierarchy-and-migration]") {
+    using namespace ar;
+    const TempDir temp(testOutputRoot());
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const auto source = showroomDir / "scene.json";
+    runtime::StaticSceneSession session(showroomDir / "assets", true);
+    REQUIRE(session.open(source));
+    REQUIRE(session.scene()->prepareChanges());
+    CHECK(session.scene()->prepareChanges()->entries().empty());
+    CHECK(session.lastExtractionNodeCount() == 14);
+    REQUIRE(session.setNodeParent(101, 3, scene::ReparentMode::KeepWorld));
+    REQUIRE(session.setNodeParent(102, 3, scene::ReparentMode::KeepWorld));
+    const auto original = session.input();
+    const auto previousRevision = session.revision();
+    const auto previous = session.scene()->findNode(3)->localTransform;
+    auto desired = previous;
+    desired.position[0] += 1.25F;
+    const auto oldChildX = findDraw(*original, 101).modelMatrix[12];
+    auto denied = session.setNodeTransform(
+        3,
+        desired,
+        [&](const render::StaticRenderInput& candidate)
+            -> std::expected<void, runtime::StaticSceneError> {
+            CHECK(findDraw(candidate, 101).modelMatrix[12] == Catch::Approx(oldChildX + 1.25F));
+            return std::unexpected(
+                runtime::StaticSceneError{
+                    runtime::StaticSceneStage::Validate, source, "reject candidate"});
+        });
+    CHECK_FALSE(denied);
+    CHECK(session.input() == original);
+    CHECK(session.revision() == previousRevision);
+    CHECK(session.scene()->findNode(3)->localTransform == previous);
+    CHECK_FALSE(session.scene()->prepareChanges()->entries().empty());
+    unsigned callbacks = 0;
+    REQUIRE(session.setNodeTransform(
+        3,
+        desired,
+        [&](const render::StaticRenderInput&) -> std::expected<void, runtime::StaticSceneError> {
+            ++callbacks;
+            CHECK_FALSE(session.setNodeVisibility(101, false, true));
+            CHECK_FALSE(session.open(source));
+            return {};
+        }));
+    CHECK(callbacks == 1);
+    CHECK(session.lastExtractionNodeCount() == 3);
+    CHECK(session.scene()->prepareChanges()->entries().empty());
+    CHECK(findDraw(*session.input(), 101).modelMatrix[12] == Catch::Approx(oldChildX + 1.25F));
+    CHECK(findDraw(*original, 101).modelMatrix[12] == oldChildX);
+    REQUIRE(session.setNodeTransform(
+        3,
+        desired,
+        [&](const render::StaticRenderInput&) -> std::expected<void, runtime::StaticSceneError> {
+            ++callbacks;
+            return {};
+        }));
+    CHECK(callbacks == 1);
+    CHECK(session.lastExtractionNodeCount() == 0);
+    REQUIRE(session.setNodeVisibility(101, false, false));
+    CHECK(session.lastExtractionNodeCount() == 1);
+    REQUIRE(session.setNodeVisibility(101, true, false));
+    CHECK(session.lastExtractionNodeCount() == 1);
+    CHECK_FALSE(findDraw(*session.input(), 101).castShadows);
+    const auto saved = temp.path / "runtime.json";
+    REQUIRE(session.save(saved));
+    REQUIRE(session.open(saved));
+    CHECK(session.scene()->prepareChanges()->entries().empty());
+    CHECK(session.scene()->findNode(101)->parentId == 3);
+}

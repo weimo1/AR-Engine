@@ -110,3 +110,14 @@ capability 编码：按 D1 字段顺序输出（`schema_version/run_id/build_id/
 2026-11-06 评审修复（F1–F9）后：`runtime-require-product`、`runtime-mode-mismatch`、`runtime-diagnostic-create-failure` 补上了此前零覆盖的三条路径（产品资格不足、模式与 requested_api 不符、诊断创建失败）；capability_json 的 `descriptor_heap` 改为 `{status: …}` 对象而非字符串；rhi 回滚残留经 `QueryFailure.residualResources` 转发到 `RunSummaryInput.residualResources`，被拒启动的 `report.result` 不再默认 success。rhi 侧同批修正：实例释放失败时保留实例与模块、不 `volkFinalize()`/不卸库，并因此隔离进程；`shutdown` 记录 1→2→3 次序供测试断言。stub 加载器改为每次调用重读 `AR_RHI_FIXTURE_SPEC`，使同一进程内的 SECTION 互不继承行为。
 
 验证（2026-11-06，`python scripts/build_checks.py --phase test --test-file tests/runtime/test_runtime_session.cpp`）：16 条命令全部 exit 0；两配置各 49/49（core 13 + rhi 18 + runtime 16）；`clcmd-*` preview=9、latest=0、ehsc=9、c4530=0、Debug `mdd=9/md=0`、RelWithDebInfo `md=9/mdd=0`、errors/warnings=0；身份 Debug `8a9ec718…`、RelWithDebInfo `a79b070b…`、input_hash `56bda280…`。
+
+
+## R5b：场景增量提取（T86 已独立评审 PASS：b61e4f1c）
+
+当前产品已由 RuntimeRenderer 组合 render::Renderer/RenderWorld，本节以 [R5b 设计](../../../openspec/changes/r5b-scene-change-propagation/design.md) 为准，不将上面的 P0 历史状态用于当前入口判断。
+
+StaticSceneSession 拥有权威 StaticScene、已解析资产/材质映射与已发布的不可变 StaticRenderInput。打开先完整建立候选，在 PrepareRender 接受后确认初始 SceneChangeBatch 并发布；失败保留原活动场景。编辑从未确认批次取得冻结节点与世界矩阵，仅重建受影响节点对应 draw；材质编辑按共享/独立材质 ID 补充受影响节点。隐藏与重新显示按稳定 objectId 删除或插回，顺序仍按 ID 排序。
+
+PrepareRender 同步返回 expected 错误，不得重入打开或编辑。回调参数为完整候选输入；此时 scene 已暂存本次编辑，input() 仍是上次发布快照，不能把两者视为同版。拒绝时回滚权威编辑，不替换 input、不确认变化；重试从最终权威值重新提取。旧 shared_ptr 输入始终保持原值。
+
+lastExtractionNodeCount 记录最近成功提取实际处理的节点数，失败保留原统计，无变化成功调用记 0 且不触发回调或推进 Runtime revision。兼容输入仍复制完整 draw 向量，材质共享查找仍扫描映射，不承诺整条链路 O(K)、零分配或帧时改善。RenderWorld 当前仍接收完整候选，T87 再迁增量入口；未扩展资产异步与 GPU 提交协议。

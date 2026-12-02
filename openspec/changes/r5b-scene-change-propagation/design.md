@@ -2,7 +2,7 @@
 
 ## 状态与依据
 
-依据 [场景分册](../../../docs/架构重塑/05-scene与assets.md)、[后续路线](../../../docs/架构重塑/R5之后的架构路线与方案规划.md) 与 [模块方案](../../../docs/modules/scene/README.md)。T85 复用 StaticScene，接口是本批实现目标；T86–T88 为后续切片，尚未实现。
+依据 [场景分册](../../../docs/架构重塑/05-scene与assets.md)、[后续路线](../../../docs/架构重塑/R5之后的架构路线与方案规划.md) 与 [模块方案](../../../docs/modules/scene/README.md)。T85 已独立评审通过；T86 在本批接入 Runtime，待独立评审；T87–T88 为后续切片，尚未实现。
 
 ## 职责与非目标
 
@@ -66,3 +66,16 @@ T85 在既有 scene-hierarchy-and-migration CTest 下新增有业务含义的 CP
 ## 在途演进
 
 T86 增量 Extract、T87 RenderWorld applyDelta 及像素/上传量、T88 人工验收依次推进；删除、资产引用替换和完整 Scene 命名在真实调用需要时另补契约。当前不把未来接口写成已交付。
+
+
+## T86：Runtime 增量提取与发布
+
+沿用 StaticSceneSession::Active，保持现有 PrepareRender(const StaticRenderInput&) 调用约定。初次 open 完整解析全部节点/资产，准备初始 SceneChangeBatch，在回调接受后确认批次并一次发布 Active。失败候选不替换当前场景。
+
+编辑先取得 SceneChangeBatch，对每个变化节点用其冻结世界矩阵与节点值更新按 objectId 排序的 draw；逐节点可见性可删除/插回原 ID，资源与材质值来自 Active 的已解析映射。材质值当前仍归 Runtime，按共享/独立材质 ID 明确列出受影响节点，与场景批次合并去重，不伪造 Scene 组件通知。
+
+候选仍拥有完整 StaticRenderInput，以兼容现有 RenderWorld 接口和捕获寿命；复制 draw 向量仍是 O(N)，局部插删也可能移动元素。增量只承诺实际节点提取/矩阵读取的范围，lastExtractionNodeCount 记录最近成功提取处理的节点数，不代表 GPU 上传或 CPU 耗时收益。T87 再引入 render 增量入口。
+
+State 的 publishing 标记只覆盖 PrepareRender 回调；回调可读候选 scene 与仍未替换的已发布 input，二者在准备阶段不保证同版；新渲染值以回调参数为准。回调通过 expected 返回错误，不能重入 open、变换、重挂载、可见性或材质编辑。接受后确认批次并发布输入；失败只回滚编辑权威值，保留变化记录，重试按最终权威值重新提取。通过回滚产生的修订可能被保守再次通知，不表示编辑成功。
+
+无变化时保留原 input，不调用回调、不推进 Runtime revision。初始 open 与后续成功候选更新提取统计；失败不覆盖最近成功统计。本切片不增加 GPU 命令或更改帧槽提交边界。

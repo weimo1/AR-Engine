@@ -119,6 +119,8 @@ struct StaticSceneSession::State {
     std::uint64_t outlineRevision = 0u;
     SceneOutline cachedOutline{};
     std::uint64_t outlineBuildCount = 0u;
+    std::uint64_t extractionNodeCount = 0u;
+    bool publishing = false;
 
     void rebuildOutline() {
         AR_PROFILE_SCOPE_N("Editor.SceneOutline");
@@ -145,67 +147,150 @@ struct StaticSceneSession::State {
         ++outlineBuildCount;
     }
 
-    std::expected<std::shared_ptr<const render::StaticRenderInput>, StaticSceneError>
-    extractFromActive(const scene::StaticScene& targetScene, const std::filesystem::path& source) {
-        const auto camera = targetScene.camera();
-        render::StaticRenderInput input{
-            {camera.position,
-             camera.orientation,
-             camera.verticalFovRadians,
-             camera.nearPlane,
-             camera.farPlane},
-            {},
-            std::nullopt};
-        if (const auto light = targetScene.directionalLight()) {
-            input.directionalLight = render::DirectionalLight{
-                light->direction, light->color, light->intensity, light->castShadows};
+    StaticSceneError busyError() const {
+        return {
+            StaticSceneStage::Validate,
+            active ? active->source : std::filesystem::path{},
+            "Scene edits cannot re-enter PrepareRender"};
+    }
+    std::expected<void, StaticSceneError>
+    callPrepare(const render::StaticRenderInput& input, const PrepareRender& callback) {
+        if (!callback) {
+            return {};
         }
-        const auto allNodes = targetScene.nodes();
-        input.draws.reserve(allNodes.size());
-        for (const auto& node : allNodes) {
-            if (!node.mesh.has_value() || !node.mesh->visible) {
-                continue;
+        if (publishing) {
+            return std::unexpected(busyError());
+        }
+        struct Reset {
+            bool& flag;
+            ~Reset() {
+                flag = false;
             }
-            const auto world = targetScene.worldMatrix(node.id);
-            if (!world) {
-                return std::unexpected(sceneError(world.error()));
-            }
-            std::shared_ptr<const assets::StaticMesh> mesh;
-            if (active != nullptr) {
-                if (const auto it = active->meshByNodeId.find(node.id);
-                    it != active->meshByNodeId.end()) {
-                    mesh = it->second;
+        } reset{publishing};
+        publishing = true;
+        return callback(input);
+    }
+    struct Extraction {
+        scene::SceneChangeBatch changes;
+        std::shared_ptr<const render::StaticRenderInput> input;
+        std::uint64_t examined = 0;
+    };
+    std::expected<Extraction, StaticSceneError>
+    extractChanges(std::optional<std::uint32_t> changedMaterial = {}) {
+        auto batch = active->scene.prepareChanges();
+        if (!batch) {
+            return std::unexpected(sceneError(batch.error()));
+        }
+        Extraction result{std::move(*batch), active->input, 0};
+        std::vector<std::uint64_t> ids;
+        ids.reserve(result.changes.entries().size());
+        for (const auto& change : result.changes.entries()) {
+            ids.push_back(change.node.id);
+        }
+        if (changedMaterial) {
+            for (const auto& [id, material] : active->materialIdByNodeId) {
+                if (material == *changedMaterial) {
+                    ids.push_back(id);
                 }
             }
-            if (!mesh) {
-                auto loaded = assets.load(node.mesh->asset);
-                if (!loaded) {
+        }
+        std::ranges::sort(ids);
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        if (ids.empty()) {
+            return result;
+        }
+        auto candidate = std::make_shared<render::StaticRenderInput>(*active->input);
+        const auto changes = result.changes.entries();
+        for (const auto id : ids) {
+            const auto change = std::lower_bound(
+                changes.begin(),
+                changes.end(),
+                id,
+                [](const scene::SceneChange& a, std::uint64_t b) { return a.node.id < b; });
+            std::optional<scene::SceneNode> materialNode;
+            std::array<float, 16> world{};
+            const scene::SceneNode* node;
+            if (change != changes.end() && change->node.id == id) {
+                node = &change->node;
+                world = change->worldMatrix;
+            } else {
+                materialNode = active->scene.findNode(id);
+                if (!materialNode) {
                     return std::unexpected(
                         StaticSceneError{
-                            StaticSceneStage::Asset,
-                            loaded.error().source,
-                            "object " + std::to_string(node.id) + ": " + loaded.error().message});
+                            StaticSceneStage::Validate,
+                            active->source,
+                            "material references unknown node"});
                 }
-                mesh = std::move(*loaded);
-            }
-            std::uint32_t matId = 0u;
-            std::optional<render::MaterialOverride> matOverride;
-            if (active != nullptr) {
-                if (const auto matIt = active->materialIdByNodeId.find(node.id);
-                    matIt != active->materialIdByNodeId.end()) {
-                    matId = matIt->second;
-                    if (const auto paramIt = active->materialParamsById.find(matId);
-                        paramIt != active->materialParamsById.end()) {
-                        matOverride = toMaterialOverride(paramIt->second);
-                    }
+                auto matrix = active->scene.worldMatrix(id);
+                if (!matrix) {
+                    return std::unexpected(sceneError(matrix.error()));
                 }
+                node = &*materialNode;
+                world = *matrix;
             }
-            input.draws.push_back(
-                render::StaticDraw{
-                    node.id, *world, std::move(mesh), node.mesh->castShadows, matId, matOverride});
+            ++result.examined;
+            auto draw = std::lower_bound(
+                candidate->draws.begin(),
+                candidate->draws.end(),
+                id,
+                [](const render::StaticDraw& a, std::uint64_t b) { return a.objectId < b; });
+            const bool exists = draw != candidate->draws.end() && draw->objectId == id;
+            if (!node->mesh || !node->mesh->visible) {
+                if (exists) {
+                    candidate->draws.erase(draw);
+                }
+                continue;
+            }
+            const auto mesh = active->meshByNodeId.find(id);
+            const auto material = active->materialIdByNodeId.find(id);
+            if (mesh == active->meshByNodeId.end() ||
+                material == active->materialIdByNodeId.end()) {
+                return std::unexpected(
+                    StaticSceneError{
+                        StaticSceneStage::Asset,
+                        active->source,
+                        "changed node has no resolved mesh/material"});
+            }
+            const auto params = active->materialParamsById.find(material->second);
+            if (params == active->materialParamsById.end()) {
+                return std::unexpected(
+                    StaticSceneError{
+                        StaticSceneStage::Validate,
+                        active->source,
+                        "changed node references unknown material"});
+            }
+            render::StaticDraw updated{
+                id,
+                world,
+                mesh->second,
+                node->mesh->castShadows,
+                material->second,
+                toMaterialOverride(params->second)};
+            if (exists) {
+                *draw = std::move(updated);
+            } else {
+                candidate->draws.insert(draw, std::move(updated));
+            }
         }
-        (void)source;
-        return std::make_shared<const render::StaticRenderInput>(std::move(input));
+        result.input = std::move(candidate);
+        return result;
+    }
+    std::expected<bool, StaticSceneError>
+    accept(Extraction&& extracted, const PrepareRender& callback) {
+        const bool changed = extracted.examined != 0;
+        if (changed) {
+            if (auto prepared = callPrepare(*extracted.input, callback); !prepared) {
+                return std::unexpected(prepared.error());
+            }
+        }
+        // The private scene has a single confirmer; callback mutation is rejected above.
+        if (auto ack = active->scene.acknowledgeChanges(extracted.changes); !ack) {
+            return std::unexpected(sceneError(ack.error()));
+        }
+        active->input = std::move(extracted.input);
+        extractionNodeCount = extracted.examined;
+        return changed;
     }
 };
 
@@ -215,6 +300,9 @@ StaticSceneSession::~StaticSceneSession() = default;
 
 std::expected<void, StaticSceneError>
 StaticSceneSession::open(const std::filesystem::path& source, const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
     auto candidate = scene::StaticScene::load(source);
     if (!candidate) {
         return std::unexpected(sceneError(std::move(candidate.error())));
@@ -295,12 +383,18 @@ StaticSceneSession::open(const std::filesystem::path& source, const PrepareRende
         std::move(isOverrideByNodeId),
         nextMaterialId,
         std::make_shared<const render::StaticRenderInput>(std::move(input))});
-    if (prepareRender) {
-        if (auto prepared = prepareRender(*ready->input); !prepared) {
-            return prepared;
-        }
+    auto initialChanges = ready->scene.prepareChanges();
+    if (!initialChanges) {
+        return std::unexpected(sceneError(initialChanges.error()));
+    }
+    if (auto prepared = m_state->callPrepare(*ready->input, prepareRender); !prepared) {
+        return prepared;
+    }
+    if (auto ack = ready->scene.acknowledgeChanges(*initialChanges); !ack) {
+        return std::unexpected(sceneError(ack.error()));
     }
     m_state->active = std::move(ready);
+    m_state->extractionNodeCount = allNodes.size();
     ++m_state->sceneGeneration;
     m_state->revision = 1u;
     m_state->outlineRevision = 1u;
@@ -335,6 +429,10 @@ std::uint64_t StaticSceneSession::sceneGeneration() const noexcept {
 
 std::uint64_t StaticSceneSession::revision() const noexcept {
     return m_state->revision;
+}
+
+std::uint64_t StaticSceneSession::lastExtractionNodeCount() const noexcept {
+    return m_state->extractionNodeCount;
 }
 
 const SceneOutline& StaticSceneSession::sceneOutline() const noexcept {
@@ -372,6 +470,9 @@ std::optional<SceneNodeDetails> StaticSceneSession::findSceneNode(std::uint64_t 
 
 std::expected<void, StaticSceneError> StaticSceneSession::setNodeTransform(
     std::uint64_t id, const scene::Transform& localTransform, const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
     if (!m_state->active) {
         return std::unexpected(
             StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
@@ -385,19 +486,19 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeTransform(
     if (auto updated = m_state->active->scene.setLocalTransform(id, localTransform); !updated) {
         return std::unexpected(sceneError(std::move(updated.error())));
     }
-    auto extracted = m_state->extractFromActive(m_state->active->scene, m_state->active->source);
+    auto extracted = m_state->extractChanges();
     if (!extracted) {
         static_cast<void>(m_state->active->scene.setLocalTransform(id, previous->localTransform));
-        return std::unexpected(std::move(extracted.error()));
+        return std::unexpected(extracted.error());
     }
-    if (prepareRender) {
-        if (auto prepared = prepareRender(**extracted); !prepared) {
-            static_cast<void>(
-                m_state->active->scene.setLocalTransform(id, previous->localTransform));
-            return prepared;
-        }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        static_cast<void>(m_state->active->scene.setLocalTransform(id, previous->localTransform));
+        return std::unexpected(accepted.error());
     }
-    m_state->active->input = std::move(*extracted);
+    if (!*accepted) {
+        return {};
+    }
     ++m_state->revision;
     return {};
 }
@@ -407,6 +508,9 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
     std::uint64_t newParentId,
     scene::ReparentMode mode,
     const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
     if (!m_state->active) {
         return std::unexpected(
             StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
@@ -420,23 +524,23 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
     if (auto updated = m_state->active->scene.setParent(id, newParentId, mode); !updated) {
         return std::unexpected(sceneError(std::move(updated.error())));
     }
-    auto extracted = m_state->extractFromActive(m_state->active->scene, m_state->active->source);
+    auto extracted = m_state->extractChanges();
     if (!extracted) {
         static_cast<void>(m_state->active->scene.setParent(
             id, previous->parentId, scene::ReparentMode::KeepLocal));
         static_cast<void>(m_state->active->scene.setLocalTransform(id, previous->localTransform));
-        return std::unexpected(std::move(extracted.error()));
+        return std::unexpected(extracted.error());
     }
-    if (prepareRender) {
-        if (auto prepared = prepareRender(**extracted); !prepared) {
-            static_cast<void>(m_state->active->scene.setParent(
-                id, previous->parentId, scene::ReparentMode::KeepLocal));
-            static_cast<void>(
-                m_state->active->scene.setLocalTransform(id, previous->localTransform));
-            return prepared;
-        }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        static_cast<void>(m_state->active->scene.setParent(
+            id, previous->parentId, scene::ReparentMode::KeepLocal));
+        static_cast<void>(m_state->active->scene.setLocalTransform(id, previous->localTransform));
+        return std::unexpected(accepted.error());
     }
-    m_state->active->input = std::move(*extracted);
+    if (!*accepted) {
+        return {};
+    }
     ++m_state->revision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
@@ -445,6 +549,9 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
 
 std::expected<void, StaticSceneError> StaticSceneSession::setNodeVisibility(
     std::uint64_t id, bool visible, bool castShadows, const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
     if (!m_state->active) {
         return std::unexpected(
             StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
@@ -461,20 +568,21 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeVisibility(
         !updated) {
         return std::unexpected(sceneError(std::move(updated.error())));
     }
-    auto extracted = m_state->extractFromActive(m_state->active->scene, m_state->active->source);
+    auto extracted = m_state->extractChanges();
     if (!extracted) {
         static_cast<void>(m_state->active->scene.setMeshVisibility(
             id, previous->mesh->visible, previous->mesh->castShadows));
-        return std::unexpected(std::move(extracted.error()));
+        return std::unexpected(extracted.error());
     }
-    if (prepareRender) {
-        if (auto prepared = prepareRender(**extracted); !prepared) {
-            static_cast<void>(m_state->active->scene.setMeshVisibility(
-                id, previous->mesh->visible, previous->mesh->castShadows));
-            return prepared;
-        }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        static_cast<void>(m_state->active->scene.setMeshVisibility(
+            id, previous->mesh->visible, previous->mesh->castShadows));
+        return std::unexpected(accepted.error());
     }
-    m_state->active->input = std::move(*extracted);
+    if (!*accepted) {
+        return {};
+    }
     ++m_state->revision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
@@ -519,6 +627,9 @@ std::optional<MaterialSnapshot> StaticSceneSession::findNodeMaterial(std::uint64
 
 std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNodeMaterial(
     const MaterialEditRequest& request, const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
     if (!m_state->active) {
         return std::unexpected(
             StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
@@ -589,18 +700,16 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
         }
     };
 
-    auto extracted = m_state->extractFromActive(active.scene, active.source);
+    auto extracted = m_state->extractChanges(targetMatId);
     if (!extracted) {
         rollback();
         return std::unexpected(std::move(extracted.error()));
     }
-    if (prepareRender) {
-        if (auto prepared = prepareRender(**extracted); !prepared) {
-            rollback();
-            return std::unexpected(std::move(prepared.error()));
-        }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        rollback();
+        return std::unexpected(accepted.error());
     }
-    active.input = std::move(*extracted);
     ++m_state->revision;
     return *findNodeMaterial(request.objectId);
 }

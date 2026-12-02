@@ -23,4 +23,11 @@ StaticScene SHALL 持有场景修订、已确认修订及按组件合并的待�
 ### Requirement: 持久数据与模块边界
 
 变更批次 SHALL 不包含 EnTT、GPU 句柄或资产像素；NodeId、名称、父子及本地变换继续使用现有文件格式。批次消费状态 SHALL 不写入场景文件。T85 不宣称 Runtime 或 GPU 已按变更批次消费。
+### Requirement: Runtime 可重试增量提取
+
+Runtime SHALL 在打开成功后确认初始场景批次；编辑时仅根据待变化节点及明确受影响的材质节点构建新的渲染值，保留既有完整 StaticRenderInput 回调。下游拒绝时不替换活动输入、不确认批次，并按现有编辑接口回滚权威值；下次提取合并未确认变化。回调中重入打开或编辑 SHALL 拒绝，避免确认正在变化的版本。
+
+#### Scenario: 子树提取、拒绝后重试与产品兼容
+- **WHEN** 运行 scene-hierarchy-and-migration 中的 Runtime 增量消费用例和既有场景/材质回归
+- **THEN** 父节点编辑只处理对应变化子树、回调失败保留旧输入与未确认事实、重试成功后确认、无变化不调用回调、共享材质与隐藏恢复保留稳定 ID；准备回调内编辑拒绝，旧快照不变
 <!-- /AR:CONTRACT -->
