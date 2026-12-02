@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 EXPECTED_STEMS = (
+    "header_assets_requests",
     "header_error",
     "header_build_info",
     "header_diagnostics",

@@ -11,6 +11,7 @@
 #include <stb_image.h>
 
 #include "TangentSpace.h"
+#include "AssetPath.h"
 
 namespace ar::assets {
 namespace {
@@ -640,6 +641,14 @@ loadMesh(const fs::path& root, const fs::path& model, StaticMaterialMode mode) {
 }
 } // namespace
 
+std::expected<fs::path, AssetError>
+detail::resolveAssetPath(const fs::path& root, const fs::path& reference) {
+    if (reference.extension() != ".gltf") {
+        return failure(AssetStage::Resolve, reference, "expected a .gltf reference");
+    }
+    return resolve(root, root, reference);
+}
+
 StaticAssetCache::StaticAssetCache(std::filesystem::path root, StaticMaterialMode materialMode)
     : m_root(std::move(root)), m_materialMode(materialMode) {}
 
@@ -650,10 +659,7 @@ StaticAssetCache::load(const std::filesystem::path& reference) {
     if (error || !fs::is_directory(root, error)) {
         return failure(AssetStage::Resolve, m_root, "asset root is not an accessible directory");
     }
-    if (reference.extension() != ".gltf") {
-        return failure(AssetStage::Resolve, reference, "expected a .gltf reference");
-    }
-    auto path = resolve(root, root, reference);
+    auto path = detail::resolveAssetPath(root, reference);
     if (!path) {
         return std::unexpected(path.error());
     }

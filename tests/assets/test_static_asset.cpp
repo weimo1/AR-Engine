@@ -1,13 +1,18 @@
 #include "assets/StaticAssetCache.h"
+#include "assets/AssetRequests.h"
+#include "core/JobSystem.h"
 #include "render/OpaqueMaterial.h"
 #include "render/StaticSceneDrawData.h"
 #include "runtime/StaticSceneSession.h"
 
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -105,6 +110,210 @@ void writeQuad(const fs::path& models) {
     writeModel(models / "quad.gltf");
 }
 } // namespace
+
+namespace {
+// Occupy the sole background worker before queuing real decoder work. Destructor always unblocks
+// it before AssetRequests closes, including REQUIRE failures. No user assets or timing races.
+class BackgroundBlock {
+public:
+    explicit BackgroundBlock(ar::core::JobSystem& jobs) : m_jobs(jobs) {
+        auto task = jobs.submitTask<void>({}, [state = m_state](const ar::core::CancelToken&) {
+            std::unique_lock lock(state->mutex);
+            state->cv.wait_for(lock, std::chrono::seconds(5), [&] { return state->released; });
+            return std::expected<void, ar::core::Error>{};
+        });
+        REQUIRE(task.has_value());
+        m_task = std::move(*task);
+    }
+    ~BackgroundBlock() {
+        unblock();
+        m_jobs.wait(m_task.token());
+    }
+    void unblock() {
+        {
+            std::lock_guard lock(m_state->mutex);
+            m_state->released = true;
+        }
+        m_state->cv.notify_all();
+    }
+
+private:
+    struct State {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool released = false;
+    };
+    std::shared_ptr<State> m_state = std::make_shared<State>();
+    ar::core::JobSystem& m_jobs;
+    ar::core::TaskHandle<void> m_task;
+};
+
+void awaitRequest(
+    ar::assets::AssetRequests& requests,
+    ar::assets::AssetRequestHandle handle,
+    ar::assets::AssetPublicationContext context = {}) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (requests.snapshot(handle)->state == ar::assets::AssetRequestState::Pending &&
+           std::chrono::steady_clock::now() < deadline) {
+        requests.pump(context);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(requests.snapshot(handle)->state != ar::assets::AssetRequestState::Pending);
+}
+} // namespace
+
+TEST_CASE(
+    "Asset subscribers share active decode but cancel independently", "[assets-static-gltf]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    auto jobs = ar::core::JobSystem::create({.backgroundWorkerCount = 1});
+    REQUIRE(jobs);
+    auto service = AssetRequests::create(**jobs, {.root = root});
+    REQUIRE(service);
+    BackgroundBlock block(**jobs);
+    auto& requests = **service;
+    const auto a = requests.requestMesh("models/quad.gltf");
+    const auto b = requests.requestMesh("models/../models/quad.gltf");
+    REQUIRE(a);
+    REQUIRE(b);
+    CHECK(requests.snapshot(*a)->jobId == requests.snapshot(*b)->jobId);
+    CHECK(requests.snapshot(*b)->reference == fs::path("models/quad.gltf"));
+    REQUIRE(requests.cancel(*a));
+    CHECK(requests.snapshot(*a)->state == AssetRequestState::Cancelled);
+    CHECK(requests.snapshot(*b)->state == AssetRequestState::Pending);
+    block.unblock();
+    awaitRequest(requests, *b);
+    const auto mesh = requests.snapshot(*b)->mesh;
+    REQUIRE(mesh);
+    CHECK(mesh->vertices.size() == 4);
+    CHECK(requests.snapshot(*a)->state == AssetRequestState::Cancelled);
+    REQUIRE(requests.release(*a));
+    REQUIRE(requests.release(*b));
+    CHECK_FALSE(requests.snapshot(*b));
+    requests.close();
+    CHECK(mesh->indices.size() == 6);
+    CHECK_FALSE(requests.requestMesh("models/quad.gltf"));
+}
+
+TEST_CASE(
+    "Cancelled jobs cannot be rejoined and request slots reject stale handles",
+    "[assets-static-gltf]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    auto jobs = ar::core::JobSystem::create({.backgroundWorkerCount = 1});
+    REQUIRE(jobs);
+    auto service = AssetRequests::create(**jobs, {.root = root, .maxRequests = 2, .maxJobs = 2});
+    REQUIRE(service);
+    auto& requests = **service;
+    BackgroundBlock block(**jobs);
+    const auto a = requests.requestMesh("models/quad.gltf");
+    REQUIRE(a);
+    const auto oldJob = requests.snapshot(*a)->jobId;
+    REQUIRE(requests.release(*a));
+    const auto b = requests.requestMesh("models/quad.gltf");
+    REQUIRE(b);
+    CHECK(*a != *b);
+    CHECK(requests.snapshot(*b)->jobId != oldJob);
+    CHECK_FALSE(requests.cancel(*a));
+    CHECK_FALSE(requests.snapshot(*a));
+    SECTION("late cancelled completion cannot overwrite a reused request slot") {
+        block.unblock();
+        awaitRequest(requests, *b);
+        REQUIRE(requests.snapshot(*b)->state == AssetRequestState::CpuReady);
+        CHECK(requests.snapshot(*b)->mesh->vertices.size() == 4);
+        CHECK_FALSE(requests.snapshot(*a));
+    }
+    SECTION("cancelling work retains capacity and close does not require pump") {
+        REQUIRE(requests.cancel(*b));
+        CHECK_FALSE(requests.requestMesh("models/quad.gltf"));
+        block.unblock();
+        requests.close();
+        CHECK_FALSE(requests.snapshot(*b));
+    }
+}
+
+TEST_CASE(
+    "CPU results publish only at pump and filter generation and edit sequence",
+    "[assets-static-gltf]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    auto jobs = ar::core::JobSystem::create({.backgroundWorkerCount = 1});
+    REQUIRE(jobs);
+    auto service = AssetRequests::create(**jobs, {.root = root});
+    REQUIRE(service);
+    auto& requests = **service;
+    BackgroundBlock block(**jobs);
+    const auto oldScene = requests.requestMesh("models/quad.gltf", {3, 10, 1});
+    const auto oldEdit = requests.requestMesh("models/quad.gltf", {4, 10, 1});
+    const auto currentEdit = requests.requestMesh("models/quad.gltf", {4, 10, 2});
+    const auto deleted = requests.requestMesh("models/quad.gltf", {4, 11, 1});
+    const auto other = requests.requestMesh("models/quad.gltf", {4, 12, 1});
+    REQUIRE(oldScene);
+    REQUIRE(oldEdit);
+    REQUIRE(currentEdit);
+    REQUIRE(deleted);
+    REQUIRE(other);
+    CHECK(requests.snapshot(*oldScene)->jobId == requests.snapshot(*currentEdit)->jobId);
+    block.unblock();
+    // Wait for a FIFO barrier on the background lane without pumping the asset service.
+    auto after = (*jobs)->submitTask<void>(
+        {}, [](const auto&) { return std::expected<void, ar::core::Error>{}; });
+    REQUIRE(after);
+    (*jobs)->wait(after->token());
+    CHECK(requests.snapshot(*currentEdit)->state == AssetRequestState::Pending);
+    const std::array revisions{AssetTargetRevision{10, 2}, AssetTargetRevision{12, 1}};
+    CHECK(requests.pump({4, revisions}) == 5);
+    CHECK(requests.snapshot(*oldScene)->state == AssetRequestState::Stale);
+    CHECK(requests.snapshot(*oldEdit)->state == AssetRequestState::Stale);
+    CHECK(requests.snapshot(*deleted)->state == AssetRequestState::Stale);
+    REQUIRE(requests.snapshot(*currentEdit)->state == AssetRequestState::CpuReady);
+    CHECK(requests.snapshot(*currentEdit)->mesh == requests.snapshot(*other)->mesh);
+    CHECK_FALSE(requests.snapshot(*oldEdit)->mesh);
+}
+
+TEST_CASE(
+    "Completed jobs detach, decode failure retries and stopped scheduler rejects cleanly",
+    "[assets-static-gltf]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    auto jobs = ar::core::JobSystem::create({});
+    REQUIRE(jobs);
+    auto service = AssetRequests::create(**jobs, {.root = root});
+    REQUIRE(service);
+    auto& requests = **service;
+    auto a = requests.requestMesh("models/quad.gltf");
+    auto b = requests.requestMesh("models/quad.gltf");
+    REQUIRE(a);
+    REQUIRE(b);
+    CHECK(requests.snapshot(*a)->jobId != requests.snapshot(*b)->jobId);
+    CHECK(requests.snapshot(*a)->state == AssetRequestState::Pending);
+    CHECK(requests.pump() == 2);
+    CHECK(requests.snapshot(*a)->state == AssetRequestState::CpuReady);
+    CHECK_FALSE(requests.requestMesh("../outside.gltf"));
+    CHECK_FALSE(requests.requestMesh("models/colors.png"));
+    auto failed = requests.requestMesh("models/missing.gltf");
+    REQUIRE(failed);
+    requests.pump();
+    CHECK(requests.snapshot(*failed)->state == AssetRequestState::Failed);
+    REQUIRE(requests.snapshot(*failed)->error);
+    CHECK(requests.snapshot(*failed)->error->stage == AssetStage::Read);
+    writeModel(root / "models/missing.gltf");
+    auto retry = requests.requestMesh("models/missing.gltf");
+    REQUIRE(retry);
+    requests.pump();
+    CHECK(requests.snapshot(*retry)->state == AssetRequestState::CpuReady);
+    (*jobs)->stopAccepting();
+    CHECK_FALSE(requests.requestMesh("models/quad.gltf"));
+    CHECK(requests.pump() == 0);
+}
 
 TEST_CASE(
     "Static glTF resolves external files and only caches complete assets", "[assets-static-gltf]") {

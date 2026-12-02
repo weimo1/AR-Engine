@@ -347,6 +347,7 @@ endforeach()
 # Each translation unit below includes exactly one public header, so a successful compile is
 # the self-containment proof. The test only asserts the objects for this configuration exist.
 add_library(ar_public_header_probe OBJECT
+    public_headers/header_assets_requests.cpp
     public_headers/header_error.cpp
     public_headers/header_build_info.cpp
     public_headers/header_diagnostics.cpp
@@ -407,7 +408,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_platform_window.cpp
     public_headers/header_scene_static_scene.cpp
 )
-target_link_libraries(ar_public_header_probe PRIVATE ar_core ar_rhi ar_render ar_runtime ar_platform ar_scene)
+target_link_libraries(ar_public_header_probe PRIVATE ar_core ar_rhi ar_render ar_runtime ar_platform ar_scene ar_assets)
 add_test(NAME public-headers
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check_public_headers.py"
         --search-root "${CMAKE_CURRENT_BINARY_DIR}"
