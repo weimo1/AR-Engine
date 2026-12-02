@@ -66,3 +66,13 @@ flowchart LR
 ```
 
 publish 核对根、身份、依赖闭包和 expectedRevision，全部准备成功才一次替换当前版本。glTF 及材质/纹理以一个版本闭包发布，不承诺纹理独立请求/版本。纹理按完整 AssetId、尺寸和内容复用；弱缓存不保活卸载数据，候选缓存与版本一起发布。unload 清当前版本并推进修订，迟到候选不能复活资产；外部 shared_ptr 保活旧闭包。修订单调，卸载留 tombstone，容量含 tombstone。T90 不改变 T89 请求载荷和 Runtime；T91 才将后台候选交 Store 发布。失败保旧，不声明磁盘快照原子性和性能收益。
+
+## T91 首段：请求与版本库合龙（Runtime 前置）
+
+单一 AssetRequests 调度器改用 AssetImporter，网格与 HDR 共用订阅、取消、根身份、pump 和关闭协议。成功结果为 MeshAssetVersion/EnvironmentAssetVersion，网格快照的 mesh 为新版 MeshAsset 几何只读便捷引用；不再用 StaticMesh 作为后台请求结果。Runtime 仍走原入口，兼容适配与产品切换留 T91 后段，不据本批宣称 T91 完成。
+
+默认 UsePublished 优先捕获当前不可变版本，返回新的 Pending 请求，jobId=0，只有 pump 校验订阅后才 CpuReady。没有发布版本时共享活跃加载；若普通加载候选完成前已有其他作业成功发布，直接交付当前版本，禁止旧候选重写。后台完成作业本身仍禁止新订阅。
+
+Reload 显式起新作业，接受提交后才将同资产旧作业标为 superseded、禁止加入；旧订阅在 pump 标 Stale。队列拒绝不影响旧作业。Reload 捕获 expectedRevision，提交/解码失败或全部订阅过期不改变当前版本；成功且至少一个订阅有效才发布一次。外部旧版本照常保活。不同 target 的 editSequence 过滤继续逐订阅执行，不用作业整体 sceneGeneration 取消新场景的订阅。
+
+unload 取消该身份的全部待交付请求/作业，再撤销 Store 当前版本并推进修订；迟到结果不复活。Store 不对外暴露可变入口，候选只来自已验证的 Importer。关闭先取消并等待借用 JobSystem 的任务，再清请求与 Store；外部版本保持有效。maxRequests 包括缓存待交付和终态未释放请求，maxJobs 包括未泵出的取消/完成作业，maxAssets 包括版本 tombstone。

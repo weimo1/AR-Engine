@@ -1,4 +1,4 @@
-<!-- Generated from proposal.md; source-sha256: 54a64a0bdd25907479896fa18977ace899de675b3de4b55cf3ced37a06c8d6d6. Do not edit. -->
+<!-- Generated from proposal.md; source-sha256: 90a8ebd5cddc674a87ac4bf3f5854518f2cacd53844a4ad1a78fcbd80b42e421. Do not edit. -->
 
 ## Purpose
 
@@ -32,3 +32,10 @@ AssetImporter SHALL 复用现有解码器产出独立几何、材质引用、纹
 #### Scenario: 拆分、重载与卸载
 - **WHEN** 运行 assets-immutable-and-versions
 - **THEN** 同 PNG 的不同颜色用途共享像素，跨模型未变化纹理复用；成功重载推进修订、旧快照不变，坏输入/旧修订/跨根拒绝保旧；卸载使迟到候选失效，旧版本保活；HDR 复用既有校验
+### Requirement: 统一异步版本发布
+
+AssetRequests SHALL 通过同一调度器导入网格与 HDR 并在 pump 发布版本。默认复用当前版本的请求也必须 Pending 至订阅校验完成；Reload 接受后淘汰同资产旧作业，失败保留当前版本。全部订阅过期不得发布；unload 和 close 取消待交付且阻止迟到复活。该首段不代表 Runtime 产品入口已迁移。
+
+#### Scenario: 缓存、重载、过滤与环境
+- **WHEN** 运行 assets-static-gltf 中的版本请求用例
+- **THEN** 缓存不重复解码且保留版本身份；失败/旧 Reload 不覆盖当前版本，过期请求不发布；网格与 HDR 共用关闭/取消协议，卸载阻止迟到结果复活

@@ -11,3 +11,5 @@ T89 复用 CTest assets-static-gltf，无新增 GPU 用例；测试使用任务�
 先增量编译/受影响用例；因 CMake 新增源码/公开头探针，交付前一次双配置干净门禁零警告、全量 CTest。未覆盖 GPU/Runtime 接线、重载版本保旧、性能量化，不需要 RenderDoc。
 
 T90 新增 CPU assets-immutable-and-versions：真实 glTF 拆分 RED，验证不同颜色用途共享像素、跨模型纹理复用、成功重载旧快照不变、坏输入保旧、旧修订/跨根拒绝、卸载防迟到复活/容量、HDR 已知像素和失败保旧。源码/公开头新增后一次双配置干净门禁；不含 Runtime/GPU 接线。
+
+T91 首段复用 assets-static-gltf：缓存 identity RED，补 Reload 成功/失败/淘汰旧候选、全过期不发布、HDR 共享版本、unload 和容量。无 CMake/依赖/Shader 变化，双配置增量构建与回归；Runtime/环境烘焙/产品入口后段再迁移。

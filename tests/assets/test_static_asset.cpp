@@ -305,6 +305,89 @@ TEST_CASE(
     CHECK((*env1)->asset->image.rgb[0] == 1.F);
 }
 
+TEST_CASE(
+    "Asset request cache preserves published identity until explicit reload",
+    "[assets-static-gltf]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    auto jobs = ar::core::JobSystem::create({});
+    REQUIRE(jobs);
+    auto service = AssetRequests::create(**jobs, {.root = root});
+    REQUIRE(service);
+    auto first = (*service)->requestMesh("models/quad.gltf");
+    REQUIRE(first);
+    (*service)->pump();
+    auto again = (*service)->requestMesh("models/quad.gltf");
+    REQUIRE(again);
+    CHECK((*service)->snapshot(*again)->jobId == 0);
+    CHECK((*service)->snapshot(*again)->state == AssetRequestState::Pending);
+    (*service)->pump();
+    CHECK((*service)->snapshot(*again)->mesh == (*service)->snapshot(*first)->mesh);
+    const auto original = (*service)->snapshot(*first)->meshVersion;
+    REQUIRE(original);
+    const auto id = original->assets->mesh->id;
+    writeModel(root / "models/quad.gltf", "missing.bin");
+    auto failed = (*service)->requestMesh("models/quad.gltf", {}, AssetLoadPolicy::Reload);
+    REQUIRE(failed);
+    (*service)->pump();
+    CHECK((*service)->snapshot(*failed)->state == AssetRequestState::Failed);
+    CHECK((*service)->publishedMesh(id) == original);
+    writeModel(
+        root / "models/quad.gltf",
+        "quad.bin",
+        "colors.png",
+        R"({"mesh":0})",
+        "0",
+        R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"roughnessFactor":0.25}})");
+    auto older = (*service)->requestMesh("models/quad.gltf", {}, AssetLoadPolicy::Reload);
+    REQUIRE(older);
+    writeModel(
+        root / "models/quad.gltf",
+        "quad.bin",
+        "colors.png",
+        R"({"mesh":0})",
+        "0",
+        R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"roughnessFactor":0.75}})");
+    auto newer = (*service)->requestMesh("models/quad.gltf", {}, AssetLoadPolicy::Reload);
+    REQUIRE(newer);
+    CHECK((*service)->publishedMesh(id) == original);
+    CHECK((*service)->pump() == 2);
+    CHECK((*service)->snapshot(*older)->state == AssetRequestState::Stale);
+    REQUIRE((*service)->snapshot(*newer)->state == AssetRequestState::CpuReady);
+    const auto fresh = (*service)->snapshot(*newer)->meshVersion;
+    REQUIRE(fresh);
+    CHECK(fresh->number == 2);
+    CHECK(fresh->assets->material->roughnessFactor == Catch::Approx(0.75F));
+    CHECK(original->assets->material->roughnessFactor == 1.F);
+    auto cached = (*service)->requestMesh("models/quad.gltf");
+    REQUIRE(cached);
+    auto wrongId = id;
+    wrongId.subresource = 1;
+    CHECK_FALSE((*service)->unload(wrongId));
+    CHECK((*service)->snapshot(*cached)->state == AssetRequestState::Pending);
+    auto pendingReload = (*service)->requestMesh("models/quad.gltf", {}, AssetLoadPolicy::Reload);
+    REQUIRE(pendingReload);
+    REQUIRE((*service)->unload(id));
+    CHECK((*service)->snapshot(*cached)->state == AssetRequestState::Cancelled);
+    CHECK((*service)->snapshot(*pendingReload)->state == AssetRequestState::Cancelled);
+    CHECK((*service)->pump() == 0);
+    CHECK_FALSE((*service)->publishedMesh(id));
+    CHECK(original->assets->mesh->vertices.size() == 4);
+    auto retry = (*service)->requestMesh("models/quad.gltf");
+    REQUIRE(retry);
+    (*service)->pump();
+    REQUIRE((*service)->snapshot(*retry)->meshVersion);
+    CHECK((*service)->snapshot(*retry)->meshVersion->number == 4);
+    writeModel(root / "models/unpublished.gltf");
+    auto expired = (*service)->requestMesh("models/unpublished.gltf", {3, 7, 1});
+    REQUIRE(expired);
+    (*service)->pump({4, {}});
+    CHECK((*service)->snapshot(*expired)->state == AssetRequestState::Stale);
+    CHECK_FALSE((*service)->publishedMesh({"models/unpublished.gltf", AssetKind::Mesh}));
+}
+
 namespace {
 // Occupy the sole background worker before queuing real decoder work. Destructor always unblocks
 // it before AssetRequests closes, including REQUIRE failures. No user assets or timing races.
@@ -355,6 +438,85 @@ void awaitRequest(
     REQUIRE(requests.snapshot(handle)->state != ar::assets::AssetRequestState::Pending);
 }
 } // namespace
+
+TEST_CASE("Mesh and HDR share subscription and publication lifecycle", "[assets-static-gltf]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    {
+        std::ofstream hdr(root / "small.hdr", std::ios::binary);
+        hdr << "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n";
+        const std::array<unsigned char, 4> pixel{128, 64, 32, 129};
+        hdr.write(reinterpret_cast<const char*>(pixel.data()), pixel.size());
+        REQUIRE(hdr.good());
+    }
+    auto jobs = ar::core::JobSystem::create({.backgroundWorkerCount = 1});
+    REQUIRE(jobs);
+    auto service = AssetRequests::create(**jobs, {.root = root, .maxRequests = 2});
+    REQUIRE(service);
+    auto& requests = **service;
+    BackgroundBlock block(**jobs);
+    auto a = requests.requestEnvironment("small.hdr");
+    auto b = requests.requestEnvironment("small.hdr");
+    REQUIRE(a);
+    REQUIRE(b);
+    CHECK(requests.snapshot(*a)->kind == AssetKind::Environment);
+    CHECK(requests.snapshot(*a)->jobId == requests.snapshot(*b)->jobId);
+    CHECK_FALSE(requests.requestMesh("models/quad.gltf"));
+    REQUIRE(requests.cancel(*a));
+    block.unblock();
+    awaitRequest(requests, *b);
+    REQUIRE(requests.snapshot(*b)->state == AssetRequestState::CpuReady);
+    auto old = requests.snapshot(*b)->environmentVersion;
+    REQUIRE(old);
+    CHECK(old->asset->image.rgb == std::vector<float>{1.F, 0.5F, 0.25F});
+    CHECK_FALSE(requests.snapshot(*b)->meshVersion);
+    REQUIRE(requests.release(*a));
+    REQUIRE(requests.release(*b));
+    auto cached = requests.requestEnvironment("small.hdr");
+    REQUIRE(cached);
+    CHECK(requests.snapshot(*cached)->jobId == 0);
+    CHECK(requests.snapshot(*cached)->state == AssetRequestState::Pending);
+    {
+        std::ofstream bad(root / "small.hdr", std::ios::binary | std::ios::trunc);
+        bad << "not HDR";
+    }
+    auto failed = requests.requestEnvironment("small.hdr", {}, AssetLoadPolicy::Reload);
+    REQUIRE(failed);
+    awaitRequest(requests, *failed);
+    CHECK(requests.snapshot(*failed)->state == AssetRequestState::Failed);
+    CHECK(requests.snapshot(*cached)->environmentVersion == old);
+    CHECK(requests.publishedEnvironment(old->asset->id) == old);
+    REQUIRE(requests.release(*cached));
+    REQUIRE(requests.release(*failed));
+    auto pending = requests.requestEnvironment("small.hdr", {}, AssetLoadPolicy::Reload);
+    REQUIRE(pending);
+    // No explicit cancel or pump. Close must join this accepted request itself.
+    requests.close();
+    CHECK_FALSE(requests.snapshot(*pending));
+    CHECK_FALSE(requests.publishedEnvironment(old->asset->id));
+    CHECK(old->asset->image.rgb[0] == 1.F);
+}
+
+TEST_CASE("Rejected reload cannot supersede accepted background work", "[assets-static-gltf]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    auto jobs = ar::core::JobSystem::create({.backgroundWorkerCount = 1});
+    REQUIRE(jobs);
+    auto service = AssetRequests::create(**jobs, {.root = root});
+    REQUIRE(service);
+    BackgroundBlock block(**jobs);
+    auto first = (*service)->requestMesh("models/quad.gltf");
+    REQUIRE(first);
+    (*jobs)->stopAccepting();
+    CHECK_FALSE((*service)->requestMesh("models/quad.gltf", {}, AssetLoadPolicy::Reload));
+    block.unblock();
+    awaitRequest(**service, *first);
+    CHECK((*service)->snapshot(*first)->state == AssetRequestState::CpuReady);
+}
 
 TEST_CASE(
     "Asset subscribers share active decode but cancel independently", "[assets-static-gltf]") {
@@ -491,6 +653,8 @@ TEST_CASE(
     CHECK(requests.snapshot(*a)->state == AssetRequestState::Pending);
     CHECK(requests.pump() == 2);
     CHECK(requests.snapshot(*a)->state == AssetRequestState::CpuReady);
+    CHECK(requests.snapshot(*b)->state == AssetRequestState::CpuReady);
+    CHECK(requests.snapshot(*b)->meshVersion == requests.snapshot(*a)->meshVersion);
     CHECK_FALSE(requests.requestMesh("../outside.gltf"));
     CHECK_FALSE(requests.requestMesh("models/colors.png"));
     auto failed = requests.requestMesh("models/missing.gltf");
@@ -505,7 +669,7 @@ TEST_CASE(
     requests.pump();
     CHECK(requests.snapshot(*retry)->state == AssetRequestState::CpuReady);
     (*jobs)->stopAccepting();
-    CHECK_FALSE(requests.requestMesh("models/quad.gltf"));
+    CHECK_FALSE(requests.requestMesh("models/quad.gltf", {}, AssetLoadPolicy::Reload));
     CHECK(requests.pump() == 0);
 }
 
