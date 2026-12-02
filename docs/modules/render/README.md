@@ -101,7 +101,7 @@ InstanceUploadPlan 拥有只读数据快照、范围、有效实例数、表身�
 
 T81 新增 [InstanceBuffers](../../../engine/render/include/render/InstanceBuffers.h) 逐槽 GPU 镜像（本批待独立评审）：借用表与 Device，独占表提交确认；槽完成后按脏区间复制至 DeviceLocal SSBO，增长候选成功提交才发布。消费者提交点必须 recordUse，Graph/跨队列消费需遵守 R5a §7 状态与等待契约。产品接线仍属 T83。
 
-R5a T82 新增 [MeshPool](../../../engine/render/include/render/MeshPool.h) 与 [MaterialPool](../../../engine/render/include/render/MaterialPool.h)：前者按不可变资产 ID/版本分配 Mega Buffer 范围，租约持有资源，首版固定容量且不复用已发布范围；后者以稳定材质索引维护 128B 分槽版本及纹理租约，clone 明确建立独立覆盖。两种记录缓冲共用私有 GpuRecordSlots，RHI 不增加业务接口。当前按用户约定先工程验证及集中提交，DSH 评审延后，未宣称独立 PASS。
+R5a T82 新增 [MeshPool](../../../engine/render/include/render/MeshPool.h) 与 [MaterialPool](../../../engine/render/include/render/MaterialPool.h)：前者按不可变资产 ID/版本分配 Mega Buffer 范围，租约持有资源，首版固定容量且不复用已发布范围；后者以稳定材质索引维护 128B 分槽版本及纹理租约，clone 明确建立独立覆盖。两种记录缓冲共用私有 GpuRecordSlots，RHI 不增加业务接口。T81–T83 已集中提交并由 DSH 评审 PASS（范围 27857af..d30e852，树 7bf7dba6）；T84 用户验收通过。
 
 
 T83 产品入口已迁至 [RenderWorld](../../../engine/render/include/render/RenderWorld.h)，旧 SceneResources 调用及实现删除。Runtime 只协调候选、槽完成等待、准备与消费者提交；LightPool/EnvironmentPool 是 RenderWorld 内部实现。捕获持有不可变 WorldSceneSnapshot；分槽 GPU 缓冲借用到该槽复用前，Device 必须长于全部世界和帧。取消不撤销已提交的上传，waitForSlot 同时保护上传与渲染消费者。WorldUploadStats 统计成功路径逻辑复制字节，不作为带宽或帧时性能结论。工程验收与集中 DSH 评审分别记录于 TASK.md。
