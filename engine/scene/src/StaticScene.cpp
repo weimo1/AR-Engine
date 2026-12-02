@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <fstream>
 #include <numbers>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -300,6 +301,11 @@ struct NodeHierarchyComp {
     std::uint64_t parentId = kNoParent;
 };
 
+struct NodeChangeComp {
+    SceneChangeFlags flags = SceneChangeFlags::None;
+    std::uint64_t revision = 0;
+};
+
 struct NodeTransformComp {
     Transform local;
     glm::mat4 world{1.F};
@@ -313,6 +319,10 @@ struct StaticScene::Data {
     fs::path sourcePath;
     entt::registry registry;
     std::unordered_map<std::uint64_t, entt::entity> byId;
+    std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> children;
+    std::vector<std::uint64_t> dirtyIds, traversal;
+    std::shared_ptr<const void> identity = std::make_shared<const std::uint8_t>(0);
+    std::uint64_t revision = 1, acknowledged = 0;
     Camera camera;
     std::optional<DirectionalLight> directionalLight;
 
@@ -321,39 +331,38 @@ struct StaticScene::Data {
         return it == byId.end() ? entt::null : it->second;
     }
 
-    std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> buildChildrenMap() const {
-        std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> childrenByParent;
-        const auto view = std::as_const(registry).view<const NodeIdComp, const NodeHierarchyComp>();
-        for (const auto candidate : view) {
-            const std::uint64_t parentId = view.get<const NodeHierarchyComp>(candidate).parentId;
-            if (parentId != kNoParent) {
-                childrenByParent[parentId].push_back(view.get<const NodeIdComp>(candidate).id);
-            }
+    void markChanged(std::uint64_t id, SceneChangeFlags flags) {
+        auto& change = registry.get<NodeChangeComp>(findEntity(id));
+        if (change.flags == SceneChangeFlags::None) {
+            dirtyIds.push_back(id); // Capacity reserved for every loaded node.
         }
-        return childrenByParent;
+        change.flags = change.flags | flags;
+        change.revision = revision;
     }
 
     void markSubtreeDirty(std::uint64_t rootId) {
-        const auto childrenByParent = buildChildrenMap();
-        std::vector<std::uint64_t> stack{rootId};
-        while (!stack.empty()) {
-            const std::uint64_t current = stack.back();
-            stack.pop_back();
+        const auto& childrenByParent = children;
+        traversal.clear();
+        traversal.push_back(rootId);
+        while (!traversal.empty()) {
+            const std::uint64_t current = traversal.back();
+            traversal.pop_back();
             const entt::entity entity = findEntity(current);
             if (entity == entt::null) {
                 continue;
             }
             registry.get<NodeTransformComp>(entity).dirty = true;
+            markChanged(current, SceneChangeFlags::WorldTransform);
             if (const auto it = childrenByParent.find(current); it != childrenByParent.end()) {
                 for (const std::uint64_t childId : it->second) {
-                    stack.push_back(childId);
+                    traversal.push_back(childId);
                 }
             }
         }
     }
 
     std::size_t subtreeHeight(std::uint64_t rootId) const {
-        const auto childrenByParent = buildChildrenMap();
+        const auto& childrenByParent = children;
         std::size_t maxHeight = 0u;
         std::vector<std::pair<std::uint64_t, std::size_t>> stack{{rootId, 0u}};
         while (!stack.empty()) {
@@ -524,6 +533,18 @@ std::expected<StaticScene, FileError> StaticScene::load(const fs::path& source) 
             }
         }
 
+        data->dirtyIds.reserve(parsedNodes.size());
+        data->traversal.reserve(parsedNodes.size());
+        data->children.reserve(parsedNodes.size() + 1);
+        data->children.try_emplace(kNoParent);
+        for (const auto& node : parsedNodes) {
+            data->children.try_emplace(node.id);
+            data->registry.emplace<NodeChangeComp>(data->byId.at(node.id));
+            data->markChanged(node.id, SceneChangeFlags::Added | SceneChangeFlags::WorldTransform);
+        }
+        for (const auto& node : parsedNodes) {
+            data->children.at(node.parentId).push_back(node.id);
+        }
         return StaticScene(std::move(data));
     } catch (const Json::exception& exception) {
         return fail(FileStage::Validate, source, exception.what());
@@ -532,6 +553,45 @@ std::expected<StaticScene, FileError> StaticScene::load(const fs::path& source) 
     } catch (const fs::filesystem_error& exception) {
         return fail(FileStage::Validate, source, exception.what());
     }
+}
+
+std::expected<SceneChangeBatch, FileError> StaticScene::prepareChanges() const {
+    SceneChangeBatch result;
+    result.m_owner = m_data->identity;
+    result.m_base = m_data->acknowledged;
+    result.m_revision = m_data->revision;
+    auto ids = m_data->dirtyIds;
+    std::ranges::sort(ids);
+    result.m_entries.reserve(ids.size());
+    for (const auto id : ids) {
+        auto matrix = worldMatrix(id);
+        if (!matrix) {
+            return std::unexpected(matrix.error());
+        }
+        const auto entity = m_data->findEntity(id);
+        result.m_entries.push_back(
+            {m_data->readNode(entity),
+             m_data->registry.get<NodeChangeComp>(entity).flags,
+             *matrix});
+    }
+    return result;
+}
+std::expected<void, FileError> StaticScene::acknowledgeChanges(const SceneChangeBatch& batch) {
+    auto& data = *m_data;
+    if (batch.m_owner != data.identity || batch.m_base != data.acknowledged ||
+        batch.m_base > batch.m_revision || batch.m_revision > data.revision) {
+        return fail(FileStage::Validate, data.sourcePath, "foreign or stale scene change batch");
+    }
+    std::erase_if(data.dirtyIds, [&](std::uint64_t id) {
+        auto& change = data.registry.get<NodeChangeComp>(data.findEntity(id));
+        if (change.revision <= batch.m_revision) {
+            change.flags = SceneChangeFlags::None;
+            return true;
+        }
+        return false;
+    });
+    data.acknowledged = batch.m_revision;
+    return {};
 }
 
 int StaticScene::sourceVersion() const noexcept {
@@ -583,12 +643,8 @@ std::optional<SceneNode> StaticScene::findNode(std::uint64_t id) const {
 
 std::vector<std::uint64_t> StaticScene::childrenOf(std::uint64_t parentId) const {
     std::vector<std::uint64_t> children;
-    const auto view =
-        std::as_const(m_data->registry).view<const NodeIdComp, const NodeHierarchyComp>();
-    for (const auto entity : view) {
-        if (view.get<const NodeHierarchyComp>(entity).parentId == parentId) {
-            children.push_back(view.get<const NodeIdComp>(entity).id);
-        }
+    if (auto it = m_data->children.find(parentId); it != m_data->children.end()) {
+        children = it->second;
     }
     std::ranges::sort(children);
     return children;
@@ -619,7 +675,15 @@ std::expected<void, FileError> StaticScene::setName(std::uint64_t id, std::strin
         return fail(
             FileStage::Validate, m_data->sourcePath, "node name must not contain NUL bytes");
     }
+    if (m_data->registry.get<NodeNameComp>(entity).name == name) {
+        return {};
+    }
+    if (m_data->revision == std::numeric_limits<std::uint64_t>::max()) {
+        return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
+    }
     m_data->registry.get<NodeNameComp>(entity).name = std::move(name);
+    ++m_data->revision;
+    m_data->markChanged(id, SceneChangeFlags::Name);
     return {};
 }
 
@@ -635,7 +699,15 @@ StaticScene::setLocalTransform(std::uint64_t id, const Transform& transform) {
     } catch (const std::invalid_argument& ex) {
         return fail(FileStage::Validate, m_data->sourcePath, ex.what());
     }
+    if (m_data->registry.get<NodeTransformComp>(entity).local == transform) {
+        return {};
+    }
+    if (m_data->revision == std::numeric_limits<std::uint64_t>::max()) {
+        return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
+    }
     m_data->registry.get<NodeTransformComp>(entity).local = transform;
+    ++m_data->revision;
+    m_data->markChanged(id, SceneChangeFlags::LocalTransform);
     m_data->markSubtreeDirty(id);
     return {};
 }
@@ -689,6 +761,8 @@ StaticScene::setParent(std::uint64_t id, std::uint64_t newParentId, ReparentMode
         }
     }
 
+    const auto oldParent = m_data->registry.get<NodeHierarchyComp>(entity).parentId;
+    auto newLocal = m_data->registry.get<NodeTransformComp>(entity).local;
     if (mode == ReparentMode::KeepWorld) {
         const glm::mat4 oldWorld = m_data->evaluateWorldMatrix(id);
         const glm::mat4 parentWorld =
@@ -705,10 +779,27 @@ StaticScene::setParent(std::uint64_t id, std::uint64_t newParentId, ReparentMode
         if (!decomposed) {
             return fail(FileStage::Validate, m_data->sourcePath, decomposed.error());
         }
-        m_data->registry.get<NodeTransformComp>(entity).local = *decomposed;
+        newLocal = *decomposed;
+    }
+    if (oldParent == newParentId) {
+        return {};
     }
 
+    if (m_data->revision == std::numeric_limits<std::uint64_t>::max()) {
+        return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
+    }
+    // Allocate the new child entry before changing the authoritative hierarchy.
+    m_data->children.at(newParentId).push_back(id);
+    std::erase(m_data->children.at(oldParent), id);
+    auto& local = m_data->registry.get<NodeTransformComp>(entity).local;
+    const bool localChanged = local != newLocal;
+    local = newLocal;
     m_data->registry.get<NodeHierarchyComp>(entity).parentId = newParentId;
+    ++m_data->revision;
+    m_data->markChanged(
+        id,
+        SceneChangeFlags::Hierarchy |
+            (localChanged ? SceneChangeFlags::LocalTransform : SceneChangeFlags::None));
     m_data->markSubtreeDirty(id);
     return {};
 }
@@ -727,8 +818,16 @@ StaticScene::setMeshVisibility(std::uint64_t id, bool visible, bool castShadows)
             m_data->sourcePath,
             "object " + std::to_string(id) + " has no MeshRenderer component");
     }
+    if (mesh->visible == visible && mesh->castShadows == castShadows) {
+        return {};
+    }
+    if (m_data->revision == std::numeric_limits<std::uint64_t>::max()) {
+        return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
+    }
     mesh->visible = visible;
     mesh->castShadows = castShadows;
+    ++m_data->revision;
+    m_data->markChanged(id, SceneChangeFlags::Visibility);
     return {};
 }
 

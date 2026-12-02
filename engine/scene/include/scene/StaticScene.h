@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,7 @@ struct Transform {
     std::array<float, 3> position{0.F, 0.F, 0.F};
     std::array<float, 4> rotation{0.F, 0.F, 0.F, 1.F};
     std::array<float, 3> scale{1.F, 1.F, 1.F};
+    bool operator==(const Transform&) const = default;
 };
 
 struct MeshRenderer {
@@ -46,6 +48,53 @@ struct SceneNode {
     std::string name;
     Transform localTransform;
     std::optional<MeshRenderer> mesh;
+};
+
+enum class SceneChangeFlags : std::uint32_t {
+    None = 0,
+    Added = 1u << 0,
+    Name = 1u << 1,
+    LocalTransform = 1u << 2,
+    WorldTransform = 1u << 3,
+    Hierarchy = 1u << 4,
+    Visibility = 1u << 5,
+};
+constexpr SceneChangeFlags operator|(SceneChangeFlags a, SceneChangeFlags b) noexcept {
+    return static_cast<SceneChangeFlags>(
+        static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
+}
+constexpr SceneChangeFlags operator&(SceneChangeFlags a, SceneChangeFlags b) noexcept {
+    return static_cast<SceneChangeFlags>(
+        static_cast<std::uint32_t>(a) & static_cast<std::uint32_t>(b));
+}
+struct SceneChange {
+    SceneNode node;
+    SceneChangeFlags flags = SceneChangeFlags::None;
+    std::array<float, 16> worldMatrix{};
+};
+// Owning immutable snapshot. Borrowed entries expire on move/destruction; one consumer per scene.
+class SceneChangeBatch {
+public:
+    SceneChangeBatch() = default;
+    SceneChangeBatch(const SceneChangeBatch&) = delete;
+    SceneChangeBatch& operator=(const SceneChangeBatch&) = delete;
+    SceneChangeBatch(SceneChangeBatch&&) noexcept = default;
+    SceneChangeBatch& operator=(SceneChangeBatch&&) noexcept = default;
+    [[nodiscard]] std::uint64_t baseRevision() const noexcept {
+        return m_base;
+    }
+    [[nodiscard]] std::uint64_t revision() const noexcept {
+        return m_revision;
+    }
+    [[nodiscard]] std::span<const SceneChange> entries() const noexcept {
+        return m_entries;
+    }
+
+private:
+    friend class StaticScene;
+    std::shared_ptr<const void> m_owner;
+    std::uint64_t m_base = 0, m_revision = 0;
+    std::vector<SceneChange> m_entries;
 };
 
 // Flat instance view preserved for backwards compatibility with v1 callers.
@@ -80,6 +129,10 @@ public:
     ~StaticScene();
     StaticScene(StaticScene&&) noexcept;
     StaticScene& operator=(StaticScene&&) noexcept;
+
+    // Owner-thread prepare does not consume; acknowledge only after the downstream accepts.
+    [[nodiscard]] std::expected<SceneChangeBatch, FileError> prepareChanges() const;
+    [[nodiscard]] std::expected<void, FileError> acknowledgeChanges(const SceneChangeBatch&);
 
     [[nodiscard]] int sourceVersion() const noexcept;
     [[nodiscard]] Camera camera() const;

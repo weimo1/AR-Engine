@@ -366,3 +366,91 @@ TEST_CASE(
         CHECK(veryDeep.error().stage == ar::scene::FileStage::Validate);
     }
 }
+
+TEST_CASE(
+    "Scene change snapshots survive delayed consumption and hierarchy edits",
+    "[scene-hierarchy-and-migration]") {
+    using namespace ar::scene;
+    const TempDir temp(testOutputRoot());
+    const auto file = temp.path / "dirty.json";
+    writeText(
+        file,
+        R"({"version":2,"camera":{"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1,"near":0.1,"far":100},"objects":[
+      {"id":10,"position":[1,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      {"id":20,"parent":10,"asset":"child.gltf","position":[2,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      {"id":30,"parent":20,"position":[3,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+      {"id":40,"position":[9,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}]})");
+    auto loaded = StaticScene::load(file);
+    REQUIRE(loaded);
+    auto& scene = *loaded;
+    auto initial = scene.prepareChanges();
+    REQUIRE(initial);
+    REQUIRE(initial->entries().size() == 4);
+    CHECK(initial->entries()[0].node.id == 10);
+    CHECK((initial->entries()[0].flags & SceneChangeFlags::Added) != SceneChangeFlags::None);
+    auto other = StaticScene::load(file);
+    REQUIRE(other);
+    CHECK_FALSE(other->acknowledgeChanges(*initial));
+    REQUIRE(scene.acknowledgeChanges(*initial));
+    CHECK(scene.prepareChanges()->entries().empty());
+    auto parent = scene.findNode(10)->localTransform;
+    parent.position[0] = 5;
+    REQUIRE(scene.setLocalTransform(10, parent));
+    REQUIRE(scene.worldMatrix(30)); // Cache reads must not consume notifications.
+    auto moved = scene.prepareChanges();
+    REQUIRE(moved);
+    REQUIRE(moved->entries().size() == 3);
+    CHECK(moved->entries()[1].worldMatrix[12] == 7);
+    CHECK(moved->entries()[2].worldMatrix[12] == 10);
+    CHECK((moved->entries()[0].flags & SceneChangeFlags::LocalTransform) != SceneChangeFlags::None);
+    CHECK((moved->entries()[1].flags & SceneChangeFlags::LocalTransform) == SceneChangeFlags::None);
+    CHECK(scene.prepareChanges()->revision() == moved->revision()); // Abandon and retry.
+    auto child = scene.findNode(20)->localTransform;
+    child.position[0] = 4;
+    REQUIRE(scene.setLocalTransform(20, child));
+    REQUIRE(scene.acknowledgeChanges(*moved));
+    CHECK(moved->entries()[1].worldMatrix[12] == 7); // Owning snapshot stayed frozen.
+    auto remaining = scene.prepareChanges();
+    REQUIRE(remaining);
+    REQUIRE(remaining->entries().size() == 2);
+    CHECK(remaining->entries()[0].node.id == 20);
+    CHECK(remaining->entries()[0].worldMatrix[12] == 9);
+    CHECK_FALSE(scene.acknowledgeChanges(*initial));
+    auto transfer = std::move(*remaining);
+    CHECK_FALSE(scene.acknowledgeChanges(*remaining));
+    REQUIRE(scene.acknowledgeChanges(transfer));
+    auto baseline = scene.prepareChanges()->revision();
+    REQUIRE(scene.setLocalTransform(20, child));
+    CHECK_FALSE(scene.setParent(10, 30));
+    CHECK_FALSE(scene.setLocalTransform(999, child));
+    CHECK(scene.prepareChanges()->revision() == baseline);
+    const auto before = *scene.worldMatrix(20);
+    REQUIRE(scene.setParent(20, 40, ReparentMode::KeepWorld));
+    CHECK(scene.childrenOf(10).empty());
+    CHECK(scene.childrenOf(40) == std::vector<std::uint64_t>{20});
+    REQUIRE(scene.setName(20, "renamed"));
+    REQUIRE(scene.setMeshVisibility(20, false, false));
+    const auto metaRevision = scene.prepareChanges()->revision();
+    REQUIRE(scene.setName(20, "renamed"));
+    REQUIRE(scene.setMeshVisibility(20, false, false));
+    CHECK(scene.prepareChanges()->revision() == metaRevision);
+    auto metadata = scene.prepareChanges();
+    REQUIRE(metadata);
+    REQUIRE(metadata->entries().size() == 2);
+    const auto& changed = metadata->entries()[0];
+    CHECK((changed.flags & SceneChangeFlags::Name) != SceneChangeFlags::None);
+    CHECK((changed.flags & SceneChangeFlags::Visibility) != SceneChangeFlags::None);
+    for (std::size_t i = 0; i < 16; ++i) {
+        CHECK(changed.worldMatrix[i] == Catch::Approx(before[i]));
+    }
+    StaticScene relocated = std::move(scene);
+    REQUIRE(relocated.acknowledgeChanges(*metadata));
+    CHECK(relocated.prepareChanges()->entries().empty());
+    const auto saved = temp.path / "saved.json";
+    REQUIRE(relocated.save(saved));
+    auto reopened = StaticScene::load(saved);
+    REQUIRE(reopened);
+    CHECK(reopened->findNode(20)->parentId == 40);
+    CHECK(reopened->findNode(20)->name == "renamed");
+    CHECK(reopened->prepareChanges()->entries().size() == 4);
+}
