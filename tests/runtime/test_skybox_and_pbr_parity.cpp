@@ -827,7 +827,12 @@ TEST_CASE(
                 REQUIRE(session.updateNodeMaterial(sharedEdit).has_value());
                 CHECK(session.sceneOutline().revision == revBefore);
                 CHECK(session.sceneOutlineBuildCount() == outlineBuildsBefore);
+                CHECK(session.lastWorldUpdateStats().geometryBytes == 0);
+                CHECK(session.lastWorldUpdateStats().textureBytes == 0);
                 captureOne(session, out.sharedEditFrame);
+                CHECK(session.lastWorldUpdateStats().mainInstanceBytes == 0);
+                CHECK(session.lastWorldUpdateStats().shadowInstanceBytes == 0);
+                CHECK(session.lastWorldUpdateStats().materialBytes == 128);
                 CHECK(out.sharedEditFrame.gbuffer[4].baseColor[0] > 0.85F);
                 CHECK(out.sharedEditFrame.gbuffer[5].baseColor[0] > 0.85F);
 

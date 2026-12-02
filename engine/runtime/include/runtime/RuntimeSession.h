@@ -12,6 +12,7 @@
 #include "platform/Window.h"
 #include "platform/WindowInput.h"
 #include "render/StaticRenderInput.h"
+#include "render/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
 #include "rhi/FrameTimings.h"
 #include "rhi/Overlay.h"
@@ -116,6 +117,9 @@ public:
     [[nodiscard]] std::expected<void, core::Error> setCursorMode(platform::CursorMode mode);
     [[nodiscard]] std::optional<platform::CursorMode> cursorMode() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
+    // Last accepted scene candidate geometry/texture bytes + last prepared frame row copies.
+    // Logical successful upload bytes, not total traffic including failed candidate draining.
+    [[nodiscard]] render::WorldUploadStats lastWorldUpdateStats() const noexcept;
     [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
     [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
     [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const;

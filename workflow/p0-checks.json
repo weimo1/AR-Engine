@@ -409,7 +409,8 @@
         "render-world-dirty-slot-partial-upload",
         "render-world-multiframe-no-hazard",
         "render-world-mesh-pool-reuse",
-        "render-world-material-slot-versions"
+        "render-world-material-slot-versions",
+        "render-world-env-transactional-swap"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -485,7 +486,8 @@
         "render-world-dirty-slot-partial-upload",
         "render-world-multiframe-no-hazard",
         "render-world-mesh-pool-reuse",
-        "render-world-material-slot-versions"
+        "render-world-material-slot-versions",
+        "render-world-env-transactional-swap"
       ]
     },
     {
@@ -867,7 +869,8 @@
         "render-world-dirty-slot-partial-upload",
         "render-world-multiframe-no-hazard",
         "render-world-mesh-pool-reuse",
-        "render-world-material-slot-versions"
+        "render-world-material-slot-versions",
+        "render-world-env-transactional-swap"
       ],
       "gpu_cases": [
         "rhi-device-create",
@@ -943,7 +946,8 @@
         "render-world-dirty-slot-partial-upload",
         "render-world-multiframe-no-hazard",
         "render-world-mesh-pool-reuse",
-        "render-world-material-slot-versions"
+        "render-world-material-slot-versions",
+        "render-world-env-transactional-swap"
       ]
     },
     {

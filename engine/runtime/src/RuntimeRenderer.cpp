@@ -19,7 +19,7 @@
 #include "render/OverlayResources.h"
 #include "render/PresentationSpec.h"
 #include "render/Renderer.h"
-#include "render/SceneResources.h"
+#include "render/RenderWorld.h"
 #include "render/ViewPreparation.h"
 #include "render/ViewportTargets.h"
 #include "rhi/Device.h"
@@ -170,12 +170,11 @@ struct RuntimeRenderer::Impl {
     render::FrameCapture frameCapture;
     render::FrameTelemetry frameTelemetry;
 
-    std::vector<rhi::BufferHandle> lightSlotBuffers;
-    std::shared_ptr<render::SceneResources> scene;
-    std::shared_ptr<render::EnvironmentResources> environment;
+    std::shared_ptr<render::RenderWorld> world;
 
     rhi::AttachmentProbeLayout probeLayout = render::defaultGBufferProbeLayout();
     std::uint64_t staticSceneUploads = 0u;
+    render::WorldUploadStats lastWorldUpdate{};
 
     bool shadowsEnabled = false;
     std::uint32_t shadowResolution = 2048u;
@@ -195,15 +194,7 @@ struct RuntimeRenderer::Impl {
         viewportTargets.release(*device);
         overlayResources.release(*device);
         frameTelemetry.release(*device);
-        for (auto& buf : lightSlotBuffers) {
-            if (buf.valid()) {
-                static_cast<void>(device->buffers().destroy(buf));
-                buf = {};
-            }
-        }
-        lightSlotBuffers.clear();
-        scene.reset();
-        environment.reset();
+        world.reset();
     }
 };
 
@@ -332,18 +323,11 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
         !ok) {
         return std::unexpected(failAfterDevice(std::move(ok.error())));
     }
-    impl->lightSlotBuffers.resize(slotCount);
-    for (auto& lightSlot : impl->lightSlotBuffers) {
-        auto lightBuf = impl->device->buffers().create(
-            {sizeof(render::PackedLightGpu::bytes),
-             rhi::BufferUsage::StorageBuffer,
-             rhi::MemoryDomain::CpuToGpu,
-             "LightGpu"});
-        if (!lightBuf) {
-            return std::unexpected(failAfterDevice(std::move(lightBuf.error())));
-        }
-        lightSlot = *lightBuf;
+    auto world = render::RenderWorld::create(*impl->device);
+    if (!world) {
+        return std::unexpected(failAfterDevice(std::move(world.error())));
     }
+    impl->world = std::move(*world);
 
     return std::unique_ptr<RuntimeRenderer>(new RuntimeRenderer(std::move(impl)));
 }
@@ -375,7 +359,8 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
 
     // Stage 1: Pre-acquire validation & swapchain extent negotiation.
     const bool editorMode = (params.outputMode == rhi::SceneOutputMode::EditorViewport);
-    const bool hasScene = (m_impl->scene != nullptr && params.camera.has_value());
+    const bool hasScene =
+        (m_impl->world != nullptr && m_impl->world->hasScene() && params.camera.has_value());
     const bool renderScene = hasScene && (!editorMode || m_impl->viewportTargets.available());
 
     if (params.overlay != nullptr) {
@@ -443,7 +428,15 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     m_impl->frameTelemetry.ingestGpuTiming(
         m_impl->renderer->lastGpuTimings(), m_impl->device.get());
 
-    const rhi::BufferHandle lightSlotBuffer = m_impl->lightSlotBuffers[slotIdx];
+    struct WorldFrameGuard {
+        render::RenderWorld& world;
+        ~WorldFrameGuard() {
+            world.cancelFrame();
+        }
+    } worldGuard{*m_impl->world};
+    std::optional<render::WorldFrame> worldFrame;
+    render::PackedLightGpu packedLight{};
+    const auto environment = m_impl->world->environment();
     auto& graph = m_impl->renderer->graph();
 
     std::optional<double> cpuCullMs;
@@ -456,14 +449,14 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     const bool useGpuCull = (m_impl->cullMode == rhi::StaticCullMode::GpuCompute);
     const bool enableShadows =
         m_impl->shadowsEnabled && params.lighting.shadowEnabled && !params.lighting.legacyViewSpace;
-    const bool enableIbl = (m_impl->environment != nullptr);
-    const bool enableSkybox = (m_impl->environment != nullptr && params.sky.renderSkybox);
+    const bool enableIbl = (environment != nullptr);
+    const bool enableSkybox = (environment != nullptr && params.sky.renderSkybox);
 
     const auto runCpuCullAndLightUpload =
         [&](const render::CameraData& camData) -> std::expected<void, core::Error> {
         if (!useGpuCull) {
             const auto cullStart = std::chrono::steady_clock::now();
-            const auto instances = m_impl->scene->instances(false);
+            const auto instances = m_impl->world->instances(false);
             const std::uint32_t cap =
                 (std::min)(m_impl->indirectCapacity, static_cast<std::uint32_t>(instances.size()));
             auto mainResult = render::cpuCullReference(instances, camData.viewProj, cap);
@@ -475,7 +468,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             if (enableShadows) {
                 glm::mat4 lightVp{1.F};
                 std::memcpy(&lightVp, params.lighting.lightViewProj.data(), sizeof(lightVp));
-                const auto casters = m_impl->scene->instances(true);
+                const auto casters = m_impl->world->instances(true);
                 const std::uint32_t casterCap =
                     (std::min)(m_impl->indirectCapacity,
                                static_cast<std::uint32_t>(casters.size()));
@@ -486,22 +479,22 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             cpuCullMs = std::chrono::duration<double, std::milli>(cullEnd - cullStart).count();
         }
 
-        const std::uint32_t specMips =
-            m_impl->environment ? m_impl->environment->specularMipCount() : 0u;
-        const render::PackedLightGpu packedLight =
+        const std::uint32_t specMips = environment ? environment->specularMipCount() : 0u;
+        packedLight =
             render::packLightGpu(params.lighting, camData, params.sky.intensity, specMips);
-        return m_impl->device->buffers().write(lightSlotBuffer, 0u, packedLight.bytes);
+        return {};
     };
 
     const auto makeScenePipelineInputs = [&]() -> render::RenderPipelineInputs {
-        const render::RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
-        const auto importedGeom =
-            m_impl->scene->import(graph, mainCpuDraws, shadowCpuDraws, m_impl->indirectCapacity);
+        const render::RgBufferSyncState ready{
+            rhi::PipelineStage::AllCommands, rhi::AccessFlags::MemoryRead};
+        const auto importedGeom = worldFrame->import(
+            graph, *m_impl->device, mainCpuDraws, shadowCpuDraws, m_impl->indirectCapacity);
 
         render::RenderPipelineInputs pipeInputs{};
         pipeInputs.geometry = importedGeom.main;
         pipeInputs.light =
-            graph.importBuffer("LightGpu", m_impl->device->buffers(), lightSlotBuffer, host);
+            graph.importBuffer("LightGpu", m_impl->device->buffers(), worldFrame->light, ready);
         if (enableShadows) {
             pipeInputs.shadowCasters = importedGeom.casters;
             pipeInputs.shadowView.lightViewProj = params.lighting.lightViewProj;
@@ -512,12 +505,12 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         }
         if (enableIbl) {
             pipeInputs.environment =
-                m_impl->environment->importLighting(graph, params.sky.rotationRadians);
+                worldFrame->environment->importLighting(graph, params.sky.rotationRadians);
             pipeInputs.environmentIntensity = params.sky.intensity;
             pipeInputs.environmentRotation = params.sky.rotationRadians;
         }
         if (enableSkybox) {
-            pipeInputs.skybox = m_impl->environment->importSkybox(graph);
+            pipeInputs.skybox = worldFrame->environment->importSkybox(graph);
         }
         return pipeInputs;
     };
@@ -527,6 +520,22 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         if (auto ok = runCpuCullAndLightUpload(cameraData); !ok) {
             return std::unexpected(ok.error());
         }
+        if (auto waited = m_impl->world->waitForSlot(slotIdx); !waited) {
+            return std::unexpected(waited.error());
+        }
+        auto completed = m_impl->device->queues().refreshCompletedValues();
+        if (!completed) {
+            return std::unexpected(completed.error());
+        }
+        auto preparedWorld = m_impl->world->prepareFrame(slotIdx, packedLight, *completed);
+        if (!preparedWorld) {
+            return std::unexpected(preparedWorld.error());
+        }
+        worldFrame.emplace(std::move(*preparedWorld));
+        m_impl->lastWorldUpdate.mainInstanceBytes = worldFrame->uploaded.mainInstanceBytes;
+        m_impl->lastWorldUpdate.shadowInstanceBytes = worldFrame->uploaded.shadowInstanceBytes;
+        m_impl->lastWorldUpdate.materialBytes = worldFrame->uploaded.materialBytes;
+        m_impl->lastWorldUpdate.lightBytes = worldFrame->uploaded.lightBytes;
         if (editorMode) {
             render::ViewDesc view{};
             view.viewId = 0u;
@@ -707,7 +716,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         captureReq.camera = cameraData;
         captureReq.sceneOutputs = sceneOut.has_value() ? &(*sceneOut) : nullptr;
         captureReq.probeLayout = &m_impl->probeLayout;
-        captureReq.scene = m_impl->scene;
+        captureReq.scene = worldFrame ? worldFrame->scene : nullptr;
         captureReq.indirectCapacity = m_impl->indirectCapacity;
         if (!useGpuCull && cpuVisibleCount.has_value()) {
             captureReq.cpuVisibleCountOverride = *cpuVisibleCount;
@@ -736,6 +745,8 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     if (!submitted) {
         return std::unexpected(submitted.error());
     }
+
+    m_impl->world->onSubmitted(*submitted);
 
     // Stage 5: Post-submit presentation & result collection.
     postAcquireGuard.disarm();
@@ -807,13 +818,13 @@ RuntimeRenderer::replaceStaticScene(const render::StaticRenderInput& input, bool
             "verifyRollback requires AR_ENABLE_TEST_HOOKS"));
 #endif
     }
-    auto candidate = render::SceneResources::create(*m_impl->device, input, m_impl->scene);
+    auto candidate = render::RenderWorld::create(*m_impl->device, input, m_impl->world);
     if (!candidate) {
         core::Error err = candidate.error();
-        if (verifyRollback) {
+        if (verifyRollback && err.message == "Injected candidate scene upload failure") {
             err.category = core::ErrorCategory::OutputFailed;
             err.stage = core::ErrorStage::Output;
-            err.message = "injected failure after first candidate mesh upload";
+            err.message = "injected failure after world candidate resources were prepared";
         }
         if (m_impl->diagnostics) {
             static_cast<void>(m_impl->diagnostics->emit(
@@ -825,7 +836,8 @@ RuntimeRenderer::replaceStaticScene(const render::StaticRenderInput& input, bool
         }
         return std::unexpected(std::move(err));
     }
-    m_impl->scene = std::move(*candidate);
+    m_impl->world = std::move(*candidate);
+    m_impl->lastWorldUpdate = m_impl->world->candidateUploads();
     ++m_impl->staticSceneUploads;
     return {};
 }
@@ -898,7 +910,7 @@ RuntimeRenderer::replaceEnvironment(const rhi::EnvironmentUpload& upload, bool v
 #endif
     }
 
-    auto candidate = render::EnvironmentResources::create(*m_impl->device, upload);
+    auto candidate = m_impl->world->replaceEnvironment(upload);
     if (!candidate) {
         if (m_impl->diagnostics) {
             static_cast<void>(m_impl->diagnostics->emit(
@@ -911,7 +923,6 @@ RuntimeRenderer::replaceEnvironment(const rhi::EnvironmentUpload& upload, bool v
         return std::unexpected(candidate.error());
     }
 
-    m_impl->environment = std::move(*candidate);
     if (m_impl->diagnostics) {
         static_cast<void>(m_impl->diagnostics->emit(
             {core::LogLevel::Info,
@@ -966,6 +977,10 @@ bool RuntimeRenderer::shadowMappingEnabled() const noexcept {
 
 std::uint64_t RuntimeRenderer::staticSceneUploadCount() const noexcept {
     return m_impl->staticSceneUploads;
+}
+
+render::WorldUploadStats RuntimeRenderer::lastWorldUpdateStats() const noexcept {
+    return m_impl->lastWorldUpdate;
 }
 
 rhi::CloseResult RuntimeRenderer::close() {

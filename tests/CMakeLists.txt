@@ -401,7 +401,8 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_mip_chain.cpp
     public_headers/header_render_pipeline.cpp
     public_headers/header_render_renderer.cpp
-    public_headers/header_render_scene_resources.cpp
+    public_headers/header_render_world_upload_stats.cpp
+    public_headers/header_render_render_world.cpp
     public_headers/header_render_static_scene_visibility.cpp
     public_headers/header_platform_window.cpp
     public_headers/header_scene_static_scene.cpp
@@ -713,4 +714,8 @@ set_tests_properties(render-world-mesh-pool-reuse PROPERTIES LABELS gpu TIMEOUT 
 
 add_test(NAME render-world-material-slot-versions COMMAND ar_render_tests "[render-world-material-slot-versions]")
 set_tests_properties(render-world-material-slot-versions PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+
+add_test(NAME render-world-env-transactional-swap COMMAND ar_render_tests "[render-world-env-transactional-swap]")
+set_tests_properties(render-world-env-transactional-swap PROPERTIES LABELS gpu TIMEOUT 120
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")

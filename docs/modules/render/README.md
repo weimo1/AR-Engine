@@ -82,7 +82,7 @@ SkyboxPass 读取主深度、同帧 FrameGpu 与环境 cube，通过 Load/Store 
 | --- | --- | --- |
 | `Renderer` | 每槽命令上下文、arena、每视图 FrameGpu；按输出格式缓存的组合管线 | 槽复用前等待其完成点；先清理 Graph 回调，再 reset arena。关闭先收敛提交，再注销绑定；Device 必须晚于 Renderer 销毁。 |
 | `RenderPipeline` | Cull/Shadow/GBuffer/Lighting/Skybox/Display/Overlay 的 PSO 引用与效果采样器绑定 | 编排主相机和光源独立可见集合；不拥有物理附件；`release` 在 BindingSystem 关闭前执行。 |
-| `SceneResources` | 不可变 CPU 打包结果、GPU 几何/实例/材质及纹理引用 | 完成候选上传后才交给调用方发布；失败释放本次取得的对象，旧版本保持可用；共享几何和同来源同用途纹理。 |
+| `RenderWorld` / `WorldSceneSnapshot` | CPU 候选、逐槽 GPU 表与不可变捕获快照 | 候选失败保旧；各表差分同次提交成功后确认版本；槽复用等待上传和渲染读者。几何与纹理租约由快照保活。 |
 | `RenderGraph` | 本帧虚拟资源、声明、回调与同步计划 | `clear()` 释放回调捕获并使句柄失效，必须早于绑定 arena 的 reset/销毁；提交成功才发布外部终态。 |
 | RHI stores/RetireQueue | 原生资源、录制借用、提交完成点 | 外层析构只使句柄退役，物理释放仍受录制借用和实际队列完成点保护。 |
 
@@ -102,3 +102,6 @@ InstanceUploadPlan 拥有只读数据快照、范围、有效实例数、表身�
 T81 新增 [InstanceBuffers](../../../engine/render/include/render/InstanceBuffers.h) 逐槽 GPU 镜像（本批待独立评审）：借用表与 Device，独占表提交确认；槽完成后按脏区间复制至 DeviceLocal SSBO，增长候选成功提交才发布。消费者提交点必须 recordUse，Graph/跨队列消费需遵守 R5a §7 状态与等待契约。产品接线仍属 T83。
 
 R5a T82 新增 [MeshPool](../../../engine/render/include/render/MeshPool.h) 与 [MaterialPool](../../../engine/render/include/render/MaterialPool.h)：前者按不可变资产 ID/版本分配 Mega Buffer 范围，租约持有资源，首版固定容量且不复用已发布范围；后者以稳定材质索引维护 128B 分槽版本及纹理租约，clone 明确建立独立覆盖。两种记录缓冲共用私有 GpuRecordSlots，RHI 不增加业务接口。当前按用户约定先工程验证及集中提交，DSH 评审延后，未宣称独立 PASS。
+
+
+T83 产品入口已迁至 [RenderWorld](../../../engine/render/include/render/RenderWorld.h)，旧 SceneResources 调用及实现删除。Runtime 只协调候选、槽完成等待、准备与消费者提交；LightPool/EnvironmentPool 是 RenderWorld 内部实现。捕获持有不可变 WorldSceneSnapshot；分槽 GPU 缓冲借用到该槽复用前，Device 必须长于全部世界和帧。取消不撤销已提交的上传，waitForSlot 同时保护上传与渲染消费者。WorldUploadStats 统计成功路径逻辑复制字节，不作为带宽或帧时性能结论。工程验收与集中 DSH 评审分别记录于 TASK.md。

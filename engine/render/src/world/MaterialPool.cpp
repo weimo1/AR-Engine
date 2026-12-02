@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <tuple>
 #include "RenderTestHooks.h"
 #include "assets/StaticAssetCache.h"
 #include "world/GpuRecordSlots.h"
@@ -27,6 +28,7 @@ namespace {
 struct TextureVersion {
     std::shared_ptr<detail::GpuImage> image;
     std::shared_ptr<const assets::StaticMesh> source;
+    std::span<const std::uint8_t> pixels;
 };
 struct MaterialRecord {
     gpu::MaterialGpu value{};
@@ -67,11 +69,78 @@ struct MaterialPool::Impl {
     std::map<std::uint64_t, std::uint32_t> byId;
     std::vector<std::shared_ptr<const MaterialRecord>> current;
     std::map<TextureKey, std::weak_ptr<TextureVersion>> cache;
+    std::multimap<
+        std::tuple<rhi::Format, std::uint32_t, std::uint32_t, std::uint64_t>,
+        std::weak_ptr<TextureVersion>>
+        contentCache;
+    core::Uuid lineage = core::Uuid::generate();
     std::uint64_t revision = 0, textureBytes = 0;
     Impl(rhi::Device& d, std::uint32_t count) : device(d), published(count) {}
 };
 MaterialPool::MaterialPool(std::unique_ptr<Impl> p) : m_impl(std::move(p)) {}
 MaterialPool::~MaterialPool() = default;
+struct MaterialSnapshot::Impl {
+    core::Uuid lineage;
+    std::uint64_t revision;
+    std::vector<gpu::MaterialGpu> rows;
+    std::vector<std::uint64_t> versions;
+    std::vector<rhi::ImageHandle> images;
+    std::vector<std::shared_ptr<const MaterialRecord>> retained;
+};
+MaterialSnapshot::MaterialSnapshot(std::shared_ptr<Impl> p) : m_impl(std::move(p)) {}
+MaterialSnapshot::~MaterialSnapshot() = default;
+core::Uuid MaterialSnapshot::lineage() const noexcept {
+    return m_impl->lineage;
+}
+std::uint64_t MaterialSnapshot::revision() const noexcept {
+    return m_impl->revision;
+}
+std::span<const gpu::MaterialGpu> MaterialSnapshot::rows() const noexcept {
+    return m_impl->rows;
+}
+std::span<const std::uint64_t> MaterialSnapshot::rowRevisions() const noexcept {
+    return m_impl->versions;
+}
+std::span<const rhi::ImageHandle> MaterialSnapshot::images() const noexcept {
+    return m_impl->images;
+}
+std::shared_ptr<const MaterialSnapshot> MaterialPool::snapshot() const {
+    const auto& s = *m_impl;
+    s.thread.assertOwnerThread();
+    auto p = std::make_shared<MaterialSnapshot::Impl>();
+    p->lineage = s.lineage;
+    p->revision = s.revision;
+    p->retained = s.current;
+    for (const auto& r : s.current) {
+        p->rows.push_back(r->value);
+        p->versions.push_back(r->revision);
+        for (const auto& t : r->textures) {
+            if (t && std::ranges::find(p->images, t->image->handle) == p->images.end()) {
+                p->images.push_back(t->image->handle);
+            }
+        }
+    }
+    return std::shared_ptr<const MaterialSnapshot>(new MaterialSnapshot(std::move(p)));
+}
+std::expected<std::unique_ptr<MaterialPool>, core::Error> MaterialPool::fork(bool keep) const {
+    const auto& s = *m_impl;
+    s.thread.assertOwnerThread();
+    auto made = create(s.device, static_cast<std::uint32_t>(s.published.size()));
+    if (!made) {
+        return std::unexpected(made.error());
+    }
+    auto& p = *(*made)->m_impl;
+    p.cache = s.cache;
+    p.contentCache = s.contentCache;
+    p.textureBytes = s.textureBytes;
+    if (keep) {
+        p.byId = s.byId;
+        p.current = s.current;
+        p.revision = s.revision;
+        p.lineage = s.lineage;
+    }
+    return made;
+}
 std::expected<std::unique_ptr<MaterialPool>, core::Error>
 MaterialPool::create(rhi::Device& d, std::uint32_t count) {
     auto p = std::make_unique<Impl>(d, count);
@@ -124,6 +193,7 @@ MaterialPool::upsert(std::uint64_t id, const StaticDrawMaterial& material) {
         return detail::GpuRecordSlots::error("Invalid material identity, factors or revision");
     }
     std::erase_if(p.cache, [](const auto& entry) { return entry.second.expired(); });
+    std::erase_if(p.contentCache, [](const auto& entry) { return entry.second.expired(); });
     auto index = indexOf(id);
     if (!index && p.current.size() >= std::numeric_limits<std::uint32_t>::max()) {
         return detail::GpuRecordSlots::error("Material row capacity exhausted");
@@ -166,6 +236,20 @@ MaterialPool::upsert(std::uint64_t id, const StaticDrawMaterial& material) {
         const TextureKey key{material.source.get(), role};
         auto& weak = p.cache[key];
         auto texture = weak.lock();
+        const auto format =
+            role == 0 || role == 3 ? rhi::Format::Rgba8Srgb : rhi::Format::Rgba8Unorm;
+        const auto contentKey = std::tuple{
+            format, width, height, texture ? 0ull : core::hashBytes(std::as_bytes(bytes))};
+        if (!texture) {
+            auto [first, last] = p.contentCache.equal_range(contentKey);
+            for (auto it = first; it != last; ++it) {
+                auto candidate = it->second.lock();
+                if (candidate && std::ranges::equal(candidate->pixels, bytes)) {
+                    texture = std::move(candidate);
+                    break;
+                }
+            }
+        }
         if (!texture) {
             rhi::ImageDesc desc{};
             desc.width = width;
@@ -180,9 +264,11 @@ MaterialPool::upsert(std::uint64_t id, const StaticDrawMaterial& material) {
             texture = std::make_shared<TextureVersion>();
             texture->image = *image;
             texture->source = material.source;
-            weak = texture;
+            texture->pixels = bytes;
+            p.contentCache.emplace(contentKey, texture);
             newBytes += bytes.size();
         }
+        weak = texture;
         slots[role] = texture->image->binding.shaderIndex;
         record->textures[role] = std::move(texture);
     }

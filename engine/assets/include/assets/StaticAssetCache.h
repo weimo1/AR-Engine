@@ -15,6 +15,7 @@ namespace ar::assets {
 struct StaticVertex {
     std::array<float, 3> position;
     std::array<float, 2> uv;
+    bool operator==(const StaticVertex&) const = default;
 };
 
 struct TexturePixels {
@@ -22,6 +23,7 @@ struct TexturePixels {
     std::uint32_t height = 0;
     std::vector<std::uint8_t> rgba;
     std::filesystem::path source;
+    bool operator==(const TexturePixels&) const = default;
 };
 
 struct OpaqueMaterial {
@@ -45,6 +47,7 @@ struct OpaqueMaterial {
     // Shared TEXCOORD_0 transform: (scaleU, scaleV, offsetU, offsetV).
     std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
     float alphaCutoff = 0.5F;
+    bool operator==(const OpaqueMaterial&) const = default;
 };
 
 struct StaticMesh {
@@ -61,6 +64,7 @@ struct StaticMesh {
     // Empty for the opaque mode's implicit white texture.
     std::filesystem::path baseColorSource;
     OpaqueMaterial material;
+    bool operator==(const StaticMesh&) const = default;
 };
 
 enum class AssetStage { Resolve, Read, Parse, Geometry, Decode, Material };

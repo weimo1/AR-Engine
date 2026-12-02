@@ -23,10 +23,19 @@ private:
 // Owner-thread append-only geometry pool. Device outlives this object and every lease.
 // GPU consumers use Graphics only.
 // Capacities are element counts; exhaustion preserves all published ranges. No range recycling.
+struct MeshPoolCapacity {
+    std::uint32_t vertices = 0, indices = 0, usedVertices = 0, usedIndices = 0;
+};
 class MeshPool {
 public:
     static std::expected<std::unique_ptr<MeshPool>, core::Error>
     create(rhi::Device&, std::uint32_t vertexCapacity, std::uint32_t indexCapacity);
+    // Candidate cache shares buffers and their append-only allocator with sibling candidates.
+    // Failed pre-submit reservations roll back; published ranges are never recycled.
+    [[nodiscard]] std::expected<std::unique_ptr<MeshPool>, core::Error> fork() const;
+    [[nodiscard]] MeshPoolCapacity capacity() const noexcept;
+    [[nodiscard]] rhi::BufferHandle vertices() const noexcept;
+    [[nodiscard]] rhi::BufferHandle indices() const noexcept;
     ~MeshPool();
     MeshPool(const MeshPool&) = delete;
     MeshPool& operator=(const MeshPool&) = delete;

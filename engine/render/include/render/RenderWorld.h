@@ -1,0 +1,77 @@
+#pragma once
+#include "render/WorldUploadStats.h"
+#include "render/EnvironmentResources.h"
+#include "render/InstanceTable.h"
+#include "render/StaticRenderInput.h"
+#include "render/ViewPreparation.h"
+namespace ar::render {
+struct SceneGeometryViews {
+    SceneGeometryInputs main{}, casters{};
+};
+// Frozen capture/culling metadata, independent of later edits and frame-slot reuse.
+class WorldSceneSnapshot {
+public:
+    ~WorldSceneSnapshot();
+    [[nodiscard]] std::span<const gpu::InstanceGpu> instances(bool casters = false) const noexcept;
+    [[nodiscard]] std::span<const std::uint64_t> objectIds() const noexcept;
+
+private:
+    friend class RenderWorld;
+    friend struct WorldFrame;
+    struct Impl;
+    explicit WorldSceneSnapshot(std::shared_ptr<Impl>);
+    std::shared_ptr<Impl> m_impl;
+};
+
+struct WorldFrame {
+    std::uint32_t slot = 0;
+    std::shared_ptr<const WorldSceneSnapshot> scene;
+    std::shared_ptr<const EnvironmentResources> environment;
+    rhi::BufferHandle mainInstances{}, shadowInstances{}, materials{}, light{};
+    rhi::SyncPoint ready{};
+    WorldUploadStats uploaded{};
+    // Borrowed buffer handles until this slot is reused. Build/submit before cancel/onSubmitted.
+    [[nodiscard]] SceneGeometryViews import(
+        RenderGraph&,
+        rhi::Device&,
+        std::span<const SceneDrawCommand> mainDraws,
+        std::span<const SceneDrawCommand> shadowDraws,
+        std::uint32_t capacity) const;
+};
+// CPU candidate publication plus a shared per-slot GPU world. Device outlives every world/frame.
+// Owner thread; one active prepared frame across all candidate branches at a time.
+class RenderWorld {
+public:
+    static std::expected<std::shared_ptr<RenderWorld>, core::Error> create(rhi::Device&);
+    static std::expected<std::shared_ptr<RenderWorld>, core::Error> create(
+        rhi::Device&, const StaticRenderInput&, std::shared_ptr<const RenderWorld> previous = {});
+    ~RenderWorld();
+    RenderWorld(const RenderWorld&) = delete;
+    RenderWorld& operator=(const RenderWorld&) = delete;
+    [[nodiscard]] bool hasScene() const noexcept;
+    [[nodiscard]] std::shared_ptr<const WorldSceneSnapshot> snapshot() const noexcept;
+    [[nodiscard]] std::span<const gpu::InstanceGpu> instances(bool casters = false) const noexcept;
+    [[nodiscard]] std::span<const std::uint64_t> objectIds() const noexcept;
+    [[nodiscard]] std::optional<RenderInstanceHandle> findInstance(std::uint64_t) const;
+    [[nodiscard]] WorldUploadStats candidateUploads() const noexcept;
+    // Copies for all changed pools go into one Graphics submission; metadata/CPU versions commit
+    // together after submit succeeds. Abort before submit leaves the prior complete slot intact.
+    [[nodiscard]] std::expected<WorldFrame, core::Error> prepareFrame(
+        std::uint32_t slot,
+        const PackedLightGpu&,
+        std::span<const std::uint64_t, rhi::kMaxPhysicalQueues> completed);
+    // Includes upload-only submissions left by cancelled render frames; never waits Device idle.
+    [[nodiscard]] std::expected<void, core::Error> waitForSlot(std::uint32_t slot);
+    void onSubmitted(rhi::SyncPoint) noexcept;
+    void cancelFrame() noexcept;
+    [[nodiscard]] std::expected<WorldFrame, core::Error> publishedFrame(std::uint32_t) const;
+    [[nodiscard]] std::shared_ptr<const EnvironmentResources> environment() const noexcept;
+    [[nodiscard]] std::expected<void, core::Error>
+    replaceEnvironment(const rhi::EnvironmentUpload&);
+
+private:
+    struct Impl;
+    explicit RenderWorld(std::unique_ptr<Impl>);
+    std::unique_ptr<Impl> m_impl;
+};
+} // namespace ar::render

@@ -11,7 +11,7 @@
 #include "core/Error.h"
 #include "render/RenderGraph.h"
 #include "render/RenderPipeline.h"
-#include "render/SceneResources.h"
+#include "render/RenderWorld.h"
 #include "render/View.h"
 #include "rhi/Buffer.h"
 #include "rhi/Device.h"
@@ -31,7 +31,7 @@ struct CaptureRequest {
     CameraData camera{};
     const RenderPipelineOutputs* sceneOutputs = nullptr;
     const rhi::AttachmentProbeLayout* probeLayout = nullptr;
-    std::shared_ptr<const SceneResources> scene{};
+    std::shared_ptr<const WorldSceneSnapshot> scene{};
     std::uint32_t indirectCapacity = 0u;
     std::optional<std::uint32_t> cpuVisibleCountOverride{};
 };
@@ -75,7 +75,7 @@ struct CaptureTicket {
     std::uint64_t indirectCmdsOffset = 0u;
     std::uint32_t indirectReadCapacity = 0u;
     std::optional<std::uint32_t> cpuVisibleCountOverride{};
-    std::shared_ptr<const SceneResources> scene{};
+    std::shared_ptr<const WorldSceneSnapshot> scene{};
     bool submitted = false;
 
     [[nodiscard]] bool valid() const noexcept {
@@ -112,7 +112,7 @@ public:
 
     // Waits on the ticket's SyncPoint, reads back and decodes RGBA (with BGRA swizzle), raw GBuffer
     // probes (preserving sceneExtent), and indirect visibility IDs (against the ticket's frozen
-    // SceneResources snapshot), then retires the readback buffer.
+    // world scene snapshot), then retires the readback buffer.
     [[nodiscard]] std::expected<CaptureResult, core::Error>
     waitAndDecode(rhi::Device& device, CaptureTicket& ticket);
 

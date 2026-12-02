@@ -623,8 +623,11 @@ int wmain(int argc, wchar_t** argv) {
                 std::expected<void, ar::core::Error> change;
                 if (presented == 1) {
                     auto rejected = (*session)->openStaticScene(*options->sceneCandidate, true);
-                    if (rejected || rejected.error().message !=
-                                        "injected failure after first candidate mesh upload") {
+                    if (rejected ||
+                        (rejected.error().message !=
+                             "injected failure after first candidate mesh upload" &&
+                         rejected.error().message !=
+                             "injected failure after world candidate resources were prepared")) {
                         std::fputs("expected failure after first candidate mesh upload\n", stderr);
                         closeAndReport(**session);
                         return 1;

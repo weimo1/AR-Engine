@@ -1,5 +1,6 @@
 #pragma once
 #include <optional>
+#include "core/Uuid.h"
 #include <span>
 #include "MaterialGpu.h"
 #include "render/StaticSceneDrawData.h"
@@ -8,6 +9,22 @@ namespace ar::rhi {
 class Device;
 }
 namespace ar::render {
+// Immutable row/texture lease set for a complete world version.
+class MaterialSnapshot {
+public:
+    ~MaterialSnapshot();
+    [[nodiscard]] core::Uuid lineage() const noexcept;
+    [[nodiscard]] std::uint64_t revision() const noexcept;
+    [[nodiscard]] std::span<const gpu::MaterialGpu> rows() const noexcept;
+    [[nodiscard]] std::span<const std::uint64_t> rowRevisions() const noexcept;
+    [[nodiscard]] std::span<const rhi::ImageHandle> images() const noexcept;
+
+private:
+    friend class MaterialPool;
+    struct Impl;
+    explicit MaterialSnapshot(std::shared_ptr<Impl>);
+    std::shared_ptr<Impl> m_impl;
+};
 struct MaterialBufferView {
     rhi::BufferHandle buffer{};
     std::uint32_t capacity = 0, materialCount = 0;
@@ -26,6 +43,9 @@ class MaterialPool {
 public:
     static std::expected<std::unique_ptr<MaterialPool>, core::Error>
     create(rhi::Device&, std::uint32_t frameSlots);
+    [[nodiscard]] std::expected<std::unique_ptr<MaterialPool>, core::Error>
+    fork(bool keepRecords = true) const;
+    [[nodiscard]] std::shared_ptr<const MaterialSnapshot> snapshot() const;
     ~MaterialPool();
     MaterialPool(const MaterialPool&) = delete;
     MaterialPool& operator=(const MaterialPool&) = delete;

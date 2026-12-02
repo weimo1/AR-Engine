@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include "render/InstanceBuffers.h"
+#include "render/RenderWorld.h"
 #include "render/MeshPool.h"
 #include "render/MaterialPool.h"
 #include "assets/StaticAssetCache.h"
@@ -389,6 +390,154 @@ TEST_CASE(
         CHECK_FALSE((*pool)->clone(10, 20));
         CHECK_FALSE((*pool)->upsert(0, desc));
         pool->reset();
+        h.close();
+    }
+}
+
+TEST_CASE(
+    "World submits all pools together and keeps frozen captures",
+    "[render-world-env-transactional-swap]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        Harness h(backend, "world");
+        {
+            render::StaticRenderInput input{};
+            auto source = triangle();
+            for (std::uint64_t id = 1; id <= 2; ++id) {
+                render::StaticDraw d{};
+                d.objectId = id;
+                d.mesh = source;
+                d.castShadows = id == 1;
+                d.materialId = 7;
+                d.materialOverride = render::MaterialOverride{};
+                glm::mat4 model{1.F};
+                std::memcpy(d.modelMatrix.data(), &model, 64);
+                input.draws.push_back(d);
+            }
+            auto original = render::RenderWorld::create(*h.device, input);
+            REQUIRE(original);
+            render::PackedLightGpu light{};
+            auto prepare = [&](auto& world, std::uint32_t slot) {
+                auto done = h.device->queues().refreshCompletedValues();
+                REQUIRE(done);
+                return world->prepareFrame(slot, light, *done);
+            };
+            auto first = prepare(*original, 0);
+            REQUIRE(first);
+            (*original)->cancelFrame();
+            REQUIRE((*original)->waitForSlot(0));
+            auto slow = prepare(*original, 1);
+            REQUIRE(slow);
+            (*original)->cancelFrame();
+            REQUIRE((*original)->waitForSlot(1));
+            auto handle = (*original)->findInstance(1);
+            auto frozen = (*original)->snapshot();
+            input.draws[0].modelMatrix[12] = .25F;
+            for (auto& d : input.draws) {
+                d.materialOverride->roughnessFactor = .3F;
+            }
+            auto edited = render::RenderWorld::create(*h.device, input, *original);
+            REQUIRE(edited);
+            CHECK((*edited)->findInstance(1) == handle);
+            CHECK((*edited)->candidateUploads().geometryBytes == 0);
+            CHECK((*edited)->candidateUploads().textureBytes == 0);
+            render::detail::failNextWorldAfterMaterialForTesting();
+            CHECK_FALSE(prepare(*edited, 0));
+            auto old = (*edited)->publishedFrame(0);
+            REQUIRE(old);
+            CHECK(old->scene == frozen);
+            auto before = readBytes(h, old->mainInstances, 0, 160);
+            gpu::InstanceGpu v{};
+            std::memcpy(&v, before.data(), 160);
+            CHECK(v.modelMatrix[3].x == 0);
+            auto mat = readBytes(h, old->materials, 0, 128);
+            gpu::MaterialGpu m{};
+            std::memcpy(&m, mat.data(), 128);
+            CHECK(m.metallicRoughnessAoCutoff.y == 1);
+            auto retry = prepare(*edited, 0);
+            REQUIRE(retry);
+            CHECK(retry->uploaded.mainInstanceBytes == 160);
+            CHECK(retry->uploaded.shadowInstanceBytes == 160);
+            CHECK(retry->uploaded.materialBytes == 128);
+            CHECK(retry->uploaded.lightBytes == 0);
+            CHECK_FALSE(render::RenderWorld::create(*h.device, input, *edited));
+            auto point = h.device->queues().submitEmptySignal(rhi::QueueType::Graphics);
+            REQUIRE(point);
+            (*edited)->onSubmitted(*point);
+            REQUIRE(h.device->queues().wait(*point));
+            auto data = readBytes(h, retry->mainInstances, 0, 160);
+            std::memcpy(&v, data.data(), 160);
+            CHECK(v.modelMatrix[3].x == .25F);
+            data = readBytes(h, slow->mainInstances, 0, 160);
+            std::memcpy(&v, data.data(), 160);
+            CHECK(v.modelMatrix[3].x == 0);
+            CHECK(frozen->instances()[0].modelMatrix[3].x == 0);
+            auto oldBranch = prepare(*original, 0);
+            REQUIRE(oldBranch);
+            (*original)->cancelFrame();
+            REQUIRE(h.device->queues().wait(oldBranch->ready));
+            data = readBytes(h, oldBranch->mainInstances, 0, 160);
+            std::memcpy(&v, data.data(), 160);
+            CHECK(v.modelMatrix[3].x == 0);
+            retry = prepare(*edited, 0);
+            REQUIRE(retry);
+            (*edited)->cancelFrame();
+            REQUIRE(h.device->queues().wait(retry->ready));
+            std::array<std::uint16_t, 24> cube{};
+            cube.fill(0x3800);
+            std::array<std::uint16_t, 2> lut{0x3800, 0x3800};
+            rhi::EnvironmentUpload env{};
+            env.diffuseExtent = env.specularExtent = env.specularMipCount = env.brdfExtent = 1;
+            env.diffuse = cube;
+            env.specular = cube;
+            env.brdf = lut;
+            REQUIRE((*edited)->replaceEnvironment(env));
+            auto environment = (*edited)->environment();
+            REQUIRE(environment);
+            render::detail::failNextEnvironmentUploadForTesting();
+            CHECK_FALSE((*edited)->replaceEnvironment(env));
+            CHECK((*edited)->environment() == environment);
+            auto stable = prepare(*edited, 0);
+            REQUIRE(stable);
+            CHECK(stable->environment == environment);
+            CHECK(stable->uploaded.mainInstanceBytes == 0);
+            CHECK(stable->uploaded.materialBytes == 0);
+            (*edited)->cancelFrame();
+            auto bad = input;
+            bad.draws[0].mesh.reset();
+            CHECK_FALSE(render::RenderWorld::create(*h.device, bad, *edited));
+            REQUIRE(h.device->queues().waitIdle());
+        }
+        h.close();
+    }
+}
+
+TEST_CASE("Sibling mesh candidates never overwrite each other", "[render-world-mesh-pool-reuse]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        Harness h(backend, "mesh-forks");
+        {
+            auto base = render::MeshPool::create(*h.device, 9, 9);
+            REQUIRE(base);
+            auto first = (*base)->acquire(core::Uuid::generate(), 1, triangle());
+            REQUIRE(first);
+            auto left = (*base)->fork();
+            auto right = (*base)->fork();
+            REQUIRE(left);
+            REQUIRE(right);
+            auto a = triangle();
+            a->vertices[0].position[0] = .25F;
+            auto b = triangle();
+            b->vertices[0].position[0] = .75F;
+            auto la = (*left)->acquire(core::Uuid::generate(), 1, a);
+            REQUIRE(la);
+            auto before = readBytes(h, (*la)->vertices(), (*la)->range().vertexOffset * 48, 144);
+            auto lb = (*right)->acquire(core::Uuid::generate(), 1, b);
+            REQUIRE(lb);
+            CHECK((*la)->range().vertexOffset != (*lb)->range().vertexOffset);
+            CHECK((*la)->range().firstIndex != (*lb)->range().firstIndex);
+            CHECK(readBytes(h, (*la)->vertices(), (*la)->range().vertexOffset * 48, 144) == before);
+        }
         h.close();
     }
 }

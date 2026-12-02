@@ -6,8 +6,8 @@
 
 namespace ar::render::detail {
 
-// Forces the next SceneResources::create() call to fail after staging candidate GPU uploads
-// (before commit), verifying transactional rollback without exposing test flags in public headers.
+// Rejects the next RenderWorld CPU candidate after its resources are prepared; previous world
+// remains authoritative. The frame transaction has a separate post-material recording hook.
 void failNextSceneUploadForTesting() noexcept;
 
 // Counts non-empty AsyncUploader::flush() commits issued by render::detail::UploadBatch.
@@ -22,6 +22,7 @@ void failNextInstanceSubmitForTesting() noexcept;
 void failNextMeshUploadForTesting() noexcept;
 void failNextMaterialTextureUploadForTesting() noexcept;
 void failNextMaterialSubmitForTesting() noexcept;
+void failNextWorldAfterMaterialForTesting() noexcept;
 
 // Forces the next Renderer::close() queue wait to fail, verifying local resource cleanup still
 // completes before Device::close().

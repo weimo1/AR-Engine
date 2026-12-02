@@ -79,6 +79,9 @@ public:
         }
         return {};
     }
+    rhi::SyncPointSet lastUse(std::uint32_t i) const {
+        return slots[i].uses;
+    }
     bool needsFull(std::uint32_t i, std::uint32_t count) const {
         return !slots[i].allocation || count > slots[i].allocation->capacity;
     }
@@ -91,15 +94,25 @@ public:
         slots[i].uses.record(point);
         return {};
     }
-    std::expected<RecordBufferUpdate, core::Error> upload(
+    struct Prepared {
+        GpuRecordSlots* owner = nullptr;
+        std::uint32_t index = 0, count = 0;
+        std::uint64_t revision = 0, bytes = 0;
+        bool full = false;
+        std::unique_ptr<Allocation> candidate;
+    };
+    std::expected<Prepared, core::Error> stage(
+        rhi::CommandContext& cmd,
         std::uint32_t i,
         std::uint32_t count,
         std::uint64_t revision,
         std::span<const std::byte> bytes,
         std::span<const rhi::BufferCopyRegion> copies,
         bool full,
-        std::span<const std::uint64_t, rhi::kMaxPhysicalQueues> completed,
-        bool rejectBeforeSubmit = false) {
+        std::span<const std::uint64_t, rhi::kMaxPhysicalQueues> completed) {
+        if (!cmd.isRecording() || cmd.queueType() != rhi::QueueType::Graphics) {
+            return error("Record transaction requires recording Graphics context");
+        }
         if (auto w = writable(i, completed); !w) {
             return std::unexpected(w.error());
         }
@@ -153,15 +166,6 @@ public:
                 return std::unexpected(wrote.error());
             }
         }
-        if (auto begun = commands->begin(); !begun) {
-            return std::unexpected(begun.error());
-        }
-        struct Guard {
-            rhi::CommandContext& cmd;
-            ~Guard() {
-                cmd.discard();
-            }
-        } guard{*commands};
         if (!copies.empty()) {
             rhi::BufferBarrier before{
                 target.storage.handle,
@@ -171,8 +175,8 @@ public:
                 rhi::AccessFlags::MemoryRead | rhi::AccessFlags::MemoryWrite,
                 rhi::PipelineStage::Copy,
                 rhi::AccessFlags::TransferWrite};
-            commands->barrier({&before, 1}, {});
-            commands->copyBuffer(target.staging.handle, target.storage.handle, copies);
+            cmd.barrier({&before, 1}, {});
+            cmd.copyBuffer(target.staging.handle, target.storage.handle, copies);
             rhi::BufferBarrier after{
                 target.storage.handle,
                 0,
@@ -181,7 +185,41 @@ public:
                 rhi::AccessFlags::TransferWrite,
                 rhi::PipelineStage::AllCommands,
                 rhi::AccessFlags::MemoryRead};
-            commands->barrier({&after, 1}, {});
+            cmd.barrier({&after, 1}, {});
+        }
+        return Prepared{this, i, count, revision, bytes.size(), full, std::move(candidate)};
+    }
+    RecordBufferUpdate commit(Prepared&& p, rhi::SyncPoint point) noexcept {
+        auto& slot = slots[p.index];
+        if (p.candidate) {
+            slot.allocation = std::move(p.candidate);
+        }
+        slot.uses.record(point);
+        slot.count = p.count;
+        slot.revision = p.revision;
+        return {*view(p.index), point, p.bytes, p.full};
+    }
+    std::expected<RecordBufferUpdate, core::Error> upload(
+        std::uint32_t i,
+        std::uint32_t count,
+        std::uint64_t revision,
+        std::span<const std::byte> bytes,
+        std::span<const rhi::BufferCopyRegion> copies,
+        bool full,
+        std::span<const std::uint64_t, rhi::kMaxPhysicalQueues> completed,
+        bool rejectBeforeSubmit = false) {
+        if (auto begin = commands->begin(); !begin) {
+            return std::unexpected(begin.error());
+        }
+        struct Guard {
+            rhi::CommandContext& cmd;
+            ~Guard() {
+                cmd.discard();
+            }
+        } guard{*commands};
+        auto prepared = stage(*commands, i, count, revision, bytes, copies, full, completed);
+        if (!prepared) {
+            return std::unexpected(prepared.error());
         }
         if (rejectBeforeSubmit) {
             return error("Injected record upload rejection before queue submit");
@@ -190,13 +228,7 @@ public:
         if (!submitted) {
             return std::unexpected(submitted.error());
         }
-        if (candidate) {
-            slot.allocation = std::move(candidate);
-        }
-        slot.uses.record(*submitted);
-        slot.count = count;
-        slot.revision = revision;
-        return RecordBufferUpdate{*view(i), *submitted, bytes.size(), full};
+        return commit(std::move(*prepared), *submitted);
     }
 };
 } // namespace ar::render::detail

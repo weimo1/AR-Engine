@@ -125,6 +125,20 @@ InstanceUploadPlan& InstanceUploadPlan::operator=(InstanceUploadPlan&& other) no
 }
 InstanceTable::InstanceTable(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
 InstanceTable::~InstanceTable() = default;
+std::unique_ptr<InstanceTable> InstanceTable::fork() const {
+    const auto& s = *m_impl;
+    s.thread.assertOwnerThread();
+    auto p = std::make_unique<Impl>(frameSlots());
+    p->identities = s.identities;
+    p->byId = s.byId;
+    p->models = s.models;
+    p->normals = s.normals;
+    p->bounds = s.bounds;
+    p->draws = s.draws;
+    p->committed = s.committed;
+    p->revision = s.revision;
+    return std::unique_ptr<InstanceTable>(new InstanceTable(std::move(p)));
+}
 std::expected<std::unique_ptr<InstanceTable>, core::Error>
 InstanceTable::create(std::uint32_t slots) {
     if (slots == 0) {

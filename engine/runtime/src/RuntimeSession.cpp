@@ -1162,6 +1162,10 @@ std::uint32_t RuntimeSession::activeInstanceCount() const noexcept {
     return m_impl->closed ? 0u : m_impl->activeInstanceCount;
 }
 
+render::WorldUploadStats RuntimeSession::lastWorldUpdateStats() const noexcept {
+    return m_impl->modern ? m_impl->modern->lastWorldUpdateStats() : render::WorldUploadStats{};
+}
+
 std::uint64_t RuntimeSession::staticSceneUploadCount() const noexcept {
     if (m_impl->modern) {
         return m_impl->modern->staticSceneUploadCount();

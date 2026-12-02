@@ -64,6 +64,8 @@ class InstanceTable {
 public:
     static std::expected<std::unique_ptr<InstanceTable>, core::Error>
     create(std::uint32_t frameSlots);
+    // Explicit CPU candidate fork preserves handles and baselines, with a new plan-owner UUID.
+    [[nodiscard]] std::unique_ptr<InstanceTable> fork() const;
     ~InstanceTable();
     InstanceTable(const InstanceTable&) = delete;
     InstanceTable& operator=(const InstanceTable&) = delete;

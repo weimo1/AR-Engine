@@ -45,15 +45,46 @@ struct MeshPool::Impl {
     rhi::Device& device;
     core::ThreadOwnerGuard thread;
     std::shared_ptr<detail::GpuBuffer> vertices, indices;
-    rhi::SpanAllocator vertexSpans, indexSpans;
+    std::shared_ptr<rhi::SpanAllocator> vertexSpans, indexSpans;
     std::unique_ptr<rhi::CommandContext> commands;
     std::map<std::pair<core::Uuid, std::uint64_t>, std::shared_ptr<const MeshAllocation>> cache;
     std::uint64_t uploaded = 0;
     Impl(rhi::Device& d, std::uint32_t v, std::uint32_t i)
-        : device(d), vertexSpans(v), indexSpans(i) {}
+        : device(d), vertexSpans(std::make_shared<rhi::SpanAllocator>(v)),
+          indexSpans(std::make_shared<rhi::SpanAllocator>(i)) {}
 };
 MeshPool::MeshPool(std::unique_ptr<Impl> p) : m_impl(std::move(p)) {}
 MeshPool::~MeshPool() = default;
+rhi::BufferHandle MeshPool::vertices() const noexcept {
+    return m_impl->vertices->handle;
+}
+rhi::BufferHandle MeshPool::indices() const noexcept {
+    return m_impl->indices->handle;
+}
+MeshPoolCapacity MeshPool::capacity() const noexcept {
+    return {
+        static_cast<std::uint32_t>(m_impl->vertexSpans->capacity()),
+        static_cast<std::uint32_t>(m_impl->indexSpans->capacity()),
+        static_cast<std::uint32_t>(m_impl->vertexSpans->usedBytes()),
+        static_cast<std::uint32_t>(m_impl->indexSpans->usedBytes())};
+}
+std::expected<std::unique_ptr<MeshPool>, core::Error> MeshPool::fork() const {
+    const auto& s = *m_impl;
+    s.thread.assertOwnerThread();
+    auto p = std::make_unique<Impl>(s.device, 0, 0);
+    p->vertices = s.vertices;
+    p->indices = s.indices;
+    p->vertexSpans = s.vertexSpans;
+    p->indexSpans = s.indexSpans;
+    p->cache = s.cache;
+    p->uploaded = s.uploaded;
+    auto cmd = s.device.createCommandContext();
+    if (!cmd) {
+        return std::unexpected(cmd.error());
+    }
+    p->commands = std::move(*cmd);
+    return std::unique_ptr<MeshPool>(new MeshPool(std::move(p)));
+}
 std::expected<std::unique_ptr<MeshPool>, core::Error>
 MeshPool::create(rhi::Device& device, std::uint32_t v, std::uint32_t i) {
     if (!v || !i || v > std::uint32_t(std::numeric_limits<std::int32_t>::max())) {
@@ -108,7 +139,7 @@ std::expected<std::shared_ptr<const MeshAllocation>, core::Error> MeshPool::acqu
     if (!local) {
         return std::unexpected(local.error());
     }
-    auto v = p.vertexSpans.allocate(vertices.size(), 1);
+    auto v = p.vertexSpans->allocate(vertices.size(), 1);
     if (!v) {
         return std::unexpected(v.error());
     }
@@ -127,8 +158,8 @@ std::expected<std::shared_ptr<const MeshAllocation>, core::Error> MeshPool::acqu
                 }
             }
         }
-    } reserved{p.vertexSpans, p.indexSpans, *v};
-    auto i = p.indexSpans.allocate(indices.size(), 1);
+    } reserved{*p.vertexSpans, *p.indexSpans, *v};
+    auto i = p.indexSpans->allocate(indices.size(), 1);
     if (!i) {
         return std::unexpected(i.error());
     }

@@ -55,7 +55,8 @@ EXPECTED_STEMS = (
     "header_render_mip_chain",
     "header_render_pipeline",
     "header_render_renderer",
-    "header_render_scene_resources",
+    "header_render_world_upload_stats",
+    "header_render_render_world",
     "header_platform_window",
 )
 

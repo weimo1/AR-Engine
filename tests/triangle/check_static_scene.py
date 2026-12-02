@@ -104,8 +104,9 @@ def run(executable: str, output_root: Path, config: str, verifier: str) -> None:
             raise RuntimeError("static scene Vulkan Validation error")
         changes = [event["message"] for event in events
                    if event["event_id"] in {"rhi.static-scene.ready", "rhi.static-scene.rollback"}]
-        if changes != ["draws=2", "injected failure after first candidate mesh upload",
-                       "draws=2", "draws=3"]:
+        rollback_messages = {"injected failure after first candidate mesh upload",
+                             "injected failure after world candidate resources were prepared"}
+        if len(changes) != 4 or changes[1] not in rollback_messages or changes[::2] != ["draws=2", "draws=2"] or changes[3] != "draws=3":
             raise RuntimeError(f"unexpected scene transaction order: {changes}")
 
 

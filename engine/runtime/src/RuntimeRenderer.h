@@ -10,6 +10,7 @@
 #include "core/Diagnostics.h"
 #include "core/Error.h"
 #include "render/StaticRenderInput.h"
+#include "render/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
 #include "rhi/EnvironmentUpload.h"
 #include "rhi/FrameTimings.h"
@@ -38,7 +39,7 @@ struct FrameParams {
 
 // Modern RenderGraph-backed runtime renderer composing rhi::Device, rhi::Swapchain,
 // render::Renderer, and peer render components (ViewportTargets, OverlayResources,
-// FrameCapture, FrameTelemetry, SceneResources, EnvironmentResources).
+// FrameCapture, FrameTelemetry, RenderWorld).
 class RuntimeRenderer {
 public:
     static std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> open(
@@ -79,6 +80,8 @@ public:
     drainCompletedGpuTimings();
     [[nodiscard]] bool shadowMappingEnabled() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
+
+    [[nodiscard]] render::WorldUploadStats lastWorldUpdateStats() const noexcept;
 
     rhi::CloseResult close();
 

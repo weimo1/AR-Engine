@@ -15,12 +15,12 @@ add_library(ar_render STATIC
     src/frame/ViewPreparation.cpp
     src/frame/ViewportTargets.cpp
     src/world/EnvironmentResources.cpp
+    src/world/RenderWorld.cpp
     src/world/MeshPool.cpp
     src/world/MaterialPool.cpp
     src/world/InstanceBuffers.cpp
     src/world/InstanceTable.cpp
     src/world/GpuResources.cpp
-    src/world/SceneResources.cpp
     src/graph/RgCompiler.cpp
     src/graph/RgExecutor.cpp
     src/graph/RgResources.cpp

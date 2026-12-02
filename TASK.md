@@ -332,7 +332,8 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 验收：`render-world-dirty-slot-partial-upload`、`render-world-multiframe-no-hazard`，Heap/Set 真机读回及 Sync Validation 零错误。
 - [x] T82 MeshPool / MaterialPool：共享几何和逐槽材质版本。
   - 工程结果：资产 ID/版本几何租约、范围失败回滚、稳定材质索引、独立覆盖、128B 分槽差分及旧纹理保活已实现；新增两 GPU 用例红测后转绿，两配置干净重编零警告、各 178/178（74 GPU），C++ 12 文件与输入身份复核通过。RelWithDebInfo 首次 D8040 后按项目并行度 2 重编通过；最终 results.json 为 4 条成功复核命令，其余本轮命令见各日志。DSH 待集中评审，不代表 T83 产品迁移完成。
-- [ ] T83 RenderWorld 组合与产品接线：Light/Environment 池、局部编辑、旧 StaticScene 资源清退。
+- [x] T83 RenderWorld 组合与产品接线：Light/Environment 池、局部编辑、旧 StaticScene 资源清退。
+  - 工程结果：产品接入 RenderWorld，实例/材质/光源组合提交、冻结捕获和环境保旧，删除 SceneResources；材质因子编辑实测仅 128B。双配置全量基线各 179/179；随后双候选共享分配器缺陷红测复现并修复，最终两配置增量零告警、各 18/18（含安装包/基准），未重复干净重编。DSH 待集中评审，停 T84 人工验收；无性能量化或云端验证。
 - [ ] T84 [人工] R5a 里程碑验收：画面、局部上传量与资源生命周期。
 
 ## 待办池（建议级，不阻塞）

@@ -27,7 +27,7 @@
 #include "render/MipChainPass.h"
 #include "render/RenderPipeline.h"
 #include "render/Renderer.h"
-#include "render/SceneResources.h"
+#include "render/RenderWorld.h"
 #include "RenderTestHooks.h"
 #include "assets/StaticAssetCache.h"
 #include "core/Diagnostics.h"
@@ -3264,7 +3264,7 @@ TEST_CASE(
             std::memcpy(draw.modelMatrix.data(), &model, 64);
             source.draws.push_back(draw);
         }
-        auto uploaded = render::SceneResources::create(dev, source);
+        auto uploaded = render::RenderWorld::create(dev, source);
         REQUIRE(uploaded);
         auto scene = std::move(*uploaded);
         gpu::FrameGpu frame{};
@@ -3295,8 +3295,12 @@ TEST_CASE(
             const render::RgBufferSyncState host{
                 rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
             render::RenderPipelineInputs inputs{};
-            auto geometry =
-                scene->import(graph, mainRef.commands, shadowRef.commands, mode == 3 ? 0u : 3u);
+            auto done = dev.queues().refreshCompletedValues();
+            REQUIRE(done);
+            auto worldFrame = scene->prepareFrame(dev.frameClock().currentFrameSlot(), {}, *done);
+            REQUIRE(worldFrame);
+            auto geometry = worldFrame->import(
+                graph, dev, mainRef.commands, shadowRef.commands, mode == 3 ? 0u : 3u);
             inputs.geometry = geometry.main;
             inputs.shadowCasters = geometry.casters;
             inputs.light = graph.importBuffer("Light", dev.buffers(), lb, host);
@@ -3429,6 +3433,7 @@ TEST_CASE(
             }
             auto sp = renderer->endFrame();
             REQUIRE(sp);
+            scene->onSubmitted(*sp);
             REQUIRE(dev.queues().wait(*sp));
             REQUIRE(dev.buffers().invalidate(*rb));
             std::vector<std::byte> bytes(4096);
@@ -3590,9 +3595,10 @@ TEST_CASE(
     draw.castShadows = false;
     input.draws.push_back(draw);
 
-    // Whole scene (vertices + indices + 3 textures + main + shadow + materials) settles in 1 flush.
+    // Geometry is staged on Graphics; all 3 new textures settle in one AsyncUploader flush.
+    // Instance/material slot copies are deferred to the atomic frame transaction.
     render::detail::resetUploadFlushCountForTesting();
-    auto first = render::SceneResources::create(dev, input);
+    auto first = render::RenderWorld::create(dev, input);
     INFO((first ? "scene uploaded" : first.error().message));
     REQUIRE(first);
     CHECK(render::detail::uploadFlushCountForTesting() == 1u);
@@ -3601,21 +3607,21 @@ TEST_CASE(
     CHECK((*first)->objectIds()[0] == 42);
     CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 3);
 
-    // Material-factor-only edit reuses all 3 cached textures (zero new sampled-image slots).
+    // Material-factor-only edit reuses geometry and all textures (zero resource upload flushes).
     auto retryInput = input;
     retryInput.draws[0].materialOverride = render::MaterialOverride{};
     retryInput.draws[0].materialOverride->baseColorFactor = {.5F, .5F, .5F, 1};
     render::detail::resetUploadFlushCountForTesting();
-    auto second = render::SceneResources::create(dev, retryInput, *first);
+    auto second = render::RenderWorld::create(dev, retryInput, *first);
     INFO((second ? "scene updated" : second.error().message));
     REQUIRE(second);
-    CHECK(render::detail::uploadFlushCountForTesting() == 1u);
+    CHECK(render::detail::uploadFlushCountForTesting() == 0u);
     CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 3);
 
     // Mutating pixel contents in-place under the SAME StaticMesh pointer must invalidate the
     // fingerprint cache and upload a fresh texture slot instead of reusing stale pixels.
     mesh->rgba = {32, 224, 96, 255};
-    auto mutated = render::SceneResources::create(dev, retryInput, *second);
+    auto mutated = render::RenderWorld::create(dev, retryInput, *second);
     REQUIRE(mutated);
     CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 4);
     mutated->reset();
@@ -3629,7 +3635,7 @@ TEST_CASE(
         item.mesh = replacement;
     }
     render::detail::failNextSceneUploadForTesting();
-    auto rejected = render::SceneResources::create(dev, failingInput, *second);
+    auto rejected = render::RenderWorld::create(dev, failingInput, *second);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().category == core::ErrorCategory::InitializationFailed);
     CHECK(rejected.error().message == "Injected candidate scene upload failure");
@@ -3637,14 +3643,14 @@ TEST_CASE(
     CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 3);
     CHECK((*second)->objectIds()[0] == 42);
 
-    auto retry = render::SceneResources::create(dev, failingInput, *second);
+    auto retry = render::RenderWorld::create(dev, failingInput, *second);
     REQUIRE(retry);
     retry->reset();
     CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::SampledImage) == baseline + 3);
 
     auto invalid = input;
     invalid.draws[0].mesh.reset();
-    CHECK_FALSE(render::SceneResources::create(dev, invalid, *second));
+    CHECK_FALSE(render::RenderWorld::create(dev, invalid, *second));
     first->reset();
     second->reset();
     h.closeAndVerifyClean();
@@ -3788,7 +3794,7 @@ TEST_CASE(
     const glm::mat4 identity{1.F};
     std::memcpy(draw.modelMatrix.data(), &identity, 64u);
     source.draws.push_back(draw);
-    auto scene = render::SceneResources::create(dev, source);
+    auto scene = render::RenderWorld::create(dev, source);
     REQUIRE(scene);
 
     gpu::LightGpu light{};
@@ -3829,7 +3835,11 @@ TEST_CASE(
     auto& graph = renderer->graph();
     const render::RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
     const auto mainRef = render::cpuCullReference((*scene)->instances(), identity, 1u);
-    auto geom = (*scene)->import(graph, mainRef.commands, {}, 1u);
+    auto done = dev.queues().refreshCompletedValues();
+    REQUIRE(done);
+    auto worldFrame = (*scene)->prepareFrame(dev.frameClock().currentFrameSlot(), {}, *done);
+    REQUIRE(worldFrame);
+    auto geom = worldFrame->import(graph, dev, mainRef.commands, {}, 1u);
 
     render::RenderPipelineInputs sceneInputs{};
     sceneInputs.geometry = geom.main;
@@ -3904,6 +3914,9 @@ TEST_CASE(
 
     auto sp1 = renderer->endFrame();
     REQUIRE(sp1);
+    (*scene)->onSubmitted(*sp1);
+    worldFrame->scene.reset();
+    worldFrame->environment.reset();
     REQUIRE(dev.queues().wait(*sp1));
     REQUIRE(dev.buffers().invalidate(*readbackBuf));
     std::vector<std::byte> bytes(4096u);
@@ -3997,7 +4010,7 @@ TEST_CASE(
     const glm::mat4 identity{1.F};
     std::memcpy(draw.modelMatrix.data(), &identity, 64u);
     source.draws.push_back(draw);
-    auto scene = render::SceneResources::create(dev, source);
+    auto scene = render::RenderWorld::create(dev, source);
     REQUIRE(scene);
 
     gpu::FrameGpu frame{};
@@ -4017,7 +4030,11 @@ TEST_CASE(
     render::RenderGraph graph;
     graph.reset(arena);
     const render::RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
-    auto geom = (*scene)->import(graph, {}, {}, 1u);
+    auto done = dev.queues().refreshCompletedValues();
+    REQUIRE(done);
+    auto worldFrame = (*scene)->prepareFrame(0, {}, *done);
+    REQUIRE(worldFrame);
+    auto geom = worldFrame->import(graph, dev, {}, {}, 1u);
     geom.main.frame = graph.importBuffer("Frame", dev.buffers(), *frameBuf, host);
     geom.main.indirect = render::GpuCullOutputs{
         graph.importBuffer("KnownIndirect", dev.buffers(), *cmdBuf, host), {}};
@@ -4060,6 +4077,9 @@ TEST_CASE(
     auto sp = graph.executeAndSubmit(dev, **cmdCtx, bindingCache);
     REQUIRE(sp);
     dev.endFrame(*sp);
+    (*scene)->onSubmitted(*sp);
+    worldFrame->scene.reset();
+    worldFrame->environment.reset();
     REQUIRE(dev.queues().wait(*sp));
 
     bindingCache.clear(dev.binding());
