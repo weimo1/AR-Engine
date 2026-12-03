@@ -439,6 +439,52 @@ void awaitRequest(
 }
 } // namespace
 
+TEST_CASE(
+    "Finished unsubscribed asset jobs release capacity without pump", "[assets-static-gltf]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    auto jobs =
+        ar::core::JobSystem::create({}); // Inline completion gives a deterministic terminal point.
+    REQUIRE(jobs);
+    auto service = AssetRequests::create(**jobs, {.root = root, .maxJobs = 2});
+    REQUIRE(service);
+    for (unsigned i = 0; i < 8; ++i) {
+        INFO("cancel/retry iteration " << i);
+        auto request = (*service)->requestMesh("models/quad.gltf");
+        REQUIRE(request);
+        CHECK((*service)->snapshot(*request)->state == AssetRequestState::Pending);
+        REQUIRE((*service)->release(*request)); // No pump between cancellations.
+        CHECK_FALSE((*service)->snapshot(*request));
+    }
+    auto accepted = (*service)->requestMesh("models/quad.gltf");
+    REQUIRE(accepted);
+    (*service)->pump();
+    REQUIRE((*service)->snapshot(*accepted)->state == AssetRequestState::CpuReady);
+}
+
+TEST_CASE("Reclaim never consumes a finished job with a live subscriber", "[assets-static-gltf]") {
+    using namespace ar::assets;
+    const Fixture fixture(testOutput());
+    const auto root = fixture.directory / "assets";
+    writeQuad(root / "models");
+    auto jobs = ar::core::JobSystem::create({});
+    REQUIRE(jobs);
+    auto service = AssetRequests::create(**jobs, {.root = root, .maxJobs = 1});
+    REQUIRE(service);
+    auto pending = (*service)->requestMesh("models/quad.gltf", {7, 42, 9});
+    REQUIRE(pending);
+    CHECK_FALSE((*service)->requestMesh("models/quad.gltf", {}, AssetLoadPolicy::Reload));
+    CHECK((*service)->snapshot(*pending)->state == AssetRequestState::Pending);
+    CHECK_FALSE((*service)->publishedMesh({"models/quad.gltf", AssetKind::Mesh}));
+    // Only the explicit context may publish or discard this still-subscribed result.
+    (*service)->pump({8, {}});
+    CHECK((*service)->snapshot(*pending)->state == AssetRequestState::Stale);
+    CHECK_FALSE((*service)->snapshot(*pending)->meshVersion);
+    CHECK_FALSE((*service)->publishedMesh({"models/quad.gltf", AssetKind::Mesh}));
+}
+
 TEST_CASE("Mesh and HDR share subscription and publication lifecycle", "[assets-static-gltf]") {
     using namespace ar::assets;
     const Fixture fixture(testOutput());

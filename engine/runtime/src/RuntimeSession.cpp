@@ -1437,18 +1437,20 @@ RuntimeSession::requestEnvironment(const EnvironmentRequest& request) {
             "async environment pipeline is not enabled"));
     }
     // RHI validates test-hook gating on verifyUploadRollback when replaceEnvironment executes.
-    const auto failImmediate = [&](const char* stage, const std::string& message) {
-        m_impl->envStatus.state = EnvironmentLoadState::Failed;
-        m_impl->envStatus.errorStage = stage;
-        m_impl->envStatus.errorMessage = message;
+    const auto reportRejection = [&](const char* stage, const std::string& message) {
         if (m_impl->diagnostics) {
             core::Event evt{};
             evt.level = core::LogLevel::Warning;
             evt.module = "runtime";
-            evt.eventId = "runtime.environment.failed";
+            evt.eventId = "runtime.environment.rejected";
             evt.message = std::string("stage=") + stage + " " + message;
             static_cast<void>(m_impl->diagnostics->emit(evt));
         }
+    };
+    // A rejected call has no request identity. It must not overwrite the accepted request's
+    // state (in particular Loading, which scene-switch cancellation relies upon).
+    const auto failImmediate = [&](const char* stage, const std::string& message) {
+        reportRejection(stage, message);
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, message));
     };
@@ -1515,9 +1517,7 @@ RuntimeSession::requestEnvironment(const EnvironmentRequest& request) {
     auto submitted = m_impl->environmentLoader->begin(
         reqId, m_impl->activeEnvSceneGeneration, request, resolvedHdrPath, std::move(label));
     if (!submitted) {
-        m_impl->envStatus.state = EnvironmentLoadState::Failed;
-        m_impl->envStatus.errorStage = "schedule";
-        m_impl->envStatus.errorMessage = submitted.error().message;
+        reportRejection("schedule", submitted.error().message);
         return std::unexpected(submitted.error());
     }
     m_impl->latestEnvRequestId = reqId;

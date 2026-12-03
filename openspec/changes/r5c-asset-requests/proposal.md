@@ -58,4 +58,11 @@ Runtime 环境 HDR SHALL 通过统一 AssetRequests/AssetStore 导入不可变 C
 #### Scenario: HDR 版本、取消和失败保旧
 - **WHEN** 运行 sample-skybox-and-pbr-parity 与 assets-static-gltf
 - **THEN** Set/Heap 同路径 HDR 改写后重载产生新版本和正确画面，大小写 HDR 扩展名及显式根外绝对路径兼容；解码、烘焙和 GPU 拒绝保留活动身份/版本/画面；场景切换取消、关闭在途工作和同步 workerCount=0 同管线通过
+### Requirement: 请求取消回收与拒绝状态隔离
+
+新作业容量检查 SHALL 能回收已终态且无订阅的旧作业，不依赖活动场景驱动 pump；有订阅结果 SHALL 保留给带当前上下文的 pump 裁决。Runtime 未接受的新环境请求 SHALL 通过返回错误和诊断报告拒绝，保持已接受请求的状态与 ID。
+
+#### Scenario: T93 请求生命周期回归
+- **WHEN** 运行 assets-static-gltf、scene-hierarchy-and-migration 与 sample-skybox-and-pbr-parity 中的取消重试及 A 加载时 B 被拒用例
+- **THEN** 无 pump 连续取消超过作业上限后仍能重新加载，仍有订阅的结果不提前发布；B 校验/begin 拒绝不改 A 的状态，A 可正常发布或按新场景取消，已接受请求的真实失败仍保旧并报告 Failed
 <!-- /AR:CONTRACT -->

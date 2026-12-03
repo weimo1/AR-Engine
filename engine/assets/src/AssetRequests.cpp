@@ -163,6 +163,11 @@ std::expected<AssetRequestHandle, AssetError> AssetRequests::request(
     }
     const bool newJob = cached.index() == 0 && !job;
     if (newJob) {
+        // Cancelled subscribers may leave no active candidate to drive pump(). Only reclaim
+        // terminal, unobserved work here; subscribed results still need pump(context)'s verdict.
+        std::erase_if(p.loads, [](const auto& load) {
+            return load->subscribers.empty() && load->task.done();
+        });
         if (p.loads.size() >= p.config.maxJobs ||
             p.nextJob == std::numeric_limits<std::uint64_t>::max()) {
             return failure(reference, "asset job capacity exhausted; pump completed jobs");

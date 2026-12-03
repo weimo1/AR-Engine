@@ -18,3 +18,6 @@ T91 第二段：以 scene-hierarchy-and-migration 锁定 request 延迟提交 RE
 
 
 T91 第三段：以 sample-skybox-and-pbr-parity 的 activeAssetVersion>0 复现旧入口 RED。新增同 .HDR 文件改写后 Reload、版本递增/身份变化/新像素、显式根外绝对 HDR、烘焙失败、GPU 拒绝与旧版本/旧画面保留；沿用双请求新胜、坏 HDR、场景切换取消、在途关闭与同步 workerCount=0 一次 poll。预设直接烘焙的单 poll 发布及版本清零也直接断言。Set/Heap 两后端及资源清理/Sync Validation 一并验证，assets-static-gltf 核对缓存 importMs=0。EnvironmentLoader 为新增 CMake 源码，功能连通后一次双配置干净门禁。无性能/RenderDoc/云端实跑承诺；T92 保留人工确认。
+
+
+T93 补回归：assets-static-gltf 使用同步工作池、maxJobs=2，在无 pump 的 8 次取消/释放后正常发布；maxJobs=1 时终态有效订阅仍 Pending，由显式错误代次 context 判 Stale，不能被回收捷径提前消费。保留已有后台阻塞/在途取消仍占容量用例。scene-hierarchy-and-migration 连续 request/cancel 140 次（超过默认 128 作业）且空闲 poll，之后 open 成功。sample-skybox-and-pbr-parity 在同步模式下控制 A 已接受但未泵送，B 无效扩展名或 begin 因不存在的根被拒后状态逐字段不变；A 后续成功与场景取消各验证一次，Set/Heap 和真实解码/GPU 失败回归保持。无新增 CMake/依赖/Shader，按分级约定双配置增量构建及回归，不重跑干净构建；该 begin 拒绝不宣称实际调度队列故障注入。

@@ -131,6 +131,9 @@ R5b T87 已通过独立评审（0cf79183），在 PrepareRender 期间提供 pen
 
 RuntimeSession 暴露 requestStaticScene/pollStaticSceneUpdates 与 pending/error 查询，presentFrame 在帧边界推进。资产失败、取消或 GPU 准备拒绝时活动场景/相机/光照不替换；成功才更新场景代际并处理旧环境请求。首个场景未就绪时帧循环 Paused，失败可查询错误并重试。Scene JSON 仍在所属线程校验，后台不触碰权威 ECS 或 GPU。
 
-场景与环境借用同一 JobSystem。私有 EnvironmentLoader 通过 AssetRequests 导入 HDR 版本，owner poll 再提交只捕获值和版本的类型化烘焙任务，Runtime 在帧边界上传并仅在成功后替换活动身份、activeAssetVersion 和天空设置。预设不产生资产版本（0）；HDR 修订按根/路径作用域，可因卸载跳号。Loader 对交付的源版本转移强引用后卸载 Store 像素，活动 CPU 版本保留至下次成功替换。失败、取消和场景代际过期不替换旧 GPU 环境。兼容相对根路径和显式根外绝对 HDR，支持 .hdr 大小写，最多 16 个规范根上下文/64 个退休烘焙，超限拒绝候选。
+场景与环境借用同一 JobSystem。私有 EnvironmentLoader 通过 AssetRequests 导入 HDR 版本，owner poll 再提交只捕获值和版本的类型化烘焙任务，Runtime 在帧边界上传并仅在成功后替换活动身份、activeAssetVersion 和天空设置。预设不产生资产版本（0）；HDR 修订按根/路径作用域，可因卸载跳号。Loader 对交付的源版本转移强引用后卸载 Store 像素，活动 CPU 版本保留至下次成功替换。失败、取消和场景代际过期不替换旧 GPU 环境。兼容相对根路径和显式根外绝对 HDR，支持 .hdr 大小写，最多 16 个规范根上下文/64 个活跃及退休环境操作总数，超限拒绝候选。
 
-关闭先取消环境，再关闭场景服务与环境服务并等待烘焙，最后停止共享池，随后关闭后端/窗口；后台不捕获 Runtime 指针，不依赖继续 pump。解码时间来自 AssetRequestSnapshot.importMs（缓存为 0），排队与泵送延迟不混入解码/烘焙 CPU 时间。外部旧快照继续有效。工程和独立评审状态见 TASK.md；T92 仍需人工验收。
+关闭先取消环境，再关闭场景服务与环境服务并等待烘焙，最后停止共享池，随后关闭后端/窗口；后台不捕获 Runtime 指针，不依赖继续 pump。解码时间来自 AssetRequestSnapshot.importMs（缓存为 0），排队与泵送延迟不混入解码/烘焙 CPU 时间。外部旧快照继续有效。工程和独立评审状态见 TASK.md；T92 已获人工功能确认；新发现问题的修复另在 TASK.md 记录。
+
+
+T93 请求拒绝与状态归属：requestEnvironment 的校验或 begin 拒绝只返回 core::Error 并记录 runtime.environment.rejected，不改变已接受请求的 ID、状态或活动候选。EnvironmentStatus 描述最近已接受请求；尚无请求时保持 Idle。调用方应使用返回错误反馈本次未接受的输入，不从旧请求状态读取该错误。已接受请求随后解码/烘焙/上传失败仍由 poll 标记 Failed。因拒绝而保留 Loading 后，场景切换仍能取消旧候选。

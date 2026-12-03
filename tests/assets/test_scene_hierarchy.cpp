@@ -639,3 +639,25 @@ TEST_CASE(
     REQUIRE(stillUsable);
     (*jobs)->wait(stillUsable->token()); // Scene close did not shut down the borrowed pool.
 }
+
+TEST_CASE(
+    "Repeated scene cancellation cannot strand finished asset jobs",
+    "[scene-hierarchy-and-migration]") {
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const auto source = showroomDir / "scene.json";
+    ar::runtime::StaticSceneSession session(showroomDir / "assets", true);
+    // The owned pool executes inline; each cancelled window is terminal before the next request.
+    // More than the default 128-job capacity, without ever pumping an active scene.
+    for (unsigned i = 0; i < 140; ++i) {
+        INFO("scene cancellation iteration " << i);
+        REQUIRE(session.requestOpen(source));
+        session.cancelOpen();
+        REQUIRE_FALSE(session.hasPendingOpen());
+        REQUIRE_FALSE(*session.pollOpen());
+        CHECK_FALSE(session.input());
+    }
+    REQUIRE(session.open(source));
+    REQUIRE(session.input());
+    CHECK_FALSE(session.input()->draws.empty());
+    CHECK(session.sceneGeneration() == 1);
+}

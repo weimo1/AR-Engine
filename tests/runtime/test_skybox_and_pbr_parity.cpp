@@ -1042,9 +1042,11 @@ TEST_CASE(
                 runtime::EnvironmentRequest badExt{};
                 badExt.kind = runtime::EnvironmentSourceKind::HdrFile;
                 badExt.hdrPath = fs::path("white.png");
-                CHECK_FALSE(session.requestEnvironment(badExt).has_value());
-                CHECK(session.environmentStatus().errorStage == "decode");
-                CHECK(session.environmentStatus().activeIdentity == warmIdentity);
+                const auto beforeRejected = session.environmentStatus();
+                auto rejected = session.requestEnvironment(badExt);
+                REQUIRE_FALSE(rejected);
+                CHECK(rejected.error().message.find(".hdr") != std::string::npos);
+                CHECK(session.environmentStatus() == beforeRejected);
 
                 // Corrupt .hdr fails in worker decode; active environment preserved.
                 runtime::EnvironmentRequest corruptReq{};
@@ -1111,6 +1113,12 @@ TEST_CASE(
             auto& session = **started;
 
             REQUIRE(session.openStaticScene(mainScenePath).has_value());
+            runtime::EnvironmentRequest invalid{};
+            invalid.kind = runtime::EnvironmentSourceKind::HdrFile;
+            invalid.hdrPath = "white.png";
+            const auto idle = session.environmentStatus();
+            CHECK_FALSE(session.requestEnvironment(invalid));
+            CHECK(session.environmentStatus() == idle);
             runtime::EnvironmentRequest dirReq{};
             dirReq.kind = runtime::EnvironmentSourceKind::HdrFile;
             dirReq.hdrPath = fs::path("sky_dir.hdr");
@@ -1118,6 +1126,16 @@ TEST_CASE(
             dirReq.applySkySettings = rhi::SkySettings{1.0F, 0.F, true};
             auto dirId = session.requestEnvironment(dirReq);
             REQUIRE(dirId.has_value());
+            const auto acceptedState = session.environmentStatus();
+            REQUIRE(acceptedState.state == runtime::EnvironmentLoadState::Loading);
+            CHECK(acceptedState.latestRequestId == *dirId);
+            CHECK_FALSE(session.requestEnvironment(invalid)); // B validation rejected, A untouched.
+            CHECK(session.environmentStatus() == acceptedState);
+            auto refusedCandidate = dirReq;
+            refusedCandidate.hdrPath = fs::absolute(root / "missing-hdr-root" / "sky.hdr");
+            REQUIRE_FALSE(fs::exists(refusedCandidate.hdrPath.parent_path()));
+            CHECK_FALSE(session.requestEnvironment(refusedCandidate)); // begin() rejects its root.
+            CHECK(session.environmentStatus() == acceptedState);
             // With workerCount == 0, one owner poll delivers the asset, bakes and publishes.
             REQUIRE(session.pollEnvironmentUpdates());
             REQUIRE(session.environmentStatus().state == runtime::EnvironmentLoadState::Applied);
@@ -1137,6 +1155,16 @@ TEST_CASE(
             CHECK(session.environmentStatus().activeRequestId == *presetId);
             CHECK(session.environmentStatus().activeAssetVersion == 0u);
             CHECK(session.environmentStatus().sourceLabel == "preset:constant");
+
+            // A rejected B must not hide Loading from the scene-switch cancellation path.
+            auto cancelled = session.requestEnvironment(dirReq);
+            REQUIRE(cancelled);
+            REQUIRE(session.environmentStatus().state == runtime::EnvironmentLoadState::Loading);
+            CHECK_FALSE(session.requestEnvironment(invalid));
+            REQUIRE(session.openStaticScene(altScenePath));
+            CHECK(session.environmentStatus().state == runtime::EnvironmentLoadState::Cancelled);
+            CHECK_FALSE(session.pollEnvironmentUpdates());
+            CHECK(session.environmentStatus().activeRequestId == *presetId);
 
             const auto closed = session.close();
             REQUIRE(closed.result == core::ResultKind::Success);

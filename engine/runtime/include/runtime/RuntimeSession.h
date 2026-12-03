@@ -153,6 +153,7 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error>
     replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback = false);
+    // Rejected calls return an error without changing accepted work or environmentStatus().
     [[nodiscard]] std::expected<EnvironmentRequestId, core::Error>
     requestEnvironment(const EnvironmentRequest& request);
     bool pollEnvironmentUpdates();

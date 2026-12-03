@@ -58,7 +58,8 @@ struct AssetRequestsConfig {
     std::filesystem::path root;
     StaticMaterialMode materialMode = StaticMaterialMode::Opaque;
     std::size_t maxRequests = 1024;
-    // Includes cancelling jobs until they have completed and pump has drained them.
+    // Includes cancelling jobs until terminal. New jobs reclaim terminal unsubscribed work;
+    // finished jobs with subscribers still require pump(context) to decide publication.
     std::size_t maxJobs = 128;
     std::size_t maxAssets = 1024;
     HdrDecodeLimits environmentLimits{};
