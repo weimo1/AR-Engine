@@ -16,6 +16,28 @@
 
 namespace ar::render {
 
+// Compatibility triangle migrated from the legacy presentation recorder. Shader words remain
+// fixed for this pass lifetime; modules and PSOs belong to the device libraries.
+class TrianglePass {
+public:
+    TrianglePass() = default;
+    TrianglePass(const TrianglePass&) = delete;
+    TrianglePass& operator=(const TrianglePass&) = delete;
+    [[nodiscard]] std::expected<void, core::Error> prepare(
+        PassPrepareContext&,
+        rhi::Format,
+        std::span<const std::uint32_t> vertex,
+        std::span<const std::uint32_t> fragment);
+    [[nodiscard]] std::expected<RgTexture, core::Error>
+    addToGraph(RenderGraph&, RgTexture output, rhi::ClearColorValue clear) const;
+
+private:
+    rhi::ShaderHandle m_vertex{}, m_fragment{};
+    rhi::PipelineHandle m_pipeline{};
+    rhi::Format m_format = rhi::Format::Undefined;
+    std::uint64_t m_vertexHash = 0, m_fragmentHash = 0;
+};
+
 struct DisplayPassInputs {
     RgTexture hdr{};
     RgTexture baseColor{};

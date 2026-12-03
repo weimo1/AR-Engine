@@ -332,6 +332,8 @@ sequenceDiagram
 
 ### 后续阶段清退映射
 
+下列为清退目标，阶段名称不代表删除已完成。R5d 收口后仍有查询、负向验证及非 GBuffer 业务消费者；实际按 [T99–T102 调用者清退计划](../../openspec/changes/rhi-legacy-entry-retirement/design.md) 逐支替代，替代证据通过且消费者为零后才执行删除。
+
 - **Phase 4 完成后彻底删除**：`engine/rhi/src/vulkan/passes/*`、`engine/rhi/include/rhi/PresentationGraph.h`、`engine/rhi/src/vulkan/PresentationPasses.cpp`。
 - **Phase 5 完成后彻底删除**：`engine/rhi/src/vulkan/resources/StaticScene*`、`GpuCull.cpp`、`ShadowIndirectBatching.h`、`OverlayDraw.*`、`OverlayTextureRegistry.h`、`ViewportResources.*`、`Presentation.*` 与旧单体 `RhiSession.cpp` 及 `QueryConfig` 业务布尔开关。
 

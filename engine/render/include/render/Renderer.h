@@ -20,6 +20,8 @@ struct FrameSlotInfo {
 // Device is borrowed and must outlive this object. Close Renderer before closing Device.
 class Renderer {
 public:
+    // Empty directory permits custom Graph passes preparing their own SPIR-V; built-in
+    // renderView/renderOverlay still require prepareOutput and a loaded manifest.
     static std::expected<std::unique_ptr<Renderer>, core::Error>
     create(rhi::Device& device, const std::filesystem::path& shaderDirectory);
     ~Renderer();

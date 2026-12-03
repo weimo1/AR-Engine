@@ -386,6 +386,16 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 工程完成，待阶段统一评审：原实现先通过新增独立法线/粗糙度 BRDF 参考，迁移后两配置受影响用例各9/9通过，增量编译零警告、格式/规则及文档检查通过。必选五项校验/声明/槽解析共用私有成员表，可选读集不变；RHI、Shader、CMake零改动，无帧耗时量化，不代表T97人工验收。
   - 按已确认的 RHI 调用方试点方案及 [render 模块契约](docs/modules/render/README.md)，仅在 DeferredLighting 内用固定成员表统一输入、格式、aspect 与 push 槽映射；可选阴影/环境保持显式，Shader ABI 和 RHI 公共接口不变。分别改变法线及粗糙度，对照独立 CPU BRDF 和 Set/Heap；已有产品阴影、环境、调试视图和 resize 按影响回归。T97 人工状态不因提前实现试点而变更。
 
+### 旧 RHI 调用者清退
+
+依据 [设计](openspec/changes/rhi-legacy-entry-retirement/design.md) 与 [验收](openspec/changes/rhi-legacy-entry-retirement/test-plan.md)，继续沿用六层底座，先替代真实调用者再删除。阶段统一评审。
+
+- [x] T99 盘点消费者并迁移基础三角形呈现：同 SPIR-V 逐字节对照，覆盖帧槽轮换、resize、暂停恢复和关闭。
+  - 工程完成，待阶段统一评审：顺序四帧新旧截图逐字节一致，Runtime 路由及 resize/暂停/关闭、未启用 API 拒绝与呈现/关闭诊断回归通过；最终两配置各180/180，输入身份一致，零编译警告。Debug 为本批干净构建后最终修补增量，RWDI 最终干净构建；修正了遗漏测试 harness 重链接及 --only 未运行构建链的验证调用，旧失败不作为最终证据。RHI/Shader零改动，查询/静态预览/旧GPU演示仍保留，无性能/云端/独立1.3硬件证据，未推送。
+- [ ] T100 非 GBuffer 静态预览、绑定及 GPU 绘制演示逐支迁移：保持各自颜色、采样和读回语义。
+- [ ] T101 查询/负向验证及公开兼容类型收口：先固定报告/错误/关闭契约，再替代 query-only 入口。
+- [ ] T102 [人工] 确认消费者为零后清退旧实现与业务配置，验证发布包及查询/展示链。
+
 ## 待办池（建议级，不阻塞）
 
 - Runtime 后续候选：FrameStatus/FrameInputSnapshot 可拆为轻量 FrameTypes；显式 PreparedChange 事务需先设计 prepare/apply/commit 失败协议再替代回调边带；统一资产服务所有权须先核对根作用域和唯一 pump，当前不移动共享池。编辑边界优化可复用 MeshAsset 已有局部 bounds 并贯通旧 StaticMesh 适配，不重复添加权威字段；需保留手工构造网格的输入校验。CPU 快照、兼容资产复制及 owner HDR 扫描分别测量，不将上述候选记为已排期或已实现。

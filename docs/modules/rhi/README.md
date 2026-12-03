@@ -255,3 +255,9 @@ AsyncUploader 在 queueMutex 内把静态预约、内存 flush、上传登记作
 TransientImagePool/TransientBufferPool 的 allowSameFrameReuse 仅允许一次录制中有依赖保障的复用，不能跳过已记录提交点的完成检查。release 携带有效 SyncPoint 后，同帧后继 acquire 也须等待该提交完成或选用另一个物理资源；未提交的多次 execute/跨队列依赖不因帧号相同而获得许可。回归沿用 rhi-transient-pool-reuse-and-ttl。Graph 多阶段、多子资源的物理别名源范围另需专项验证，不以池的修复代替该验证。
 
 ShaderLibrary 的目录和可选元数据探测使用 error_code 重载；访问失败作为结构化错误返回，缺失的可选元数据仍允许，失败不替换已发布 manifest。
+
+## 旧入口逐调用者清退
+
+六层底座保留，旧业务入口的实际清退按 [调用者清退设计](../../../openspec/changes/rhi-legacy-entry-retirement/design.md) 的 T99–T102 推进。T99 只替代 Runtime 的基础三角形呈现：render::TrianglePass 使用原 SPIR-V 和正高度 viewport，Graph 管颜色写、截图复制和呈现布局，Device/Swapchain 管提交与完成点。查询、故障夹具、非 GBuffer 静态预览、绑定演示和旧 GPU-driven 路径尚有消费者，不能以三角形迁移通过推定它们已删除。
+
+产品仍以 Heap 1.4 为主，既有 Set 1.3 对照保留。T99 的旧普通三角形配置不扩大为显式 Heap/绑定演示配置；未启用的光照、天空、Overlay 或编辑器视口入口继续返回结构化能力错误。

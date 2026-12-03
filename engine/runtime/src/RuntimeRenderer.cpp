@@ -165,6 +165,7 @@ struct RuntimeRenderer::Impl {
     std::unique_ptr<rhi::Device> device;
     std::unique_ptr<rhi::Swapchain> swapchain;
     std::unique_ptr<render::Renderer> renderer;
+    render::TrianglePass triangle;
     render::ViewportTargets viewportTargets;
     render::OverlayResources overlayResources;
     render::FrameCapture frameCapture;
@@ -301,20 +302,36 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
         impl->swapchain = std::move(*sc);
     }
 
-    const std::filesystem::path shaderDir = resolveShaderDirectory(config.shaderDirectory);
+    const std::filesystem::path shaderDir = query.enableGBuffer
+                                                ? resolveShaderDirectory(config.shaderDirectory)
+                                                : std::filesystem::path{};
     auto renderer = render::Renderer::create(*impl->device, shaderDir);
     if (!renderer) {
         return std::unexpected(failAfterDevice(std::move(renderer.error())));
     }
     impl->renderer = std::move(*renderer);
 
-    if (impl->swapchain) {
+    if (!query.enableGBuffer && query.triangleShaders && impl->swapchain) {
+        render::PassPrepareContext context(*impl->device);
+        auto prepared = impl->triangle.prepare(
+            context,
+            impl->swapchain->format(),
+            query.triangleShaders->vertex,
+            query.triangleShaders->fragment);
+        if (!prepared) {
+            return std::unexpected(failAfterDevice(std::move(prepared.error())));
+        }
+    }
+
+    if (impl->swapchain && query.enableGBuffer) {
         if (auto prepared = impl->renderer->prepareOutput(impl->swapchain->format()); !prepared) {
             return std::unexpected(failAfterDevice(std::move(prepared.error())));
         }
     }
-    if (auto prepared = impl->renderer->prepareOutput(rhi::Format::Rgba8Srgb); !prepared) {
-        return std::unexpected(failAfterDevice(std::move(prepared.error())));
+    if (query.enableGBuffer) {
+        if (auto prepared = impl->renderer->prepareOutput(rhi::Format::Rgba8Srgb); !prepared) {
+            return std::unexpected(failAfterDevice(std::move(prepared.error())));
+        }
     }
 
     const std::uint32_t slotCount = impl->device->frameClock().maxFramesInFlight();
@@ -329,6 +346,26 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
     }
     impl->world = std::move(*world);
 
+    if (!query.enableGBuffer && query.triangleShaders) {
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.presentation.triangle-pipeline",
+             "RenderGraph triangle pipeline created",
+             std::nullopt}));
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.presentation.ready",
+             "Vulkan swapchain ready for RenderGraph triangle",
+             std::nullopt}));
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "runtime",
+             "runtime.renderer.graph-triangle",
+             "triangle presentation uses RenderGraph",
+             std::nullopt}));
+    }
     return std::unique_ptr<RuntimeRenderer>(new RuntimeRenderer(std::move(impl)));
 }
 
@@ -383,9 +420,22 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             *resized == rhi::SwapchainStatus::OutOfDate) {
             return rhi::PresentStatus::Retry;
         }
-        if (auto prepared = m_impl->renderer->prepareOutput(m_impl->swapchain->format());
-            !prepared) {
-            return std::unexpected(prepared.error());
+        if (!m_impl->query.enableGBuffer && m_impl->query.triangleShaders) {
+            render::PassPrepareContext context(*m_impl->device);
+            auto prepared = m_impl->triangle.prepare(
+                context,
+                m_impl->swapchain->format(),
+                m_impl->query.triangleShaders->vertex,
+                m_impl->query.triangleShaders->fragment);
+            if (!prepared) {
+                return std::unexpected(prepared.error());
+            }
+        }
+        if (m_impl->query.enableGBuffer) {
+            if (auto prepared = m_impl->renderer->prepareOutput(m_impl->swapchain->format());
+                !prepared) {
+                return std::unexpected(prepared.error());
+            }
         }
     }
 
@@ -654,7 +704,19 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         isSrgbFormat(acquired->format),
         true};
 
-    if (renderScene && !editorMode) {
+    if (!m_impl->query.enableGBuffer && m_impl->query.triangleShaders) {
+        auto target = graph.importTexture(
+            "TriangleOutput",
+            m_impl->device->images(),
+            acquired->image,
+            rhi::ImageLayout::PresentSrc);
+        auto output = m_impl->triangle.addToGraph(
+            graph, target, rhi::ClearColorValue{rhi::PresentationSpec{}.clearColor});
+        if (!output) {
+            return std::unexpected(output.error());
+        }
+        finalSwapchainTex = *output;
+    } else if (renderScene && !editorMode) {
         auto overlayInputs = m_impl->overlayResources.preparePassInputs(
             *m_impl->device, graph, slotIdx, params.overlay, m_impl->viewportTargets, std::nullopt);
         if (!overlayInputs) {
@@ -864,6 +926,13 @@ std::expected<void, core::Error> RuntimeRenderer::applyStaticSceneDelta(
 
 std::expected<rhi::ViewportSnapshot, core::Error>
 RuntimeRenderer::configureViewport(rhi::ViewportRequest request) {
+    if (!m_impl->query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "offscreen viewport requires deferred lighting, GBuffer, static scene, and overlay "
+            "rendering"));
+    }
     if (m_impl->closed || !m_impl->device) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -879,6 +948,12 @@ rhi::ViewportSnapshot RuntimeRenderer::viewportSnapshot() const noexcept {
 
 std::expected<void, core::Error>
 RuntimeRenderer::uploadOverlayFont(const rhi::OverlayFontAtlas& atlas) {
+    if (!m_impl->query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "overlay rendering is not enabled on this session"));
+    }
     if (m_impl->closed || !m_impl->device) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -890,6 +965,12 @@ RuntimeRenderer::uploadOverlayFont(const rhi::OverlayFontAtlas& atlas) {
 
 std::expected<rhi::OverlayTextureId, core::Error>
 RuntimeRenderer::registerOverlayTexture(const rhi::OverlayTextureDesc& desc) {
+    if (!m_impl->query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "overlay rendering is not enabled on this session"));
+    }
     if (m_impl->closed || !m_impl->device) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -901,6 +982,12 @@ RuntimeRenderer::registerOverlayTexture(const rhi::OverlayTextureDesc& desc) {
 
 std::expected<void, core::Error>
 RuntimeRenderer::unregisterOverlayTexture(rhi::OverlayTextureId id) {
+    if (!m_impl->query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "overlay rendering is not enabled on this session"));
+    }
     if (m_impl->closed || !m_impl->device) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -912,6 +999,12 @@ RuntimeRenderer::unregisterOverlayTexture(rhi::OverlayTextureId id) {
 
 std::expected<void, core::Error>
 RuntimeRenderer::replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback) {
+    if (!m_impl->query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "environment lighting is not enabled"));
+    }
     if (m_impl->closed || !m_impl->device) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1027,6 +1120,15 @@ rhi::CloseResult RuntimeRenderer::close() {
         m_impl->device.reset();
     } else {
         result.resourcesReleased = result.errors.empty();
+    }
+    if (!m_impl->query.enableGBuffer && m_impl->query.triangleShaders) {
+        static_cast<void>(m_impl->diagnostics->emit(
+            {result.resourcesReleased ? core::LogLevel::Info : core::LogLevel::Error,
+             "rhi",
+             "rhi.close.complete",
+             result.resourcesReleased ? "all Vulkan resources were released"
+                                      : "some Vulkan resources were retained",
+             core::ErrorStage::Cleanup}));
     }
     m_impl->cachedClose = result;
     m_impl->closed = true;

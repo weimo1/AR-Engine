@@ -98,6 +98,21 @@ std::optional<core::Error> validateModeRequest(const RuntimeConfig& config) {
         core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, "unknown query mode");
 }
 
+// Only this fully enumerated legacy presentation slice has an equivalent Graph path.
+// Query-only, fixture and rendering demonstrations retain their existing validation entry.
+bool modernTriangle(const rhi::QueryConfig& query) {
+    const auto valid = [](const auto& words) {
+        return words.size() >= 5 && words.front() == 0x07230203u;
+    };
+    return std::holds_alternative<rhi::SystemLoader>(query.loader) && query.presentation &&
+           query.createGraphicsDevice && query.triangleShaders &&
+           valid(query.triangleShaders->vertex) && valid(query.triangleShaders->fragment) &&
+           !query.enableGBuffer && !query.enableStaticScene && !query.enableSetBinding &&
+           !query.enableDescriptorHeap && !query.enableSetBindingSample &&
+           !query.verifyBindingRetirement && !query.gpuDriven && !query.staticIndirect &&
+           !query.deferredLighting && !query.overlayShaders && !query.presentationSpec;
+}
+
 core::EndResult rejectedStart(const core::Error& error) {
     core::EndResult result;
     const core::ResultKind kind = resultKindFor(error.category);
@@ -353,7 +368,7 @@ RuntimeSession::start(const RuntimeConfig& config) {
         return std::unexpected(failStart(std::move(failure)));
     }
 
-    if (query.enableGBuffer) {
+    if (query.enableGBuffer || modernTriangle(query)) {
         auto modern = detail::RuntimeRenderer::open(config, query, *session->diagnostics);
         if (!modern) {
             return std::unexpected(failStart(std::move(modern.error())));
@@ -706,6 +721,12 @@ std::expected<void, core::Error> RuntimeSession::setExposureEV(float exposureEV)
             core::ErrorStage::Capability,
             "no active render session"));
     }
+    if (m_impl->modern && !m_impl->config.query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "deferred lighting is not active"));
+    }
     if (m_impl->modern) {
         if (!std::isfinite(exposureEV)) {
             return std::unexpected(makeError(
@@ -738,6 +759,12 @@ std::expected<void, core::Error> RuntimeSession::setDebugView(rhi::DebugViewMode
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "shadow depth view is unavailable while directional shadows are disabled"));
+    }
+    if (m_impl->modern && !m_impl->config.query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "deferred lighting is not active"));
     }
     if (m_impl->modern) {
         if (static_cast<std::uint32_t>(mode) >= rhi::kDebugViewModeCount) {
@@ -868,6 +895,14 @@ std::expected<void, core::Error> RuntimeSession::setSceneOutputMode(rhi::SceneOu
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active render session"));
+    }
+    if (m_impl->modern && !m_impl->config.query.enableGBuffer &&
+        mode == rhi::SceneOutputMode::EditorViewport) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "editor offscreen viewport requires deferred lighting, GBuffer, static scene, and "
+            "overlay rendering"));
     }
     if (m_impl->modern) {
         m_impl->frames.acceptOutputMode(mode);
@@ -1141,6 +1176,12 @@ std::expected<void, core::Error> RuntimeSession::setSkySettings(const rhi::SkySe
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active render session"));
+    }
+    if (m_impl->modern && !m_impl->config.query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "environment lighting is not enabled"));
     }
     if (m_impl->modern) {
         if (!std::isfinite(settings.intensity) || settings.intensity < 0.F ||

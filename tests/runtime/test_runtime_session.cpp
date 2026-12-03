@@ -33,6 +33,7 @@
 #include "rhi/Capabilities.h"
 #include "rhi/RhiSession.h"
 #include "RuntimeRenderer.h"
+#include "FrameCoordinator.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/RuntimeSession.h"
 #include "vulkan/OverlayTextureRegistry.h"
@@ -855,6 +856,23 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
     }
     auto session = runtime::RuntimeSession::start(config);
     REQUIRE(session);
+    if (!graph) {
+        const auto unavailable = [](const auto& result) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().category == core::ErrorCategory::InvalidState);
+            CHECK(result.error().stage == core::ErrorStage::Capability);
+        };
+        unavailable((*session)->setExposureEV(0));
+        unavailable((*session)->setDebugView(rhi::DebugViewMode::Final));
+        unavailable((*session)->setSkySettings({}));
+        unavailable((*session)->setSceneOutputMode(rhi::SceneOutputMode::EditorViewport));
+        unavailable((*session)->configureViewport({64, 64}));
+        unavailable((*session)->uploadOverlayFont({}));
+        unavailable((*session)->registerOverlayTexture({}));
+        unavailable((*session)->unregisterOverlayTexture({}));
+        unavailable((*session)->replaceEnvironment({}));
+        CHECK((*session)->sceneOutputMode() == rhi::SceneOutputMode::Direct);
+    }
     const std::wstring title(config.window->title.begin(), config.window->title.end());
     const HWND window = FindWindowW(nullptr, title.c_str());
     REQUIRE(window != nullptr);
@@ -936,12 +954,17 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
     std::ifstream events(config.diagnostics.outputRoot / config.diagnostics.runId / "events.jsonl");
     REQUIRE(events);
     std::size_t starts = 0;
+    bool graphTriangle = false;
     for (std::string line; std::getline(events, line);) {
         const auto id = Json::parse(line).at("event_id").get<std::string>();
         CHECK(id != "rhi.validation.error");
         starts += id == "rhi.query.start";
+        graphTriangle |= id == "runtime.renderer.graph-triangle";
     }
     CHECK(starts == 1);
+    if (!graph) {
+        CHECK(graphTriangle);
+    }
 }
 
 TEST_CASE(
@@ -4314,5 +4337,72 @@ TEST_CASE(
         CHECK(heapRun.collapsedFrame.rgba == setRun.collapsedFrame.rgba);
         CHECK(heapRun.restoredFrame.rgba == setRun.restoredFrame.rgba);
         CHECK(heapRun.f11Direct.rgba == setRun.f11Direct.rgba);
+    }
+}
+
+TEST_CASE("Triangle modern and legacy presentation have identical pixels", "[sample-resize]") {
+    runtime::RuntimeConfig config;
+    config.mode = runtime::QueryMode::Development;
+    config.query.requestedApi = rhi::makeApiVersion(1, 3);
+    config.query.createGraphicsDevice = true;
+    config.query.enableScreenshot = true;
+    config.shaderDirectory = std::filesystem::path(AR_TEST_SHADER_DIR);
+    config.window = ar::platform::WindowConfig{128, 80, "AR triangle migration", false};
+    const auto load = [&](const char* name) {
+        std::ifstream in(config.shaderDirectory / name, std::ios::binary | std::ios::ate);
+        REQUIRE(in.good());
+        const auto size = static_cast<std::streamoff>(in.tellg());
+        REQUIRE(size > 0);
+        std::vector<std::uint32_t> words(static_cast<std::size_t>(size / 4));
+        REQUIRE(in.seekg(0).read(reinterpret_cast<char*>(words.data()), size));
+        return words;
+    };
+    config.query.triangleShaders =
+        rhi::TriangleShaders{load("triangle.vert.spv"), load("triangle.frag.spv")};
+    const auto& build = core::buildInfo();
+    const auto root = freshRunDirectory("triangle-entry-parity");
+    auto diagnostics = core::DiagnosticSession::create(
+        {root, "triangle-entry-parity"},
+        {build.buildId, build.inputHash, build.configuration, build.source});
+    REQUIRE(diagnostics);
+    runtime::detail::FrameCoordinator window;
+    REQUIRE(window.openWindow(config, config.query));
+    std::vector<std::uint8_t> legacyPixels;
+    {
+        auto old = rhi::RhiSession::open(config.query, **diagnostics);
+        REQUIRE(old);
+        for (int frame = 0; frame < 4; ++frame) {
+            rhi::FrameScreenshot image;
+            REQUIRE((*old)->presentFrame(128, 80, &image));
+            if (frame == 0) {
+                legacyPixels = image.rgba;
+            } else {
+                CHECK(std::ranges::equal(image.rgba, legacyPixels));
+            }
+        }
+        REQUIRE((*old)->close().resourcesReleased);
+    }
+    REQUIRE(legacyPixels.size() == 128u * 80u * 4u);
+    CHECK(legacyPixels[(40u * 128u + 64u) * 4u] > legacyPixels[0]);
+    {
+        auto modern = runtime::detail::RuntimeRenderer::open(config, config.query, **diagnostics);
+        REQUIRE(modern);
+        for (int frame = 0; frame < 4; ++frame) {
+            rhi::FrameScreenshot image;
+            runtime::detail::FrameParams params;
+            params.width = 128;
+            params.height = 80;
+            params.screenshot = &image;
+            REQUIRE((*modern)->presentFrame(params));
+            CHECK(std::ranges::equal(image.rgba, legacyPixels));
+        }
+        REQUIRE((*modern)->close().resourcesReleased);
+    }
+    window.closeWindow({});
+    diagnostics->reset();
+    std::ifstream events(root / "triangle-entry-parity" / "events.jsonl");
+    REQUIRE(events);
+    for (std::string line; std::getline(events, line);) {
+        CHECK(Json::parse(line).at("event_id") != "rhi.validation.error");
     }
 }

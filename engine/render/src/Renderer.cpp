@@ -182,8 +182,10 @@ Renderer::create(rhi::Device& device, const std::filesystem::path& shaders) {
     if (device.isClosed()) {
         return stateError("Renderer requires a live Device");
     }
-    if (auto loaded = device.shaders().loadManifest(shaders); !loaded) {
-        return std::unexpected(loaded.error());
+    if (!shaders.empty()) {
+        if (auto loaded = device.shaders().loadManifest(shaders); !loaded) {
+            return std::unexpected(loaded.error());
+        }
     }
     auto impl = std::make_unique<Impl>(device);
     for (std::uint32_t i = 0u; i < device.frameClock().maxFramesInFlight(); ++i) {
