@@ -8,7 +8,7 @@
 
 P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视口与停靠式编辑器工作台）、E1a（HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质与按效果 Pass 拆分）均已收口通过双配置门禁与 DSH 独立评审（122/122 零警告），作为后续重构的回归安全网。
 
-**路线调整（2026-11-28 已确认）**：E1b（透明与多光源）、E1c（后处理）、E3（拾取/Gizmo/Undo）、E4 与 E5 **暂挂顺延**，当前优先执行[全引擎架构重塑总方案](docs/架构重塑/全引擎架构重塑总方案.md)的 Phase 1–5（`core` → 6 层 `rhi` → Shader/PSO → 动态 `RenderGraph` 与自治 Pass → `RenderWorld` / 新 `scene`/`assets`/`runtime` 解耦），完成后于 Phase 6 在洁净底座上恢复上述特性开发。**R1（Phase 1，`ar_core` 基础原语，T61–T63）**与 **R2（Phase 2，`ar_rhi` 六层 Vulkan 1.3/1.4 硬件底座，T64–T68）**均已收口通过双配置零警告全量门禁与 DSH 独立评审 `PASS`（R2 门禁 141/141，冻结树 `2389d1ab` / `f8940199`）；R3/R4 及 RuntimeRenderer 组件拆分已完成；R5a/R5b 已完成工程、独立评审与人工里程碑验收；当前推进 **R5c：资产异步请求与不可变版本**，T89–T91 工程与独立评审已完成，T92 已获用户功能正常确认，T93 已评审提交；T94–T96 Runtime 工程已完成，待统一 DSH 与 T97 人工验收。
+**路线调整（2026-11-28 已确认）**：E1b（透明与多光源）、E1c（后处理）、E3（拾取/Gizmo/Undo）、E4 与 E5 **暂挂顺延**，当前优先执行[全引擎架构重塑总方案](docs/架构重塑/全引擎架构重塑总方案.md)的 Phase 1–5（`core` → 6 层 `rhi` → Shader/PSO → 动态 `RenderGraph` 与自治 Pass → `RenderWorld` / 新 `scene`/`assets`/`runtime` 解耦），完成后于 Phase 6 在洁净底座上恢复上述特性开发。**R1（Phase 1，`ar_core` 基础原语，T61–T63）**与 **R2（Phase 2，`ar_rhi` 六层 Vulkan 1.3/1.4 硬件底座，T64–T68）**均已收口通过双配置零警告全量门禁与 DSH 独立评审 `PASS`（R2 门禁 141/141，冻结树 `2389d1ab` / `f8940199`）；R3/R4 及 RuntimeRenderer 组件拆分已完成；R5a/R5b 已完成工程、独立评审与人工里程碑验收；当前推进 **R5c：资产异步请求与不可变版本**，T89–T91 工程与独立评审已完成，T92 已获用户功能正常确认，T93 已评审提交；T94–T96 Runtime 工程与统一 DSH 已完成，当前停在 T97 人工验收。
 
 ## 任务队列
 
@@ -370,16 +370,18 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 工程完成，DSH 对树 8944df7c 的 14/14 文件独立评审 PASS：新作业仅回收 done 且无订阅项；拒绝环境请求只返回错误/诊断，不覆盖已接受请求状态。代表性 RED 在容量 2 的第 3 次请求、实际场景第 33 轮取消及 A 被拒 B 污染/未取消三侧复现，修复后无 pump 8 次服务取消、140 次场景取消重开、有订阅结果仍按 context 裁决、A 正常发布及场景取消均通过。双配置增量零警告，各 180/180、14/14 命令和输入身份通过；无 CMake/依赖/Shader 变更，未重跑干净门禁，历史 clcmd-* 不作本轮证据。begin 拒绝使用不存在根触发，未注入 Runtime 任务队列关闭；无云端/性能/RenderDoc，T94 尚未实施。
 
 - [x] T94 场景协调：统一打开、编辑、Extract 与场景发布。
-  - 工程完成，待 Runtime 统一评审：场景会话/请求/错误、相机/边界/光照/实例数发布值及编辑/材质/保存/查询已归 SceneCoordinator；不再提供 session() 可变借用。准备回调同步借用 delta，SSession 接受成功后才替换发布值，既有单独 API 保留。
+  - 工程完成，DSH 对范围 7523fb1..d0e2cfa / 树 a6e569d3 的 18/18 文件统一评审 PASS：场景会话/请求/错误、相机/边界/光照/实例数发布值及编辑/材质/保存/查询已归 SceneCoordinator；不再提供 session() 可变借用。准备回调同步借用 delta，SSession 接受成功后才替换发布值，既有单独 API 保留。
 - [x] T95 资产协调：收口场景/环境加载器的请求、版本与关闭。
-  - 工程完成，待 Runtime 统一评审：AssetCoordinator 持有环境请求/版本/天空/状态和 EnvironmentLoader；场景服务继续由 SceneCoordinator/SSession 唯一泵送，AssetCoordinator.close 显式借用场景服务统一收敛关闭，之后组合根才停共享池。未新建调度器，T93 取消/拒绝状态隔离保持。
+  - 工程完成，DSH 对范围 7523fb1..d0e2cfa / 树 a6e569d3 的 18/18 文件统一评审 PASS：AssetCoordinator 持有环境请求/版本/天空/状态和 EnvironmentLoader；场景服务继续由 SceneCoordinator/SSession 唯一泵送，AssetCoordinator.close 显式借用场景服务统一收敛关闭，之后组合根才停共享池。未新建调度器，T93 取消/拒绝状态隔离保持。
 - [x] T96 帧协调与兼容清退：逐调用分支迁移并验证替代。
-  - 工程完成，待 Runtime 统一评审：FrameCoordinator 持有 Window/帧错误/显示设置与输入，负责暂停/重试/帧快照和探针解码；Root 保留启动/公开门面及同步后端适配。非 GBuffer 查询、RHI/Runtime 负向测试与公开类型仍消费 RhiSession，缺完整替代证据而集中保留，未宣称旧 RHI 清零。
-  - Runtime 合批工程验证：27/27 受影响用例后，两配置一次干净门禁各180/180（75 GPU）、14/14命令及输入身份通过，零编译警告；8个C++文件格式/规则通过。按用户2026-12-03指令待Runtime统一DSH，不将工程通过写成独立PASS；T97未验收，无云端/性能/新设备丢失故障注入。此前T94首段新增断言的错误预期已按RuntimeRenderer现存映射修正为OutputFailed/Output，当前全量无失败。
+  - 工程完成，DSH 对范围 7523fb1..d0e2cfa / 树 a6e569d3 的 18/18 文件统一评审 PASS：FrameCoordinator 持有 Window/帧错误/显示设置与输入，负责暂停/重试/帧快照和探针解码；Root 保留启动/公开门面及同步后端适配。非 GBuffer 查询、RHI/Runtime 负向测试与公开类型仍消费 RhiSession，缺完整替代证据而集中保留，未宣称旧 RHI 清零。
+  - Runtime 合批工程验证：27/27 受影响用例后，两配置一次干净门禁各180/180（75 GPU）、14/14命令及输入身份通过，零编译警告；8个C++文件格式/规则通过。Runtime 统一 DSH 已通过（18/18）；最终干净编译采用 clcmd-Debug/RelWithDebInfo.log，build-*.log 为 T93 历史日志不采用；T97未验收，无云端/性能/新设备丢失故障注入。此前T94首段新增断言的错误预期已按RuntimeRenderer现存映射修正为OutputFailed/Output，当前全量无失败。
 - [ ] T97 [人工] Runtime 收口里程碑验收（统一评审后确认）。
   - 完整范围及兼容保留清单见 [R5d 设计](openspec/changes/r5d-runtime-coordinators/design.md)；确认后再排延迟光照私有具名资源组试点。
 
 ## 待办池（建议级，不阻塞）
+
+- Runtime 统一评审非阻断观察：旧 RhiSession 场景/光照分步发布及 GPU 发布后再确认变化的理论窗口保留原范围约定；缺 skybox shader 的拒绝尚未统一诊断；最近加载错误不因成功编辑而清除，环境状态关闭后保留旧值。未新增分配失败或设备丢失故障注入，不把这些观察写作已修复或已发生故障；T97 仍待人工确认。
 
 - T91 第三段评审观察：新请求拒绝会置 Failed 但保留旧候选，后续场景切换可能只在 generation 校验丢弃其结果而不提前取消烘焙；容量 64 按活跃及退休操作总数计（文档退休数表述待澄清）。烘焙提交失败重试会重新导入；服务先销毁再等待烘焙依赖源版本强引用；未携带天空设置时沿用旧设置。以上无阻断，根/退休容量耗尽、性能与云端尚无实测。
 
