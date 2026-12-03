@@ -2,12 +2,15 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 
 add_library(ar_runtime STATIC
+    src/AssetCoordinator.cpp
     src/CapabilityJson.cpp
     src/EnvironmentLoader.cpp
+    src/FrameCoordinator.cpp
     src/ObservationSettings.cpp
     src/RuntimeRenderer.cpp
     src/RuntimeSession.cpp
     src/SceneAssetLoader.cpp
+    src/SceneCoordinator.cpp
     src/StaticSceneSession.cpp
 )
 

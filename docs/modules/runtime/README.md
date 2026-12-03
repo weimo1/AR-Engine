@@ -137,3 +137,9 @@ RuntimeSession 暴露 requestStaticScene/pollStaticSceneUpdates 与 pending/erro
 
 
 T93 请求拒绝与状态归属：requestEnvironment 的校验或 begin 拒绝只返回 core::Error 并记录 runtime.environment.rejected，不改变已接受请求的 ID、状态或活动候选。EnvironmentStatus 描述最近已接受请求；尚无请求时保持 Idle。调用方应使用返回错误反馈本次未接受的输入，不从旧请求状态读取该错误。已接受请求随后解码/烘焙/上传失败仍由 poll 标记 Failed。因拒绝而保留 Loading 后，场景切换仍能取消旧候选。
+
+
+T94 首段使用私有 SceneCoordinator 持有 StaticSceneSession、候选来源/回滚标志及加载错误，request/poll 只由它推进。Runtime 的同步准备回调不被协调器保存，GPU 失败保留原 core::Error 分类；成功后 Runtime 才沿既有逻辑发布相机/边界/光照及代次。暂存 session() 借用只为后续编辑/查询路由迁移，唯一所有权留在协调器。首段不代表编辑与派生状态已全部收口，详见 [R5d 设计](../../../openspec/changes/r5d-runtime-coordinators/design.md)。
+
+
+Runtime 连续收口后，SceneCoordinator 已持有发布快照并迁移编辑/材质/保存/查询，临时 session() 借用已移除；AssetCoordinator 持有环境请求和版本状态，并短借用场景协调器完成共享池前的关闭；FrameCoordinator 持有 Window、输入、显示设置及帧错误，执行窗口恢复、暂停/重试、截图解码。组合根保留启动/关闭与同步后端适配，协调器不保存 Runtime 指针。新增组件的完整所有权及旧 RHI 查询/测试保留原因见 [R5d 设计](../../../openspec/changes/r5d-runtime-coordinators/design.md)。用户要求本轮 Runtime 工程完成后统一 DSH，工程通过不等于独立评审 PASS。

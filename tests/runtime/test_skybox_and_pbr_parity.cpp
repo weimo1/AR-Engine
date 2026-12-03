@@ -683,14 +683,27 @@ TEST_CASE(
                 captureOne(session, frame);
                 return frame;
             };
+            const auto sceneBeforeFailure =
+                session.captureObservationSettings("scene-coordinator", "scene_pbr.json");
+            REQUIRE(sceneBeforeFailure);
             REQUIRE(session.requestStaticScene(badScenePath));
             const auto failedAssetFrame = pumpSceneFrames();
             CHECK(session.lastSceneLoadError().has_value());
             CHECK(failedAssetFrame.rgba == out.pbrAndSky.rgba);
+            auto afterAssetFailure =
+                session.captureObservationSettings("scene-coordinator", "scene_pbr.json");
+            REQUIRE(afterAssetFailure);
+            CHECK(*afterAssetFailure == *sceneBeforeFailure);
             REQUIRE(session.requestStaticScene(altScenePath, true));
             const auto rejectedGpuFrame = pumpSceneFrames();
             CHECK(session.lastSceneLoadError().has_value());
             CHECK(rejectedGpuFrame.rgba == out.pbrAndSky.rgba);
+            CHECK(session.lastSceneLoadError()->category == core::ErrorCategory::OutputFailed);
+            CHECK(session.lastSceneLoadError()->stage == core::ErrorStage::Output);
+            auto afterGpuFailure =
+                session.captureObservationSettings("scene-coordinator", "scene_pbr.json");
+            REQUIRE(afterGpuFailure);
+            CHECK(*afterGpuFailure == *sceneBeforeFailure);
             REQUIRE(session.requestStaticScene(altScenePath));
             const auto altFrame = pumpSceneFrames();
             CHECK_FALSE(session.lastSceneLoadError());

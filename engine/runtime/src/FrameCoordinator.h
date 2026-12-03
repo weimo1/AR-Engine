@@ -1,0 +1,65 @@
+#pragma once
+#include <functional>
+#include "runtime/RuntimeSession.h"
+namespace ar::platform {
+class Window;
+}
+namespace ar::runtime::detail {
+class RuntimeRenderer;
+class SceneCoordinator;
+class AssetCoordinator;
+// Explicit single-Vulkan routing, not a generic backend abstraction. Borrowed for one call.
+struct FrameBackend {
+    RuntimeRenderer* modern;
+    rhi::RhiSession* legacy;
+};
+struct FrameSettings {
+    float exposureEV = 0;
+    rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
+    rhi::SceneOutputMode outputMode = rhi::SceneOutputMode::Direct;
+};
+class FrameCoordinator {
+public:
+    FrameCoordinator();
+    ~FrameCoordinator();
+    std::expected<void, core::Error> openWindow(const RuntimeConfig&, rhi::QueryConfig&);
+    void closeWindow(const std::vector<core::ResidualResource>&) noexcept;
+    [[nodiscard]] bool hasWindow() const noexcept {
+        return m_window != nullptr;
+    }
+    std::expected<FrameStatus, core::Error> presentFrame(
+        FrameBackend,
+        SceneCoordinator&,
+        AssetCoordinator&,
+        const std::function<void()>& beforeFrame,
+        rhi::FrameScreenshot*,
+        const rhi::OverlayDrawList*,
+        bool pollEvents);
+    std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
+    std::expected<void, core::Error> setUiCapture(bool, bool);
+    std::expected<platform::InputState, core::Error> sampleCameraInput();
+    std::expected<platform::InputState, core::Error> sampleWindowInput();
+    std::expected<void, core::Error> setCursorMode(platform::CursorMode);
+    [[nodiscard]] std::optional<platform::CursorMode> cursorMode() const noexcept;
+    [[nodiscard]] const FrameSettings& settings() const noexcept {
+        return m_settings;
+    }
+    [[nodiscard]] const std::optional<core::Error>& error() const noexcept {
+        return m_error;
+    }
+    void acceptExposure(float ev) noexcept {
+        m_settings.exposureEV = ev;
+    }
+    void acceptDebugView(rhi::DebugViewMode mode) noexcept {
+        m_settings.debugView = mode;
+    }
+    void acceptOutputMode(rhi::SceneOutputMode mode) noexcept {
+        m_settings.outputMode = mode;
+    }
+
+private:
+    std::unique_ptr<platform::Window> m_window;
+    FrameSettings m_settings;
+    std::optional<core::Error> m_error;
+};
+} // namespace ar::runtime::detail

@@ -1,0 +1,88 @@
+#pragma once
+#include <variant>
+#include "runtime/StaticSceneSession.h"
+#include "render/DirectionalShadow.h"
+#include "rhi/StaticSceneDraw.h"
+#include "core/Error.h"
+
+namespace ar::runtime::detail {
+struct ScenePublication {
+    std::optional<render::StaticCamera> camera;
+    std::optional<render::SceneWorldBounds> bounds;
+    std::optional<render::EffectiveDirectionalLight> light;
+    rhi::DirectionalLightingState lighting{};
+    std::uint32_t instanceCount = 0;
+};
+struct SetNodeVisibility {
+    std::uint64_t id;
+    bool visible;
+    bool castShadows;
+};
+struct SetNodeTransform {
+    std::uint64_t id;
+    scene::Transform value;
+};
+struct SetNodeParent {
+    std::uint64_t id;
+    std::uint64_t parent;
+    scene::ReparentMode mode;
+};
+using SceneGeometryEdit = std::variant<SetNodeVisibility, SetNodeTransform, SetNodeParent>;
+// Owner-thread scene state. Callbacks are synchronous borrows; no backend/parent pointer is stored.
+class SceneCoordinator {
+public:
+    using Prepare = std::function<std::expected<ScenePublication, core::Error>(
+        const render::StaticRenderInput&,
+        const render::StaticSceneDelta*,
+        bool full,
+        bool verifyRollback)>;
+    using PrepareMaterial = std::function<std::expected<void, core::Error>(
+        const render::StaticRenderInput&, const render::StaticSceneDelta*)>;
+    void initialize(const std::filesystem::path& root, bool opaqueMaterials, core::JobSystem* jobs);
+    std::expected<std::uint64_t, core::Error>
+    requestOpen(const std::filesystem::path&, bool verifyRollback);
+    std::expected<bool, core::Error> pollOpen(const Prepare&);
+    std::expected<void, core::Error> editGeometry(const SceneGeometryEdit&, const Prepare&);
+    std::expected<MaterialSnapshot, core::Error>
+    updateMaterial(const MaterialEditRequest&, const PrepareMaterial&);
+    std::expected<void, core::Error> save(const std::filesystem::path&) const;
+    [[nodiscard]] bool hasSession() const noexcept {
+        return m_session != nullptr;
+    }
+    [[nodiscard]] bool hasPendingOpen() const noexcept;
+    [[nodiscard]] const std::optional<core::Error>& lastError() const noexcept {
+        return m_error;
+    }
+    [[nodiscard]] const ScenePublication& published() const noexcept {
+        return m_published;
+    }
+    [[nodiscard]] std::shared_ptr<const render::StaticRenderInput> input() const;
+    [[nodiscard]] std::uint64_t generation() const noexcept;
+    [[nodiscard]] const SceneOutline& outline() const noexcept;
+    [[nodiscard]] std::uint64_t outlineBuildCount() const noexcept;
+    [[nodiscard]] std::optional<SceneNodeDetails> findNode(std::uint64_t) const;
+    [[nodiscard]] std::optional<MaterialSnapshot> findMaterial(std::uint64_t) const;
+    void closeAssetRequests();
+    // Called only after the caller has validated/applied the complete backend update.
+    void acceptCamera(const render::StaticCamera& camera) noexcept {
+        m_published.camera = camera;
+    }
+    void acceptLighting(
+        const render::EffectiveDirectionalLight& light,
+        const rhi::DirectionalLightingState& state) noexcept;
+    void acceptObservation(
+        const render::StaticCamera&,
+        const render::EffectiveDirectionalLight&,
+        const rhi::DirectionalLightingState&) noexcept;
+    void initializeLighting(const rhi::DirectionalLightingState& state) noexcept {
+        m_published.lighting = state;
+    }
+
+private:
+    std::unique_ptr<StaticSceneSession> m_session;
+    std::filesystem::path m_pendingSource;
+    bool m_verifyRollback = false;
+    std::optional<core::Error> m_error;
+    ScenePublication m_published;
+};
+} // namespace ar::runtime::detail
