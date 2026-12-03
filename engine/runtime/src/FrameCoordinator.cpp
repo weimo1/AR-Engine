@@ -75,6 +75,12 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
             core::ErrorStage::Capability,
             "this runtime session has no active window"));
     }
+    if (!backend.modern && !backend.legacy) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "this runtime session has no active frame backend"));
+    }
     if (m_error) {
         return std::unexpected(*m_error);
     }

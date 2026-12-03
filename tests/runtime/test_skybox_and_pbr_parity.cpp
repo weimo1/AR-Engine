@@ -14,6 +14,12 @@
 #include <limits>
 #include <numbers>
 #include <string>
+#include <stdexcept>
+
+#include "AssetCoordinator.h"
+#include "FrameCoordinator.h"
+#include "SceneCoordinator.h"
+#include "core/JobSystem.h"
 #include <thread>
 #include <vector>
 
@@ -1201,4 +1207,54 @@ TEST_CASE(
         CHECK(heapRun.overrideEditFrame.rgba == setRun.overrideEditFrame.rgba);
         CHECK(heapRun.syncWorkerFrame.rgba == setRun.syncWorkerFrame.rgba);
     }
+}
+
+TEST_CASE("Empty frame backend is rejected before publication", "[sample-skybox-and-pbr-parity]") {
+    runtime::detail::FrameCoordinator frames;
+    runtime::detail::SceneCoordinator scenes;
+    runtime::detail::AssetCoordinator assets;
+    runtime::RuntimeConfig config;
+    config.window = ar::platform::WindowConfig{64, 64, "backend guard", false};
+    REQUIRE(frames.openWindow(config, config.query));
+    // On the old implementation this throws before the eventual null dereference.
+    // A missing backend must not publish scene/environment candidates at all.
+    const auto result = frames.presentFrame(
+        {},
+        scenes,
+        assets,
+        [] { throw std::runtime_error("publication reached without a backend"); },
+        nullptr,
+        nullptr,
+        false);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == core::ErrorCategory::InvalidState);
+    CHECK(result.error().message.find("backend") != std::string::npos);
+    CHECK_FALSE(frames.error());
+    frames.closeWindow({});
+}
+
+TEST_CASE("Environment path rejection preserves accepted state", "[sample-skybox-and-pbr-parity]") {
+    auto jobs = core::JobSystem::create({});
+    REQUIRE(jobs);
+    runtime::RuntimeConfig config;
+    config.staticAssetRoot = fs::path{};
+    config.query.deferredLighting.emplace();
+    config.query.deferredLighting->environmentLighting = true;
+    runtime::detail::AssetCoordinator assets;
+    runtime::detail::SceneCoordinator scenes;
+    assets.initialize(config, jobs->get(), nullptr);
+    runtime::EnvironmentRequest request;
+    request.kind = runtime::EnvironmentSourceKind::HdrFile;
+    request.hdrPath = "sky.HDR";
+    const auto initial = assets.status();
+    const auto emptyRoot = assets.requestEnvironment(request);
+    REQUIRE_FALSE(emptyRoot);
+    CHECK(emptyRoot.error().message.find("configured asset root") != std::string::npos);
+    CHECK(assets.status() == initial);
+    request.hdrPath = fs::path(u8"sky.\U0001F680");
+    const auto unicodeExtension = assets.requestEnvironment(request);
+    REQUIRE_FALSE(unicodeExtension);
+    CHECK(unicodeExtension.error().message.find(".hdr extension") != std::string::npos);
+    CHECK(assets.status() == initial);
+    assets.close(scenes);
 }

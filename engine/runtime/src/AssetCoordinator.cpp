@@ -1,6 +1,5 @@
 #include "AssetCoordinator.h"
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <utility>
@@ -20,11 +19,13 @@ std::string pathToUtf8(const std::filesystem::path& path) {
 }
 
 bool hasHdrExtension(const std::filesystem::path& path) {
-    std::string ext = path.extension().string();
-    for (char& ch : ext) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    auto ext = path.extension().u8string();
+    for (auto& ch : ext) {
+        if (ch >= u8'A' && ch <= u8'Z') {
+            ch = static_cast<char8_t>(ch + (u8'a' - u8'A'));
+        }
     }
-    return ext == ".hdr";
+    return ext == u8".hdr";
 }
 
 bool hasParentTraversal(const std::filesystem::path& path) {
@@ -37,6 +38,9 @@ bool hasParentTraversal(const std::filesystem::path& path) {
 }
 
 bool pathWithinRoot(const std::filesystem::path& candidate, const std::filesystem::path& root) {
+    if (root.empty() || candidate.empty()) {
+        return false;
+    }
     auto rootIt = root.begin();
     auto candIt = candidate.begin();
     for (; rootIt != root.end(); ++rootIt, ++candIt) {
@@ -159,9 +163,15 @@ AssetCoordinator::requestEnvironment(const EnvironmentRequest& request) {
                     "decode", rawUtf8 + ": relative HDR path cannot traverse parent directories");
             }
             if (m_config->staticAssetRoot) {
+                if (m_config->staticAssetRoot->empty()) {
+                    return failImmediate("decode", "configured asset root is empty");
+                }
                 std::error_code ec;
                 const auto rootCanon =
                     std::filesystem::weakly_canonical(*m_config->staticAssetRoot, ec);
+                if (ec || rootCanon.empty()) {
+                    return failImmediate("decode", "cannot resolve configured asset root");
+                }
                 const auto candCanon = std::filesystem::weakly_canonical(
                     *m_config->staticAssetRoot / request.hdrPath, ec);
                 if (ec || !pathWithinRoot(candCanon, rootCanon)) {

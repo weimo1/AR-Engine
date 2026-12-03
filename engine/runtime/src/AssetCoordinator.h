@@ -2,7 +2,9 @@
 #include <functional>
 #include "runtime/RuntimeConfig.h"
 #include "runtime/EnvironmentTypes.h"
-#include "assets/AssetStore.h"
+namespace ar::assets {
+struct EnvironmentAssetVersion;
+}
 namespace ar::core {
 class JobSystem;
 class DiagnosticSession;
