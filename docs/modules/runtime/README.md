@@ -131,4 +131,6 @@ R5b T87 已通过独立评审（0cf79183），在 PrepareRender 期间提供 pen
 
 RuntimeSession 暴露 requestStaticScene/pollStaticSceneUpdates 与 pending/error 查询，presentFrame 在帧边界推进。资产失败、取消或 GPU 准备拒绝时活动场景/相机/光照不替换；成功才更新场景代际并处理旧环境请求。首个场景未就绪时帧循环 Paused，失败可查询错误并重试。Scene JSON 仍在所属线程校验，后台不触碰权威 ECS 或 GPU。
 
-场景与现有环境任务借用同一 JobSystem；关闭先销毁场景请求服务，再停池和等待，随后关闭后端/窗口。外部旧快照的数据继续有效。Runtime 环境烘焙的旧解码入口仍待 T91 后段迁移，不把本段计为 T91/T92 完成；验证与独立评审状态见 TASK.md。
+场景与环境借用同一 JobSystem。私有 EnvironmentLoader 通过 AssetRequests 导入 HDR 版本，owner poll 再提交只捕获值和版本的类型化烘焙任务，Runtime 在帧边界上传并仅在成功后替换活动身份、activeAssetVersion 和天空设置。预设不产生资产版本（0）；HDR 修订按根/路径作用域，可因卸载跳号。Loader 对交付的源版本转移强引用后卸载 Store 像素，活动 CPU 版本保留至下次成功替换。失败、取消和场景代际过期不替换旧 GPU 环境。兼容相对根路径和显式根外绝对 HDR，支持 .hdr 大小写，最多 16 个规范根上下文/64 个退休烘焙，超限拒绝候选。
+
+关闭先取消环境，再关闭场景服务与环境服务并等待烘焙，最后停止共享池，随后关闭后端/窗口；后台不捕获 Runtime 指针，不依赖继续 pump。解码时间来自 AssetRequestSnapshot.importMs（缓存为 0），排队与泵送延迟不混入解码/烘焙 CPU 时间。外部旧快照继续有效。工程和独立评审状态见 TASK.md；T92 仍需人工验收。

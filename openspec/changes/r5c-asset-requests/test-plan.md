@@ -15,3 +15,6 @@ T90 新增 CPU assets-immutable-and-versions：真实 glTF 拆分 RED，验证�
 T91 首段复用 assets-static-gltf：缓存 identity RED，补 Reload 成功/失败/淘汰旧候选、全过期不发布、HDR 共享版本、unload 和容量。无 CMake/依赖/Shader 变化，双配置增量构建与回归；Runtime/环境烘焙/产品入口后段再迁移。
 
 T91 第二段：以 scene-hierarchy-and-migration 锁定 request 延迟提交 RED，验证拒绝保旧、重试、取消、请求覆盖、借用池关闭和版本适配复用。sample-skybox-and-pbr-parity 验真实 Runtime request/present 提交与失败后旧画面保留；新增内部源码后一次双配置干净门禁。仅场景入口，不算环境烘焙迁移或 T92 通过。
+
+
+T91 第三段：以 sample-skybox-and-pbr-parity 的 activeAssetVersion>0 复现旧入口 RED。新增同 .HDR 文件改写后 Reload、版本递增/身份变化/新像素、显式根外绝对 HDR、烘焙失败、GPU 拒绝与旧版本/旧画面保留；沿用双请求新胜、坏 HDR、场景切换取消、在途关闭与同步 workerCount=0 一次 poll。预设直接烘焙的单 poll 发布及版本清零也直接断言。Set/Heap 两后端及资源清理/Sync Validation 一并验证，assets-static-gltf 核对缓存 importMs=0。EnvironmentLoader 为新增 CMake 源码，功能连通后一次双配置干净门禁。无性能/RenderDoc/云端实跑承诺；T92 保留人工确认。

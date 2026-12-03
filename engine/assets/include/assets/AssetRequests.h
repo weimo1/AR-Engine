@@ -46,6 +46,8 @@ struct AssetRequestSnapshot {
     AssetKind kind = AssetKind::Mesh;
     AssetSubscriber subscriber;
     std::uint64_t jobId = 0;
+    // Worker import time, excluding queue/pump delay; cached deliveries report zero.
+    double importMs = 0;
     // Geometry convenience view of meshVersion; resolve textures in that version's closure.
     std::shared_ptr<const MeshAsset> mesh;
     std::shared_ptr<const MeshAssetVersion> meshVersion;

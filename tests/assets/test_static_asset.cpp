@@ -477,6 +477,7 @@ TEST_CASE("Mesh and HDR share subscription and publication lifecycle", "[assets-
     auto cached = requests.requestEnvironment("small.hdr");
     REQUIRE(cached);
     CHECK(requests.snapshot(*cached)->jobId == 0);
+    CHECK(requests.snapshot(*cached)->importMs == 0);
     CHECK(requests.snapshot(*cached)->state == AssetRequestState::Pending);
     {
         std::ofstream bad(root / "small.hdr", std::ios::binary | std::ios::trunc);

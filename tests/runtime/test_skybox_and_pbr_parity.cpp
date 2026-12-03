@@ -650,6 +650,7 @@ TEST_CASE(
             REQUIRE(dirId.has_value());
             const auto dirStatus = waitForEnv(session, *dirId);
             REQUIRE(dirStatus.state == runtime::EnvironmentLoadState::Applied);
+            CHECK(dirStatus.activeAssetVersion > 0u);
             CHECK(dirStatus.sourceWidth == 64u);
             CHECK(dirStatus.sourceHeight == 32u);
             CHECK_FALSE(dirStatus.downscaled);
@@ -995,6 +996,48 @@ TEST_CASE(
                 captureOne(session, warm3MipFrame);
                 const std::string warmIdentity = st2.activeIdentity;
 
+                // Same-path HDR Reload gets a new immutable CPU version; uppercase extension
+                // and explicitly selected absolute files outside the configured root stay valid.
+                auto live = req2;
+                live.hdrPath = "sky_live.HDR";
+                writeBinary(assetRoot / live.hdrPath, dirHdr.data(), dirHdr.size());
+                auto liveId = session.requestEnvironment(live);
+                REQUIRE(liveId);
+                const auto liveFirst = waitForEnv(session, *liveId);
+                REQUIRE(liveFirst.state == runtime::EnvironmentLoadState::Applied);
+                CHECK(liveFirst.activeAssetVersion > 0);
+                writeBinary(assetRoot / live.hdrPath, warmHdr.data(), warmHdr.size());
+                liveId = session.requestEnvironment(live);
+                REQUIRE(liveId);
+                const auto liveSecond = waitForEnv(session, *liveId);
+                REQUIRE(liveSecond.state == runtime::EnvironmentLoadState::Applied);
+                CHECK(liveSecond.activeAssetVersion > liveFirst.activeAssetVersion);
+                CHECK(liveSecond.activeIdentity != liveFirst.activeIdentity);
+                CHECK(liveSecond.activeIdentity == warmIdentity);
+                rhi::FrameScreenshot reloaded;
+                captureOne(session, reloaded);
+                CHECK(reloaded.rgba == warm3MipFrame.rgba);
+                live.hdrPath = fs::absolute(root / "external.HDR");
+                writeBinary(live.hdrPath, warmHdr.data(), warmHdr.size());
+                liveId = session.requestEnvironment(live);
+                REQUIRE(liveId);
+                const auto external = waitForEnv(session, *liveId);
+                REQUIRE(external.state == runtime::EnvironmentLoadState::Applied);
+                CHECK(external.activeAssetVersion > 0);
+                CHECK(external.activeIdentity == warmIdentity);
+                const auto activeVersion = external.activeAssetVersion;
+
+                // Asset delivery can succeed while baking fails; GPU/active version stay old.
+                auto badBake = req2;
+                badBake.bakeSettings.diffuseExtent = 0;
+                auto badBakeId = session.requestEnvironment(badBake);
+                REQUIRE(badBakeId);
+                const auto bakeFailed = waitForEnv(session, *badBakeId);
+                CHECK(bakeFailed.state == runtime::EnvironmentLoadState::Failed);
+                CHECK(bakeFailed.errorStage == "bake");
+                CHECK(bakeFailed.activeAssetVersion == activeVersion);
+                CHECK(bakeFailed.activeIdentity == warmIdentity);
+
                 // Non-.hdr rejected synchronously; active environment preserved.
                 runtime::EnvironmentRequest badExt{};
                 badExt.kind = runtime::EnvironmentSourceKind::HdrFile;
@@ -1014,6 +1057,7 @@ TEST_CASE(
                 CHECK(corruptSt.state == runtime::EnvironmentLoadState::Failed);
                 CHECK(corruptSt.errorStage == "decode");
                 CHECK(corruptSt.activeIdentity == warmIdentity);
+                CHECK(corruptSt.activeAssetVersion == activeVersion);
 
                 // Injected GPU upload rollback fails cleanly and keeps warmIdentity active.
                 runtime::EnvironmentRequest rbReq = req1;
@@ -1024,6 +1068,10 @@ TEST_CASE(
                 CHECK(rbSt.state == runtime::EnvironmentLoadState::Failed);
                 CHECK(rbSt.errorStage == "upload");
                 CHECK(rbSt.activeIdentity == warmIdentity);
+                CHECK(rbSt.activeAssetVersion == activeVersion);
+                rhi::FrameScreenshot afterRollback;
+                captureOne(session, afterRollback);
+                CHECK(afterRollback.rgba == warm3MipFrame.rgba);
 
                 // Scene-switch cancels in-flight bake and never publishes stale result.
                 runtime::EnvironmentRequest heavyReq = req1;
@@ -1070,13 +1118,25 @@ TEST_CASE(
             dirReq.applySkySettings = rhi::SkySettings{1.0F, 0.F, true};
             auto dirId = session.requestEnvironment(dirReq);
             REQUIRE(dirId.has_value());
-            // With workerCount == 0, job completed synchronously before requestEnvironment
-            // returned!
+            // With workerCount == 0, one owner poll delivers the asset, bakes and publishes.
             REQUIRE(session.pollEnvironmentUpdates());
             REQUIRE(session.environmentStatus().state == runtime::EnvironmentLoadState::Applied);
 
             captureOne(session, out.syncWorkerFrame);
             CHECK(out.syncWorkerFrame.rgba == out.pbrAndSky.rgba);
+
+            // Procedural environments use the same bake/publication coordinator, without
+            // pretending to be a file-backed CPU asset version.
+            runtime::EnvironmentRequest preset{};
+            preset.preset = render::EnvironmentPreset::Constant;
+            preset.bakeSettings = fastBake;
+            auto presetId = session.requestEnvironment(preset);
+            REQUIRE(presetId);
+            REQUIRE(session.pollEnvironmentUpdates());
+            CHECK(session.environmentStatus().state == runtime::EnvironmentLoadState::Applied);
+            CHECK(session.environmentStatus().activeRequestId == *presetId);
+            CHECK(session.environmentStatus().activeAssetVersion == 0u);
+            CHECK(session.environmentStatus().sourceLabel == "preset:constant");
 
             const auto closed = session.close();
             REQUIRE(closed.result == core::ResultKind::Success);

@@ -1,5 +1,6 @@
 #include "assets/AssetRequests.h"
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <utility>
 #include <variant>
@@ -65,6 +66,10 @@ void deliver(AssetRequestSnapshot& value, const Published& version) {
 } // namespace
 
 struct AssetRequests::Impl {
+    struct ImportInfo {
+        std::optional<AssetError> error;
+        double ms = 0;
+    };
     struct Job {
         AssetId id;
         std::uint64_t number = 0;
@@ -75,8 +80,7 @@ struct AssetRequests::Impl {
         core::CancelSource cancel;
         core::TaskHandle<Candidate> task;
         // Single writer on worker; owner reads only after terminal acquire publication.
-        std::shared_ptr<std::optional<AssetError>> failure =
-            std::make_shared<std::optional<AssetError>>();
+        std::shared_ptr<ImportInfo> info = std::make_shared<ImportInfo>();
         std::vector<AssetRequestHandle> subscribers;
     };
     struct Request {
@@ -191,14 +195,24 @@ std::expected<AssetRequestHandle, AssetError> AssetRequests::request(
             desc.debugName = "asset import";
             auto task = p.jobs->submitTask<Candidate>(
                 desc,
-                [config = p.config, id, error = job->failure](
+                [config = p.config, id, info = job->info](
                     const core::CancelToken& cancel) -> std::expected<Candidate, core::Error> {
+                    struct Timer {
+                        Impl::ImportInfo& info;
+                        std::chrono::steady_clock::time_point start =
+                            std::chrono::steady_clock::now();
+                        ~Timer() {
+                            info.ms = std::chrono::duration<double, std::milli>(
+                                          std::chrono::steady_clock::now() - start)
+                                          .count();
+                        }
+                    } timer{*info};
                     if (cancel.cancelled()) {
                         return std::unexpected(workerError("asset import cancelled"));
                     }
                     auto importer = AssetImporter::create(config.root, config.materialMode);
                     if (!importer) {
-                        *error = importer.error();
+                        info->error = importer.error();
                         return std::unexpected(workerError(importer.error().message));
                     }
                     auto load = [&]() -> std::expected<Candidate, AssetError> {
@@ -217,7 +231,7 @@ std::expected<AssetRequestHandle, AssetError> AssetRequests::request(
                         return Candidate{*result};
                     }();
                     if (!load) {
-                        *error = load.error();
+                        info->error = load.error();
                         return std::unexpected(workerError(load.error().message));
                     }
                     if (cancel.cancelled()) {
@@ -353,7 +367,7 @@ std::size_t AssetRequests::pump(AssetPublicationContext context) {
         });
         bool stale = job.superseded;
         Published version;
-        auto error = *job.failure;
+        auto error = job.info->error;
         const bool cancelled =
             job.cancel.cancelled() || (outcome && outcome->status == core::JobStatus::Cancelled);
         if (eligible && !stale && !cancelled && outcome && outcome->result) {
@@ -388,6 +402,7 @@ std::size_t AssetRequests::pump(AssetPublicationContext context) {
                 continue;
             }
             auto& value = request->value;
+            value.importMs = job.info->ms;
             if (!current(value.subscriber, context) || stale) {
                 value.state = AssetRequestState::Stale;
             } else if (cancelled) {

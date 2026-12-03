@@ -31,6 +31,9 @@ struct EnvironmentStatus {
     EnvironmentLoadState state = EnvironmentLoadState::Idle;
     EnvironmentRequestId activeRequestId = 0u;
     EnvironmentRequestId latestRequestId = 0u;
+    // Revision within the HDR asset's root/path scope; zero for procedural presets.
+    // Only changes after successful GPU publication. Revisions may skip unloaded versions.
+    std::uint64_t activeAssetVersion = 0u;
     std::string sourceLabel;
     std::string activeIdentity;
     std::uint32_t sourceWidth = 0u;

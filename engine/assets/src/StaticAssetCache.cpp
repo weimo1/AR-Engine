@@ -648,7 +648,8 @@ detail::resolveAssetPath(const fs::path& root, const fs::path& reference) {
 }
 std::expected<fs::path, AssetError> detail::resolveAssetPath(
     const fs::path& root, const fs::path& reference, const fs::path& extension) {
-    if (reference.extension() != extension) {
+    if (extension == ".hdr" ? !detail::hasHdrExtension(reference)
+                            : reference.extension() != extension) {
         return failure(AssetStage::Resolve, reference, "unexpected asset file extension");
     }
     return resolve(root, root, reference);

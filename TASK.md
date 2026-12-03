@@ -8,7 +8,7 @@
 
 P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视口与停靠式编辑器工作台）、E1a（HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质与按效果 Pass 拆分）均已收口通过双配置门禁与 DSH 独立评审（122/122 零警告），作为后续重构的回归安全网。
 
-**路线调整（2026-11-28 已确认）**：E1b（透明与多光源）、E1c（后处理）、E3（拾取/Gizmo/Undo）、E4 与 E5 **暂挂顺延**，当前优先执行[全引擎架构重塑总方案](docs/架构重塑/全引擎架构重塑总方案.md)的 Phase 1–5（`core` → 6 层 `rhi` → Shader/PSO → 动态 `RenderGraph` 与自治 Pass → `RenderWorld` / 新 `scene`/`assets`/`runtime` 解耦），完成后于 Phase 6 在洁净底座上恢复上述特性开发。**R1（Phase 1，`ar_core` 基础原语，T61–T63）**与 **R2（Phase 2，`ar_rhi` 六层 Vulkan 1.3/1.4 硬件底座，T64–T68）**均已收口通过双配置零警告全量门禁与 DSH 独立评审 `PASS`（R2 门禁 141/141，冻结树 `2389d1ab` / `f8940199`）；R3/R4 及 RuntimeRenderer 组件拆分已完成；R5a/R5b 已完成工程、独立评审与人工里程碑验收；当前推进 **R5c：资产异步请求与不可变版本**，T89 已收口，T90 已通过独立评审，当前推进 T91 异步版本发布与 Runtime 接线。
+**路线调整（2026-11-28 已确认）**：E1b（透明与多光源）、E1c（后处理）、E3（拾取/Gizmo/Undo）、E4 与 E5 **暂挂顺延**，当前优先执行[全引擎架构重塑总方案](docs/架构重塑/全引擎架构重塑总方案.md)的 Phase 1–5（`core` → 6 层 `rhi` → Shader/PSO → 动态 `RenderGraph` 与自治 Pass → `RenderWorld` / 新 `scene`/`assets`/`runtime` 解耦），完成后于 Phase 6 在洁净底座上恢复上述特性开发。**R1（Phase 1，`ar_core` 基础原语，T61–T63）**与 **R2（Phase 2，`ar_rhi` 六层 Vulkan 1.3/1.4 硬件底座，T64–T68）**均已收口通过双配置零警告全量门禁与 DSH 独立评审 `PASS`（R2 门禁 141/141，冻结树 `2389d1ab` / `f8940199`）；R3/R4 及 RuntimeRenderer 组件拆分已完成；R5a/R5b 已完成工程、独立评审与人工里程碑验收；当前推进 **R5c：资产异步请求与不可变版本**，T89–T91 工程与独立评审已完成，当前停在 T92 人工里程碑验收。
 
 ## 任务队列
 
@@ -357,12 +357,15 @@ P0–P7 毕业交付基线与第二阶段 F0（基础建设）、E2（离屏视�
   - 工程完成，DSH 对树 0b2fcd62 的 17/17 文件独立评审 PASS：活跃作业共享、单订阅取消/最后取消禁复用、代际句柄、pump 场景/目标修订过滤、提交拒绝与关闭已实现。双配置干净门禁各 179/179（75 项 GPU）、14/14 命令通过且零编译警告，assets-static-gltf 含 5 case/172 assertions；6 个暂存 C++ 文件格式/规则通过。首批仍用 StaticMesh，未接 Runtime/GPU、未做版本缓存或性能量化；实现与测试同步补齐，未保留先行功能 RED，不据此宣称完整 TDD。
 - [x] T90 不可变资产拆分与版本仓库，重载失败保旧。
   - 工程完成，DSH 对树 b893221e 的 33 文件独立评审 PASS：AssetImporter 复用现有 glTF/HDR 解码；几何、材质引用、纹理像素与环境分离，AssetStore 按根/依赖闭包/expectedRevision 事务发布、内容校验共享纹理、卸载推进修订且旧版本保活。代表性拆分 RED 后转绿；增加法线贴图夹具时按既有平面展开算法将顶点/切线预期从 4 修正为 6，未改算法。双配置干净构建零警告，各 180/180、14/14 命令和输入身份通过；新 CPU 用例 3 case/124 assertions，暂存内容 23 个 C++ 文件格式/规则通过。T89 请求载荷和 Runtime 未接线，T91/T92 未完成，无性能量化。
-- [ ] T91 Runtime 统一异步请求与产品回归。
+- [x] T91 Runtime 统一异步请求与产品回归。
+  - 第三段工程完成，DSH 对树 203fbfcf 的 19/19 文件评审 PASS：私有 EnvironmentLoader 将 HDR 通过 AssetRequests/Store 发布不可变版本，再经共享 JobSystem 类型化烘焙与帧边界 GPU 发布；移除后台 Runtime Impl 捕获/mailbox，失败保留旧身份/版本/画面，关闭服务和烘焙先于共享池。同路径 .HDR 改写重载、根外显式绝对路径、烘焙失败、GPU 拒绝、场景取消与同步预设版本清零均实测；源版本 RED 后转绿。先双配置干净构建零警告各 180/180，补预设断言后双配置增量再次各 180/180，最终 14/14 命令与输入身份通过；clcmd 为补断言前干净日志，最终编译采用 build-*.log。T91 三段独立评审均通过，T92 未验收；无性能/云端/RenderDoc 证据。
   - 第二段工程完成，DSH 对树 723caa46 的 16/16 文件评审 PASS（仍不代表 T91 完成）：私有 SceneAssetLoader 四请求窗口接通 requestOpen/pollOpen，原 open 复用同管线；Runtime 增加异步场景请求、帧边界准备/发布、失败保旧及共享池关闭顺序。兼容 StaticMesh 按版本适配复用，有 CPU 复制成本。代表性场景请求 RED 后转绿；双配置干净构建零警告，各 180/180、14/14 命令和输入身份通过，scene-hierarchy 为 5 case（Debug 386 assertions）；Set/Heap 真机验证资产失败/GPU拒绝保留旧像素、成功切换并恢复一致，8 个暂存 C++ 文件格式/规则通过。此次干净重编也补齐 AssetRequests.cpp 的 Debug 编译记录。环境烘焙旧解码入口仍待迁移，T92 未验收，无性能量化或 RenderDoc。
   - 首段工程完成，DSH 对树 bd65d9ba 的 9/9 文件评审 PASS（不代表 T91 完成）：单一 AssetRequests 接 Importer/Store，网格与 HDR 共用订阅、取消、版本和关闭；UsePublished 捕获缓存但 pump 才交付，Reload 接受后才淘汰旧作业，失败保旧，全过期不发布，unload 取消缓存/候选并推进修订。缓存身份 RED 已复现并转绿；双配置增量构建零警告，各 180/180、12/12 命令及输入身份通过，assets-static-gltf 为 8 case/274 assertions，3 个暂存 C++ 文件格式/规则通过。Runtime、环境烘焙及产品入口尚未迁移，T92 未验收；clcmd-* 为 T90 历史干净日志，当前编译证据为 build-*.log，无性能量化。
 - [ ] T92 [人工] 资产请求里程碑验收。
 
 ## 待办池（建议级，不阻塞）
+
+- T91 第三段评审观察：新请求拒绝会置 Failed 但保留旧候选，后续场景切换可能只在 generation 校验丢弃其结果而不提前取消烘焙；容量 64 按活跃及退休操作总数计（文档退休数表述待澄清）。烘焙提交失败重试会重新导入；服务先销毁再等待烘焙依赖源版本强引用；未携带天空设置时沿用旧设置。以上无阻断，根/退休容量耗尽、性能与云端尚无实测。
 
 - T91 第二段观察：四请求按波次补充，不声称滑动窗口吞吐；旧 RhiSession 的场景/光照原子性、Prepare 后确认异常和重入关闭未做注入。无请求时可渲染空世界，Paused 仅指首次请求 pending 且无活动输入；SceneAssetLoader 只用 StaticMesh 前置声明持 shared_ptr，源文件先包含本头的编译已验证自包含。
 

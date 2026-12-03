@@ -18,4 +18,4 @@ assets 解析、解码并缓存 CPU 资产。runtime 通过资产引用请求加
 
 AssetRequests 以同一调度器处理网格/HDR，默认复用版本但 pump 才向有效订阅交付；Reload 提交接受后才淘汰旧作业，失败保留当前版本。JobSystem 借用且后销毁，close 先取消并等待。mesh 只是新版几何便捷引用，完整依赖从 meshVersion 读取；环境从 environmentVersion 读取。
 
-[R5c 设计](../../../openspec/changes/r5c-asset-requests/design.md) 的 Runtime 场景入口已进入第二段：通过私有 SceneAssetLoader 按窗口加载并适配现有渲染输入，旧同步 StaticAssetCache 只保留独立兼容 API；Runtime 环境烘焙解码入口仍待迁移。P3b 兼容约束见 [原验证计划](../../../openspec/changes/p3b-static-scene-assets/test-plan.md)。工程和独立评审状态见 TASK.md，T91/T92 尚未整体验收。
+[R5c 设计](../../../openspec/changes/r5c-asset-requests/design.md) 的 Runtime 场景通过私有 SceneAssetLoader 按窗口加载并适配现有渲染输入，旧同步 StaticAssetCache 只保留独立兼容 API。环境通过 EnvironmentLoader 请求 HDR 版本后另交 render 烘焙，不把 GPU 发布塞入资产层。HDR 引用接受 ASCII 扩展名大小写，glTF/PNG 规则不变。快照 importMs 为工作线程导入用时（不含排队/pump，缓存为 0），在任务终态后读取。P3b 兼容约束见 [原验证计划](../../../openspec/changes/p3b-static-scene-assets/test-plan.md)。工程和独立评审状态见 TASK.md，T92 尚未验收。

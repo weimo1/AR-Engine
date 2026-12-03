@@ -1,4 +1,5 @@
 #include "assets/AssetStore.h"
+#include "AssetPath.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -131,7 +132,7 @@ AssetStore::publishEnvironment(
     p.thread.assertOwnerThread();
     if (!candidate || candidate->root != p.root ||
         !validId(candidate->id, AssetKind::Environment) ||
-        candidate->id.reference.extension() != ".hdr" || candidate->image.width == 0 ||
+        !detail::hasHdrExtension(candidate->id.reference) || candidate->image.width == 0 ||
         candidate->image.height == 0 || candidate->image.rgb.size() % 3 != 0 ||
         candidate->image.rgb.size() / 3 !=
             std::uint64_t(candidate->image.width) * candidate->image.height ||

@@ -1,4 +1,4 @@
-<!-- Generated from proposal.md; source-sha256: 6dfd2a82c5f6c350965d7f6ab65f1eaa159093550e500714887315ef3ae5b0a0. Do not edit. -->
+<!-- Generated from proposal.md; source-sha256: 0f93aa85722a50647959a221487841ff62d345f3e7d4b68625563f00bfc96a2b. Do not edit. -->
 
 ## Purpose
 
@@ -46,3 +46,10 @@ Runtime SHALL 通过 request/poll 在所属线程提交候选场景，资产解�
 #### Scenario: 延迟提交、失败保旧与产品入口
 - **WHEN** 运行 scene-hierarchy-and-migration 和 sample-skybox-and-pbr-parity 的场景请求用例
 - **THEN** request 不内联发布；poll 准备失败保旧，重试成功推进场景代际；被取代/取消请求不发布，关闭使新请求拒绝；真实 Runtime 帧边界切换和阻塞入口兼容，Set/Heap 画面与资源检查不退化
+### Requirement: 环境资产到 GPU 的分阶段发布
+
+Runtime 环境 HDR SHALL 通过统一 AssetRequests/AssetStore 导入不可变 CPU 版本，再由共享 JobSystem 烘焙；后台不持 Runtime 指针。预设可直接烘焙。仅 GPU 发布成功 SHALL 替换活动环境身份、CPU 版本与天空设置；失败或旧场景结果保留旧画面。关闭 SHALL 先关闭资产服务和等待烘焙，再销毁共享池。
+
+#### Scenario: HDR 版本、取消和失败保旧
+- **WHEN** 运行 sample-skybox-and-pbr-parity 与 assets-static-gltf
+- **THEN** Set/Heap 同路径 HDR 改写后重载产生新版本和正确画面，大小写 HDR 扩展名及显式根外绝对路径兼容；解码、烘焙和 GPU 拒绝保留活动身份/版本/画面；场景切换取消、关闭在途工作和同步 workerCount=0 同管线通过

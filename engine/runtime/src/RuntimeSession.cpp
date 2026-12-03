@@ -1,18 +1,17 @@
 #include "runtime/RuntimeSession.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <mutex>
 #include <optional>
 #include <utility>
 #include <thread>
 
 #include "CapabilityJson.h"
 #include "RuntimeRenderer.h"
+#include "EnvironmentLoader.h"
 #include "assets/EnvironmentAsset.h"
 #include "core/BuildInfo.h"
 #include "core/Diagnostics.h"
@@ -162,29 +161,13 @@ const char* presetLabel(render::EnvironmentPreset preset) noexcept {
 } // namespace
 
 struct RuntimeSession::Impl {
-    struct CompletedEnvironment {
-        EnvironmentRequestId requestId = 0u;
-        std::uint64_t sceneGeneration = 0u;
-        std::string sourceLabel;
-        std::uint32_t sourceWidth = 0u;
-        std::uint32_t sourceHeight = 0u;
-        bool downscaled = false;
-        double decodeMs = 0.0;
-        double bakeMs = 0.0;
-        std::optional<rhi::SkySettings> applySkySettings;
-        bool verifyUploadRollback = false;
-        std::optional<render::PackedBakedEnvironment> packed;
-        std::string errorStage;
-        std::string errorMessage;
-        bool cancelled = false;
-    };
-
     RuntimeConfig config;
     std::unique_ptr<core::DiagnosticSession> diagnostics;
     std::unique_ptr<platform::Window> window;
     std::unique_ptr<rhi::RhiSession> rhi;
     std::unique_ptr<detail::RuntimeRenderer> modern;
     std::unique_ptr<core::JobSystem> envJobs; // Shared by scene imports and environment work.
+    std::unique_ptr<detail::EnvironmentLoader> environmentLoader;
     std::unique_ptr<StaticSceneSession> staticScene;
     std::filesystem::path pendingSceneSource;
     bool pendingSceneVerifyRollback = false;
@@ -211,12 +194,9 @@ struct RuntimeSession::Impl {
         }
         return {};
     }
-    std::mutex envMutex;
-    std::optional<CompletedEnvironment> envMailbox;
-    std::atomic<EnvironmentRequestId> latestEnvRequestId{0u};
-    std::atomic<std::uint64_t> activeEnvSceneGeneration{0u};
-    std::atomic<bool> envShuttingDown{false};
-    std::optional<core::CancelSource> currentEnvCancel;
+    EnvironmentRequestId latestEnvRequestId = 0;
+    std::uint64_t activeEnvSceneGeneration = 0;
+    std::shared_ptr<const assets::EnvironmentAssetVersion> activeEnvironmentSource;
     EnvironmentStatus envStatus{};
     std::optional<render::StaticCamera> activeCamera;
     std::optional<render::SceneWorldBounds> activeSceneBounds;
@@ -230,20 +210,19 @@ struct RuntimeSession::Impl {
     std::uint64_t staticSceneUploadCount = 0;
 
     void shutdownEnvironmentWorkers() noexcept {
-        envShuttingDown.store(true, std::memory_order_release);
-        if (currentEnvCancel) {
-            currentEnvCancel->cancel();
+        if (environmentLoader) {
+            environmentLoader->cancel();
         }
         if (staticScene) {
             staticScene->closeAssetRequests();
         }
+        environmentLoader.reset();
+        activeEnvironmentSource.reset();
         if (envJobs) {
             envJobs->stopAccepting();
             envJobs->shutdown();
             envJobs.reset();
         }
-        std::lock_guard<std::mutex> lock(envMutex);
-        envMailbox.reset();
     }
 
     std::expected<rhi::DirectionalLightingState, core::Error> buildLightingState(
@@ -828,15 +807,10 @@ std::expected<bool, core::Error> RuntimeSession::pollStaticSceneUpdates() {
     m_impl->activeSceneBounds = pendingBounds;
     m_impl->activeDirectionalLight = pendingLight;
     const std::uint64_t newGen = m_impl->staticScene->sceneGeneration();
-    const std::uint64_t prevGen =
-        m_impl->activeEnvSceneGeneration.exchange(newGen, std::memory_order_acq_rel);
+    const std::uint64_t prevGen = std::exchange(m_impl->activeEnvSceneGeneration, newGen);
     if (prevGen != newGen && m_impl->envStatus.state == EnvironmentLoadState::Loading) {
-        if (m_impl->currentEnvCancel) {
-            m_impl->currentEnvCancel->cancel();
-        }
-        {
-            std::lock_guard<std::mutex> lock(m_impl->envMutex);
-            m_impl->envMailbox.reset();
+        if (m_impl->environmentLoader) {
+            m_impl->environmentLoader->cancel();
         }
         m_impl->envStatus.state = EnvironmentLoadState::Cancelled;
         m_impl->envStatus.errorStage.clear();
@@ -1533,124 +1507,24 @@ RuntimeSession::requestEnvironment(const EnvironmentRequest& request) {
         label = presetLabel(request.preset);
     }
 
-    if (m_impl->currentEnvCancel) {
-        m_impl->currentEnvCancel->cancel();
+    if (!m_impl->environmentLoader) {
+        m_impl->environmentLoader = std::make_unique<detail::EnvironmentLoader>(
+            *m_impl->envJobs, m_impl->config.staticAssetRoot);
     }
-    m_impl->currentEnvCancel.emplace();
-    const core::CancelToken cancelToken = m_impl->currentEnvCancel->token();
-    const EnvironmentRequestId reqId =
-        m_impl->latestEnvRequestId.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-    const std::uint64_t sceneGen = m_impl->activeEnvSceneGeneration.load(std::memory_order_acquire);
-    {
-        std::lock_guard<std::mutex> lock(m_impl->envMutex);
-        m_impl->envMailbox.reset();
-    }
-    m_impl->envStatus.state = EnvironmentLoadState::Loading;
-    m_impl->envStatus.latestRequestId = reqId;
-    m_impl->envStatus.errorStage.clear();
-    m_impl->envStatus.errorMessage.clear();
-
-    Impl* impl = m_impl.get();
-    const EnvironmentSourceKind kind = request.kind;
-    const render::EnvironmentPreset preset = request.preset;
-    const render::EnvironmentBakeSettings bakeSettings = request.bakeSettings;
-    const std::optional<rhi::SkySettings> applySky = request.applySkySettings;
-    const bool verifyRollback = request.verifyUploadRollback;
-
-    auto submitted = m_impl->envJobs->submit(
-        [impl,
-         reqId,
-         sceneGen,
-         kind,
-         preset,
-         resolvedHdrPath,
-         label,
-         bakeSettings,
-         applySky,
-         verifyRollback](const core::CancelToken& token) {
-            const auto stale = [&]() noexcept {
-                return token.cancelled() || impl->envShuttingDown.load(std::memory_order_acquire) ||
-                       impl->latestEnvRequestId.load(std::memory_order_acquire) != reqId ||
-                       impl->activeEnvSceneGeneration.load(std::memory_order_acquire) != sceneGen;
-            };
-            if (stale()) {
-                return;
-            }
-
-            Impl::CompletedEnvironment completed{};
-            completed.requestId = reqId;
-            completed.sceneGeneration = sceneGen;
-            completed.sourceLabel = label;
-            completed.applySkySettings = applySky;
-            completed.verifyUploadRollback = verifyRollback;
-
-            std::expected<render::BakedEnvironment, core::Error> baked = std::unexpected(makeError(
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "uninitialized environment bake"));
-
-            if (kind == EnvironmentSourceKind::HdrFile) {
-                const auto decodeStart = std::chrono::steady_clock::now();
-                auto decoded = assets::decodeHdrFile(resolvedHdrPath);
-                const auto decodeEnd = std::chrono::steady_clock::now();
-                completed.decodeMs =
-                    std::chrono::duration<double, std::milli>(decodeEnd - decodeStart).count();
-                if (stale()) {
-                    return;
-                }
-                if (!decoded) {
-                    completed.errorStage = "decode";
-                    completed.errorMessage = decoded.error().message;
-                    std::lock_guard<std::mutex> lock(impl->envMutex);
-                    if (!stale()) {
-                        impl->envMailbox = std::move(completed);
-                    }
-                    return;
-                }
-                completed.sourceWidth = decoded->sourceWidth;
-                completed.sourceHeight = decoded->sourceHeight;
-                completed.downscaled = decoded->downscaled;
-                const auto bakeStart = std::chrono::steady_clock::now();
-                baked = render::bakeEnvironment(*decoded, bakeSettings, token);
-                const auto bakeEnd = std::chrono::steady_clock::now();
-                completed.bakeMs =
-                    std::chrono::duration<double, std::milli>(bakeEnd - bakeStart).count();
-            } else {
-                const auto bakeStart = std::chrono::steady_clock::now();
-                baked = render::bakePresetEnvironment(preset, bakeSettings, token);
-                const auto bakeEnd = std::chrono::steady_clock::now();
-                completed.bakeMs =
-                    std::chrono::duration<double, std::milli>(bakeEnd - bakeStart).count();
-            }
-
-            if (stale()) {
-                return;
-            }
-            if (!baked) {
-                completed.errorStage = "bake";
-                completed.errorMessage = baked.error().message;
-                std::lock_guard<std::mutex> lock(impl->envMutex);
-                if (!stale()) {
-                    impl->envMailbox = std::move(completed);
-                }
-                return;
-            }
-            completed.packed = render::packBakedEnvironment(*baked);
-            if (stale()) {
-                return;
-            }
-            std::lock_guard<std::mutex> lock(impl->envMutex);
-            if (!stale()) {
-                impl->envMailbox = std::move(completed);
-            }
-        },
-        cancelToken);
+    const auto reqId = m_impl->latestEnvRequestId + 1u;
+    auto submitted = m_impl->environmentLoader->begin(
+        reqId, m_impl->activeEnvSceneGeneration, request, resolvedHdrPath, std::move(label));
     if (!submitted) {
         m_impl->envStatus.state = EnvironmentLoadState::Failed;
         m_impl->envStatus.errorStage = "schedule";
         m_impl->envStatus.errorMessage = submitted.error().message;
-        return std::unexpected(std::move(submitted.error()));
+        return std::unexpected(submitted.error());
     }
+    m_impl->latestEnvRequestId = reqId;
+    m_impl->envStatus.state = EnvironmentLoadState::Loading;
+    m_impl->envStatus.latestRequestId = reqId;
+    m_impl->envStatus.errorStage.clear();
+    m_impl->envStatus.errorMessage.clear();
     return reqId;
 }
 
@@ -1658,17 +1532,12 @@ bool RuntimeSession::pollEnvironmentUpdates() {
     if (m_impl->closed || !m_impl->hasBackend()) {
         return false;
     }
-    std::optional<Impl::CompletedEnvironment> item;
-    {
-        std::lock_guard<std::mutex> lock(m_impl->envMutex);
-        item = std::exchange(m_impl->envMailbox, std::nullopt);
-    }
-    if (!item) {
+    if (!m_impl->environmentLoader) {
         return false;
     }
-    if (item->cancelled ||
-        item->requestId != m_impl->latestEnvRequestId.load(std::memory_order_acquire) ||
-        item->sceneGeneration != m_impl->activeEnvSceneGeneration.load(std::memory_order_acquire)) {
+    auto item = m_impl->environmentLoader->takeReady();
+    if (!item || item->requestId != m_impl->latestEnvRequestId ||
+        item->sceneGeneration != m_impl->activeEnvSceneGeneration) {
         return false;
     }
     if (!item->packed) {
@@ -1733,6 +1602,9 @@ bool RuntimeSession::pollEnvironmentUpdates() {
     }
 
     m_impl->envStatus.state = EnvironmentLoadState::Applied;
+    m_impl->activeEnvironmentSource = std::move(item->sourceVersion);
+    m_impl->envStatus.activeAssetVersion =
+        m_impl->activeEnvironmentSource ? m_impl->activeEnvironmentSource->number : 0;
     m_impl->envStatus.activeRequestId = item->requestId;
     m_impl->envStatus.sourceLabel = item->sourceLabel;
     m_impl->envStatus.activeIdentity = item->packed->bakeIdentity;

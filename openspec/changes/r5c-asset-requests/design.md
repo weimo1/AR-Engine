@@ -88,3 +88,32 @@ StaticSceneSession 增加 requestOpen/pollOpen/cancelOpen，原 open 作为阻�
 为兼容现有 render::StaticDraw，版本闭包由一个私有适配器生成 StaticMesh，按版本复用；这会复制几何/像素，属于过渡成本，不宣称零拷贝或性能收益。完整 AssetVersion 由活动场景保活，适配器只使用弱缓存。后续 render 输入迁移另行收口，不在此批改 Shader/GPU ABI。
 
 RuntimeSession 提供 requestStaticScene/pollStaticSceneUpdates、pending/error 查询，presentFrame 在帧边界 pump；首个场景尚未就绪时返回 Paused，初次加载失败时返回该错误以便重试。原 openStaticScene 保持阻塞返回约定，启动/基准沿同一路径。后台不调用 GPU 或写 Scene。当前仅场景入口迁移，旧环境烘焙的解码入口留 T91 下一段迁移，不代表 T91 整体完成。
+
+
+## T91 第三段：环境资产、烘焙与 GPU 发布
+
+私有 EnvironmentLoader 在 owner 线程持有 AssetRequests 和类型化烘焙任务。Runtime 只负责路径/配置检查、请求 ID/场景代际、帧边界 GPU 发布和状态；删除后台对 RuntimeSession::Impl 的捕获与共享 mailbox。HDR 先经 AssetImporter/AssetStore 得到不可变 EnvironmentAssetVersion，owner poll 再提交烘焙。预设直接烘焙，不虚构资产版本。解码、烘焙借用与场景相同的 JobSystem，后台只捕获请求值、取消令牌和版本强引用，不访问协调器/场景/GPU。
+
+```mermaid
+sequenceDiagram
+  participant Runtime as Runtime owner
+  participant Loader as EnvironmentLoader
+  participant Assets as AssetRequests
+  participant Worker as Shared JobSystem
+  Runtime->>Loader: begin(id, sceneGeneration, request)
+  Loader->>Assets: requestEnvironment(Reload)
+  Assets->>Worker: import HDR
+  Runtime->>Loader: takeReady()
+  Loader->>Assets: pump + snapshot
+  Assets-->>Loader: EnvironmentAssetVersion
+  Loader->>Worker: bake(version lease)
+  Worker-->>Loader: TaskOutcome<PackedBakedEnvironment>
+  Loader-->>Runtime: owned prepared result
+  Runtime->>Runtime: GPU upload success then active/version swap
+```
+
+请求接受成功后才取消旧候选；提交拒绝保留原候选。取消会释放 HDR 订阅、触发烘焙令牌；旧烘焙任务仍留跟踪表至终态，结果不再交付。场景成功切换取消当前环境请求，poll 再核对 request ID 和 sceneGeneration。workerCount=0 时一次 owner poll 可顺序完成资产交付、烘焙和 GPU 发布。CPU 版本可先发布，GPU 上传失败仍保持旧活动身份、版本、天空设置和画面。成功后的活动 CPU 版本由 Runtime 强引用保活，预设成功时清除。
+
+保持既有路径语义：相对 HDR 受配置资产根约束，拒绝父目录穿越；显式绝对路径允许用户选择根外文件。Loader 将根内文件归入配置规范根，显式根外文件归入其规范父目录服务，每个服务的 AssetId 只在自己的根内有效，最多 16 个根上下文，不做跨根全局身份比较。HDR 扩展名接受 ASCII 大小写，glTF/PNG 规则不变。每次环境请求显式 Reload 读取磁盘，不自动复用旧解码。交付强版本给烘焙后卸载 Store 当前版本，避免保活每个历史 HDR 像素；tombstone 保留，因此版本号可跳号，activeAssetVersion 不能作全局 ID。未泵出的取消作业受原请求容量限制，应用需持续 poll。退休烘焙最多 64 项，超限拒绝新候选。
+
+AssetRequestSnapshot.importMs 为工作线程导入耗时，单写共享统计在任务终态发布后读取，不含排队/pump 延迟；缓存交付为 0。烘焙同样在工作线程计时，不含主线程等待。资源上传计时仍在 Runtime。shutdown 先取消环境候选，再关闭场景服务、关闭环境服务并等待其烘焙，最后停止/等待共享池；不依赖继续 pump。不可变源版本和打包数据的所有权覆盖全部 CPU/GPU 准备期。不承诺中断同步 IO、关闭时限、滑动吞吐或帧时收益。
