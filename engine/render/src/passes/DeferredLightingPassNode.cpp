@@ -5,6 +5,59 @@
 #include "LightGpu.h"
 #include "PushConstants.h"
 namespace ar::render {
+namespace {
+// Effect-private mapping: validation, graph reads and shader slots share one definition.
+struct LightingGBufferBinding {
+    RgTexture GBufferOutputs::* texture;
+    rhi::Format format;
+    rhi::ImageAspect aspect;
+    std::uint32_t gpu::RenderLightingPushParams::* slot;
+};
+constexpr std::array kLightingGBufferBindings{
+    LightingGBufferBinding{
+        &GBufferOutputs::baseColor,
+        rhi::Format::Rgba8Unorm,
+        rhi::ImageAspect::Color,
+        &gpu::RenderLightingPushParams::baseSlot},
+    LightingGBufferBinding{
+        &GBufferOutputs::normal,
+        rhi::Format::Rgba16Float,
+        rhi::ImageAspect::Color,
+        &gpu::RenderLightingPushParams::normalSlot},
+    LightingGBufferBinding{
+        &GBufferOutputs::material,
+        rhi::Format::Rg8Unorm,
+        rhi::ImageAspect::Color,
+        &gpu::RenderLightingPushParams::materialSlot},
+    LightingGBufferBinding{
+        &GBufferOutputs::emissiveAo,
+        rhi::Format::Rgba16Float,
+        rhi::ImageAspect::Color,
+        &gpu::RenderLightingPushParams::emissiveSlot},
+    LightingGBufferBinding{
+        &GBufferOutputs::depth,
+        rhi::Format::D32Sfloat,
+        rhi::ImageAspect::Depth,
+        &gpu::RenderLightingPushParams::depthSlot}};
+
+struct LightingGBufferReads {
+    std::array<RgSampledTexture, kLightingGBufferBindings.size()> textures;
+
+    static LightingGBufferReads declare(RasterPassBuilder& builder, const GBufferOutputs& inputs) {
+        LightingGBufferReads reads{};
+        for (std::size_t i = 0; i < kLightingGBufferBindings.size(); ++i) {
+            const auto& binding = kLightingGBufferBindings[i];
+            reads.textures[i] = builder.readTexture(inputs.*binding.texture, binding.aspect);
+        }
+        return reads;
+    }
+    void resolveInto(RasterContext& context, gpu::RenderLightingPushParams& push) const {
+        for (std::size_t i = 0; i < kLightingGBufferBindings.size(); ++i) {
+            push.*kLightingGBufferBindings[i].slot = context.sampledSlot(textures[i]);
+        }
+    }
+};
+} // namespace
 std::expected<void, core::Error> DeferredLightingPass::prepare(
     PassPrepareContext& ctx, std::optional<std::array<std::uint32_t, 2>> sharedSamplerSlots) {
     if (sharedSamplerSlots.has_value() &&
@@ -122,23 +175,11 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
         inputs.pcfRadiusTexels < 0) {
         return invalid("DeferredLightingPass invalid frame/light extent or PCF parameters");
     }
-    const std::array textures{
-        inputs.gbuffer.baseColor,
-        inputs.gbuffer.normal,
-        inputs.gbuffer.material,
-        inputs.gbuffer.emissiveAo,
-        inputs.gbuffer.depth};
-    const std::array formats{
-        rhi::Format::Rgba8Unorm,
-        rhi::Format::Rgba16Float,
-        rhi::Format::Rg8Unorm,
-        rhi::Format::Rgba16Float,
-        rhi::Format::D32Sfloat};
-    for (std::size_t i = 0; i < textures.size(); ++i) {
-        auto d = graph.textureDesc(textures[i]);
+    for (const auto& binding : kLightingGBufferBindings) {
+        auto d = graph.textureDesc(inputs.gbuffer.*binding.texture);
         if (!d || d->width != extent.width || d->height != extent.height ||
-            d->type != rhi::ImageType::Image2D || d->format != formats[i] || d->arrayLayers != 1 ||
-            d->mipLevels != 1 || d->samples != rhi::SampleCount::Count1) {
+            d->type != rhi::ImageType::Image2D || d->format != binding.format ||
+            d->arrayLayers != 1 || d->mipLevels != 1 || d->samples != rhi::SampleCount::Count1) {
             return invalid("DeferredLightingPass GBuffer formats or extents differ");
         }
     }
@@ -173,7 +214,7 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     auto target = graph.createTexture("LightingHDR", desc);
     RgTexture output{};
     struct Data {
-        std::array<RgSampledTexture, 5> gbuffer;
+        LightingGBufferReads gbuffer;
         RgBufferRead frame, light;
         RgSampledTexture shadow, irradiance, specular, brdf;
     };
@@ -182,10 +223,7 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     graph.addRasterPass<Data>(
         "DeferredLighting",
         [&](RasterPassBuilder& b, Data& d) {
-            for (std::size_t i = 0; i < textures.size(); ++i) {
-                d.gbuffer[i] = b.readTexture(
-                    textures[i], i == 4 ? rhi::ImageAspect::Depth : rhi::ImageAspect::Color);
-            }
+            d.gbuffer = LightingGBufferReads::declare(b, inputs.gbuffer);
             d.frame = b.readBuffer(inputs.frame, rhi::ShaderStage::Fragment);
             d.light = b.readBuffer(inputs.light, rhi::ShaderStage::Fragment);
             if (inputs.shadow) {
@@ -205,11 +243,7 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
         },
         [pipeline, samplers, inputs](RasterContext& context, const Data& d) {
             gpu::RenderLightingPushParams push{};
-            push.baseSlot = context.sampledSlot(d.gbuffer[0]);
-            push.normalSlot = context.sampledSlot(d.gbuffer[1]);
-            push.materialSlot = context.sampledSlot(d.gbuffer[2]);
-            push.emissiveSlot = context.sampledSlot(d.gbuffer[3]);
-            push.depthSlot = context.sampledSlot(d.gbuffer[4]);
+            d.gbuffer.resolveInto(context, push);
             push.frameSlot = context.bufferSlot(d.frame);
             push.lightSlot = context.bufferSlot(d.light);
             push.linearSampler = samplers[0];

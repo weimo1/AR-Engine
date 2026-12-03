@@ -2480,7 +2480,7 @@ TEST_CASE(
         REQUIRE(command);
         const render::RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
         std::vector<std::vector<std::byte>> captures;
-        for (int mode = 0; mode < 12; ++mode) {
+        for (int mode = 0; mode < 14; ++mode) {
             INFO("mode=" << mode);
             const bool withShadow = mode == 1 || mode == 2 || mode == 5 || mode == 6 || mode == 9 ||
                                     mode == 10 || mode == 11;
@@ -2525,8 +2525,8 @@ TEST_CASE(
                 [&](render::RasterPassBuilder& b, int&) {
                     const std::array<rhi::ClearColorValue, 4> values{
                         {{{128.F / 255, 64.F / 255, 32.F / 255, 1}},
-                         {{0, 0, mode == 11 ? 1.F : -1.F, 0}},
-                         {{64.F / 255, 153.F / 255, 0, 0}},
+                         {{0, mode == 12 ? 1.F : 0.F, mode == 11 ? 1.F : -1.F, 0}},
+                         {{64.F / 255, (mode == 13 ? 230.F : 153.F) / 255, 0, 0}},
                          {{.1F, .05F, .025F, mode == 4 ? 0.F : 1.F}}}};
                     for (std::uint32_t i = 0; i < 4; ++i) {
                         targets[i] = b.writeColor(
@@ -2659,17 +2659,17 @@ TEST_CASE(
             for (int x : {0, 3, 7, 8, 12}) {
                 INFO("probe x=" << x);
                 const glm::vec3 base{128.F / 255, 64.F / 255, 32.F / 255};
-                const float metal = 64.F / 255, rough = 153.F / 255;
-                const glm::vec3 n{0, 0, -1},
-                    v = glm::normalize(
-                        -glm::vec3{2.F * (float(x) + .5F) / 16 - 1, 1 - 2.F * 8.5F / 16, .5F}),
-                    l{0, 0, -1};
+                const float metal = 64.F / 255, rough = (mode == 13 ? 230.F : 153.F) / 255;
+                const glm::vec3 n = glm::normalize(glm::vec3{0, mode == 12 ? 1.F : 0.F, -1}),
+                                v = glm::normalize(-glm::vec3{
+                                    2.F * (float(x) + .5F) / 16 - 1, 1 - 2.F * 8.5F / 16, .5F}),
+                                l{0, 0, -1};
                 const auto f0 = glm::mix(glm::vec3{.04F}, base, metal);
                 glm::vec3 expected{.1F, .05F, .025F};
                 if (direct) {
                     const auto half = glm::normalize(v + l);
                     const float nv = glm::dot(n, v), nh = glm::dot(n, half), vh = glm::dot(v, half),
-                                alpha = rough * rough, a2 = alpha * alpha;
+                                nl = glm::dot(n, l), alpha = rough * rough, a2 = alpha * alpha;
                     const auto smith = [&](float c) {
                         return 2 * c / (c + std::sqrt(a2 + (1 - a2) * c * c));
                     };
@@ -2688,7 +2688,8 @@ TEST_CASE(
                     }
                     expected += visibility * glm::vec3{.8F, 1, 1.2F} * 12.F *
                                 ((1 - metal) * (1.F - f) * base / 3.14159265F +
-                                 distribution * smith(1) * smith(nv) * f / (4 * nv));
+                                 distribution * smith(nl) * smith(nv) * f / (4 * nl * nv)) *
+                                nl;
                 }
                 if (withEnvironment) {
                     const glm::vec3 irr =
@@ -2715,6 +2716,9 @@ TEST_CASE(
         }
         CHECK(captures[5] == captures[6]);
         CHECK(captures[5] == captures[11]);
+        // Independent inputs must produce distinct lighting, even when both backends agree.
+        CHECK(captures[0] != captures[12]); // Only the normal changed.
+        CHECK(captures[0] != captures[13]); // Only roughness changed.
         CHECK(captures[0] == captures[9]);
         CHECK(captures[0] == captures[10]);
         if (heapReference.empty()) {

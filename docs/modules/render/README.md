@@ -108,3 +108,9 @@ T83 产品入口已迁至 [RenderWorld](../../../engine/render/include/render/Re
 
 
 R5b T87 已通过独立评审（0cf79183），提供 StaticSceneDelta 与 RenderWorld::applyDelta：对已知不可变资源身份更新参数/移除实例；隐藏保留绑定，恢复复用几何/纹理。CPU 表和冻结快照作为候选，失败保留旧表/句柄，成功再发布；活跃准备帧内拒绝编辑。未知对象或资产身份替换由 Runtime 走完整 create。资产内容变化必须完整替换，局部入口不比较原始网格全部字节。CPU 表 fork/冻结数组仍有 O(N) 成本，不承诺整链零分配或帧时收益；GPU 分槽组合提交协议不变。
+
+### 延迟光照具名资源映射
+
+DeferredLighting 的五个固定 GBuffer 输入由效果私有的 `LightingGBufferBinding` 表定义：每行关联 `GBufferOutputs` 成员、预期格式、颜色或深度 aspect 与 `RenderLightingPushParams` 槽成员。输入校验、Graph 读取声明及录制时的槽解析共用这张表；访问令牌只在当前 PassData 内保留。阴影和环境的可选读取仍按输入显式声明，不为复用整组资源而扩大其他 Pass 的读集。
+
+该试点保持 Shader ABI、采样策略及 RHI 公开接口不变，不引入绑定 DSL 或公共 Pass 基类。验证除 Set/Heap 对照外，分别固定材质改变法线、固定法线改变粗糙度，与独立 CPU BRDF 参考核对。工程与统一评审状态见 TASK 的 T98，不据结构调整宣称性能收益。
