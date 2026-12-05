@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <nlohmann/json.hpp>
+#include <set>
 #include <utility>
 
 #include <glm/ext/matrix_clip_space.hpp>
@@ -428,6 +430,76 @@ std::expected<rhi::OverlayTextureDesc, std::string> generateMeshThumb(
 
 } // namespace
 
+std::uint64_t computeAssetContentFingerprint(
+    const std::filesystem::path& assetRoot,
+    const std::filesystem::path& relativePath,
+    AssetEntryKind kind,
+    std::int64_t mtimeTicks,
+    std::uint64_t fileSize) {
+    auto mix = [](std::uint64_t h, std::uint64_t v) noexcept -> std::uint64_t {
+        h ^= v;
+        h *= 1099511628211ull;
+        return h;
+    };
+    std::uint64_t hash = 14695981039346656037ull;
+    hash = mix(hash, static_cast<std::uint64_t>(kind));
+    hash = mix(hash, static_cast<std::uint64_t>(mtimeTicks));
+    hash = mix(hash, fileSize);
+
+    if (kind == AssetEntryKind::Mesh && !assetRoot.empty() && !relativePath.empty()) {
+        std::string ext = keyOf(relativePath.extension());
+        std::ranges::transform(
+            ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (ext == ".gltf") {
+            const std::filesystem::path fullPath = assetRoot / relativePath;
+            std::ifstream in(fullPath, std::ios::binary);
+            if (in) {
+                const auto doc = nlohmann::json::parse(in, nullptr, false);
+                if (!doc.is_discarded() && doc.is_object()) {
+                    std::set<std::string> uris;
+                    const auto collect = [&](const char* field) {
+                        const auto it = doc.find(field);
+                        if (it == doc.end() || !it->is_array()) {
+                            return;
+                        }
+                        for (const auto& elem : *it) {
+                            if (!elem.is_object()) {
+                                continue;
+                            }
+                            const auto u = elem.find("uri");
+                            if (u != elem.end() && u->is_string()) {
+                                const std::string s = u->get<std::string>();
+                                if (!s.empty() && s.rfind("data:", 0u) != 0u) {
+                                    uris.insert(s);
+                                }
+                            }
+                        }
+                    };
+                    collect("buffers");
+                    collect("images");
+
+                    const std::filesystem::path baseDir = fullPath.parent_path();
+                    for (const auto& uri : uris) {
+                        const std::filesystem::path relUri(std::u8string(uri.begin(), uri.end()));
+                        if (relUri.is_absolute()) {
+                            continue;
+                        }
+                        const auto depPath = (baseDir / relUri).lexically_normal();
+                        std::error_code ec;
+                        const auto depTime = std::filesystem::last_write_time(depPath, ec);
+                        const std::int64_t depTicks = ec ? -1 : depTime.time_since_epoch().count();
+                        ec.clear();
+                        const std::uint64_t depSize = std::filesystem::file_size(depPath, ec);
+                        hash = mix(hash, static_cast<std::uint64_t>(depTicks));
+                        hash = mix(hash, ec ? 0ull : depSize);
+                    }
+                }
+            }
+        }
+    }
+    return hash == 0ull ? 1ull : hash;
+}
+
 std::expected<rhi::OverlayTextureDesc, std::string> generateAssetThumbnailPixels(
     const std::filesystem::path& assetRoot,
     const std::filesystem::path& relativePath,
@@ -450,9 +522,91 @@ std::expected<rhi::OverlayTextureDesc, std::string> generateAssetThumbnailPixels
     return std::unexpected("unsupported asset kind");
 }
 
-ThumbnailManager::ThumbnailManager(std::size_t maxCached, std::size_t perFrameBudget) noexcept
+ThumbnailManager::ThumbnailManager(
+    std::size_t maxCached, std::size_t perFrameBudget, bool asyncWorker)
     : m_maxCached(std::max<std::size_t>(1u, maxCached)),
-      m_perFrameBudget(std::max<std::size_t>(1u, perFrameBudget)) {}
+      m_perFrameBudget(std::max<std::size_t>(1u, perFrameBudget)), m_asyncWorker(asyncWorker) {}
+
+ThumbnailManager::~ThumbnailManager() {
+    stopWorker();
+}
+
+void ThumbnailManager::startWorkerIfNeeded() {
+    if (!m_asyncWorker) {
+        return;
+    }
+    std::lock_guard lock(m_workerMutex);
+    if (m_workerRunning) {
+        return;
+    }
+    m_workerStop = false;
+    m_workerRunning = true;
+    m_workerThread = std::thread([this]() { workerLoop(); });
+}
+
+void ThumbnailManager::stopWorker() {
+    {
+        std::lock_guard lock(m_workerMutex);
+        if (!m_workerRunning) {
+            m_workerQueue.clear();
+            m_completedQueue.clear();
+            return;
+        }
+        m_workerStop = true;
+        m_workerQueue.clear();
+    }
+    m_workerCv.notify_all();
+    if (m_workerThread.joinable()) {
+        m_workerThread.join();
+    }
+    std::lock_guard lock(m_workerMutex);
+    m_workerRunning = false;
+    m_workerBusy = false;
+    m_completedQueue.clear();
+}
+
+void ThumbnailManager::workerLoop() {
+    for (;;) {
+        JobRequest job{};
+        {
+            std::unique_lock lock(m_workerMutex);
+            m_workerCv.wait(lock, [this]() { return m_workerStop || !m_workerQueue.empty(); });
+            if (m_workerStop) {
+                break;
+            }
+            job = std::move(m_workerQueue.front());
+            m_workerQueue.erase(m_workerQueue.begin());
+            m_workerBusy = true;
+        }
+
+        auto pixels = generateAssetThumbnailPixels(job.assetRoot, job.relativePath, job.kind, 128u);
+
+        {
+            std::lock_guard lock(m_workerMutex);
+            m_workerBusy = false;
+            if (!m_workerStop) {
+                m_completedQueue.push_back(
+                    JobResult{
+                        job.generation,
+                        std::move(job.key),
+                        job.contentFingerprint,
+                        std::move(pixels)});
+            }
+            if (m_workerQueue.empty()) {
+                m_idleCv.notify_all();
+            }
+        }
+    }
+}
+
+void ThumbnailManager::waitForBackgroundJobs() {
+    std::unique_lock lock(m_workerMutex);
+    if (!m_workerRunning) {
+        return;
+    }
+    m_idleCv.wait(
+        lock, [this]() { return m_workerStop || (m_workerQueue.empty() && !m_workerBusy); });
+}
 
 void ThumbnailManager::setAssetRoot(
     const std::filesystem::path& assetRoot, const UnregisterFn& unregisterFn) {
@@ -464,6 +618,12 @@ void ThumbnailManager::setAssetRoot(
 }
 
 void ThumbnailManager::invalidateAll(const UnregisterFn& unregisterFn) {
+    ++m_generation;
+    {
+        std::lock_guard lock(m_workerMutex);
+        m_workerQueue.clear();
+        m_completedQueue.clear();
+    }
     if (unregisterFn) {
         for (auto& [k, entry] : m_entries) {
             (void)k;
@@ -478,6 +638,7 @@ void ThumbnailManager::invalidateAll(const UnregisterFn& unregisterFn) {
 }
 
 void ThumbnailManager::shutdown(const UnregisterFn& unregisterFn) {
+    stopWorker();
     invalidateAll(unregisterFn);
     m_assetRoot.clear();
 }
@@ -486,10 +647,15 @@ ThumbnailView ThumbnailManager::requestVisible(
     const std::filesystem::path& relativePath,
     AssetEntryKind kind,
     std::int64_t mtimeTicks,
-    std::uint64_t fileSize) {
+    std::uint64_t fileSize,
+    std::uint64_t contentFingerprint) {
     if (kind == AssetEntryKind::Folder || m_assetRoot.empty()) {
         return ThumbnailView{};
     }
+    const std::uint64_t effectiveFp =
+        (contentFingerprint != 0u)
+            ? contentFingerprint
+            : (static_cast<std::uint64_t>(mtimeTicks) ^ (fileSize * 1099511628211ull) ^ 1ull);
     const std::string key = keyOf(relativePath);
     auto it = m_entries.find(key);
     if (it == m_entries.end()) {
@@ -498,6 +664,7 @@ ThumbnailView ThumbnailManager::requestVisible(
         entry.kind = kind;
         entry.mtimeTicks = mtimeTicks;
         entry.fileSize = fileSize;
+        entry.contentFingerprint = effectiveFp;
         entry.state = ThumbnailState::Pending;
         entry.lastUsedFrame = m_frameCounter;
         m_entries.emplace(key, std::move(entry));
@@ -506,20 +673,25 @@ ThumbnailView ThumbnailManager::requestVisible(
     }
     auto& entry = it->second;
     entry.lastUsedFrame = m_frameCounter;
-    const bool fileChanged = (entry.mtimeTicks != mtimeTicks || entry.fileSize != fileSize);
-    if (fileChanged || entry.state == ThumbnailState::Unloaded) {
+    const bool contentChanged =
+        (entry.mtimeTicks != mtimeTicks || entry.fileSize != fileSize ||
+         entry.contentFingerprint != effectiveFp);
+    if (contentChanged || entry.state == ThumbnailState::Unloaded) {
         entry.mtimeTicks = mtimeTicks;
         entry.fileSize = fileSize;
+        entry.contentFingerprint = effectiveFp;
         entry.errorMessage.clear();
         if (entry.state != ThumbnailState::Pending) {
             entry.state = ThumbnailState::Pending;
+            entry.inFlight = false;
             m_pendingQueue.push_back(key);
         }
     }
     return ThumbnailView{entry.state, entry.texture, entry.errorMessage};
 }
 
-void ThumbnailManager::evictIfNeeded(const UnregisterFn& unregisterFn) {
+bool ThumbnailManager::evictIfNeeded(
+    const UnregisterFn& unregisterFn, const std::string& protectedKey) {
     std::size_t liveTextures = 0u;
     for (const auto& [k, e] : m_entries) {
         (void)k;
@@ -530,7 +702,12 @@ void ThumbnailManager::evictIfNeeded(const UnregisterFn& unregisterFn) {
     while (liveTextures >= m_maxCached) {
         auto victim = m_entries.end();
         for (auto it = m_entries.begin(); it != m_entries.end(); ++it) {
-            if (!it->second.texture.valid()) {
+            if (!it->second.texture.valid() || it->first == protectedKey) {
+                continue;
+            }
+            // Protect items visible in the current frame from same-frame thrashing when visible
+            // item count temporarily exceeds cache capacity.
+            if (it->second.lastUsedFrame + 1u >= m_frameCounter) {
                 continue;
             }
             if (victim == m_entries.end() ||
@@ -539,7 +716,7 @@ void ThumbnailManager::evictIfNeeded(const UnregisterFn& unregisterFn) {
             }
         }
         if (victim == m_entries.end()) {
-            break;
+            return false;
         }
         if (unregisterFn) {
             static_cast<void>(unregisterFn(victim->second.texture));
@@ -549,48 +726,33 @@ void ThumbnailManager::evictIfNeeded(const UnregisterFn& unregisterFn) {
         --liveTextures;
         ++m_evictedCount;
     }
+    return true;
 }
 
 std::size_t ThumbnailManager::pump(const RegisterFn& registerFn, const UnregisterFn& unregisterFn) {
     ++m_frameCounter;
-    if (!registerFn || m_pendingQueue.empty()) {
+    if (!registerFn) {
         return 0u;
     }
 
-    // Prioritize entries requested most recently (currently visible in the viewport).
-    std::ranges::stable_sort(m_pendingQueue, [&](const std::string& a, const std::string& b) {
-        const auto ia = m_entries.find(a);
-        const auto ib = m_entries.find(b);
-        const std::uint64_t fa = (ia != m_entries.end()) ? ia->second.lastUsedFrame : 0u;
-        const std::uint64_t fb = (ib != m_entries.end()) ? ib->second.lastUsedFrame : 0u;
-        return fa > fb;
-    });
-
-    std::size_t generated = 0u;
-    while (!m_pendingQueue.empty() && generated < m_perFrameBudget) {
-        const std::string key = std::move(m_pendingQueue.front());
-        m_pendingQueue.erase(m_pendingQueue.begin());
-
-        auto it = m_entries.find(key);
-        if (it == m_entries.end() || it->second.state != ThumbnailState::Pending) {
-            continue;
-        }
-        auto& entry = it->second;
-        auto pixels =
-            generateAssetThumbnailPixels(m_assetRoot, entry.relativePath, entry.kind, 128u);
+    auto commitPixels = [&](Entry& entry,
+                            const std::string& key,
+                            std::expected<rhi::OverlayTextureDesc, std::string>&& pixels) -> bool {
         if (!pixels) {
             entry.state = ThumbnailState::Failed;
             entry.errorMessage = pixels.error();
-            ++generated;
-            continue;
+            return true;
         }
-
         if (entry.texture.valid() && unregisterFn) {
             static_cast<void>(unregisterFn(entry.texture));
             entry.texture = {};
         }
-        evictIfNeeded(unregisterFn);
-
+        if (!evictIfNeeded(unregisterFn, key)) {
+            // All cached slots are actively visible in the current frame; defer without thrashing.
+            entry.state = ThumbnailState::Unloaded;
+            entry.inFlight = false;
+            return false;
+        }
         auto registered = registerFn(*pixels);
         if (!registered) {
             entry.state = ThumbnailState::Failed;
@@ -600,9 +762,111 @@ std::size_t ThumbnailManager::pump(const RegisterFn& registerFn, const Unregiste
             entry.state = ThumbnailState::Ready;
             entry.errorMessage.clear();
         }
-        ++generated;
+        return true;
+    };
+
+    std::size_t uploaded = 0u;
+
+    if (!m_asyncWorker) {
+        if (m_pendingQueue.empty()) {
+            return 0u;
+        }
+        std::ranges::stable_sort(m_pendingQueue, [&](const std::string& a, const std::string& b) {
+            const auto ia = m_entries.find(a);
+            const auto ib = m_entries.find(b);
+            const std::uint64_t fa = (ia != m_entries.end()) ? ia->second.lastUsedFrame : 0u;
+            const std::uint64_t fb = (ib != m_entries.end()) ? ib->second.lastUsedFrame : 0u;
+            return fa > fb;
+        });
+        while (!m_pendingQueue.empty() && uploaded < m_perFrameBudget) {
+            const std::string key = std::move(m_pendingQueue.front());
+            m_pendingQueue.erase(m_pendingQueue.begin());
+            auto it = m_entries.find(key);
+            if (it == m_entries.end() || it->second.state != ThumbnailState::Pending) {
+                continue;
+            }
+            auto pixels = generateAssetThumbnailPixels(
+                m_assetRoot, it->second.relativePath, it->second.kind, 128u);
+            if (commitPixels(it->second, key, std::move(pixels))) {
+                ++uploaded;
+            }
+        }
+        return uploaded;
     }
-    return generated;
+
+    // 1. Drain completed background results up to perFrameBudget.
+    std::vector<JobResult> readyBatch;
+    {
+        std::lock_guard lock(m_workerMutex);
+        while (!m_completedQueue.empty() && readyBatch.size() < m_perFrameBudget) {
+            readyBatch.push_back(std::move(m_completedQueue.front()));
+            m_completedQueue.erase(m_completedQueue.begin());
+        }
+    }
+    for (auto& res : readyBatch) {
+        if (res.generation != m_generation) {
+            continue;
+        }
+        auto it = m_entries.find(res.key);
+        if (it == m_entries.end()) {
+            continue;
+        }
+        it->second.inFlight = false;
+        if (it->second.contentFingerprint != res.contentFingerprint) {
+            continue;
+        }
+        if (commitPixels(it->second, res.key, std::move(res.pixels))) {
+            ++uploaded;
+        }
+    }
+
+    // 2. Dispatch highest-priority pending items to the background worker (bounded queue).
+    if (!m_pendingQueue.empty()) {
+        startWorkerIfNeeded();
+        std::ranges::stable_sort(m_pendingQueue, [&](const std::string& a, const std::string& b) {
+            const auto ia = m_entries.find(a);
+            const auto ib = m_entries.find(b);
+            const std::uint64_t fa = (ia != m_entries.end()) ? ia->second.lastUsedFrame : 0u;
+            const std::uint64_t fb = (ib != m_entries.end()) ? ib->second.lastUsedFrame : 0u;
+            return fa > fb;
+        });
+
+        constexpr std::size_t kMaxInFlight = 8u;
+        std::size_t queuedInWorker = 0u;
+        {
+            std::lock_guard lock(m_workerMutex);
+            queuedInWorker = m_workerQueue.size() + (m_workerBusy ? 1u : 0u);
+        }
+
+        bool dispatchedAny = false;
+        while (!m_pendingQueue.empty() && queuedInWorker < kMaxInFlight) {
+            const std::string key = std::move(m_pendingQueue.front());
+            m_pendingQueue.erase(m_pendingQueue.begin());
+            auto it = m_entries.find(key);
+            if (it == m_entries.end() || it->second.state != ThumbnailState::Pending ||
+                it->second.inFlight) {
+                continue;
+            }
+            it->second.inFlight = true;
+            {
+                std::lock_guard lock(m_workerMutex);
+                m_workerQueue.push_back(
+                    JobRequest{
+                        m_generation,
+                        key,
+                        m_assetRoot,
+                        it->second.relativePath,
+                        it->second.kind,
+                        it->second.contentFingerprint});
+            }
+            ++queuedInWorker;
+            dispatchedAny = true;
+        }
+        if (dispatchedAny) {
+            m_workerCv.notify_one();
+        }
+    }
+    return uploaded;
 }
 
 ThumbnailStats ThumbnailManager::stats() const noexcept {

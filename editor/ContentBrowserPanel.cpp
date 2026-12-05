@@ -162,6 +162,10 @@ void ContentBrowserPanel::refresh() {
         if (relErr || rel.empty()) {
             continue;
         }
+        const std::string fname = pathToUtf8Str(entry.path().filename());
+        if (fname.rfind(".ar_imp_", 0u) == 0u) {
+            continue;
+        }
         if (entry.is_directory(ec)) {
             dirSet.insert(rel.lexically_normal());
             continue;
@@ -198,6 +202,8 @@ void ContentBrowserPanel::refresh() {
         item.relativeUtf8 = pathToUtf8Str(item.relativePath);
         item.mtimeTicks = ticks;
         item.fileSize = statErr ? 0u : fsize;
+        item.contentFingerprint = computeAssetContentFingerprint(
+            m_assetRoot, item.relativePath, item.kind, item.mtimeTicks, item.fileSize);
         m_items.push_back(std::move(item));
     }
 
@@ -469,7 +475,11 @@ void ContentBrowserPanel::draw(
 
                 for (const ContentBrowserItem* item : matchedItems) {
                     const ThumbnailView thumb = thumbnails.requestVisible(
-                        item->relativePath, item->kind, item->mtimeTicks, item->fileSize);
+                        item->relativePath,
+                        item->kind,
+                        item->mtimeTicks,
+                        item->fileSize,
+                        item->contentFingerprint);
                     const bool isSelected = (m_selectedKey == item->relativeUtf8);
                     if (isSelected) {
                         selectedItem = item;
@@ -580,7 +590,11 @@ void ContentBrowserPanel::draw(
                     ThumbnailView thumb{};
                     if (isVisible) {
                         thumb = thumbnails.requestVisible(
-                            item->relativePath, item->kind, item->mtimeTicks, item->fileSize);
+                            item->relativePath,
+                            item->kind,
+                            item->mtimeTicks,
+                            item->fileSize,
+                            item->contentFingerprint);
                     }
                     const bool isSelected = (m_selectedKey == item->relativeUtf8);
                     if (isSelected) {

@@ -872,9 +872,25 @@ int wmain(int argc, wchar_t** argv) {
                         } else {
                             editorShell->refreshContentBrowser();
                         }
+                        const auto outcome = imported.outcome();
+                        const std::string summary = imported.summaryMessage();
+                        if (outcome != ar::app::AssetImportOutcome::Succeeded) {
+                            ar::core::Event ev{};
+                            ev.level = (outcome == ar::app::AssetImportOutcome::Partial)
+                                           ? ar::core::LogLevel::Warning
+                                           : ar::core::LogLevel::Error;
+                            ev.module = "editor.assets";
+                            ev.eventId = (outcome == ar::app::AssetImportOutcome::Partial)
+                                             ? "asset.import.partial"
+                                             : "asset.import.failed";
+                            ev.message = summary;
+                            if (!imported.errors.empty()) {
+                                ev.message += " (" + imported.errors.front() + ")";
+                            }
+                            static_cast<void>((*session)->emitDiagnostic(ev));
+                        }
                         editorShell->setStatus(
-                            imported.anyImported() && imported.errors.empty(),
-                            imported.summaryMessage());
+                            outcome == ar::app::AssetImportOutcome::Succeeded, summary);
                     }
                 }
                 if (actions.requestSaveScene && !sceneFile->empty()) {

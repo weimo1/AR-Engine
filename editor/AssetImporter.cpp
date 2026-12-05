@@ -1,7 +1,9 @@
 #include "editor/AssetImporter.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <set>
@@ -16,6 +18,8 @@
 
 namespace ar::app {
 namespace {
+
+std::atomic<std::uint64_t> g_stageNonce{1u};
 
 std::string toLowerAscii(std::string s) {
     std::ranges::transform(
@@ -71,40 +75,63 @@ std::string decodePercentUri(std::string_view uri) {
     return out;
 }
 
-bool copyFileOverwriteIfDifferent(
-    const std::filesystem::path& src, const std::filesystem::path& dst, std::string& outError) {
+std::filesystem::path makeUniqueFilePath(const std::filesystem::path& desired) {
     std::error_code ec;
-    if (std::filesystem::exists(dst, ec) && !ec) {
-        std::error_code eqErr;
-        if (std::filesystem::equivalent(src, dst, eqErr) && !eqErr) {
-            return true;
+    if (!std::filesystem::exists(desired, ec)) {
+        return desired;
+    }
+    const auto parent = desired.parent_path();
+    const auto stem = desired.stem().wstring();
+    const auto ext = desired.extension().wstring();
+    for (std::uint32_t idx = 1u; idx < 10000u; ++idx) {
+        const auto candidate = parent / (stem + L"_" + std::to_wstring(idx) + ext);
+        ec.clear();
+        if (!std::filesystem::exists(candidate, ec)) {
+            return candidate;
         }
     }
-    std::filesystem::create_directories(dst.parent_path(), ec);
-    if (ec) {
-        outError = "failed to create directory: " + pathToUtf8(dst.parent_path());
-        return false;
-    }
-    std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec) {
-        outError = "failed to copy " + pathToUtf8(src.filename()) + ": " + ec.message();
-        return false;
-    }
-    return true;
+    return desired;
 }
 
-void copyGltfDependencies(
-    const std::filesystem::path& gltfSource,
-    const std::filesystem::path& dstDir,
-    std::size_t& copiedDeps,
-    std::vector<std::string>& errors) {
+std::filesystem::path makeUniqueDirPath(const std::filesystem::path& desired) {
+    std::error_code ec;
+    if (!std::filesystem::exists(desired, ec)) {
+        return desired;
+    }
+    const auto parent = desired.parent_path();
+    const auto name = desired.filename().wstring();
+    for (std::uint32_t idx = 1u; idx < 10000u; ++idx) {
+        const auto candidate = parent / (name + L"_" + std::to_wstring(idx));
+        ec.clear();
+        if (!std::filesystem::exists(candidate, ec)) {
+            return candidate;
+        }
+    }
+    return desired;
+}
+
+std::filesystem::path makeSiblingTempPath(const std::filesystem::path& parent, const char* prefix) {
+    const std::uint64_t nonce = g_stageNonce.fetch_add(1u, std::memory_order_relaxed);
+    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+    return parent / (std::string(prefix) + std::to_string(tick) + "_" + std::to_string(nonce));
+}
+
+struct GltfDependencyPlan {
+    std::vector<std::pair<std::filesystem::path, std::filesystem::path>> deps; // (src, relUri)
+    std::string error;
+};
+
+GltfDependencyPlan inspectGltfDependencies(const std::filesystem::path& gltfSource) {
+    GltfDependencyPlan plan{};
     std::ifstream in(gltfSource, std::ios::binary);
     if (!in) {
-        return;
+        plan.error = "failed to open " + pathToUtf8(gltfSource.filename());
+        return plan;
     }
     const auto doc = nlohmann::json::parse(in, nullptr, false);
     if (doc.is_discarded() || !doc.is_object()) {
-        return;
+        plan.error = "invalid glTF JSON in " + pathToUtf8(gltfSource.filename());
+        return plan;
     }
 
     std::set<std::string> uris;
@@ -136,43 +163,123 @@ void copyGltfDependencies(
         const std::string decoded = decodePercentUri(rawUri);
         const std::filesystem::path relUri(std::u8string(decoded.begin(), decoded.end()));
         if (!isSafeRelativeSubpath(relUri)) {
-            errors.push_back(
-                pathToUtf8(gltfSource.filename()) + ": skipped unsafe dependency URI '" + rawUri +
-                "'");
-            continue;
+            plan.error =
+                pathToUtf8(gltfSource.filename()) + ": unsafe dependency URI '" + rawUri + "'";
+            return plan;
         }
         const std::filesystem::path depSrc = srcBase / relUri;
         std::error_code ec;
         if (!std::filesystem::is_regular_file(depSrc, ec) || ec) {
-            errors.push_back(
-                pathToUtf8(gltfSource.filename()) + ": missing companion file '" + rawUri + "'");
-            continue;
+            plan.error =
+                pathToUtf8(gltfSource.filename()) + ": missing companion file '" + rawUri + "'";
+            return plan;
         }
-        const std::filesystem::path depDst = dstDir / relUri;
-        std::string copyErr;
-        if (copyFileOverwriteIfDifferent(depSrc, depDst, copyErr)) {
-            ++copiedDeps;
-        } else {
-            errors.push_back(std::move(copyErr));
-        }
+        plan.deps.emplace_back(depSrc, relUri.lexically_normal());
     }
+    return plan;
+}
+
+bool publishStagedFile(
+    const std::filesystem::path& stagedFile,
+    const std::filesystem::path& targetFile,
+    bool allowOverwrite,
+    std::string& outError) {
+    std::error_code ec;
+    std::filesystem::create_directories(targetFile.parent_path(), ec);
+    if (ec) {
+        outError = "failed to create destination directory: " + ec.message();
+        return false;
+    }
+    if (std::filesystem::exists(targetFile, ec)) {
+        if (!allowOverwrite) {
+            outError = "destination already exists: " + pathToUtf8(targetFile.filename());
+            return false;
+        }
+        const auto backup = makeSiblingTempPath(targetFile.parent_path(), ".ar_imp_bak_");
+        std::filesystem::rename(targetFile, backup, ec);
+        if (ec) {
+            outError = "failed to stage overwrite backup: " + ec.message();
+            return false;
+        }
+        std::filesystem::rename(stagedFile, targetFile, ec);
+        if (ec) {
+            std::error_code restoreErr;
+            std::filesystem::rename(backup, targetFile, restoreErr);
+            outError = "failed to publish imported file: " + ec.message();
+            return false;
+        }
+        std::error_code cleanupErr;
+        std::filesystem::remove(backup, cleanupErr);
+        return true;
+    }
+    std::filesystem::rename(stagedFile, targetFile, ec);
+    if (ec) {
+        outError = "failed to publish imported file: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+bool publishStagedDirectory(
+    const std::filesystem::path& stagedDir,
+    const std::filesystem::path& targetDir,
+    bool allowOverwrite,
+    std::string& outError) {
+    std::error_code ec;
+    if (std::filesystem::exists(targetDir, ec)) {
+        if (!allowOverwrite) {
+            outError = "destination directory already exists: " + pathToUtf8(targetDir.filename());
+            return false;
+        }
+        const auto backup = makeSiblingTempPath(targetDir.parent_path(), ".ar_imp_dirbak_");
+        std::filesystem::rename(targetDir, backup, ec);
+        if (ec) {
+            outError = "failed to backup existing asset folder: " + ec.message();
+            return false;
+        }
+        std::filesystem::rename(stagedDir, targetDir, ec);
+        if (ec) {
+            std::error_code restoreErr;
+            std::filesystem::rename(backup, targetDir, restoreErr);
+            outError = "failed to publish staged glTF folder: " + ec.message();
+            return false;
+        }
+        std::error_code cleanupErr;
+        std::filesystem::remove_all(backup, cleanupErr);
+        return true;
+    }
+    std::filesystem::rename(stagedDir, targetDir, ec);
+    if (ec) {
+        outError = "failed to publish staged glTF folder: " + ec.message();
+        return false;
+    }
+    return true;
 }
 
 } // namespace
 
 std::string AssetImportResult::summaryMessage() const {
-    if (importedRelativePaths.empty()) {
+    const auto st = outcome();
+    if (st == AssetImportOutcome::Failed) {
         if (!errors.empty()) {
             return "Import failed: " + errors.front();
         }
-        return "No supported assets imported";
+        if (!skippedFiles.empty()) {
+            return "Import skipped " + std::to_string(skippedFiles.size()) + " conflicting file(s)";
+        }
+        return "Import failed: no supported assets imported";
     }
-    std::string msg = "Imported " + std::to_string(importedRelativePaths.size()) + " asset(s)";
+    std::string msg =
+        (st == AssetImportOutcome::Succeeded ? "Import succeeded: " : "Import partial: ") +
+        std::to_string(importedRelativePaths.size()) + " asset(s)";
     if (copiedDependencyCount > 0u) {
-        msg += " (+" + std::to_string(copiedDependencyCount) + " glTF dep(s))";
+        msg += " (+" + std::to_string(copiedDependencyCount) + " dep(s))";
+    }
+    if (!skippedFiles.empty()) {
+        msg += ", " + std::to_string(skippedFiles.size()) + " skipped";
     }
     if (!errors.empty()) {
-        msg += " with " + std::to_string(errors.size()) + " warning(s)";
+        msg += ", " + std::to_string(errors.size()) + " failed";
     }
     return msg;
 }
@@ -217,10 +324,8 @@ std::vector<std::filesystem::path> pickAssetFilesNative(const std::filesystem::p
     const std::wstring first(p);
     p += first.size() + 1u;
     if (*p == L'\0') {
-        // Single file selected: `first` is the full path.
         result.emplace_back(first);
     } else {
-        // Multiple files selected: `first` is directory, followed by null-terminated filenames.
         const std::filesystem::path dir(first);
         while (*p != L'\0') {
             const std::wstring name(p);
@@ -237,7 +342,8 @@ std::vector<std::filesystem::path> pickAssetFilesNative(const std::filesystem::p
 AssetImportResult importAssetFiles(
     const std::vector<std::filesystem::path>& sourceFiles,
     const std::filesystem::path& assetRoot,
-    const std::filesystem::path& targetRelativeDir) {
+    const std::filesystem::path& targetRelativeDir,
+    AssetImportOptions options) {
     AssetImportResult out{};
     if (assetRoot.empty()) {
         out.errors.push_back("asset root is not configured");
@@ -267,18 +373,195 @@ AssetImportResult importAssetFiles(
             out.errors.push_back("unsupported asset type: " + pathToUtf8(src.filename()));
             continue;
         }
-        const std::filesystem::path dst = dstDir / src.filename();
-        std::string copyErr;
-        if (!copyFileOverwriteIfDifferent(src, dst, copyErr)) {
-            out.errors.push_back(std::move(copyErr));
-            continue;
-        }
+
         const std::string ext = toLowerAscii(pathToUtf8(src.extension()));
         if (ext == ".gltf") {
-            copyGltfDependencies(src, dstDir, out.copiedDependencyCount, out.errors);
+            // 1. Validate all external companion buffers/images up front before touching dstDir.
+            const auto plan = inspectGltfDependencies(src);
+            if (!plan.error.empty()) {
+                out.errors.push_back(plan.error);
+                continue;
+            }
+
+            if (options.isolateGltfDirectory) {
+                std::filesystem::path targetSubdir = dstDir / src.stem();
+                ec.clear();
+                if (std::filesystem::exists(targetSubdir, ec)) {
+                    if (options.conflictPolicy == ImportConflictPolicy::Skip) {
+                        out.skippedFiles.push_back(pathToUtf8(src.filename()));
+                        continue;
+                    }
+                    if (options.conflictPolicy == ImportConflictPolicy::Rename) {
+                        targetSubdir = makeUniqueDirPath(targetSubdir);
+                    }
+                }
+
+                // 2. Stage complete glTF + all companions into sibling temporary directory.
+                const auto stageDir = makeSiblingTempPath(dstDir, ".ar_imp_stage_");
+                auto cleanupStage = [&]() {
+                    std::error_code rmErr;
+                    std::filesystem::remove_all(stageDir, rmErr);
+                };
+                std::filesystem::create_directories(stageDir, ec);
+                if (ec) {
+                    out.errors.push_back("failed to create staging dir: " + ec.message());
+                    continue;
+                }
+                std::filesystem::copy_file(
+                    src,
+                    stageDir / src.filename(),
+                    std::filesystem::copy_options::overwrite_existing,
+                    ec);
+                if (ec) {
+                    out.errors.push_back(
+                        "failed to stage " + pathToUtf8(src.filename()) + ": " + ec.message());
+                    cleanupStage();
+                    continue;
+                }
+                bool depsOk = true;
+                for (const auto& [depSrc, relUri] : plan.deps) {
+                    const auto depStageDst = stageDir / relUri;
+                    std::filesystem::create_directories(depStageDst.parent_path(), ec);
+                    if (ec) {
+                        out.errors.push_back("failed to stage dep dir: " + ec.message());
+                        depsOk = false;
+                        break;
+                    }
+                    std::filesystem::copy_file(
+                        depSrc, depStageDst, std::filesystem::copy_options::overwrite_existing, ec);
+                    if (ec) {
+                        out.errors.push_back(
+                            "failed to stage companion " + pathToUtf8(relUri) + ": " +
+                            ec.message());
+                        depsOk = false;
+                        break;
+                    }
+                }
+                if (!depsOk) {
+                    cleanupStage();
+                    continue;
+                }
+
+                // 3. Atomically publish staged directory into targetSubdir.
+                std::string pubErr;
+                if (!publishStagedDirectory(
+                        stageDir,
+                        targetSubdir,
+                        options.conflictPolicy == ImportConflictPolicy::Overwrite,
+                        pubErr)) {
+                    cleanupStage();
+                    out.errors.push_back(std::move(pubErr));
+                    continue;
+                }
+                out.copiedDependencyCount += plan.deps.size();
+                std::error_code relErr;
+                const auto rel =
+                    std::filesystem::relative(targetSubdir / src.filename(), assetRoot, relErr);
+                if (!relErr && !rel.empty()) {
+                    out.importedRelativePaths.push_back(rel.lexically_normal());
+                }
+                continue;
+            }
+
+            // Non-isolated flat import: check all conflicts (main + deps) before copying anything.
+            std::filesystem::path targetGltf = dstDir / src.filename();
+            bool hasConflict = std::filesystem::exists(targetGltf, ec);
+            for (const auto& [depSrc, relUri] : plan.deps) {
+                (void)depSrc;
+                if (std::filesystem::exists(dstDir / relUri, ec)) {
+                    hasConflict = true;
+                    break;
+                }
+            }
+            if (hasConflict && options.conflictPolicy != ImportConflictPolicy::Overwrite) {
+                out.skippedFiles.push_back(pathToUtf8(src.filename()));
+                continue;
+            }
+            // Stage into temp files and publish.
+            const auto stageMain = makeSiblingTempPath(dstDir, ".ar_imp_file_");
+            std::filesystem::copy_file(
+                src, stageMain, std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) {
+                out.errors.push_back(
+                    "failed to stage " + pathToUtf8(src.filename()) + ": " + ec.message());
+                continue;
+            }
+            std::string pubErr;
+            if (!publishStagedFile(
+                    stageMain,
+                    targetGltf,
+                    options.conflictPolicy == ImportConflictPolicy::Overwrite,
+                    pubErr)) {
+                std::error_code rmErr;
+                std::filesystem::remove(stageMain, rmErr);
+                out.errors.push_back(std::move(pubErr));
+                continue;
+            }
+            for (const auto& [depSrc, relUri] : plan.deps) {
+                const auto depTarget = dstDir / relUri;
+                std::filesystem::create_directories(depTarget.parent_path(), ec);
+                const auto stageDep = makeSiblingTempPath(depTarget.parent_path(), ".ar_imp_dep_");
+                std::filesystem::copy_file(
+                    depSrc, stageDep, std::filesystem::copy_options::overwrite_existing, ec);
+                if (!ec && publishStagedFile(
+                               stageDep,
+                               depTarget,
+                               options.conflictPolicy == ImportConflictPolicy::Overwrite,
+                               pubErr)) {
+                    ++out.copiedDependencyCount;
+                } else {
+                    std::error_code rmErr;
+                    std::filesystem::remove(stageDep, rmErr);
+                    out.errors.push_back(pubErr.empty() ? ec.message() : pubErr);
+                }
+            }
+            std::error_code relErr;
+            const auto rel = std::filesystem::relative(targetGltf, assetRoot, relErr);
+            if (!relErr && !rel.empty()) {
+                out.importedRelativePaths.push_back(rel.lexically_normal());
+            }
+            continue;
+        }
+
+        // Single-file assets (.glb / .png / .jpg / .jpeg / .hdr).
+        std::filesystem::path targetFile = dstDir / src.filename();
+        ec.clear();
+        if (std::filesystem::exists(targetFile, ec)) {
+            std::error_code eqErr;
+            if (std::filesystem::equivalent(src, targetFile, eqErr) && !eqErr) {
+                out.skippedFiles.push_back(pathToUtf8(src.filename()));
+                continue;
+            }
+            if (options.conflictPolicy == ImportConflictPolicy::Skip) {
+                out.skippedFiles.push_back(pathToUtf8(src.filename()));
+                continue;
+            }
+            if (options.conflictPolicy == ImportConflictPolicy::Rename) {
+                targetFile = makeUniqueFilePath(targetFile);
+            }
+        }
+
+        const auto stageFile = makeSiblingTempPath(dstDir, ".ar_imp_file_");
+        std::filesystem::copy_file(
+            src, stageFile, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            out.errors.push_back(
+                "failed to stage " + pathToUtf8(src.filename()) + ": " + ec.message());
+            continue;
+        }
+        std::string pubErr;
+        if (!publishStagedFile(
+                stageFile,
+                targetFile,
+                options.conflictPolicy == ImportConflictPolicy::Overwrite,
+                pubErr)) {
+            std::error_code rmErr;
+            std::filesystem::remove(stageFile, rmErr);
+            out.errors.push_back(std::move(pubErr));
+            continue;
         }
         std::error_code relErr;
-        const auto rel = std::filesystem::relative(dst, assetRoot, relErr);
+        const auto rel = std::filesystem::relative(targetFile, assetRoot, relErr);
         if (!relErr && !rel.empty()) {
             out.importedRelativePaths.push_back(rel.lexically_normal());
         }

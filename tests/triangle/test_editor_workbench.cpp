@@ -1789,9 +1789,10 @@ TEST_CASE(
         CHECK_FALSE(missingThumb.has_value());
     }
 
-    // 2. Budgeted pump, (mtime, size) invalidation, LRU eviction, and safe shutdown retirement.
+    // 2. Budgeted pump, (mtime, size) invalidation, LRU eviction, async worker, glTF dependency
+    // fingerprint invalidation, and same-frame thrash protection.
     {
-        ThumbnailManager mgr(2u, 1u); // capacity 2, budget 1 per frame
+        ThumbnailManager mgr(2u, 1u, false); // synchronous mode for deterministic budget checks
         std::uint32_t nextSlot = 2u;
         std::vector<ar::rhi::OverlayTextureId> unregistered;
         auto registerFn = [&](const ar::rhi::OverlayTextureDesc& desc)
@@ -1826,7 +1827,7 @@ TEST_CASE(
         CHECK(mgr.stats().readyCount == 2u);
         CHECK(unregistered.empty());
 
-        // 3rd thumbnail exceeds capacity 2 -> evicts LRU entry via unregisterFn.
+        // 3rd thumbnail exceeds capacity 2 (older entries from prior frames are evictable).
         CHECK(mgr.pump(registerFn, unregisterFn) == 1u);
         CHECK(mgr.stats().readyCount == 2u);
         CHECK(mgr.stats().evictedCount == 1u);
@@ -1843,6 +1844,56 @@ TEST_CASE(
         mgr.shutdown(unregisterFn);
         CHECK(unregistered.size() > unregBeforeShutdown);
         CHECK(mgr.stats().readyCount == 0u);
+
+        // 2b. Same-frame thrash protection: when visible count (3) > capacity (2) on the SAME
+        // frame, pump does not thrash already-visible entries.
+        ThumbnailManager thrashMgr(2u, 4u, false);
+        thrashMgr.setAssetRoot(showroomAssets, unregisterFn);
+        static_cast<void>(
+            thrashMgr.requestVisible("floor_grid.png", AssetEntryKind::Texture, 100, 10u));
+        static_cast<void>(
+            thrashMgr.requestVisible("studio_sky.hdr", AssetEntryKind::Hdr, 200, 20u));
+        CHECK(thrashMgr.pump(registerFn, unregisterFn) == 2u);
+        // Re-mark both ready entries AND a 3rd entry visible in the same frame -> must not evict.
+        static_cast<void>(
+            thrashMgr.requestVisible("floor_grid.png", AssetEntryKind::Texture, 100, 10u));
+        static_cast<void>(
+            thrashMgr.requestVisible("studio_sky.hdr", AssetEntryKind::Hdr, 200, 20u));
+        static_cast<void>(thrashMgr.requestVisible("pillar.gltf", AssetEntryKind::Mesh, 300, 30u));
+        CHECK(thrashMgr.pump(registerFn, unregisterFn) == 0u);
+        CHECK(thrashMgr.stats().evictedCount == 0u);
+        thrashMgr.shutdown(unregisterFn);
+
+        // 2c. Background async worker generates thumbnails off the main thread & joins cleanly.
+        ThumbnailManager asyncMgr(8u, 4u, true);
+        asyncMgr.setAssetRoot(showroomAssets, unregisterFn);
+        static_cast<void>(
+            asyncMgr.requestVisible("floor_grid.png", AssetEntryKind::Texture, 100, 10u));
+        static_cast<void>(asyncMgr.requestVisible("pillar.gltf", AssetEntryKind::Mesh, 300, 30u));
+        // First pump dispatches jobs to worker thread.
+        static_cast<void>(asyncMgr.pump(registerFn, unregisterFn));
+        asyncMgr.waitForBackgroundJobs();
+        // Second pump drains completed pixels and registers GPU textures.
+        CHECK(asyncMgr.pump(registerFn, unregisterFn) == 2u);
+        CHECK(asyncMgr.stats().readyCount == 2u);
+        asyncMgr.shutdown(unregisterFn);
+
+        // 2d. glTF dependency fingerprint changes when an external companion (.bin) is modified
+        // even if the .gltf file itself is untouched.
+        TempDir depTemp(testOutputRoot(), "thumb-dep-fp");
+        fs::copy_file(showroomAssets / "pillar.gltf", depTemp.path / "pillar.gltf");
+        fs::copy_file(showroomAssets / "unit_box.bin", depTemp.path / "unit_box.bin");
+        fs::copy_file(showroomAssets / "white.png", depTemp.path / "white.png");
+        const auto fp1 = ar::app::computeAssetContentFingerprint(
+            depTemp.path, "pillar.gltf", AssetEntryKind::Mesh, 100, 10u);
+        {
+            std::ofstream appendBin(
+                depTemp.path / "unit_box.bin", std::ios::binary | std::ios::app);
+            appendBin << "extra_bytes";
+        }
+        const auto fp2 = ar::app::computeAssetContentFingerprint(
+            depTemp.path, "pillar.gltf", AssetEntryKind::Mesh, 100, 10u);
+        CHECK(fp1 != fp2);
     }
 
     // 3. Hierarchy SceneOutlineNode populates assetName from mesh asset stem.
@@ -1860,35 +1911,69 @@ TEST_CASE(
         CHECK(foundPillarAssetName);
     }
 
-    // 4. AssetImporter copies glTF with companion .bin/textures, textures, HDRs, and rejects bad
-    // extensions or path-traversal targets.
+    // 4. Transactional AssetImporter: glTF isolation, conflict Rename/Skip safety, missing-dep
+    // atomic rollback, and Succeeded/Partial/Failed outcomes.
     {
         TempDir temp(testOutputRoot(), "asset-import");
         const fs::path dstAssets = temp.path / "assets";
         fs::create_directories(dstAssets);
 
+        // Default options isolate .gltf into <target>/<stem>/ so shared texture names never
+        // collide.
         const auto imported = ar::app::importAssetFiles(
             {showroomAssets / "pillar.gltf",
              showroomAssets / "floor_grid.png",
              showroomAssets / "studio_sky.hdr"},
             dstAssets,
             "imported");
-        REQUIRE(imported.anyImported());
+        REQUIRE(imported.outcome() == ar::app::AssetImportOutcome::Succeeded);
         CHECK(imported.importedRelativePaths.size() == 3u);
-        CHECK(imported.copiedDependencyCount >= 1u); // unit_box.bin / white.png companion
+        CHECK(imported.copiedDependencyCount >= 1u);
         CHECK(imported.errors.empty());
-        CHECK(fs::is_regular_file(dstAssets / "imported" / "pillar.gltf"));
-        CHECK(fs::is_regular_file(dstAssets / "imported" / "unit_box.bin"));
+        CHECK(fs::is_regular_file(dstAssets / "imported" / "pillar" / "pillar.gltf"));
+        CHECK(fs::is_regular_file(dstAssets / "imported" / "pillar" / "unit_box.bin"));
         CHECK(fs::is_regular_file(dstAssets / "imported" / "floor_grid.png"));
         CHECK(fs::is_regular_file(dstAssets / "imported" / "studio_sky.hdr"));
 
+        // Re-importing same files under default Rename policy creates _1 copies without clobbering.
+        const auto renamedDup = ar::app::importAssetFiles(
+            {showroomAssets / "pillar.gltf", showroomAssets / "floor_grid.png"},
+            dstAssets,
+            "imported");
+        REQUIRE(renamedDup.outcome() == ar::app::AssetImportOutcome::Succeeded);
+        CHECK(fs::is_regular_file(dstAssets / "imported" / "pillar_1" / "pillar.gltf"));
+        CHECK(fs::is_regular_file(dstAssets / "imported" / "floor_grid_1.png"));
+
+        // Skip policy skips existing assets cleanly and reports Partial/Failed accurately.
+        ar::app::AssetImportOptions skipOpts{};
+        skipOpts.conflictPolicy = ar::app::ImportConflictPolicy::Skip;
+        const auto skipped = ar::app::importAssetFiles(
+            {showroomAssets / "floor_grid.png", showroomAssets / "white.png"},
+            dstAssets,
+            "imported",
+            skipOpts);
+        CHECK(skipped.outcome() == ar::app::AssetImportOutcome::Partial);
+        CHECK(skipped.importedRelativePaths.size() == 1u);
+        CHECK(skipped.skippedFiles.size() == 1u);
+
+        // Missing companion .bin rejects the entire glTF atomically with zero partial files left.
+        const fs::path brokenSrc = temp.path / "broken_model.gltf";
+        {
+            std::ofstream outGltf(brokenSrc);
+            outGltf
+                << R"({"asset":{"version":"2.0"},"buffers":[{"uri":"nonexistent.bin","byteLength":4}]})";
+        }
+        const auto brokenRes = ar::app::importAssetFiles({brokenSrc}, dstAssets, "imported");
+        CHECK(brokenRes.outcome() == ar::app::AssetImportOutcome::Failed);
+        CHECK_FALSE(fs::exists(dstAssets / "imported" / "broken_model"));
+
         const auto badExt = ar::app::importAssetFiles({showroomScene}, dstAssets, "imported");
-        CHECK_FALSE(badExt.anyImported());
+        CHECK(badExt.outcome() == ar::app::AssetImportOutcome::Failed);
         CHECK_FALSE(badExt.errors.empty());
 
         const auto badTarget =
             ar::app::importAssetFiles({showroomAssets / "white.png"}, dstAssets, "../escape");
-        CHECK_FALSE(badTarget.anyImported());
+        CHECK(badTarget.outcome() == ar::app::AssetImportOutcome::Failed);
         CHECK_FALSE(badTarget.errors.empty());
     }
 

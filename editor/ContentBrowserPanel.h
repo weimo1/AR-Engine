@@ -24,6 +24,7 @@ struct ContentBrowserItem {
     std::string relativeUtf8;
     std::int64_t mtimeTicks = 0;
     std::uint64_t fileSize = 0u;
+    std::uint64_t contentFingerprint = 0u;
 };
 
 struct ContentBrowserSpawnAction {
