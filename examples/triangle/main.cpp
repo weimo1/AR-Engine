@@ -489,7 +489,59 @@ int wmain(int argc, wchar_t** argv) {
                     if (auto edited =
                             (*session)->updateNodeMaterial(*actions.requestedMaterialEdit);
                         !edited) {
-                        editorShell->setStatus(false, edited.error().message);
+                        if (actions.materialEditFromHistory) {
+                            editorShell->notifyMaterialEditResult(
+                                false, std::nullopt, edited.error().message);
+                        } else {
+                            editorShell->setStatus(false, edited.error().message);
+                        }
+                    } else if (actions.materialEditFromHistory) {
+                        editorShell->notifyMaterialEditResult(true, *edited);
+                    }
+                }
+                if (actions.requestUndo) {
+                    const auto targetId = editorShell->nextUndoObjectId();
+                    const auto targetSnap =
+                        targetId ? (*session)->findNodeMaterial(*targetId) : std::nullopt;
+                    auto dispatch = editorShell->beginUndo(
+                        targetSnap ? &*targetSnap : nullptr,
+                        (*session)->sceneOutline().sceneGeneration);
+                    if (!dispatch) {
+                        editorShell->setStatus(false, dispatch.error());
+                    } else if (auto edited = (*session)->updateNodeMaterial(dispatch->request);
+                               !edited) {
+                        editorShell->notifyMaterialEditResult(
+                            false, std::nullopt, edited.error().message);
+                    } else {
+                        editorShell->notifyMaterialEditResult(true, *edited);
+                        editorShell->setStatus(true, "Undo applied");
+                    }
+                }
+                if (actions.requestRedo) {
+                    const auto targetId = editorShell->nextRedoObjectId();
+                    const auto targetSnap =
+                        targetId ? (*session)->findNodeMaterial(*targetId) : std::nullopt;
+                    auto dispatch = editorShell->beginRedo(
+                        targetSnap ? &*targetSnap : nullptr,
+                        (*session)->sceneOutline().sceneGeneration);
+                    if (!dispatch) {
+                        editorShell->setStatus(false, dispatch.error());
+                    } else if (auto edited = (*session)->updateNodeMaterial(dispatch->request);
+                               !edited) {
+                        editorShell->notifyMaterialEditResult(
+                            false, std::nullopt, edited.error().message);
+                    } else {
+                        editorShell->notifyMaterialEditResult(true, *edited);
+                        editorShell->setStatus(true, "Redo applied");
+                    }
+                }
+                if (actions.requestSaveScene && !sceneFile->empty()) {
+                    static_cast<void>(editorShell->commitActiveMaterialPreview());
+                    if (auto saved = (*session)->saveStaticScene(*sceneFile); !saved) {
+                        editorShell->notifySceneSaved(false, saved.error().message);
+                    } else {
+                        editorShell->notifySceneSaved(
+                            true, "Saved scene: " + pathToUtf8(sceneFile->filename()));
                     }
                 }
                 if (actions.requestedNodeVisibility) {
@@ -555,7 +607,7 @@ int wmain(int argc, wchar_t** argv) {
                     closeAndReport(**session);
                     return 1;
                 }
-                if (input->escapePressed) {
+                if (input->escapePressed && !actions.escapeConsumed) {
                     break;
                 }
                 if (actions.desiredCursorMode != cursorMode) {

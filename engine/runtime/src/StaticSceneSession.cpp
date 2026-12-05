@@ -79,6 +79,81 @@ std::optional<std::string> validateMaterialParameters(const MaterialParameters& 
     return std::nullopt;
 }
 
+MaterialParameters applySceneMaterialOverrides(
+    MaterialParameters base, const scene::MaterialParameterOverrides& ov) noexcept {
+    if (ov.baseColorFactor) {
+        base.baseColorFactor = *ov.baseColorFactor;
+    }
+    if (ov.metallicFactor) {
+        base.metallicFactor = *ov.metallicFactor;
+    }
+    if (ov.roughnessFactor) {
+        base.roughnessFactor = *ov.roughnessFactor;
+    }
+    if (ov.emissiveFactor) {
+        base.emissiveFactor = *ov.emissiveFactor;
+    }
+    if (ov.normalScale) {
+        base.normalScale = *ov.normalScale;
+    }
+    if (ov.occlusionStrength) {
+        base.occlusionStrength = *ov.occlusionStrength;
+    }
+    if (ov.doubleSided) {
+        base.doubleSided = *ov.doubleSided;
+    }
+    if (ov.uvScaleOffset) {
+        base.uvScaleOffset = *ov.uvScaleOffset;
+    }
+    return base;
+}
+
+scene::MaterialParameterOverrides
+toFullSceneMaterialOverrides(const MaterialParameters& params) noexcept {
+    return scene::MaterialParameterOverrides{
+        params.baseColorFactor,
+        params.metallicFactor,
+        params.roughnessFactor,
+        params.emissiveFactor,
+        params.normalScale,
+        params.occlusionStrength,
+        params.doubleSided,
+        params.uvScaleOffset};
+}
+
+std::optional<scene::MaterialParameterOverrides> diffSceneMaterialOverrides(
+    const MaterialParameters& base, const MaterialParameters& current) noexcept {
+    scene::MaterialParameterOverrides diff{};
+    if (current.baseColorFactor != base.baseColorFactor) {
+        diff.baseColorFactor = current.baseColorFactor;
+    }
+    if (current.metallicFactor != base.metallicFactor) {
+        diff.metallicFactor = current.metallicFactor;
+    }
+    if (current.roughnessFactor != base.roughnessFactor) {
+        diff.roughnessFactor = current.roughnessFactor;
+    }
+    if (current.emissiveFactor != base.emissiveFactor) {
+        diff.emissiveFactor = current.emissiveFactor;
+    }
+    if (current.normalScale != base.normalScale) {
+        diff.normalScale = current.normalScale;
+    }
+    if (current.occlusionStrength != base.occlusionStrength) {
+        diff.occlusionStrength = current.occlusionStrength;
+    }
+    if (current.doubleSided != base.doubleSided) {
+        diff.doubleSided = current.doubleSided;
+    }
+    if (current.uvScaleOffset != base.uvScaleOffset) {
+        diff.uvScaleOffset = current.uvScaleOffset;
+    }
+    if (diff.empty()) {
+        return std::nullopt;
+    }
+    return diff;
+}
+
 } // namespace
 
 struct StaticSceneSession::State {
@@ -88,6 +163,9 @@ struct StaticSceneSession::State {
         std::unordered_map<std::uint64_t, std::shared_ptr<const assets::StaticMesh>> meshByNodeId;
         std::unordered_map<std::uint32_t, MaterialParameters> materialParamsById;
         std::unordered_map<std::uint64_t, std::uint32_t> materialIdByNodeId;
+        std::unordered_map<std::uint64_t, std::uint32_t> sharedMaterialIdByNodeId;
+        std::unordered_map<std::uint32_t, std::string> assetKeyBySharedMaterialId;
+        std::unordered_map<std::uint32_t, MaterialParameters> assetDefaultParamsBySharedId;
         std::unordered_map<std::uint64_t, bool> isOverrideByNodeId;
         std::uint32_t nextMaterialId = 1u;
         std::shared_ptr<const render::StaticRenderInput> input;
@@ -410,6 +488,9 @@ std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
     std::unordered_map<std::uint64_t, std::shared_ptr<const assets::StaticMesh>> meshByNodeId;
     std::unordered_map<std::uint32_t, MaterialParameters> materialParamsById;
     std::unordered_map<std::uint64_t, std::uint32_t> materialIdByNodeId;
+    std::unordered_map<std::uint64_t, std::uint32_t> sharedMaterialIdByNodeId;
+    std::unordered_map<std::uint32_t, std::string> assetKeyBySharedMaterialId;
+    std::unordered_map<std::uint32_t, MaterialParameters> assetDefaultParamsBySharedId;
     std::unordered_map<std::uint64_t, bool> isOverrideByNodeId;
     std::uint32_t nextMaterialId = 1u;
     for (const auto& node : allNodes) {
@@ -421,11 +502,12 @@ std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
             return std::unexpected(sceneError(world.error()));
         }
         const auto assetKey = node.mesh->asset.generic_u8string();
+        const std::string assetKeyUtf8(assetKey.begin(), assetKey.end());
         std::shared_ptr<const assets::StaticMesh> mesh;
-        std::uint32_t materialId = 0u;
+        std::uint32_t sharedMaterialId = 0u;
         if (const auto cached = loadedMeshes.find(assetKey); cached != loadedMeshes.end()) {
             mesh = cached->second;
-            materialId = materialIdByAsset.at(assetKey);
+            sharedMaterialId = materialIdByAsset.at(assetKey);
         } else {
             const auto loaded = prepared.meshes.find(assetKey);
             if (loaded == prepared.meshes.end()) {
@@ -436,14 +518,31 @@ std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
                         "missing prepared mesh for object " + std::to_string(node.id)});
             }
             mesh = loaded->second;
-            materialId = nextMaterialId++;
+            sharedMaterialId = nextMaterialId++;
             loadedMeshes.emplace(assetKey, mesh);
-            materialIdByAsset.emplace(assetKey, materialId);
-            materialParamsById.emplace(materialId, materialParametersFromAsset(mesh->material));
+            materialIdByAsset.emplace(assetKey, sharedMaterialId);
+            const MaterialParameters assetDefaults = materialParametersFromAsset(mesh->material);
+            MaterialParameters resolvedShared = assetDefaults;
+            if (const auto sharedOv = candidate->findSharedMaterialOverride(assetKeyUtf8)) {
+                resolvedShared = applySceneMaterialOverrides(resolvedShared, *sharedOv);
+            }
+            materialParamsById.emplace(sharedMaterialId, resolvedShared);
+            assetKeyBySharedMaterialId.emplace(sharedMaterialId, assetKeyUtf8);
+            assetDefaultParamsBySharedId.emplace(sharedMaterialId, assetDefaults);
+        }
+        std::uint32_t materialId = sharedMaterialId;
+        bool isOverride = false;
+        if (node.mesh->materialOverride && !node.mesh->materialOverride->empty()) {
+            materialId = nextMaterialId++;
+            isOverride = true;
+            const MaterialParameters resolvedOverride = applySceneMaterialOverrides(
+                materialParamsById.at(sharedMaterialId), *node.mesh->materialOverride);
+            materialParamsById.emplace(materialId, resolvedOverride);
         }
         meshByNodeId.emplace(node.id, mesh);
         materialIdByNodeId.emplace(node.id, materialId);
-        isOverrideByNodeId.emplace(node.id, false);
+        sharedMaterialIdByNodeId.emplace(node.id, sharedMaterialId);
+        isOverrideByNodeId.emplace(node.id, isOverride);
         if (node.mesh->visible) {
             input.draws.push_back(
                 render::StaticDraw{
@@ -461,6 +560,9 @@ std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
         std::move(meshByNodeId),
         std::move(materialParamsById),
         std::move(materialIdByNodeId),
+        std::move(sharedMaterialIdByNodeId),
+        std::move(assetKeyBySharedMaterialId),
+        std::move(assetDefaultParamsBySharedId),
         std::move(isOverrideByNodeId),
         nextMaterialId,
         std::make_shared<const render::StaticRenderInput>(std::move(input)),
@@ -744,17 +846,54 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
                 active.source,
                 "expectedMaterialId does not match node's active material"});
     }
-    if (const auto err = validateMaterialParameters(request.parameters); err.has_value()) {
-        return std::unexpected(StaticSceneError{StaticSceneStage::Validate, active.source, *err});
+    if (request.scope != MaterialEditScope::RestoreShared) {
+        if (const auto err = validateMaterialParameters(request.parameters); err.has_value()) {
+            return std::unexpected(
+                StaticSceneError{StaticSceneStage::Validate, active.source, *err});
+        }
     }
 
     const MaterialParameters prevParams = active.materialParamsById.at(currentMatId);
     const bool prevIsOverride = active.isOverrideByNodeId[request.objectId];
     const std::uint32_t prevNextId = active.nextMaterialId;
+    const std::uint32_t sharedMatId = active.sharedMaterialIdByNodeId.at(request.objectId);
+    const auto prevNodeSceneState = active.scene.findNode(request.objectId);
+    const std::optional<scene::MaterialParameterOverrides> prevNodeOverride =
+        (prevNodeSceneState && prevNodeSceneState->mesh)
+            ? prevNodeSceneState->mesh->materialOverride
+            : std::nullopt;
+    const auto sharedKeyIt = active.assetKeyBySharedMaterialId.find(sharedMatId);
+    const std::optional<std::string> sharedAssetKey =
+        sharedKeyIt != active.assetKeyBySharedMaterialId.end()
+            ? std::optional<std::string>(sharedKeyIt->second)
+            : std::nullopt;
+    const std::optional<scene::MaterialParameterOverrides> prevSharedOverride =
+        sharedAssetKey ? active.scene.findSharedMaterialOverride(*sharedAssetKey) : std::nullopt;
+
     std::uint32_t targetMatId = currentMatId;
     bool createdNewId = false;
+    bool erasedOldOverrideId = false;
 
-    if (request.scope == MaterialEditScope::InstanceOverride) {
+    if (request.scope == MaterialEditScope::RestoreShared) {
+        if (!prevIsOverride && currentMatId == sharedMatId) {
+            return *findNodeMaterial(request.objectId);
+        }
+        targetMatId = sharedMatId;
+        active.materialIdByNodeId[request.objectId] = sharedMatId;
+        active.isOverrideByNodeId[request.objectId] = false;
+        std::uint32_t remainingRefs = 0u;
+        for (const auto& [nodeId, assignedId] : active.materialIdByNodeId) {
+            (void)nodeId;
+            if (assignedId == currentMatId) {
+                ++remainingRefs;
+            }
+        }
+        if (currentMatId != sharedMatId && remainingRefs == 0u) {
+            active.materialParamsById.erase(currentMatId);
+            erasedOldOverrideId = true;
+        }
+        static_cast<void>(active.scene.setNodeMaterialOverride(request.objectId, std::nullopt));
+    } else if (request.scope == MaterialEditScope::InstanceOverride) {
         std::uint32_t sharers = 0u;
         for (const auto& [nodeId, assignedId] : active.materialIdByNodeId) {
             (void)nodeId;
@@ -771,8 +910,22 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
             active.materialIdByNodeId[request.objectId] = targetMatId;
             active.isOverrideByNodeId[request.objectId] = true;
         }
+        static_cast<void>(active.scene.setNodeMaterialOverride(
+            request.objectId, toFullSceneMaterialOverrides(request.parameters)));
     } else {
         active.materialParamsById[currentMatId] = request.parameters;
+        if (prevIsOverride) {
+            static_cast<void>(active.scene.setNodeMaterialOverride(
+                request.objectId, toFullSceneMaterialOverrides(request.parameters)));
+        } else if (sharedAssetKey) {
+            const auto defIt = active.assetDefaultParamsBySharedId.find(sharedMatId);
+            const std::optional<scene::MaterialParameterOverrides> diff =
+                defIt != active.assetDefaultParamsBySharedId.end()
+                    ? diffSceneMaterialOverrides(defIt->second, request.parameters)
+                    : std::optional<scene::MaterialParameterOverrides>(
+                          toFullSceneMaterialOverrides(request.parameters));
+            static_cast<void>(active.scene.setSharedMaterialOverride(*sharedAssetKey, diff));
+        }
     }
 
     const auto rollback = [&]() {
@@ -781,8 +934,19 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
             active.materialIdByNodeId[request.objectId] = currentMatId;
             active.isOverrideByNodeId[request.objectId] = prevIsOverride;
             active.nextMaterialId = prevNextId;
+        } else if (erasedOldOverrideId) {
+            active.materialParamsById.emplace(currentMatId, prevParams);
+            active.materialIdByNodeId[request.objectId] = currentMatId;
+            active.isOverrideByNodeId[request.objectId] = prevIsOverride;
         } else {
             active.materialParamsById[currentMatId] = prevParams;
+            active.materialIdByNodeId[request.objectId] = currentMatId;
+            active.isOverrideByNodeId[request.objectId] = prevIsOverride;
+        }
+        static_cast<void>(active.scene.setNodeMaterialOverride(request.objectId, prevNodeOverride));
+        if (sharedAssetKey) {
+            static_cast<void>(
+                active.scene.setSharedMaterialOverride(*sharedAssetKey, prevSharedOverride));
         }
     };
 

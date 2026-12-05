@@ -336,6 +336,7 @@ struct EditorShell::Impl {
     std::array<char, 256> hdrPathBuf{};
     bool hdrPathInitialized = false;
     runtime::MaterialEditScope materialEditScope = runtime::MaterialEditScope::SharedMaterial;
+    EditorCommandHistory history{};
 
     bool layoutInitialized = false;
     bool loadedIniFromDisk = false;
@@ -667,29 +668,64 @@ struct EditorShell::Impl {
                     materialEditScope = runtime::MaterialEditScope::InstanceOverride;
                 }
                 runtime::MaterialParameters params = mat.parameters;
-                bool matChanged = false;
-                matChanged |= ImGui::ColorEdit4("Base Color", params.baseColorFactor.data());
-                matChanged |= ImGui::SliderFloat("Metallic", &params.metallicFactor, 0.F, 1.F);
-                matChanged |= ImGui::SliderFloat("Roughness", &params.roughnessFactor, 0.04F, 1.F);
-                matChanged |= ImGui::ColorEdit3(
+                bool legacyMatChanged = false;
+                for (const auto& prop : kMaterialProperties) {
+                    MaterialFieldValue value = readMaterialField(params, prop.field);
+                    bool propChanged = false;
+                    switch (prop.widget) {
+                    case PropertyWidgetKind::ColorRgba: {
+                        auto color = std::get<std::array<float, 4>>(value);
+                        if (ImGui::ColorEdit4(prop.label.data(), color.data())) {
+                            value = color;
+                            propChanged = true;
+                        }
+                        break;
+                    }
+                    case PropertyWidgetKind::FloatSlider: {
+                        float scalar = std::get<float>(value);
+                        if (ImGui::SliderFloat(
+                                prop.label.data(), &scalar, prop.minValue, prop.maxValue)) {
+                            value = scalar;
+                            propChanged = true;
+                        }
+                        break;
+                    }
+                    }
+                    if (propChanged && !actions.requestedMaterialEdit) {
+                        if (auto dispatch =
+                                history.updatePreview(mat, prop.field, materialEditScope, value)) {
+                            actions.requestedMaterialEdit = std::move(dispatch->request);
+                            actions.materialEditFromHistory = true;
+                        }
+                    }
+                    if (ImGui::IsItemDeactivatedAfterEdit()) {
+                        static_cast<void>(history.commitPreview());
+                    }
+                }
+                legacyMatChanged |=
+                    ImGui::SliderFloat("Metallic", &params.metallicFactor, 0.F, 1.F);
+                legacyMatChanged |= ImGui::ColorEdit3(
                     "Emissive",
                     params.emissiveFactor.data(),
                     ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
-                matChanged |= ImGui::SliderFloat("Normal Scale", &params.normalScale, 0.F, 2.F);
-                matChanged |=
+                legacyMatChanged |=
+                    ImGui::SliderFloat("Normal Scale", &params.normalScale, 0.F, 2.F);
+                legacyMatChanged |=
                     ImGui::SliderFloat("AO Strength", &params.occlusionStrength, 0.F, 1.F);
-                matChanged |= ImGui::Checkbox("Double-Sided", &params.doubleSided);
-                matChanged |= ImGui::DragFloat2(
+                legacyMatChanged |= ImGui::Checkbox("Double-Sided", &params.doubleSided);
+                legacyMatChanged |= ImGui::DragFloat2(
                     "UV Scale", params.uvScaleOffset.data(), 0.05F, 0.05F, 32.F, "%.2f");
-                matChanged |= ImGui::DragFloat2(
+                legacyMatChanged |= ImGui::DragFloat2(
                     "UV Offset", params.uvScaleOffset.data() + 2, 0.02F, -16.F, 16.F, "%.2f");
-                if (matChanged) {
+                if (legacyMatChanged && !actions.requestedMaterialEdit) {
                     actions.requestedMaterialEdit = runtime::MaterialEditRequest{
                         mat.sceneGeneration,
                         mat.objectId,
                         mat.materialId,
                         materialEditScope,
                         params};
+                    actions.materialEditFromHistory = false;
+                    history.markDirty();
                 }
             }
 
@@ -1161,8 +1197,10 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     ImGuiIO& io = ImGui::GetIO();
 
     if (input.outline != nullptr) {
+        m_impl->history.onSceneGenerationChanged(input.outline->sceneGeneration);
         static_cast<void>(reconcileSelection(m_impl->selection, *input.outline));
     } else {
+        m_impl->history.onSceneGenerationChanged(0u);
         m_impl->selection = EditorSelection{};
     }
 
@@ -1184,12 +1222,19 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     }
 
     bool f11Pressed = false;
+    bool escapePressed = false;
+    bool undoShortcutPressed = false;
+    bool redoShortcutPressed = false;
+    bool saveShortcutPressed = false;
     const bool currentlyRoaming = m_impl->router.cameraRoamActive();
     for (const auto& event : input.windowInput.uiEvents) {
         switch (event.kind) {
         case platform::UiInputEvent::Kind::Key: {
             if (event.key == platform::KeyCode::F11 && event.pressed) {
                 f11Pressed = true;
+            }
+            if (event.key == platform::KeyCode::Escape && event.pressed) {
+                escapePressed = true;
             }
             if (event.key == platform::KeyCode::LeftCtrl) {
                 m_impl->modCtrlLeft = event.pressed;
@@ -1203,6 +1248,21 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                 m_impl->modAltLeft = event.pressed;
             } else if (event.key == platform::KeyCode::RightAlt) {
                 m_impl->modAltRight = event.pressed;
+            }
+            const bool ctrlDown = m_impl->modCtrlLeft || m_impl->modCtrlRight;
+            const bool shiftDown = m_impl->modShiftLeft || m_impl->modShiftRight;
+            if (event.pressed && ctrlDown) {
+                if (event.key == platform::KeyCode::Z) {
+                    if (shiftDown) {
+                        redoShortcutPressed = true;
+                    } else {
+                        undoShortcutPressed = true;
+                    }
+                } else if (event.key == platform::KeyCode::Y) {
+                    redoShortcutPressed = true;
+                } else if (event.key == platform::KeyCode::S) {
+                    saveShortcutPressed = true;
+                }
             }
             io.AddKeyEvent(ImGuiMod_Ctrl, m_impl->modCtrlLeft || m_impl->modCtrlRight);
             io.AddKeyEvent(ImGuiMod_Shift, m_impl->modShiftLeft || m_impl->modShiftRight);
@@ -1312,6 +1372,11 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
 
         if (ImGui::BeginMenuBar()) {
             if (ImGui::BeginMenu("File")) {
+                const char* saveLabel = m_impl->history.isDirty() ? "Save Scene *" : "Save Scene";
+                if (ImGui::MenuItem(saveLabel, "Ctrl+S")) {
+                    actions.requestSaveScene = true;
+                }
+                ImGui::Separator();
                 const std::filesystem::path presetPath =
                     input.presetDirectory / std::filesystem::path(m_impl->presetFilenameBuf.data());
                 if (ImGui::MenuItem("Save Observation Preset")) {
@@ -1323,6 +1388,15 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                 ImGui::Separator();
                 if (ImGui::MenuItem("Exit")) {
                     actions.requestExit = true;
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("Edit")) {
+                if (ImGui::MenuItem("Undo", "Ctrl+Z", false, m_impl->history.canUndo())) {
+                    actions.requestUndo = true;
+                }
+                if (ImGui::MenuItem("Redo", "Ctrl+Y", false, m_impl->history.canRedo())) {
+                    actions.requestRedo = true;
                 }
                 ImGui::EndMenu();
             }
@@ -1461,6 +1535,26 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     m_impl->prevWantTextInput = !decision.pureViewportMode && uiWantTextInput;
     m_impl->prevMenuOpen = !decision.pureViewportMode && menuOpen;
 
+    if (escapePressed && m_impl->history.hasActivePreview() && input.selectedMaterial) {
+        if (auto revert = m_impl->history.cancelPreview(*input.selectedMaterial)) {
+            actions.requestedMaterialEdit = std::move(revert->request);
+            actions.materialEditFromHistory = true;
+            actions.escapeConsumed = true;
+            m_impl->statusOk = true;
+            m_impl->statusMessage = "Preview cancelled";
+        }
+    }
+
+    if (decision.allowShortcuts && !decision.pureViewportMode && !actions.escapeConsumed) {
+        if (saveShortcutPressed) {
+            actions.requestSaveScene = true;
+        } else if (undoShortcutPressed && m_impl->history.canUndo()) {
+            actions.requestUndo = true;
+        } else if (redoShortcutPressed && m_impl->history.canRedo()) {
+            actions.requestRedo = true;
+        }
+    }
+
     actions.pureViewportMode = decision.pureViewportMode;
     actions.modeChanged = decision.modeToggledThisFrame;
     actions.wantCaptureKeyboard = decision.captureKeyboardForUi;
@@ -1528,6 +1622,53 @@ void EditorShell::saveStateNow() {
 
 std::uint64_t EditorShell::hierarchyTreeBuildCount() const noexcept {
     return m_impl->cachedTree.buildCount;
+}
+
+bool EditorShell::hasActiveMaterialPreview() const noexcept {
+    return m_impl->history.hasActivePreview();
+}
+
+bool EditorShell::commitActiveMaterialPreview() noexcept {
+    return m_impl->history.commitPreview();
+}
+
+std::optional<std::uint64_t> EditorShell::nextUndoObjectId() const noexcept {
+    return m_impl->history.nextUndoObjectId();
+}
+
+std::optional<std::uint64_t> EditorShell::nextRedoObjectId() const noexcept {
+    return m_impl->history.nextRedoObjectId();
+}
+
+std::expected<MaterialCommandDispatch, std::string> EditorShell::beginUndo(
+    const runtime::MaterialSnapshot* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    return m_impl->history.requestUndo(targetSnapshot, activeSceneGeneration);
+}
+
+std::expected<MaterialCommandDispatch, std::string> EditorShell::beginRedo(
+    const runtime::MaterialSnapshot* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    return m_impl->history.requestRedo(targetSnapshot, activeSceneGeneration);
+}
+
+void EditorShell::notifyMaterialEditResult(
+    bool succeeded,
+    const std::optional<runtime::MaterialSnapshot>& resultingSnapshot,
+    std::string errorMessage) {
+    m_impl->history.onMaterialEditResult(succeeded, resultingSnapshot);
+    if (!succeeded && !errorMessage.empty()) {
+        setStatus(false, std::move(errorMessage));
+    }
+}
+
+void EditorShell::notifySceneSaved(bool succeeded, std::string message) {
+    m_impl->history.onSaveResult(succeeded);
+    if (!message.empty()) {
+        setStatus(succeeded, std::move(message));
+    }
+}
+
+bool EditorShell::isSceneDirty() const noexcept {
+    return m_impl->history.isDirty();
 }
 
 } // namespace ar::app

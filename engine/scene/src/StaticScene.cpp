@@ -8,6 +8,7 @@
 #include <fstream>
 #include <numbers>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -206,6 +207,123 @@ fs::path readAssetPath(const Json& value) {
     return asset;
 }
 
+std::optional<std::string> validateMaterialOverrides(const MaterialParameterOverrides& ov) {
+    const auto finite = [](float v) { return std::isfinite(v); };
+    if (ov.baseColorFactor) {
+        if (!std::ranges::all_of(*ov.baseColorFactor, finite)) {
+            return "material base_color contains non-finite values";
+        }
+        for (float c : *ov.baseColorFactor) {
+            if (c < 0.F || c > 1.F) {
+                return "material base_color channels must lie in [0, 1]";
+            }
+        }
+    }
+    if (ov.metallicFactor &&
+        (!finite(*ov.metallicFactor) || *ov.metallicFactor < 0.F || *ov.metallicFactor > 1.F)) {
+        return "material metallic must lie in [0, 1]";
+    }
+    if (ov.roughnessFactor &&
+        (!finite(*ov.roughnessFactor) || *ov.roughnessFactor < 0.F || *ov.roughnessFactor > 1.F)) {
+        return "material roughness must lie in [0, 1]";
+    }
+    if (ov.emissiveFactor) {
+        if (!std::ranges::all_of(*ov.emissiveFactor, finite)) {
+            return "material emissive contains non-finite values";
+        }
+        for (float e : *ov.emissiveFactor) {
+            if (e < 0.F || e > 65504.F) {
+                return "material emissive channels must lie in [0, 65504]";
+            }
+        }
+    }
+    if (ov.normalScale &&
+        (!finite(*ov.normalScale) || *ov.normalScale < 0.F || *ov.normalScale > 4.F)) {
+        return "material normal_scale must lie in [0, 4]";
+    }
+    if (ov.occlusionStrength && (!finite(*ov.occlusionStrength) || *ov.occlusionStrength < 0.F ||
+                                 *ov.occlusionStrength > 1.F)) {
+        return "material occlusion_strength must lie in [0, 1]";
+    }
+    if (ov.uvScaleOffset) {
+        if (!std::ranges::all_of(*ov.uvScaleOffset, finite)) {
+            return "material uv_scale_offset contains non-finite values";
+        }
+        if (std::abs((*ov.uvScaleOffset)[0]) <= 1e-6F ||
+            std::abs((*ov.uvScaleOffset)[1]) <= 1e-6F) {
+            return "material uv_scale_offset scale components must be non-zero";
+        }
+    }
+    return std::nullopt;
+}
+
+MaterialParameterOverrides readMaterialOverrides(const Json& value) {
+    if (!value.is_object()) {
+        throw std::invalid_argument("material override entry must be a JSON object");
+    }
+    MaterialParameterOverrides ov{};
+    if (const auto it = value.find("base_color"); it != value.end() && !it->is_null()) {
+        ov.baseColorFactor = vector<4>(*it);
+    }
+    if (const auto it = value.find("metallic"); it != value.end() && !it->is_null()) {
+        ov.metallicFactor = number(*it);
+    }
+    if (const auto it = value.find("roughness"); it != value.end() && !it->is_null()) {
+        ov.roughnessFactor = number(*it);
+    }
+    if (const auto it = value.find("emissive"); it != value.end() && !it->is_null()) {
+        ov.emissiveFactor = vector<3>(*it);
+    }
+    if (const auto it = value.find("normal_scale"); it != value.end() && !it->is_null()) {
+        ov.normalScale = number(*it);
+    }
+    if (const auto it = value.find("occlusion_strength"); it != value.end() && !it->is_null()) {
+        ov.occlusionStrength = number(*it);
+    }
+    if (const auto it = value.find("double_sided"); it != value.end() && !it->is_null()) {
+        if (!it->is_boolean()) {
+            throw std::invalid_argument("material double_sided must be a boolean");
+        }
+        ov.doubleSided = it->get<bool>();
+    }
+    if (const auto it = value.find("uv_scale_offset"); it != value.end() && !it->is_null()) {
+        ov.uvScaleOffset = vector<4>(*it);
+    }
+    if (const auto err = validateMaterialOverrides(ov); err.has_value()) {
+        throw std::invalid_argument(*err);
+    }
+    return ov;
+}
+
+Json writeMaterialOverrides(const MaterialParameterOverrides& ov) {
+    Json out = Json::object();
+    if (ov.baseColorFactor) {
+        out["base_color"] = *ov.baseColorFactor;
+    }
+    if (ov.metallicFactor) {
+        out["metallic"] = *ov.metallicFactor;
+    }
+    if (ov.roughnessFactor) {
+        out["roughness"] = *ov.roughnessFactor;
+    }
+    if (ov.emissiveFactor) {
+        out["emissive"] = *ov.emissiveFactor;
+    }
+    if (ov.normalScale) {
+        out["normal_scale"] = *ov.normalScale;
+    }
+    if (ov.occlusionStrength) {
+        out["occlusion_strength"] = *ov.occlusionStrength;
+    }
+    if (ov.doubleSided) {
+        out["double_sided"] = *ov.doubleSided;
+    }
+    if (ov.uvScaleOffset) {
+        out["uv_scale_offset"] = *ov.uvScaleOffset;
+    }
+    return out;
+}
+
 SceneNode readSceneNode(const Json& value, int schemaVersion) {
     const auto& id = value.at("id");
     if (!id.is_number_unsigned() || id.get<std::uint64_t>() == 0u) {
@@ -252,6 +370,13 @@ SceneNode readSceneNode(const Json& value, int schemaVersion) {
                 throw std::invalid_argument("cast_shadows must be a boolean");
             }
             renderer.castShadows = cast->get<bool>();
+        }
+        if (const auto matOv = value.find("material_override");
+            matOv != value.end() && !matOv->is_null()) {
+            auto parsedOv = readMaterialOverrides(*matOv);
+            if (!parsedOv.empty()) {
+                renderer.materialOverride = std::move(parsedOv);
+            }
         }
         node.mesh = std::move(renderer);
     }
@@ -325,6 +450,7 @@ struct StaticScene::Data {
     std::uint64_t revision = 1, acknowledged = 0;
     Camera camera;
     std::optional<DirectionalLight> directionalLight;
+    std::map<std::string, MaterialParameterOverrides> sharedMaterialOverrides;
 
     entt::entity findEntity(std::uint64_t id) const noexcept {
         const auto it = byId.find(id);
@@ -459,6 +585,27 @@ std::expected<StaticScene, FileError> StaticScene::load(const fs::path& source) 
         data->camera = readCamera(document.at("camera"));
         if (const auto light = document.find("directional_light"); light != document.end()) {
             data->directionalLight = readDirectionalLight(*light);
+        }
+        if (schemaVersion >= 2) {
+            if (const auto sharedMats = document.find("shared_materials");
+                sharedMats != document.end() && !sharedMats->is_null()) {
+                if (!sharedMats->is_object()) {
+                    return fail(
+                        FileStage::Validate, source, "shared_materials must be a JSON object");
+                }
+                for (const auto& [assetKey, entry] : sharedMats->items()) {
+                    if (assetKey.empty() || assetKey.find('\0') != std::string::npos) {
+                        return fail(
+                            FileStage::Validate,
+                            source,
+                            "shared_materials key must be a non-empty UTF-8 string");
+                    }
+                    auto parsedOv = readMaterialOverrides(entry);
+                    if (!parsedOv.empty()) {
+                        data->sharedMaterialOverrides.emplace(assetKey, std::move(parsedOv));
+                    }
+                }
+            }
         }
 
         std::vector<SceneNode> parsedNodes;
@@ -831,13 +978,70 @@ StaticScene::setMeshVisibility(std::uint64_t id, bool visible, bool castShadows)
     return {};
 }
 
+std::optional<MaterialParameterOverrides>
+StaticScene::findSharedMaterialOverride(std::string_view assetKey) const {
+    const auto it = m_data->sharedMaterialOverrides.find(std::string(assetKey));
+    if (it == m_data->sharedMaterialOverrides.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+const std::map<std::string, MaterialParameterOverrides>&
+StaticScene::sharedMaterialOverrides() const noexcept {
+    return m_data->sharedMaterialOverrides;
+}
+
+std::expected<void, FileError> StaticScene::setSharedMaterialOverride(
+    std::string assetKey, std::optional<MaterialParameterOverrides> overrides) {
+    if (assetKey.empty() || assetKey.find('\0') != std::string::npos) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "shared material asset key is invalid");
+    }
+    if (!overrides || overrides->empty()) {
+        m_data->sharedMaterialOverrides.erase(assetKey);
+        return {};
+    }
+    if (const auto err = validateMaterialOverrides(*overrides); err.has_value()) {
+        return fail(FileStage::Validate, m_data->sourcePath, *err);
+    }
+    m_data->sharedMaterialOverrides[std::move(assetKey)] = std::move(*overrides);
+    return {};
+}
+
+std::expected<void, FileError> StaticScene::setNodeMaterialOverride(
+    std::uint64_t id, std::optional<MaterialParameterOverrides> overrides) {
+    const auto entity = m_data->findEntity(id);
+    if (entity == entt::null) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "unknown object ID " + std::to_string(id));
+    }
+    auto* mesh = m_data->registry.try_get<MeshRenderer>(entity);
+    if (mesh == nullptr) {
+        return fail(
+            FileStage::Validate,
+            m_data->sourcePath,
+            "object " + std::to_string(id) + " has no MeshRenderer component");
+    }
+    if (!overrides || overrides->empty()) {
+        mesh->materialOverride.reset();
+        return {};
+    }
+    if (const auto err = validateMaterialOverrides(*overrides); err.has_value()) {
+        return fail(FileStage::Validate, m_data->sourcePath, *err);
+    }
+    mesh->materialOverride = std::move(*overrides);
+    return {};
+}
+
 std::expected<void, FileError> StaticScene::save(const fs::path& destination) const {
     const auto view = camera();
     const auto allNodes = nodes();
-    bool needsV2 = false;
+    bool needsV2 = !m_data->sharedMaterialOverrides.empty();
     for (const auto& node : allNodes) {
         if (node.parentId != kNoParent || !node.name.empty() || !node.mesh.has_value() ||
-            !node.mesh->visible || !node.mesh->castShadows) {
+            !node.mesh->visible || !node.mesh->castShadows ||
+            (node.mesh->materialOverride && !node.mesh->materialOverride->empty())) {
             needsV2 = true;
             break;
         }
@@ -865,6 +1069,10 @@ std::expected<void, FileError> StaticScene::save(const fs::path& destination) co
             if (outputVersion == 2) {
                 item["visible"] = node.mesh->visible;
                 item["cast_shadows"] = node.mesh->castShadows;
+                if (node.mesh->materialOverride && !node.mesh->materialOverride->empty()) {
+                    item["material_override"] =
+                        writeMaterialOverrides(*node.mesh->materialOverride);
+                }
             }
         }
         objects.push_back(std::move(item));
@@ -878,6 +1086,17 @@ std::expected<void, FileError> StaticScene::save(const fs::path& destination) co
           {"fov_y", view.verticalFovRadians},
           {"near", view.nearPlane},
           {"far", view.farPlane}}}};
+    if (outputVersion == 2 && !m_data->sharedMaterialOverrides.empty()) {
+        Json sharedJson = Json::object();
+        for (const auto& [assetKey, ov] : m_data->sharedMaterialOverrides) {
+            if (!ov.empty()) {
+                sharedJson[assetKey] = writeMaterialOverrides(ov);
+            }
+        }
+        if (!sharedJson.empty()) {
+            document["shared_materials"] = std::move(sharedJson);
+        }
+    }
     if (const auto light = directionalLight()) {
         document["directional_light"] = {
             {"direction", light->direction},

@@ -1,8 +1,10 @@
 #include "AppPaths.h"
 #include "core/Diagnostics.h"
+#include "editor/EditorCommandHistory.h"
 #include "editor/EditorPreferences.h"
 #include "editor/EditorShell.h"
 #include "editor/EditorTypes.h"
+#include "editor/MaterialProperties.h"
 #include "render/EnvironmentLighting.h"
 #include "runtime/RuntimeSession.h"
 #include "runtime/StaticSceneSession.h"
@@ -1101,4 +1103,258 @@ TEST_CASE(
         CHECK(maxSceneDiff <= 2);
         CHECK(mismatchCount == 0u);
     }
+}
+
+TEST_CASE(
+    "Editor material property transactions, scopes, undo/redo, and save roundtrip",
+    "[editor-material-transactions]") {
+    using ar::app::EditorCommandHistory;
+    using ar::app::MaterialField;
+    using ar::app::MaterialFieldValue;
+    using ar::runtime::MaterialEditScope;
+    using ar::runtime::StaticSceneSession;
+
+    SECTION("Fixed property table preserves interactive bounds and validates domains") {
+        const auto* roughness = ar::app::findMaterialPropertyDesc(MaterialField::Roughness);
+        const auto* baseColor = ar::app::findMaterialPropertyDesc(MaterialField::BaseColor);
+        REQUIRE(roughness != nullptr);
+        REQUIRE(baseColor != nullptr);
+        CHECK(roughness->minValue == Catch::Approx(0.04F));
+        CHECK(roughness->maxValue == Catch::Approx(1.0F));
+        CHECK(ar::app::validateMaterialFieldValue(MaterialField::Roughness, 0.04F));
+        CHECK(ar::app::validateMaterialFieldValue(MaterialField::Roughness, 0.5F));
+        CHECK_FALSE(ar::app::validateMaterialFieldValue(MaterialField::Roughness, 0.01F));
+        CHECK_FALSE(ar::app::validateMaterialFieldValue(MaterialField::Roughness, 1.2F));
+        CHECK_FALSE(
+            ar::app::validateMaterialFieldValue(
+                MaterialField::Roughness, std::numeric_limits<float>::quiet_NaN()));
+        CHECK(
+            ar::app::validateMaterialFieldValue(
+                MaterialField::BaseColor, std::array<float, 4>{0.2F, 0.4F, 0.6F, 1.F}));
+        CHECK_FALSE(
+            ar::app::validateMaterialFieldValue(
+                MaterialField::BaseColor, std::array<float, 4>{-0.1F, 0.4F, 0.6F, 1.F}));
+    }
+
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const fs::path showroomScene = showroomDir / "scene.json";
+    const fs::path showroomAssets = showroomDir / "assets";
+    REQUIRE(fs::is_regular_file(showroomScene));
+
+    // Showroom objects 3 and 4 both reference pillar.gltf and share one material.
+    constexpr std::uint64_t kPillarA = 3u;
+    constexpr std::uint64_t kPillarB = 4u;
+
+    StaticSceneSession session(showroomAssets, true);
+    REQUIRE(session.open(showroomScene).has_value());
+    const auto initA = session.findNodeMaterial(kPillarA);
+    const auto initB = session.findNodeMaterial(kPillarB);
+    REQUIRE(initA.has_value());
+    REQUIRE(initB.has_value());
+    REQUIRE(initA->materialId == initB->materialId);
+    REQUIRE_FALSE(initA->isInstanceOverride);
+    REQUIRE_FALSE(initB->isInstanceOverride);
+    REQUIRE(initA->affectedInstanceCount == 2u);
+
+    EditorCommandHistory history;
+    history.onSceneGenerationChanged(session.sceneGeneration());
+
+    const auto applyDispatch = [&](const ar::app::MaterialCommandDispatch& dispatch) {
+        auto res = session.updateNodeMaterial(dispatch.request);
+        if (res) {
+            history.onMaterialEditResult(true, *res);
+        } else {
+            history.onMaterialEditResult(false, std::nullopt);
+        }
+        return res;
+    };
+
+    // 1. Shared drag coalescing: 0.2 -> 0.5 -> 0.8 produces ONE undo entry and updates both A and
+    // B.
+    const float initialRoughness = initA->parameters.roughnessFactor;
+    for (float step : {0.2F, 0.5F, 0.8F}) {
+        const auto curA = session.findNodeMaterial(kPillarA);
+        REQUIRE(curA.has_value());
+        auto d = history.updatePreview(
+            *curA, MaterialField::Roughness, MaterialEditScope::SharedMaterial, step);
+        if (d) {
+            REQUIRE(applyDispatch(*d).has_value());
+        }
+    }
+    REQUIRE(history.commitPreview());
+    CHECK(history.undoCount() == 1u);
+    CHECK(history.redoCount() == 0u);
+    CHECK(history.isDirty());
+    CHECK(session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.8F));
+    CHECK(session.findNodeMaterial(kPillarB)->parameters.roughnessFactor == Catch::Approx(0.8F));
+
+    // Single undo restores both A and B to initial roughness.
+    {
+        const auto curA = session.findNodeMaterial(kPillarA);
+        auto undoDispatch = history.requestUndo(&*curA, session.sceneGeneration());
+        REQUIRE(undoDispatch.has_value());
+        REQUIRE(applyDispatch(*undoDispatch).has_value());
+    }
+    CHECK(history.undoCount() == 0u);
+    CHECK(history.redoCount() == 1u);
+    CHECK(
+        session.findNodeMaterial(kPillarA)->parameters.roughnessFactor ==
+        Catch::Approx(initialRoughness));
+    CHECK(
+        session.findNodeMaterial(kPillarB)->parameters.roughnessFactor ==
+        Catch::Approx(initialRoughness));
+
+    // 2. First instance override on A leaves B unchanged; undoing restores shared inheritance.
+    const std::array<float, 4> overrideColor{0.9F, 0.25F, 0.15F, 1.0F};
+    {
+        const auto curA = session.findNodeMaterial(kPillarA);
+        auto d = history.commitSingleStep(
+            *curA, MaterialField::BaseColor, MaterialEditScope::InstanceOverride, overrideColor);
+        REQUIRE(d.has_value());
+        REQUIRE(applyDispatch(*d).has_value());
+    }
+    // New edit cleared the previous redo branch.
+    CHECK(history.undoCount() == 1u);
+    CHECK(history.redoCount() == 0u);
+    const auto afterOvA = session.findNodeMaterial(kPillarA);
+    const auto afterOvB = session.findNodeMaterial(kPillarB);
+    REQUIRE(afterOvA.has_value());
+    REQUIRE(afterOvB.has_value());
+    CHECK(afterOvA->isInstanceOverride);
+    CHECK_FALSE(afterOvB->isInstanceOverride);
+    CHECK(afterOvA->materialId != afterOvB->materialId);
+    CHECK(afterOvA->parameters.baseColorFactor == overrideColor);
+    CHECK(afterOvB->parameters.baseColorFactor == initB->parameters.baseColorFactor);
+
+    // Undo first override -> A returns to shared inheritance.
+    {
+        auto undoDispatch = history.requestUndo(&*afterOvA, session.sceneGeneration());
+        REQUIRE(undoDispatch.has_value());
+        CHECK(undoDispatch->request.scope == MaterialEditScope::RestoreShared);
+        REQUIRE(applyDispatch(*undoDispatch).has_value());
+    }
+    const auto restoredA = session.findNodeMaterial(kPillarA);
+    const auto restoredB = session.findNodeMaterial(kPillarB);
+    REQUIRE(restoredA.has_value());
+    REQUIRE(restoredB.has_value());
+    CHECK_FALSE(restoredA->isInstanceOverride);
+    CHECK(restoredA->materialId == restoredB->materialId);
+    CHECK(restoredA->affectedInstanceCount == 2u);
+
+    // Editing shared material via B now moves A together because inheritance was restored.
+    {
+        auto d = history.commitSingleStep(
+            *restoredB, MaterialField::Roughness, MaterialEditScope::SharedMaterial, 0.35F);
+        REQUIRE(d.has_value());
+        REQUIRE(applyDispatch(*d).has_value());
+    }
+    CHECK(session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.35F));
+    CHECK(session.findNodeMaterial(kPillarB)->parameters.roughnessFactor == Catch::Approx(0.35F));
+
+    // 3. Esc preview cancellation reverts first override without pushing to undo stack.
+    const std::size_t undoBeforeCancel = history.undoCount();
+    {
+        const auto curA = session.findNodeMaterial(kPillarA);
+        auto previewD = history.updatePreview(
+            *curA, MaterialField::Roughness, MaterialEditScope::InstanceOverride, 0.92F);
+        REQUIRE(previewD.has_value());
+        REQUIRE(applyDispatch(*previewD).has_value());
+        CHECK(session.findNodeMaterial(kPillarA)->isInstanceOverride);
+        CHECK(
+            session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.92F));
+
+        const auto liveA = session.findNodeMaterial(kPillarA);
+        auto cancelD = history.cancelPreview(*liveA);
+        REQUIRE(cancelD.has_value());
+        CHECK(cancelD->request.scope == MaterialEditScope::RestoreShared);
+        REQUIRE(applyDispatch(*cancelD).has_value());
+    }
+    CHECK(history.undoCount() == undoBeforeCancel);
+    CHECK_FALSE(session.findNodeMaterial(kPillarA)->isInstanceOverride);
+    CHECK(session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.35F));
+
+    // 4. External modification guard: cancelPreview refuses to clobber external change.
+    {
+        const auto curA = session.findNodeMaterial(kPillarA);
+        auto previewD = history.updatePreview(
+            *curA, MaterialField::Roughness, MaterialEditScope::SharedMaterial, 0.65F);
+        REQUIRE(previewD.has_value());
+        REQUIRE(applyDispatch(*previewD).has_value());
+
+        // External edit changes the same property behind preview's back.
+        auto extSnap = session.findNodeMaterial(kPillarA);
+        REQUIRE(extSnap.has_value());
+        auto extParams = extSnap->parameters;
+        extParams.roughnessFactor = 0.42F;
+        REQUIRE(session
+                    .updateNodeMaterial(
+                        ar::runtime::MaterialEditRequest{
+                            extSnap->sceneGeneration,
+                            kPillarA,
+                            extSnap->materialId,
+                            MaterialEditScope::SharedMaterial,
+                            extParams})
+                    .has_value());
+
+        const auto afterExt = session.findNodeMaterial(kPillarA);
+        CHECK_FALSE(history.cancelPreview(*afterExt).has_value());
+        CHECK(
+            session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.42F));
+    }
+
+    // 5. Failed undo does not advance cursor.
+    {
+        const std::size_t cursorBefore = history.undoCount();
+        auto staleSnap = session.findNodeMaterial(kPillarB);
+        REQUIRE(staleSnap.has_value());
+        staleSnap->materialId = 99999u; // simulate replaced material
+        auto rejected = history.requestUndo(&*staleSnap, session.sceneGeneration());
+        CHECK_FALSE(rejected.has_value());
+        CHECK(history.undoCount() == cursorBefore);
+    }
+
+    // 6. Save and reopen preserves both shared material edit and instance override scope & values.
+    {
+        const auto curA = session.findNodeMaterial(kPillarA);
+        auto ovColorD = history.commitSingleStep(
+            *curA, MaterialField::BaseColor, MaterialEditScope::InstanceOverride, overrideColor);
+        REQUIRE(ovColorD.has_value());
+        REQUIRE(applyDispatch(*ovColorD).has_value());
+        const auto curA2 = session.findNodeMaterial(kPillarA);
+        auto ovRoughD = history.commitSingleStep(
+            *curA2, MaterialField::Roughness, MaterialEditScope::InstanceOverride, 0.77F);
+        REQUIRE(ovRoughD.has_value());
+        REQUIRE(applyDispatch(*ovRoughD).has_value());
+    }
+
+    TempDir temp(testOutputRoot(), "editor-material-save");
+    const fs::path savedScene = temp.path / "saved_scene.json";
+    // Failed save keeps dirty flag set.
+    history.onSaveResult(false);
+    CHECK(history.isDirty());
+    REQUIRE(session.save(savedScene).has_value());
+    history.onSaveResult(true);
+    CHECK_FALSE(history.isDirty());
+
+    StaticSceneSession reopened(showroomAssets, true);
+    REQUIRE(reopened.open(savedScene).has_value());
+    const auto reloadedA = reopened.findNodeMaterial(kPillarA);
+    const auto reloadedB = reopened.findNodeMaterial(kPillarB);
+    REQUIRE(reloadedA.has_value());
+    REQUIRE(reloadedB.has_value());
+    CHECK(reloadedA->isInstanceOverride);
+    CHECK_FALSE(reloadedB->isInstanceOverride);
+    CHECK(reloadedA->materialId != reloadedB->materialId);
+    CHECK(reloadedA->parameters.baseColorFactor == overrideColor);
+    CHECK(reloadedA->parameters.roughnessFactor == Catch::Approx(0.77F));
+    CHECK(reloadedB->parameters.roughnessFactor == Catch::Approx(0.42F));
+    CHECK(reloadedB->parameters.baseColorFactor == initB->parameters.baseColorFactor);
+
+    // Scene generation change clears history, preview, and dirty flag.
+    history.markDirty();
+    history.onSceneGenerationChanged(session.sceneGeneration() + 1u);
+    CHECK(history.undoCount() == 0u);
+    CHECK(history.redoCount() == 0u);
+    CHECK_FALSE(history.isDirty());
+    CHECK_FALSE(history.hasActivePreview());
 }

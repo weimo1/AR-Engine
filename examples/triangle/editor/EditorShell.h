@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/Diagnostics.h"
+#include "editor/EditorCommandHistory.h"
 #include "editor/EditorTypes.h"
 #include "platform/WindowInput.h"
 #include "render/StaticRenderInput.h"
@@ -92,6 +93,11 @@ struct EditorFrameActions {
     std::optional<rhi::SkySettings> requestedSkySettings;
     std::optional<runtime::EnvironmentRequest> requestedEnvironment;
     std::optional<runtime::MaterialEditRequest> requestedMaterialEdit;
+    bool materialEditFromHistory = false;
+    bool requestUndo = false;
+    bool requestRedo = false;
+    bool requestSaveScene = false;
+    bool escapeConsumed = false;
     std::optional<EditorNodeVisibilityRequest> requestedNodeVisibility;
     bool requestResetCamera = false;
     std::optional<std::filesystem::path> requestSavePreset;
@@ -126,6 +132,21 @@ public:
     void setStatus(bool ok, std::string message);
     void saveStateNow();
     [[nodiscard]] std::uint64_t hierarchyTreeBuildCount() const noexcept;
+
+    [[nodiscard]] bool hasActiveMaterialPreview() const noexcept;
+    bool commitActiveMaterialPreview() noexcept;
+    [[nodiscard]] std::optional<std::uint64_t> nextUndoObjectId() const noexcept;
+    [[nodiscard]] std::optional<std::uint64_t> nextRedoObjectId() const noexcept;
+    [[nodiscard]] std::expected<MaterialCommandDispatch, std::string>
+    beginUndo(const runtime::MaterialSnapshot* targetSnapshot, std::uint64_t activeSceneGeneration);
+    [[nodiscard]] std::expected<MaterialCommandDispatch, std::string>
+    beginRedo(const runtime::MaterialSnapshot* targetSnapshot, std::uint64_t activeSceneGeneration);
+    void notifyMaterialEditResult(
+        bool succeeded,
+        const std::optional<runtime::MaterialSnapshot>& resultingSnapshot,
+        std::string errorMessage = {});
+    void notifySceneSaved(bool succeeded, std::string message = {});
+    [[nodiscard]] bool isSceneDirty() const noexcept;
 
 private:
     struct Impl;

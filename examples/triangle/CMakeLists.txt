@@ -85,6 +85,7 @@ add_executable(ar_engine
     BenchmarkRun.cpp
     editor/EditorTypes.cpp
     editor/EditorPreferences.cpp
+    editor/EditorCommandHistory.cpp
     editor/EditorShell.cpp
 )
 find_package(Stb REQUIRED)

@@ -60,7 +60,7 @@ struct MaterialParameters {
     bool operator==(const MaterialParameters&) const = default;
 };
 
-enum class MaterialEditScope { SharedMaterial, InstanceOverride };
+enum class MaterialEditScope { SharedMaterial, InstanceOverride, RestoreShared };
 
 struct MaterialSnapshot {
     std::uint64_t sceneGeneration = 0u;

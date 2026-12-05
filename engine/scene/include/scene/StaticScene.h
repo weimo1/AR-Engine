@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -36,10 +37,28 @@ struct Transform {
     bool operator==(const Transform&) const = default;
 };
 
+struct MaterialParameterOverrides {
+    std::optional<std::array<float, 4>> baseColorFactor;
+    std::optional<float> metallicFactor;
+    std::optional<float> roughnessFactor;
+    std::optional<std::array<float, 3>> emissiveFactor;
+    std::optional<float> normalScale;
+    std::optional<float> occlusionStrength;
+    std::optional<bool> doubleSided;
+    std::optional<std::array<float, 4>> uvScaleOffset;
+
+    [[nodiscard]] bool empty() const noexcept {
+        return !baseColorFactor && !metallicFactor && !roughnessFactor && !emissiveFactor &&
+               !normalScale && !occlusionStrength && !doubleSided && !uvScaleOffset;
+    }
+    bool operator==(const MaterialParameterOverrides&) const = default;
+};
+
 struct MeshRenderer {
     std::filesystem::path asset;
     bool visible = true;
     bool castShadows = true;
+    std::optional<MaterialParameterOverrides> materialOverride;
 };
 
 struct SceneNode {
@@ -152,6 +171,15 @@ public:
         std::uint64_t id, std::uint64_t newParentId, ReparentMode mode = ReparentMode::KeepLocal);
     [[nodiscard]] std::expected<void, FileError>
     setMeshVisibility(std::uint64_t id, bool visible, bool castShadows);
+
+    [[nodiscard]] std::optional<MaterialParameterOverrides>
+    findSharedMaterialOverride(std::string_view assetKey) const;
+    [[nodiscard]] const std::map<std::string, MaterialParameterOverrides>&
+    sharedMaterialOverrides() const noexcept;
+    [[nodiscard]] std::expected<void, FileError> setSharedMaterialOverride(
+        std::string assetKey, std::optional<MaterialParameterOverrides> overrides);
+    [[nodiscard]] std::expected<void, FileError>
+    setNodeMaterialOverride(std::uint64_t id, std::optional<MaterialParameterOverrides> overrides);
 
 private:
     struct Data;
