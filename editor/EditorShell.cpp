@@ -531,23 +531,28 @@ struct EditorShell::Impl {
             ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.20F, nullptr, &dockMain);
 
         if (size.x >= 1800.F) {
-            // Wide screen: inner column Hierarchy (top) + Inspector (bottom), outer column Renderer
-            // Info (opened on demand).
+            // Wide screen: inner column Hierarchy (top) + Inspector (bottom), outer column Render
+            // Settings (with Renderer Info tabbed on demand).
             ImGuiID dockRightOuter =
                 ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Right, 0.45F, nullptr, &dockRight);
             ImGuiID dockRightBottom =
                 ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Down, 0.62F, nullptr, &dockRight);
             ImGui::DockBuilderDockWindow("Hierarchy", dockRight);
             ImGui::DockBuilderDockWindow("Inspector", dockRightBottom);
+            ImGui::DockBuilderDockWindow("Render Settings", dockRightOuter);
             ImGui::DockBuilderDockWindow("Renderer Info", dockRightOuter);
         } else {
-            // Compact / laptop screen: single right column (Hierarchy top, Inspector + Renderer
-            // Info tabbed below) so 1280x720 retains >= 880 px viewport width.
+            // Compact / laptop screen: single right column (Hierarchy top, Inspector / Render
+            // Settings / Renderer Info tabbed below) so 1280x720 retains >= 880 px viewport width.
             ImGuiID dockRightBottom =
                 ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Down, 0.64F, nullptr, &dockRight);
             ImGui::DockBuilderDockWindow("Hierarchy", dockRight);
             ImGui::DockBuilderDockWindow("Inspector", dockRightBottom);
+            ImGui::DockBuilderDockWindow("Render Settings", dockRightBottom);
             ImGui::DockBuilderDockWindow("Renderer Info", dockRightBottom);
+            if (!loadedIniFromDisk && size.x < 1400.F) {
+                prefs.panels.console = false;
+            }
         }
 
         ImGui::DockBuilderDockWindow("Scene View", dockMain);
@@ -762,7 +767,15 @@ struct EditorShell::Impl {
                     history.markDirty();
                 }
             }
+        }
+        ImGui::End();
+    }
 
+    void drawRenderSettingsPanel(const EditorFrameInput& input, EditorFrameActions& actions) {
+        if (!prefs.panels.renderSettings) {
+            return;
+        }
+        if (ImGui::Begin("Render Settings", &prefs.panels.renderSettings)) {
             ImGui::SeparatorText("Sky & Environment");
             {
                 if (!hdrPathInitialized && !input.defaultHdrPath.empty()) {
@@ -1459,6 +1472,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                 ImGui::MenuItem("Scene View", nullptr, &m_impl->prefs.panels.sceneView);
                 ImGui::MenuItem("Hierarchy", nullptr, &m_impl->prefs.panels.hierarchy);
                 ImGui::MenuItem("Inspector", nullptr, &m_impl->prefs.panels.inspector);
+                ImGui::MenuItem("Render Settings", nullptr, &m_impl->prefs.panels.renderSettings);
                 ImGui::MenuItem("Profiler Overlay", nullptr, &m_impl->prefs.panels.profilerOverlay);
                 ImGui::MenuItem("Renderer Info", nullptr, &m_impl->prefs.panels.rendererInfo);
                 ImGui::MenuItem("Console", nullptr, &m_impl->prefs.panels.console);
@@ -1493,6 +1507,27 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     }
                 }
                 ImGui::EndMenu();
+            }
+            if (!m_impl->prefs.panels.console) {
+                std::size_t errorCount = 0u;
+                for (const auto& entry : m_impl->console.entries()) {
+                    if (entry.level == core::LogLevel::Error) {
+                        ++errorCount;
+                    }
+                }
+                char consoleBtn[48]{};
+                if (errorCount > 0u) {
+                    std::snprintf(consoleBtn, sizeof(consoleBtn), "Console (%zu err)", errorCount);
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68F, 0.20F, 0.20F, 0.90F));
+                } else {
+                    std::snprintf(consoleBtn, sizeof(consoleBtn), "Console");
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18F, 0.20F, 0.25F, 0.85F));
+                }
+                ImGui::SameLine(std::max(0.F, ImGui::GetWindowWidth() - 132.F));
+                if (ImGui::SmallButton(consoleBtn)) {
+                    m_impl->prefs.panels.console = true;
+                }
+                ImGui::PopStyleColor();
             }
             ImGui::EndMenuBar();
         }
@@ -1899,9 +1934,10 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
             ImGui::End();
         }
 
-        // 2..5. Remaining fixed workbench panels
+        // 2..6. Remaining fixed workbench panels
         m_impl->drawHierarchyPanel(input.outline);
         m_impl->drawInspectorPanel(input, actions);
+        m_impl->drawRenderSettingsPanel(input, actions);
         m_impl->drawRendererInfoPanel(input);
         m_impl->drawConsolePanel();
 

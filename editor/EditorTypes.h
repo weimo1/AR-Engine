@@ -33,6 +33,7 @@ struct EditorPanelVisibility {
     bool sceneView = true;
     bool hierarchy = true;
     bool inspector = true;
+    bool renderSettings = true;
     bool rendererInfo = false;
     bool console = true;
     bool profilerOverlay = true;

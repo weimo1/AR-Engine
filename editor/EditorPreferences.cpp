@@ -180,6 +180,7 @@ EditorPreferencesLoadResult loadEditorPreferences(const fs::path& path) {
         if (!readPanelBool("scene_view", prefs.panels.sceneView) ||
             !readPanelBool("hierarchy", prefs.panels.hierarchy) ||
             !readPanelBool("inspector", prefs.panels.inspector) ||
+            !readPanelBool("render_settings", prefs.panels.renderSettings) ||
             !readPanelBool("renderer_info", prefs.panels.rendererInfo) ||
             !readPanelBool("console", prefs.panels.console) ||
             !readPanelBool("profiler_overlay", prefs.panels.profilerOverlay) ||
@@ -205,6 +206,7 @@ saveEditorPreferences(const fs::path& path, const EditorPreferences& preferences
              {"scene_view", preferences.panels.sceneView},
              {"hierarchy", preferences.panels.hierarchy},
              {"inspector", preferences.panels.inspector},
+             {"render_settings", preferences.panels.renderSettings},
              {"renderer_info", preferences.panels.rendererInfo},
              {"console", preferences.panels.console},
              {"profiler_overlay", preferences.panels.profilerOverlay},

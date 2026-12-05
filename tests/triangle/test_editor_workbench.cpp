@@ -719,6 +719,63 @@ TEST_CASE(
         }
     }
 
+    SECTION("Flower large-viewport default layout proportions and modifier shortcuts") {
+        struct Case {
+            std::int32_t width;
+            std::int32_t height;
+            float minViewportWidth;
+            bool expectConsoleCollapsed;
+        };
+        constexpr std::array<Case, 3> kCases{{
+            {2560, 1440, 1800.F, false},
+            {1920, 1080, 1340.F, false},
+            {1280, 720, 880.F, true},
+        }};
+        for (const auto& c : kCases) {
+            ar::app::EditorShellConfig cfg{};
+            cfg.storageDirectory =
+                temp.path / ("layout-" + std::to_string(c.width) + "x" + std::to_string(c.height));
+            ar::app::EditorShell shell(cfg);
+            static_cast<void>(shell.buildFontAtlas());
+            ar::app::EditorFrameInput fi{};
+            fi.windowInput = makeSteadyWindowInput(c.width, c.height);
+            fi.viewport.available = true;
+            fi.viewport.width = static_cast<std::uint32_t>(c.width);
+            fi.viewport.height = static_cast<std::uint32_t>(c.height);
+            fi.viewport.texture = ar::rhi::OverlayTextureId{1u, 1u};
+            ar::app::EditorFrameActions acts{};
+            for (int frame = 0; frame < 3; ++frame) {
+                acts = shell.tick(fi);
+            }
+            CHECK(acts.sceneViewRect.width >= c.minViewportWidth);
+            CHECK(acts.sceneViewRect.width / static_cast<float>(c.width) >= 0.70F);
+            CHECK(shell.panelVisibility().renderSettings);
+            CHECK_FALSE(shell.panelVisibility().rendererInfo);
+            CHECK(shell.panelVisibility().profilerOverlay);
+            CHECK(shell.panelVisibility().console == !c.expectConsoleCollapsed);
+        }
+
+        // Modifier bit alone (without prior LeftCtrl press) triggers Ctrl+S save shortcut.
+        {
+            ar::app::EditorShellConfig cfg{};
+            cfg.storageDirectory = temp.path / "shortcut-mods";
+            ar::app::EditorShell shell(cfg);
+            static_cast<void>(shell.buildFontAtlas());
+            ar::app::EditorFrameInput fi{};
+            fi.windowInput = makeSteadyWindowInput(1280, 720);
+            static_cast<void>(shell.tick(fi));
+
+            ar::platform::UiInputEvent saveKey{};
+            saveKey.kind = ar::platform::UiInputEvent::Kind::Key;
+            saveKey.key = ar::platform::KeyCode::S;
+            saveKey.pressed = true;
+            saveKey.modifiers = ar::platform::kKeyModCtrl;
+            fi.windowInput.uiEvents.push_back(saveKey);
+            const auto acts = shell.tick(fi);
+            CHECK(acts.requestSaveScene);
+        }
+    }
+
     SECTION("ConsoleBuffer merges incrementally by sequence, filters copies, and tracks drops") {
         ar::core::DiagnosticConfig diagCfg{};
         diagCfg.outputRoot = temp.path / "diag";
