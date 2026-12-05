@@ -103,6 +103,7 @@ struct EditorFrameActions {
     bool requestSaveScene = false;
     bool escapeConsumed = false;
     std::optional<EditorNodeVisibilityRequest> requestedNodeVisibility;
+    bool visibilityEditFromHistory = false;
     bool requestResetCamera = false;
     std::optional<std::filesystem::path> requestSavePreset;
     std::optional<std::filesystem::path> requestLoadPreset;
@@ -153,6 +154,10 @@ public:
         const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration);
     [[nodiscard]] std::expected<TransformCommandDispatch, std::string> beginTransformRedo(
         const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration);
+    [[nodiscard]] std::expected<VisibilityCommandDispatch, std::string> beginVisibilityUndo(
+        const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration);
+    [[nodiscard]] std::expected<VisibilityCommandDispatch, std::string> beginVisibilityRedo(
+        const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration);
     void notifyMaterialEditResult(
         bool succeeded,
         const std::optional<runtime::MaterialSnapshot>& resultingSnapshot,
@@ -161,6 +166,7 @@ public:
         bool succeeded,
         const std::optional<runtime::SceneNodeDetails>& resultingSnapshot,
         std::string errorMessage = {});
+    void notifyVisibilityEditResult(bool succeeded, std::string errorMessage = {});
     void notifySceneSaved(bool succeeded, std::string message = {});
     [[nodiscard]] bool isSceneDirty() const noexcept;
     void setGizmoMode(GizmoMode mode) noexcept;

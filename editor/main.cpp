@@ -543,6 +543,22 @@ int wmain(int argc, wchar_t** argv) {
                             editorShell->notifyTransformEditResult(true, *edited);
                             editorShell->setStatus(true, "Undo applied");
                         }
+                    } else if (target->kind == ar::app::EditorCommandTargetKind::Visibility) {
+                        const auto nodeSnap = (*session)->findSceneNode(target->objectId);
+                        auto dispatch = editorShell->beginVisibilityUndo(
+                            nodeSnap ? &*nodeSnap : nullptr, activeGen);
+                        if (!dispatch) {
+                            editorShell->setStatus(false, dispatch.error());
+                        } else if (auto ok = (*session)->setNodeVisibility(
+                                       dispatch->objectId,
+                                       dispatch->visible,
+                                       dispatch->castShadows);
+                                   !ok) {
+                            editorShell->notifyVisibilityEditResult(false, ok.error().message);
+                        } else {
+                            editorShell->notifyVisibilityEditResult(true);
+                            editorShell->setStatus(true, "Undo applied");
+                        }
                     } else {
                         const auto targetSnap = (*session)->findNodeMaterial(target->objectId);
                         auto dispatch =
@@ -578,6 +594,22 @@ int wmain(int argc, wchar_t** argv) {
                             editorShell->notifyTransformEditResult(true, *edited);
                             editorShell->setStatus(true, "Redo applied");
                         }
+                    } else if (target->kind == ar::app::EditorCommandTargetKind::Visibility) {
+                        const auto nodeSnap = (*session)->findSceneNode(target->objectId);
+                        auto dispatch = editorShell->beginVisibilityRedo(
+                            nodeSnap ? &*nodeSnap : nullptr, activeGen);
+                        if (!dispatch) {
+                            editorShell->setStatus(false, dispatch.error());
+                        } else if (auto ok = (*session)->setNodeVisibility(
+                                       dispatch->objectId,
+                                       dispatch->visible,
+                                       dispatch->castShadows);
+                                   !ok) {
+                            editorShell->notifyVisibilityEditResult(false, ok.error().message);
+                        } else {
+                            editorShell->notifyVisibilityEditResult(true);
+                            editorShell->setStatus(true, "Redo applied");
+                        }
                     } else {
                         const auto targetSnap = (*session)->findNodeMaterial(target->objectId);
                         auto dispatch =
@@ -609,7 +641,13 @@ int wmain(int argc, wchar_t** argv) {
                     if (auto ok = (*session)->setNodeVisibility(
                             vis.objectId, vis.visible, vis.castShadows);
                         !ok) {
-                        editorShell->setStatus(false, ok.error().message);
+                        if (actions.visibilityEditFromHistory) {
+                            editorShell->notifyVisibilityEditResult(false, ok.error().message);
+                        } else {
+                            editorShell->setStatus(false, ok.error().message);
+                        }
+                    } else if (actions.visibilityEditFromHistory) {
+                        editorShell->notifyVisibilityEditResult(true);
                     }
                 }
                 if (actions.requestResetCamera && initialSceneCamera) {

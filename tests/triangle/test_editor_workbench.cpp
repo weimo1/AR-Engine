@@ -1625,6 +1625,29 @@ TEST_CASE(
     }
     CHECK(session.findSceneNode(20u)->worldMatrix[12] == Catch::Approx(3.0F).margin(1e-3F));
 
+    // Visibility command joins the same undo/redo timeline.
+    {
+        const auto cur = session.findSceneNode(20u);
+        REQUIRE(cur.has_value());
+        REQUIRE(cur->visible);
+        auto visD = history.commitVisibilitySingleStep(*cur, false, false);
+        REQUIRE(visD.has_value());
+        REQUIRE(session.setNodeVisibility(visD->objectId, visD->visible, visD->castShadows)
+                    .has_value());
+        history.onVisibilityEditResult(true);
+        CHECK_FALSE(session.findSceneNode(20u)->visible);
+        CHECK_FALSE(session.findSceneNode(20u)->castShadows);
+
+        const auto afterVis = session.findSceneNode(20u);
+        auto visUndo = history.requestVisibilityUndo(&*afterVis, session.sceneGeneration());
+        REQUIRE(visUndo.has_value());
+        REQUIRE(session.setNodeVisibility(visUndo->objectId, visUndo->visible, visUndo->castShadows)
+                    .has_value());
+        history.onVisibilityEditResult(true);
+        CHECK(session.findSceneNode(20u)->visible);
+        CHECK(session.findSceneNode(20u)->castShadows);
+    }
+
     // Stale generation guard: reopening scene increments sceneGeneration so old request is
     // rejected.
     const std::uint64_t oldGen = session.sceneGeneration();

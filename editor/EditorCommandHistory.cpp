@@ -50,8 +50,11 @@ UndoRedoTarget targetOf(const EditorCommand& cmd) noexcept {
     if (const auto* mat = std::get_if<MaterialEditCommand>(&cmd)) {
         return UndoRedoTarget{EditorCommandTargetKind::Material, mat->objectId};
     }
-    const auto& tr = std::get<TransformEditCommand>(cmd);
-    return UndoRedoTarget{EditorCommandTargetKind::Transform, tr.objectId};
+    if (const auto* tr = std::get_if<TransformEditCommand>(&cmd)) {
+        return UndoRedoTarget{EditorCommandTargetKind::Transform, tr->objectId};
+    }
+    const auto& vis = std::get<VisibilityEditCommand>(cmd);
+    return UndoRedoTarget{EditorCommandTargetKind::Visibility, vis.objectId};
 }
 
 } // namespace
@@ -70,6 +73,7 @@ void EditorCommandHistory::onSceneGenerationChanged(std::uint64_t sceneGeneratio
     m_pending.reset();
     m_transformPreview.reset();
     m_pendingTransform.reset();
+    m_pendingVisibility.reset();
     m_dirty = false;
 }
 
@@ -618,6 +622,130 @@ void EditorCommandHistory::onTransformEditResult(
             ++m_cursor;
             m_dirty = true;
         }
+        break;
+    }
+}
+
+std::optional<VisibilityCommandDispatch> EditorCommandHistory::commitVisibilitySingleStep(
+    const runtime::SceneNodeDetails& current, bool visible, bool castShadows) {
+    if (hasPendingDispatch() || current.id == 0u || !current.hasMesh) {
+        return std::nullopt;
+    }
+    onSceneGenerationChanged(current.sceneGeneration);
+    if (m_preview.has_value()) {
+        static_cast<void>(commitPreview());
+    }
+    if (m_transformPreview.has_value()) {
+        static_cast<void>(commitTransformPreview());
+    }
+    if (current.visible == visible && current.castShadows == castShadows) {
+        return std::nullopt;
+    }
+    VisibilityEditCommand staged{
+        current.sceneGeneration,
+        current.id,
+        current.visible,
+        current.castShadows,
+        visible,
+        castShadows};
+    m_pendingVisibility = PendingVisibilityDispatch{MaterialDispatchKind::SingleStepCommit, staged};
+    return VisibilityCommandDispatch{
+        MaterialDispatchKind::SingleStepCommit,
+        current.sceneGeneration,
+        current.id,
+        visible,
+        castShadows};
+}
+
+std::expected<VisibilityCommandDispatch, std::string> EditorCommandHistory::requestVisibilityUndo(
+    const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    if (hasPendingDispatch()) {
+        return std::unexpected("another command is still in flight");
+    }
+    if (hasAnyActivePreview()) {
+        return std::unexpected("finish or cancel the active preview before undo");
+    }
+    if (m_cursor == 0u) {
+        return std::unexpected("nothing to undo");
+    }
+    const auto* cmd = std::get_if<VisibilityEditCommand>(&m_history[m_cursor - 1u]);
+    if (cmd == nullptr) {
+        return std::unexpected("next undo command is not a visibility edit");
+    }
+    if (cmd->sceneGeneration != activeSceneGeneration) {
+        return std::unexpected("undo rejected: scene generation changed");
+    }
+    if (targetSnapshot == nullptr || targetSnapshot->id != cmd->objectId ||
+        !targetSnapshot->hasMesh) {
+        return std::unexpected("undo rejected: target object no longer exists");
+    }
+    m_pendingVisibility = PendingVisibilityDispatch{MaterialDispatchKind::Undo, *cmd};
+    return VisibilityCommandDispatch{
+        MaterialDispatchKind::Undo,
+        cmd->sceneGeneration,
+        cmd->objectId,
+        cmd->beforeVisible,
+        cmd->beforeCastShadows};
+}
+
+std::expected<VisibilityCommandDispatch, std::string> EditorCommandHistory::requestVisibilityRedo(
+    const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    if (hasPendingDispatch()) {
+        return std::unexpected("another command is still in flight");
+    }
+    if (hasAnyActivePreview()) {
+        return std::unexpected("finish or cancel the active preview before redo");
+    }
+    if (m_cursor >= m_history.size()) {
+        return std::unexpected("nothing to redo");
+    }
+    const auto* cmd = std::get_if<VisibilityEditCommand>(&m_history[m_cursor]);
+    if (cmd == nullptr) {
+        return std::unexpected("next redo command is not a visibility edit");
+    }
+    if (cmd->sceneGeneration != activeSceneGeneration) {
+        return std::unexpected("redo rejected: scene generation changed");
+    }
+    if (targetSnapshot == nullptr || targetSnapshot->id != cmd->objectId ||
+        !targetSnapshot->hasMesh) {
+        return std::unexpected("redo rejected: target object no longer exists");
+    }
+    m_pendingVisibility = PendingVisibilityDispatch{MaterialDispatchKind::Redo, *cmd};
+    return VisibilityCommandDispatch{
+        MaterialDispatchKind::Redo,
+        cmd->sceneGeneration,
+        cmd->objectId,
+        cmd->afterVisible,
+        cmd->afterCastShadows};
+}
+
+void EditorCommandHistory::onVisibilityEditResult(bool succeeded) noexcept {
+    if (!m_pendingVisibility.has_value()) {
+        return;
+    }
+    PendingVisibilityDispatch completed = std::move(*m_pendingVisibility);
+    m_pendingVisibility.reset();
+    if (!succeeded) {
+        return;
+    }
+    switch (completed.kind) {
+    case MaterialDispatchKind::SingleStepCommit:
+        pushCommand(completed.staged);
+        break;
+    case MaterialDispatchKind::Undo:
+        if (m_cursor > 0u) {
+            --m_cursor;
+            m_dirty = true;
+        }
+        break;
+    case MaterialDispatchKind::Redo:
+        if (m_cursor < m_history.size()) {
+            ++m_cursor;
+            m_dirty = true;
+        }
+        break;
+    case MaterialDispatchKind::Preview:
+    case MaterialDispatchKind::CancelPreview:
         break;
     }
 }

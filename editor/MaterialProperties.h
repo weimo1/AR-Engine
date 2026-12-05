@@ -14,12 +14,22 @@ namespace ar::app {
 
 enum class MaterialField {
     BaseColor,
+    Metallic,
     Roughness,
+    Emissive,
+    NormalScale,
+    OcclusionStrength,
+    DoubleSided,
+    UvScale,
+    UvOffset,
 };
 
 enum class PropertyWidgetKind {
     ColorRgba,
+    ColorRgbHdr,
     FloatSlider,
+    BoolCheckbox,
+    Vec2Drag,
 };
 
 struct MaterialPropertyDesc {
@@ -30,11 +40,14 @@ struct MaterialPropertyDesc {
     float minValue = 0.F;
     float maxValue = 1.F;
     float step = 0.01F;
+    // Domain validation limits may be wider than UI slider bounds (e.g. normalScale [0, 4]).
+    float domainMin = 0.F;
+    float domainMax = 1.F;
 };
 
-// Fixed C++23 property table for migrated material Inspector fields.
+// Complete fixed C++23 property table driving the Material Inspector.
 // Preserves the confirmed interactive roughness range [0.04, 1.0].
-inline constexpr std::array<MaterialPropertyDesc, 2> kMaterialProperties{{
+inline constexpr std::array<MaterialPropertyDesc, 9> kMaterialProperties{{
     MaterialPropertyDesc{
         MaterialField::BaseColor,
         "base_color",
@@ -43,6 +56,19 @@ inline constexpr std::array<MaterialPropertyDesc, 2> kMaterialProperties{{
         0.F,
         1.F,
         0.01F,
+        0.F,
+        1.F,
+    },
+    MaterialPropertyDesc{
+        MaterialField::Metallic,
+        "metallic",
+        "Metallic",
+        PropertyWidgetKind::FloatSlider,
+        0.F,
+        1.F,
+        0.01F,
+        0.F,
+        1.F,
     },
     MaterialPropertyDesc{
         MaterialField::Roughness,
@@ -52,10 +78,79 @@ inline constexpr std::array<MaterialPropertyDesc, 2> kMaterialProperties{{
         0.04F,
         1.F,
         0.01F,
+        0.04F,
+        1.F,
+    },
+    MaterialPropertyDesc{
+        MaterialField::Emissive,
+        "emissive",
+        "Emissive",
+        PropertyWidgetKind::ColorRgbHdr,
+        0.F,
+        65504.F,
+        0.05F,
+        0.F,
+        65504.F,
+    },
+    MaterialPropertyDesc{
+        MaterialField::NormalScale,
+        "normal_scale",
+        "Normal Scale",
+        PropertyWidgetKind::FloatSlider,
+        0.F,
+        2.F,
+        0.01F,
+        0.F,
+        4.F,
+    },
+    MaterialPropertyDesc{
+        MaterialField::OcclusionStrength,
+        "occlusion_strength",
+        "AO Strength",
+        PropertyWidgetKind::FloatSlider,
+        0.F,
+        1.F,
+        0.01F,
+        0.F,
+        1.F,
+    },
+    MaterialPropertyDesc{
+        MaterialField::DoubleSided,
+        "double_sided",
+        "Double-Sided",
+        PropertyWidgetKind::BoolCheckbox,
+        0.F,
+        1.F,
+        1.F,
+        0.F,
+        1.F,
+    },
+    MaterialPropertyDesc{
+        MaterialField::UvScale,
+        "uv_scale",
+        "UV Scale",
+        PropertyWidgetKind::Vec2Drag,
+        0.05F,
+        32.F,
+        0.05F,
+        0.001F,
+        1024.F,
+    },
+    MaterialPropertyDesc{
+        MaterialField::UvOffset,
+        "uv_offset",
+        "UV Offset",
+        PropertyWidgetKind::Vec2Drag,
+        -16.F,
+        16.F,
+        0.02F,
+        -1024.F,
+        1024.F,
     },
 }};
 
-using MaterialFieldValue = std::variant<float, std::array<float, 4>>;
+using MaterialFieldValue =
+    std::variant<bool, float, std::array<float, 2>, std::array<float, 3>, std::array<float, 4>>;
 
 [[nodiscard]] constexpr const MaterialPropertyDesc*
 findMaterialPropertyDesc(MaterialField field) noexcept {
@@ -72,8 +167,22 @@ readMaterialField(const runtime::MaterialParameters& params, MaterialField field
     switch (field) {
     case MaterialField::BaseColor:
         return params.baseColorFactor;
+    case MaterialField::Metallic:
+        return params.metallicFactor;
     case MaterialField::Roughness:
         return params.roughnessFactor;
+    case MaterialField::Emissive:
+        return params.emissiveFactor;
+    case MaterialField::NormalScale:
+        return params.normalScale;
+    case MaterialField::OcclusionStrength:
+        return params.occlusionStrength;
+    case MaterialField::DoubleSided:
+        return params.doubleSided;
+    case MaterialField::UvScale:
+        return std::array<float, 2>{params.uvScaleOffset[0], params.uvScaleOffset[1]};
+    case MaterialField::UvOffset:
+        return std::array<float, 2>{params.uvScaleOffset[2], params.uvScaleOffset[3]};
     }
     return params.roughnessFactor;
 }
@@ -88,9 +197,46 @@ readMaterialField(const runtime::MaterialParameters& params, MaterialField field
             params.baseColorFactor = *color;
         }
         break;
+    case MaterialField::Metallic:
+        if (const auto* scalar = std::get_if<float>(&value)) {
+            params.metallicFactor = *scalar;
+        }
+        break;
     case MaterialField::Roughness:
         if (const auto* scalar = std::get_if<float>(&value)) {
             params.roughnessFactor = *scalar;
+        }
+        break;
+    case MaterialField::Emissive:
+        if (const auto* color = std::get_if<std::array<float, 3>>(&value)) {
+            params.emissiveFactor = *color;
+        }
+        break;
+    case MaterialField::NormalScale:
+        if (const auto* scalar = std::get_if<float>(&value)) {
+            params.normalScale = *scalar;
+        }
+        break;
+    case MaterialField::OcclusionStrength:
+        if (const auto* scalar = std::get_if<float>(&value)) {
+            params.occlusionStrength = *scalar;
+        }
+        break;
+    case MaterialField::DoubleSided:
+        if (const auto* flag = std::get_if<bool>(&value)) {
+            params.doubleSided = *flag;
+        }
+        break;
+    case MaterialField::UvScale:
+        if (const auto* v2 = std::get_if<std::array<float, 2>>(&value)) {
+            params.uvScaleOffset[0] = (*v2)[0];
+            params.uvScaleOffset[1] = (*v2)[1];
+        }
+        break;
+    case MaterialField::UvOffset:
+        if (const auto* v2 = std::get_if<std::array<float, 2>>(&value)) {
+            params.uvScaleOffset[2] = (*v2)[0];
+            params.uvScaleOffset[3] = (*v2)[1];
         }
         break;
     }
@@ -103,8 +249,20 @@ materialFieldEquals(const MaterialFieldValue& a, const MaterialFieldValue& b) no
         return false;
     }
     constexpr float kEps = 1e-6F;
+    if (const auto* ba = std::get_if<bool>(&a)) {
+        return *ba == std::get<bool>(b);
+    }
     if (const auto* fa = std::get_if<float>(&a)) {
         return std::abs(*fa - std::get<float>(b)) <= kEps;
+    }
+    if (const auto* v2a = std::get_if<std::array<float, 2>>(&a)) {
+        const auto& v2b = std::get<std::array<float, 2>>(b);
+        return std::abs((*v2a)[0] - v2b[0]) <= kEps && std::abs((*v2a)[1] - v2b[1]) <= kEps;
+    }
+    if (const auto* v3a = std::get_if<std::array<float, 3>>(&a)) {
+        const auto& v3b = std::get<std::array<float, 3>>(b);
+        return std::abs((*v3a)[0] - v3b[0]) <= kEps && std::abs((*v3a)[1] - v3b[1]) <= kEps &&
+               std::abs((*v3a)[2] - v3b[2]) <= kEps;
     }
     if (const auto* ca = std::get_if<std::array<float, 4>>(&a)) {
         const auto& cb = std::get<std::array<float, 4>>(b);
@@ -124,22 +282,35 @@ validateMaterialFieldValue(MaterialField field, const MaterialFieldValue& value)
     if (desc == nullptr) {
         return false;
     }
+    const auto inRange = [desc](float v) {
+        return std::isfinite(v) && v >= desc->domainMin && v <= desc->domainMax;
+    };
     switch (field) {
     case MaterialField::BaseColor: {
         const auto* color = std::get_if<std::array<float, 4>>(&value);
-        if (color == nullptr) {
-            return false;
-        }
-        return std::ranges::all_of(*color, [desc](float c) {
-            return std::isfinite(c) && c >= desc->minValue && c <= desc->maxValue;
-        });
+        return color != nullptr && std::ranges::all_of(*color, inRange);
     }
-    case MaterialField::Roughness: {
+    case MaterialField::Emissive: {
+        const auto* color = std::get_if<std::array<float, 3>>(&value);
+        return color != nullptr && std::ranges::all_of(*color, inRange);
+    }
+    case MaterialField::Metallic:
+    case MaterialField::Roughness:
+    case MaterialField::NormalScale:
+    case MaterialField::OcclusionStrength: {
         const auto* scalar = std::get_if<float>(&value);
-        if (scalar == nullptr) {
-            return false;
-        }
-        return std::isfinite(*scalar) && *scalar >= desc->minValue && *scalar <= desc->maxValue;
+        return scalar != nullptr && inRange(*scalar);
+    }
+    case MaterialField::DoubleSided:
+        return std::holds_alternative<bool>(value);
+    case MaterialField::UvScale: {
+        const auto* v2 = std::get_if<std::array<float, 2>>(&value);
+        return v2 != nullptr && std::ranges::all_of(*v2, inRange) && std::abs((*v2)[0]) > 1e-6F &&
+               std::abs((*v2)[1]) > 1e-6F;
+    }
+    case MaterialField::UvOffset: {
+        const auto* v2 = std::get_if<std::array<float, 2>>(&value);
+        return v2 != nullptr && std::ranges::all_of(*v2, inRange);
     }
     }
     return false;

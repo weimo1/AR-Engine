@@ -674,8 +674,12 @@ struct EditorShell::Impl {
                     ImGui::SameLine();
                     visChanged |= ImGui::Checkbox("Cast Shadows", &castShadows);
                     if (visChanged) {
-                        actions.requestedNodeVisibility =
-                            EditorNodeVisibilityRequest{node.id, visible, castShadows};
+                        if (auto dispatch =
+                                history.commitVisibilitySingleStep(node, visible, castShadows)) {
+                            actions.requestedNodeVisibility = EditorNodeVisibilityRequest{
+                                dispatch->objectId, dispatch->visible, dispatch->castShadows};
+                            actions.visibilityEditFromHistory = true;
+                        }
                     }
                 } else {
                     ImGui::TextDisabled("Component: Group / Transform Only");
@@ -706,15 +710,26 @@ struct EditorShell::Impl {
                 if (ImGui::RadioButton("Override Instance", &scopeIdx, 1)) {
                     materialEditScope = runtime::MaterialEditScope::InstanceOverride;
                 }
-                runtime::MaterialParameters params = mat.parameters;
-                bool legacyMatChanged = false;
+                const runtime::MaterialParameters& params = mat.parameters;
                 for (const auto& prop : kMaterialProperties) {
                     MaterialFieldValue value = readMaterialField(params, prop.field);
                     bool propChanged = false;
+                    bool singleStep = false;
                     switch (prop.widget) {
                     case PropertyWidgetKind::ColorRgba: {
                         auto color = std::get<std::array<float, 4>>(value);
                         if (ImGui::ColorEdit4(prop.label.data(), color.data())) {
+                            value = color;
+                            propChanged = true;
+                        }
+                        break;
+                    }
+                    case PropertyWidgetKind::ColorRgbHdr: {
+                        auto color = std::get<std::array<float, 3>>(value);
+                        if (ImGui::ColorEdit3(
+                                prop.label.data(),
+                                color.data(),
+                                ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float)) {
                             value = color;
                             propChanged = true;
                         }
@@ -729,42 +744,44 @@ struct EditorShell::Impl {
                         }
                         break;
                     }
+                    case PropertyWidgetKind::BoolCheckbox: {
+                        bool flag = std::get<bool>(value);
+                        if (ImGui::Checkbox(prop.label.data(), &flag)) {
+                            value = flag;
+                            propChanged = true;
+                            singleStep = true;
+                        }
+                        break;
+                    }
+                    case PropertyWidgetKind::Vec2Drag: {
+                        auto v2 = std::get<std::array<float, 2>>(value);
+                        if (ImGui::DragFloat2(
+                                prop.label.data(),
+                                v2.data(),
+                                prop.step,
+                                prop.minValue,
+                                prop.maxValue,
+                                "%.2f")) {
+                            value = v2;
+                            propChanged = true;
+                        }
+                        break;
+                    }
                     }
                     if (propChanged && !actions.requestedMaterialEdit) {
-                        if (auto dispatch =
-                                history.updatePreview(mat, prop.field, materialEditScope, value)) {
+                        auto dispatch =
+                            singleStep
+                                ? history.commitSingleStep(
+                                      mat, prop.field, materialEditScope, value)
+                                : history.updatePreview(mat, prop.field, materialEditScope, value);
+                        if (dispatch) {
                             actions.requestedMaterialEdit = std::move(dispatch->request);
                             actions.materialEditFromHistory = true;
                         }
                     }
-                    if (ImGui::IsItemDeactivatedAfterEdit()) {
+                    if (!singleStep && ImGui::IsItemDeactivatedAfterEdit()) {
                         static_cast<void>(history.commitPreview());
                     }
-                }
-                legacyMatChanged |=
-                    ImGui::SliderFloat("Metallic", &params.metallicFactor, 0.F, 1.F);
-                legacyMatChanged |= ImGui::ColorEdit3(
-                    "Emissive",
-                    params.emissiveFactor.data(),
-                    ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
-                legacyMatChanged |=
-                    ImGui::SliderFloat("Normal Scale", &params.normalScale, 0.F, 2.F);
-                legacyMatChanged |=
-                    ImGui::SliderFloat("AO Strength", &params.occlusionStrength, 0.F, 1.F);
-                legacyMatChanged |= ImGui::Checkbox("Double-Sided", &params.doubleSided);
-                legacyMatChanged |= ImGui::DragFloat2(
-                    "UV Scale", params.uvScaleOffset.data(), 0.05F, 0.05F, 32.F, "%.2f");
-                legacyMatChanged |= ImGui::DragFloat2(
-                    "UV Offset", params.uvScaleOffset.data() + 2, 0.02F, -16.F, 16.F, "%.2f");
-                if (legacyMatChanged && !actions.requestedMaterialEdit) {
-                    actions.requestedMaterialEdit = runtime::MaterialEditRequest{
-                        mat.sceneGeneration,
-                        mat.objectId,
-                        mat.materialId,
-                        materialEditScope,
-                        params};
-                    actions.materialEditFromHistory = false;
-                    history.markDirty();
                 }
             }
         }
@@ -2155,6 +2172,16 @@ std::expected<TransformCommandDispatch, std::string> EditorShell::beginTransform
     return m_impl->history.requestTransformRedo(targetSnapshot, activeSceneGeneration);
 }
 
+std::expected<VisibilityCommandDispatch, std::string> EditorShell::beginVisibilityUndo(
+    const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    return m_impl->history.requestVisibilityUndo(targetSnapshot, activeSceneGeneration);
+}
+
+std::expected<VisibilityCommandDispatch, std::string> EditorShell::beginVisibilityRedo(
+    const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    return m_impl->history.requestVisibilityRedo(targetSnapshot, activeSceneGeneration);
+}
+
 void EditorShell::notifyMaterialEditResult(
     bool succeeded,
     const std::optional<runtime::MaterialSnapshot>& resultingSnapshot,
@@ -2170,6 +2197,13 @@ void EditorShell::notifyTransformEditResult(
     const std::optional<runtime::SceneNodeDetails>& resultingSnapshot,
     std::string errorMessage) {
     m_impl->history.onTransformEditResult(succeeded, resultingSnapshot);
+    if (!succeeded && !errorMessage.empty()) {
+        setStatus(false, std::move(errorMessage));
+    }
+}
+
+void EditorShell::notifyVisibilityEditResult(bool succeeded, std::string errorMessage) {
+    m_impl->history.onVisibilityEditResult(succeeded);
     if (!succeeded && !errorMessage.empty()) {
         setStatus(false, std::move(errorMessage));
     }

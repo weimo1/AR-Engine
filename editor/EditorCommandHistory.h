@@ -25,6 +25,7 @@ enum class MaterialDispatchKind {
 enum class EditorCommandTargetKind {
     Material,
     Transform,
+    Visibility,
 };
 
 struct UndoRedoTarget {
@@ -51,7 +52,17 @@ struct TransformEditCommand {
     scene::Transform afterTransform{};
 };
 
-using EditorCommand = std::variant<MaterialEditCommand, TransformEditCommand>;
+struct VisibilityEditCommand {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    bool beforeVisible = true;
+    bool beforeCastShadows = true;
+    bool afterVisible = true;
+    bool afterCastShadows = true;
+};
+
+using EditorCommand =
+    std::variant<MaterialEditCommand, TransformEditCommand, VisibilityEditCommand>;
 
 struct ActiveMaterialPreview {
     std::uint64_t sceneGeneration = 0u;
@@ -83,6 +94,14 @@ struct MaterialCommandDispatch {
 struct TransformCommandDispatch {
     MaterialDispatchKind kind = MaterialDispatchKind::Preview;
     runtime::TransformEditRequest request{};
+};
+
+struct VisibilityCommandDispatch {
+    MaterialDispatchKind kind = MaterialDispatchKind::SingleStepCommit;
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    bool visible = true;
+    bool castShadows = true;
 };
 
 // Pure CPU transaction, preview coalescing, and unified undo/redo history shared by
@@ -144,6 +163,18 @@ public:
     void onTransformEditResult(
         bool succeeded, const std::optional<runtime::SceneNodeDetails>& resultingSnapshot) noexcept;
 
+    // --- Visibility commands ---
+    [[nodiscard]] std::optional<VisibilityCommandDispatch> commitVisibilitySingleStep(
+        const runtime::SceneNodeDetails& current, bool visible, bool castShadows);
+
+    [[nodiscard]] std::expected<VisibilityCommandDispatch, std::string> requestVisibilityUndo(
+        const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration);
+
+    [[nodiscard]] std::expected<VisibilityCommandDispatch, std::string> requestVisibilityRedo(
+        const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration);
+
+    void onVisibilityEditResult(bool succeeded) noexcept;
+
     void markDirty() noexcept {
         m_dirty = true;
     }
@@ -170,7 +201,8 @@ public:
         return m_transformPreview;
     }
     [[nodiscard]] bool hasPendingDispatch() const noexcept {
-        return m_pending.has_value() || m_pendingTransform.has_value();
+        return m_pending.has_value() || m_pendingTransform.has_value() ||
+               m_pendingVisibility.has_value();
     }
     [[nodiscard]] bool canUndo() const noexcept {
         return m_cursor > 0u && !hasPendingDispatch() && !hasAnyActivePreview();
@@ -204,6 +236,10 @@ private:
         MaterialDispatchKind kind = MaterialDispatchKind::Preview;
         TransformEditCommand staged{};
     };
+    struct PendingVisibilityDispatch {
+        MaterialDispatchKind kind = MaterialDispatchKind::SingleStepCommit;
+        VisibilityEditCommand staged{};
+    };
 
     void pushCommand(EditorCommand command) noexcept;
 
@@ -215,6 +251,7 @@ private:
     std::optional<PendingDispatch> m_pending;
     std::optional<ActiveTransformPreview> m_transformPreview;
     std::optional<PendingTransformDispatch> m_pendingTransform;
+    std::optional<PendingVisibilityDispatch> m_pendingVisibility;
     bool m_dirty = false;
 };
 
