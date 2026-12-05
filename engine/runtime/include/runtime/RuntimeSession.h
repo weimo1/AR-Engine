@@ -158,6 +158,10 @@ public:
     renameNode(std::uint64_t id, std::string name);
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error> duplicateNode(std::uint64_t id);
     [[nodiscard]] std::expected<void, core::Error> removeNode(std::uint64_t id);
+    [[nodiscard]] std::optional<SceneSubtreeSnapshot>
+    captureSubtreeSnapshot(std::uint64_t rootId) const;
+    [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
+    restoreSubtreeSnapshot(const SceneSubtreeSnapshot& snapshot);
     [[nodiscard]] std::expected<void, core::Error> setNodeParent(
         std::uint64_t id,
         std::uint64_t parent,

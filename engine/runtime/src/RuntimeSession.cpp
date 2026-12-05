@@ -1154,6 +1154,23 @@ std::expected<void, core::Error> RuntimeSession::removeNode(std::uint64_t id) {
     }
     return m_impl->scenes.removeNode(id, m_impl->scenePrepare());
 }
+std::optional<SceneSubtreeSnapshot>
+RuntimeSession::captureSubtreeSnapshot(std::uint64_t rootId) const {
+    if (m_impl->closed || !m_impl->scenes.hasSession()) {
+        return std::nullopt;
+    }
+    return m_impl->scenes.captureSubtreeSnapshot(rootId);
+}
+std::expected<SceneNodeDetails, core::Error>
+RuntimeSession::restoreSubtreeSnapshot(const SceneSubtreeSnapshot& snapshot) {
+    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    return m_impl->scenes.restoreSubtreeSnapshot(snapshot, m_impl->scenePrepare());
+}
 std::expected<void, core::Error>
 RuntimeSession::setNodeParent(std::uint64_t id, std::uint64_t parent, scene::ReparentMode mode) {
     if (m_impl->closed || !m_impl->hasBackend()) {

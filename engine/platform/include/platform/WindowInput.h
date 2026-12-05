@@ -33,6 +33,7 @@ enum class KeyCode : std::uint16_t {
     C,
     D,
     E,
+    F,
     Q,
     R,
     S,

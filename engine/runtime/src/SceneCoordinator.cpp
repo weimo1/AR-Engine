@@ -281,6 +281,46 @@ SceneCoordinator::removeNode(std::uint64_t id, const Prepare& prepare) {
     }
     return {};
 }
+std::optional<SceneSubtreeSnapshot>
+SceneCoordinator::captureSubtreeSnapshot(std::uint64_t rootId) const {
+    return m_session ? m_session->captureSubtreeSnapshot(rootId) : std::nullopt;
+}
+std::expected<SceneNodeDetails, core::Error> SceneCoordinator::restoreSubtreeSnapshot(
+    const SceneSubtreeSnapshot& snapshot, const Prepare& prepare) {
+    if (!m_session) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "no active static scene session"});
+    }
+    std::optional<ScenePublication> publication;
+    std::optional<core::Error> renderError;
+    auto result = m_session->restoreSubtreeSnapshot(
+        snapshot,
+        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+            if (!ready) {
+                renderError = ready.error();
+                return std::unexpected(
+                    StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
+            }
+            publication = std::move(*ready);
+            return {};
+        });
+    if (!result) {
+        return std::unexpected(
+            renderError ? std::move(*renderError)
+                        : core::Error{
+                              core::ErrorCategory::InvalidArguments,
+                              core::ErrorStage::Validation,
+                              result.error().message});
+    }
+    if (publication) {
+        m_published = std::move(*publication);
+    }
+    return *result;
+}
 void SceneCoordinator::acceptLighting(
     const render::EffectiveDirectionalLight& light,
     const rhi::DirectionalLightingState& state) noexcept {

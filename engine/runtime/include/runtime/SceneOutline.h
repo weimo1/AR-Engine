@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "scene/StaticScene.h"
+
 namespace ar::runtime {
 
 // Owned value snapshot of one scene node for editor hierarchy display; carries no ECS or pointer
@@ -99,6 +101,13 @@ struct MaterialEditRequest {
     std::uint32_t expectedMaterialId = 0u;
     MaterialEditScope scope = MaterialEditScope::SharedMaterial;
     MaterialParameters parameters{};
+};
+
+// Owned parent-before-child snapshot of a scene subtree for lossless Delete/Create undo & redo.
+struct SceneSubtreeSnapshot {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t rootId = 0u;
+    std::vector<scene::SceneNode> nodes;
 };
 
 } // namespace ar::runtime

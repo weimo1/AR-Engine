@@ -94,6 +94,8 @@ ImGuiKey mapKeyCode(platform::KeyCode key) noexcept {
         return ImGuiKey_D;
     case KeyCode::E:
         return ImGuiKey_E;
+    case KeyCode::F:
+        return ImGuiKey_F;
     case KeyCode::Q:
         return ImGuiKey_Q;
     case KeyCode::R:
@@ -353,6 +355,7 @@ struct EditorShell::Impl {
     bool layoutInitialized = false;
     bool loadedIniFromDisk = false;
     bool resetLayoutRequested = false;
+    bool unsavedExitPopupRequested = false;
     std::string savedWorkbenchIni;
 
     bool modCtrlLeft = false;
@@ -675,6 +678,9 @@ struct EditorShell::Impl {
                     }
                     if (ImGui::BeginPopupContextItem()) {
                         selection = EditorSelection{outline->sceneGeneration, node.id};
+                        if (ImGui::MenuItem("Focus", "F")) {
+                            actions.requestedFocusNode = node.id;
+                        }
                         if (ImGui::MenuItem("Duplicate", "Ctrl+D")) {
                             actions.requestedDuplicateNode = node.id;
                         }
@@ -754,6 +760,10 @@ struct EditorShell::Impl {
                         nodeRenameLastSynced = nextName;
                     }
                 }
+                if (ImGui::SmallButton("Focus")) {
+                    actions.requestedFocusNode = node.id;
+                }
+                ImGui::SameLine();
                 if (ImGui::SmallButton("Duplicate")) {
                     actions.requestedDuplicateNode = node.id;
                 }
@@ -1509,6 +1519,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     bool saveShortcutPressed = false;
     bool duplicateShortcutPressed = false;
     bool deleteShortcutPressed = false;
+    bool focusShortcutPressed = false;
     std::optional<GizmoMode> gizmoShortcutMode;
     const bool currentlyRoaming = m_impl->router.cameraRoamActive();
     for (const auto& event : input.windowInput.uiEvents) {
@@ -1563,6 +1574,8 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     gizmoShortcutMode = GizmoMode::Scale;
                 } else if (event.key == platform::KeyCode::Delete) {
                     deleteShortcutPressed = true;
+                } else if (event.key == platform::KeyCode::F) {
+                    focusShortcutPressed = true;
                 }
             }
             io.AddKeyEvent(ImGuiMod_Ctrl, ctrlDown);
@@ -1691,7 +1704,11 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Exit")) {
-                    actions.requestExit = true;
+                    if (m_impl->history.isDirty()) {
+                        m_impl->unsavedExitPopupRequested = true;
+                    } else {
+                        actions.requestExit = true;
+                    }
                 }
                 ImGui::EndMenu();
             }
@@ -2229,6 +2246,33 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
         m_impl->drawContentBrowserPanel(input, actions);
         m_impl->drawConsolePanel();
 
+        if (m_impl->unsavedExitPopupRequested) {
+            ImGui::OpenPopup("Unsaved Scene Changes");
+            m_impl->unsavedExitPopupRequested = false;
+        }
+        if (ImGui::BeginPopupModal(
+                "Unsaved Scene Changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("The current scene has unsaved modifications.");
+            ImGui::TextUnformatted("Save changes before exiting AR Engine?");
+            ImGui::Spacing();
+            if (ImGui::Button("Save & Exit", ImVec2(110.F, 0.F))) {
+                actions.requestSaveAndExit = true;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.58F, 0.22F, 0.22F, 0.92F));
+            if (ImGui::Button("Discard & Exit", ImVec2(110.F, 0.F))) {
+                actions.requestExit = true;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(80.F, 0.F))) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+
         menuOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
         uiWantCaptureMouse = io.WantCaptureMouse;
         uiWantCaptureKeyboard = io.WantCaptureKeyboard;
@@ -2321,6 +2365,8 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
             actions.requestedDuplicateNode = m_impl->selection.objectId;
         } else if (deleteShortcutPressed && m_impl->selection.valid()) {
             actions.requestedDeleteNode = m_impl->selection.objectId;
+        } else if (focusShortcutPressed && m_impl->selection.valid()) {
+            actions.requestedFocusNode = m_impl->selection.objectId;
         } else if (gizmoShortcutMode && !m_impl->activeGizmoDrag) {
             m_impl->gizmoMode = *gizmoShortcutMode;
         }
@@ -2479,6 +2525,42 @@ void EditorShell::notifyTransformEditResult(
 
 void EditorShell::notifyVisibilityEditResult(bool succeeded, std::string errorMessage) {
     m_impl->history.onVisibilityEditResult(succeeded);
+    if (!succeeded && !errorMessage.empty()) {
+        setStatus(false, std::move(errorMessage));
+    }
+}
+
+void EditorShell::recordRenameCommand(RenameNodeCommand cmd) {
+    m_impl->history.recordRename(std::move(cmd));
+}
+
+void EditorShell::recordReparentCommand(ReparentNodeCommand cmd) {
+    m_impl->history.recordReparent(std::move(cmd));
+}
+
+void EditorShell::recordCreateSubtreeCommand(CreateSubtreeCommand cmd) {
+    m_impl->history.recordCreateSubtree(std::move(cmd));
+}
+
+void EditorShell::recordDeleteSubtreeCommand(DeleteSubtreeCommand cmd) {
+    m_impl->history.recordDeleteSubtree(std::move(cmd));
+}
+
+std::expected<SceneOpCommandDispatch, std::string>
+EditorShell::beginSceneOpUndo(std::uint64_t activeSceneGeneration) {
+    return m_impl->history.requestSceneOpUndo(activeSceneGeneration);
+}
+
+std::expected<SceneOpCommandDispatch, std::string>
+EditorShell::beginSceneOpRedo(std::uint64_t activeSceneGeneration) {
+    return m_impl->history.requestSceneOpRedo(activeSceneGeneration);
+}
+
+void EditorShell::notifySceneOpResult(
+    bool succeeded,
+    const std::vector<std::pair<std::uint64_t, std::uint32_t>>& restoredMaterialIds,
+    std::string errorMessage) {
+    m_impl->history.onSceneOpResult(succeeded, restoredMaterialIds);
     if (!succeeded && !errorMessage.empty()) {
         setStatus(false, std::move(errorMessage));
     }

@@ -53,8 +53,20 @@ UndoRedoTarget targetOf(const EditorCommand& cmd) noexcept {
     if (const auto* tr = std::get_if<TransformEditCommand>(&cmd)) {
         return UndoRedoTarget{EditorCommandTargetKind::Transform, tr->objectId};
     }
-    const auto& vis = std::get<VisibilityEditCommand>(cmd);
-    return UndoRedoTarget{EditorCommandTargetKind::Visibility, vis.objectId};
+    if (const auto* vis = std::get_if<VisibilityEditCommand>(&cmd)) {
+        return UndoRedoTarget{EditorCommandTargetKind::Visibility, vis->objectId};
+    }
+    if (const auto* ren = std::get_if<RenameNodeCommand>(&cmd)) {
+        return UndoRedoTarget{EditorCommandTargetKind::Rename, ren->objectId};
+    }
+    if (const auto* rep = std::get_if<ReparentNodeCommand>(&cmd)) {
+        return UndoRedoTarget{EditorCommandTargetKind::Reparent, rep->objectId};
+    }
+    if (const auto* crt = std::get_if<CreateSubtreeCommand>(&cmd)) {
+        return UndoRedoTarget{EditorCommandTargetKind::CreateSubtree, crt->rootId};
+    }
+    const auto& del = std::get<DeleteSubtreeCommand>(cmd);
+    return UndoRedoTarget{EditorCommandTargetKind::DeleteSubtree, del.rootId};
 }
 
 } // namespace
@@ -74,6 +86,7 @@ void EditorCommandHistory::onSceneGenerationChanged(std::uint64_t sceneGeneratio
     m_transformPreview.reset();
     m_pendingTransform.reset();
     m_pendingVisibility.reset();
+    m_pendingSceneOp.reset();
     m_dirty = false;
 }
 
@@ -747,6 +760,201 @@ void EditorCommandHistory::onVisibilityEditResult(bool succeeded) noexcept {
     case MaterialDispatchKind::Preview:
     case MaterialDispatchKind::CancelPreview:
         break;
+    }
+}
+
+void EditorCommandHistory::recordRename(RenameNodeCommand cmd) {
+    if (cmd.objectId == 0u || cmd.beforeName == cmd.afterName) {
+        return;
+    }
+    onSceneGenerationChanged(cmd.sceneGeneration);
+    if (m_preview.has_value()) {
+        static_cast<void>(commitPreview());
+    }
+    if (m_transformPreview.has_value()) {
+        static_cast<void>(commitTransformPreview());
+    }
+    pushCommand(std::move(cmd));
+}
+
+void EditorCommandHistory::recordReparent(ReparentNodeCommand cmd) {
+    if (cmd.objectId == 0u) {
+        return;
+    }
+    onSceneGenerationChanged(cmd.sceneGeneration);
+    if (m_preview.has_value()) {
+        static_cast<void>(commitPreview());
+    }
+    if (m_transformPreview.has_value()) {
+        static_cast<void>(commitTransformPreview());
+    }
+    pushCommand(std::move(cmd));
+}
+
+void EditorCommandHistory::recordCreateSubtree(CreateSubtreeCommand cmd) {
+    if (cmd.rootId == 0u || cmd.snapshot.nodes.empty()) {
+        return;
+    }
+    onSceneGenerationChanged(cmd.sceneGeneration);
+    if (m_preview.has_value()) {
+        static_cast<void>(commitPreview());
+    }
+    if (m_transformPreview.has_value()) {
+        static_cast<void>(commitTransformPreview());
+    }
+    pushCommand(std::move(cmd));
+}
+
+void EditorCommandHistory::recordDeleteSubtree(DeleteSubtreeCommand cmd) {
+    if (cmd.rootId == 0u || cmd.snapshot.nodes.empty()) {
+        return;
+    }
+    onSceneGenerationChanged(cmd.sceneGeneration);
+    if (m_preview.has_value()) {
+        static_cast<void>(commitPreview());
+    }
+    if (m_transformPreview.has_value()) {
+        static_cast<void>(commitTransformPreview());
+    }
+    pushCommand(std::move(cmd));
+}
+
+std::expected<SceneOpCommandDispatch, std::string>
+EditorCommandHistory::requestSceneOpUndo(std::uint64_t activeSceneGeneration) {
+    if (hasPendingDispatch()) {
+        return std::unexpected("another command is still in flight");
+    }
+    if (hasAnyActivePreview()) {
+        return std::unexpected("finish or cancel the active preview before undo");
+    }
+    if (m_cursor == 0u) {
+        return std::unexpected("nothing to undo");
+    }
+    const auto& entry = m_history[m_cursor - 1u];
+    SceneOpCommandDispatch out{};
+    out.kind = MaterialDispatchKind::Undo;
+    if (const auto* ren = std::get_if<RenameNodeCommand>(&entry)) {
+        if (ren->sceneGeneration != activeSceneGeneration) {
+            return std::unexpected("undo rejected: scene generation changed");
+        }
+        out.action = SceneOpAction::Rename;
+        out.sceneGeneration = ren->sceneGeneration;
+        out.objectId = ren->objectId;
+        out.name = ren->beforeName;
+    } else if (const auto* rep = std::get_if<ReparentNodeCommand>(&entry)) {
+        if (rep->sceneGeneration != activeSceneGeneration) {
+            return std::unexpected("undo rejected: scene generation changed");
+        }
+        out.action = SceneOpAction::Reparent;
+        out.sceneGeneration = rep->sceneGeneration;
+        out.objectId = rep->objectId;
+        out.parentId = rep->beforeParentId;
+        out.localTransform = rep->beforeTransform;
+    } else if (const auto* crt = std::get_if<CreateSubtreeCommand>(&entry)) {
+        if (crt->sceneGeneration != activeSceneGeneration) {
+            return std::unexpected("undo rejected: scene generation changed");
+        }
+        out.action = SceneOpAction::RemoveSubtree;
+        out.sceneGeneration = crt->sceneGeneration;
+        out.objectId = crt->rootId;
+    } else if (const auto* del = std::get_if<DeleteSubtreeCommand>(&entry)) {
+        if (del->sceneGeneration != activeSceneGeneration) {
+            return std::unexpected("undo rejected: scene generation changed");
+        }
+        out.action = SceneOpAction::RestoreSubtree;
+        out.sceneGeneration = del->sceneGeneration;
+        out.objectId = del->rootId;
+        out.snapshot = del->snapshot;
+    } else {
+        return std::unexpected("next undo command is not a scene structure op");
+    }
+    m_pendingSceneOp = PendingSceneOpDispatch{MaterialDispatchKind::Undo, out.action};
+    return out;
+}
+
+std::expected<SceneOpCommandDispatch, std::string>
+EditorCommandHistory::requestSceneOpRedo(std::uint64_t activeSceneGeneration) {
+    if (hasPendingDispatch()) {
+        return std::unexpected("another command is still in flight");
+    }
+    if (hasAnyActivePreview()) {
+        return std::unexpected("finish or cancel the active preview before redo");
+    }
+    if (m_cursor >= m_history.size()) {
+        return std::unexpected("nothing to redo");
+    }
+    const auto& entry = m_history[m_cursor];
+    SceneOpCommandDispatch out{};
+    out.kind = MaterialDispatchKind::Redo;
+    if (const auto* ren = std::get_if<RenameNodeCommand>(&entry)) {
+        if (ren->sceneGeneration != activeSceneGeneration) {
+            return std::unexpected("redo rejected: scene generation changed");
+        }
+        out.action = SceneOpAction::Rename;
+        out.sceneGeneration = ren->sceneGeneration;
+        out.objectId = ren->objectId;
+        out.name = ren->afterName;
+    } else if (const auto* rep = std::get_if<ReparentNodeCommand>(&entry)) {
+        if (rep->sceneGeneration != activeSceneGeneration) {
+            return std::unexpected("redo rejected: scene generation changed");
+        }
+        out.action = SceneOpAction::Reparent;
+        out.sceneGeneration = rep->sceneGeneration;
+        out.objectId = rep->objectId;
+        out.parentId = rep->afterParentId;
+        out.localTransform = rep->afterTransform;
+    } else if (const auto* crt = std::get_if<CreateSubtreeCommand>(&entry)) {
+        if (crt->sceneGeneration != activeSceneGeneration) {
+            return std::unexpected("redo rejected: scene generation changed");
+        }
+        out.action = SceneOpAction::RestoreSubtree;
+        out.sceneGeneration = crt->sceneGeneration;
+        out.objectId = crt->rootId;
+        out.snapshot = crt->snapshot;
+    } else if (const auto* del = std::get_if<DeleteSubtreeCommand>(&entry)) {
+        if (del->sceneGeneration != activeSceneGeneration) {
+            return std::unexpected("redo rejected: scene generation changed");
+        }
+        out.action = SceneOpAction::RemoveSubtree;
+        out.sceneGeneration = del->sceneGeneration;
+        out.objectId = del->rootId;
+    } else {
+        return std::unexpected("next redo command is not a scene structure op");
+    }
+    m_pendingSceneOp = PendingSceneOpDispatch{MaterialDispatchKind::Redo, out.action};
+    return out;
+}
+
+void EditorCommandHistory::onSceneOpResult(
+    bool succeeded,
+    const std::vector<std::pair<std::uint64_t, std::uint32_t>>& restoredMaterialIds) noexcept {
+    if (!m_pendingSceneOp.has_value()) {
+        return;
+    }
+    const PendingSceneOpDispatch completed = *m_pendingSceneOp;
+    m_pendingSceneOp.reset();
+    if (!succeeded) {
+        return;
+    }
+    if (completed.kind == MaterialDispatchKind::Undo && m_cursor > 0u) {
+        --m_cursor;
+        m_dirty = true;
+    } else if (completed.kind == MaterialDispatchKind::Redo && m_cursor < m_history.size()) {
+        ++m_cursor;
+        m_dirty = true;
+    }
+    // Remap historical MaterialEditCommand IDs for restored nodes so subsequent Undo/Redo of
+    // earlier material overrides on those restored nodes stays valid.
+    if (completed.action == SceneOpAction::RestoreSubtree && !restoredMaterialIds.empty()) {
+        for (const auto& [objId, newMatId] : restoredMaterialIds) {
+            for (auto it = m_history.rbegin(); it != m_history.rend(); ++it) {
+                if (auto* mat = std::get_if<MaterialEditCommand>(&*it);
+                    mat != nullptr && mat->objectId == objId) {
+                    mat->afterMaterialId = newMatId;
+                    break;
+                }
+            }
+        }
     }
 }
 

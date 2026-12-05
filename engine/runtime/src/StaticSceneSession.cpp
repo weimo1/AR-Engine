@@ -1400,6 +1400,157 @@ StaticSceneSession::removeNode(std::uint64_t id, const PrepareRender& prepareRen
     return {};
 }
 
+std::optional<SceneSubtreeSnapshot>
+StaticSceneSession::captureSubtreeSnapshot(std::uint64_t rootId) const {
+    if (!m_state->active) {
+        return std::nullopt;
+    }
+    const auto& active = *m_state->active;
+    if (!active.scene.findNode(rootId)) {
+        return std::nullopt;
+    }
+    SceneSubtreeSnapshot snap{};
+    snap.sceneGeneration = m_state->sceneGeneration;
+    snap.rootId = rootId;
+    std::vector<std::uint64_t> queue;
+    queue.push_back(rootId);
+    for (std::size_t idx = 0u; idx < queue.size(); ++idx) {
+        const std::uint64_t nid = queue[idx];
+        if (const auto node = active.scene.findNode(nid)) {
+            snap.nodes.push_back(*node);
+            for (const auto childId : active.scene.childrenOf(nid)) {
+                queue.push_back(childId);
+            }
+        }
+    }
+    return snap;
+}
+
+std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSubtreeSnapshot(
+    const SceneSubtreeSnapshot& snapshot, const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->active || !m_state->loader) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
+    }
+    if (snapshot.nodes.empty() || snapshot.rootId == 0u) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "subtree snapshot is empty"});
+    }
+    auto& active = *m_state->active;
+
+    // Pre-load all referenced meshes before mutating scene state.
+    std::vector<std::optional<detail::SceneAssetLoader::LoadedMesh>> loadedMeshes(
+        snapshot.nodes.size());
+    for (std::size_t i = 0u; i < snapshot.nodes.size(); ++i) {
+        if (snapshot.nodes[i].mesh) {
+            auto loaded = m_state->loader->loadSingleMesh(snapshot.nodes[i].mesh->asset);
+            if (!loaded) {
+                return std::unexpected(std::move(loaded.error()));
+            }
+            loadedMeshes[i] = std::move(*loaded);
+        }
+    }
+
+    std::vector<std::uint64_t> addedIds;
+    std::vector<std::uint32_t> createdSharedMatIds;
+    std::vector<std::uint32_t> createdOverrideMatIds;
+    const std::uint32_t prevNextMatId = active.nextMaterialId;
+    const std::size_t prevVersionsSize = active.versions.size();
+
+    const auto rollback = [&]() {
+        active.versions.resize(prevVersionsSize);
+        for (auto it = addedIds.rbegin(); it != addedIds.rend(); ++it) {
+            const std::uint64_t nid = *it;
+            active.isOverrideByNodeId.erase(nid);
+            active.sharedMaterialIdByNodeId.erase(nid);
+            active.materialIdByNodeId.erase(nid);
+            active.meshByNodeId.erase(nid);
+            static_cast<void>(active.scene.removeNode(nid));
+        }
+        for (const auto mid : createdOverrideMatIds) {
+            active.materialParamsById.erase(mid);
+        }
+        for (const auto smid : createdSharedMatIds) {
+            active.assetDefaultParamsBySharedId.erase(smid);
+            active.assetKeyBySharedMaterialId.erase(smid);
+            active.materialParamsById.erase(smid);
+        }
+        active.nextMaterialId = prevNextMatId;
+    };
+
+    for (std::size_t i = 0u; i < snapshot.nodes.size(); ++i) {
+        const auto& node = snapshot.nodes[i];
+        auto added = active.scene.addNode(node);
+        if (!added) {
+            rollback();
+            return std::unexpected(sceneError(std::move(added.error())));
+        }
+        const std::uint64_t nid = *added;
+        addedIds.push_back(nid);
+
+        if (node.mesh && loadedMeshes[i]) {
+            const auto keyU8 = node.mesh->asset.generic_u8string();
+            const std::string assetKeyUtf8(keyU8.begin(), keyU8.end());
+            std::uint32_t sharedMatId = 0u;
+            for (const auto& [matId, existingKey] : active.assetKeyBySharedMaterialId) {
+                if (existingKey == assetKeyUtf8) {
+                    sharedMatId = matId;
+                    break;
+                }
+            }
+            if (sharedMatId == 0u) {
+                sharedMatId = active.nextMaterialId++;
+                createdSharedMatIds.push_back(sharedMatId);
+                const MaterialParameters assetDefaults =
+                    materialParametersFromAsset(loadedMeshes[i]->mesh->material);
+                MaterialParameters resolvedShared = assetDefaults;
+                if (const auto sharedOv = active.scene.findSharedMaterialOverride(assetKeyUtf8)) {
+                    resolvedShared = applySceneMaterialOverrides(resolvedShared, *sharedOv);
+                }
+                active.materialParamsById.emplace(sharedMatId, resolvedShared);
+                active.assetKeyBySharedMaterialId.emplace(sharedMatId, assetKeyUtf8);
+                active.assetDefaultParamsBySharedId.emplace(sharedMatId, assetDefaults);
+            }
+
+            std::uint32_t assignedMatId = sharedMatId;
+            bool isOverride = false;
+            if (node.mesh->materialOverride && !node.mesh->materialOverride->empty()) {
+                assignedMatId = active.nextMaterialId++;
+                createdOverrideMatIds.push_back(assignedMatId);
+                const MaterialParameters baseParams = active.materialParamsById.at(sharedMatId);
+                active.materialParamsById.emplace(
+                    assignedMatId,
+                    applySceneMaterialOverrides(baseParams, *node.mesh->materialOverride));
+                isOverride = true;
+            }
+
+            active.meshByNodeId.emplace(nid, loadedMeshes[i]->mesh);
+            active.materialIdByNodeId.emplace(nid, assignedMatId);
+            active.sharedMaterialIdByNodeId.emplace(nid, sharedMatId);
+            active.isOverrideByNodeId.emplace(nid, isOverride);
+            active.versions.push_back(loadedMeshes[i]->version);
+        }
+    }
+
+    auto extracted = m_state->extractChanges();
+    if (!extracted) {
+        rollback();
+        return std::unexpected(std::move(extracted.error()));
+    }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        rollback();
+        return std::unexpected(std::move(accepted.error()));
+    }
+    ++m_state->revision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
+    return *findSceneNode(snapshot.rootId);
+}
+
 std::expected<void, StaticSceneError>
 StaticSceneSession::setDirectionalLight(const scene::DirectionalLight& light) {
     if (!m_state->active) {

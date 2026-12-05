@@ -2002,4 +2002,191 @@ TEST_CASE(
         CHECK(ar::render::BloomPass::computeMipCount({17u, 9u}, 5u) == 4u);
         CHECK(ar::render::BloomPass::computeMipCount({1920u, 1080u}, 5u) == 5u);
     }
+
+    // 7. Unified undo/redo for Material -> Transform -> Rename -> Reparent -> Delete Subtree ->
+    // Undo Delete -> Undo Reparent -> Undo Rename -> Undo Transform -> Undo Material ->
+    // Save/Reopen, plus F-key focus shortcut.
+    {
+        TempDir temp(testOutputRoot(), "unified-undo");
+        ar::runtime::StaticSceneSession session(showroomAssets, true);
+        REQUIRE(session.open(showroomScene).has_value());
+        ar::app::EditorCommandHistory history;
+        const std::uint64_t gen = session.sceneGeneration();
+
+        const auto origNodes = session.sceneOutline().nodes;
+        REQUIRE(origNodes.size() >= 2u);
+        const std::uint64_t parentId = origNodes[0].id;
+        const std::uint64_t targetId = origNodes[1].id;
+        const auto origTarget = session.findSceneNode(targetId);
+        const auto origMat = session.findNodeMaterial(targetId);
+        REQUIRE(origTarget.has_value());
+        REQUIRE(origMat.has_value());
+        const float origRoughness = origMat->parameters.roughnessFactor;
+
+        // Step A: Edit material (InstanceOverride roughness = 0.91).
+        {
+            auto matD = history.commitSingleStep(
+                *origMat,
+                ar::app::MaterialField::Roughness,
+                ar::runtime::MaterialEditScope::InstanceOverride,
+                0.91F);
+            REQUIRE(matD.has_value());
+            auto applied = session.updateNodeMaterial(matD->request);
+            REQUIRE(applied.has_value());
+            history.onMaterialEditResult(true, *applied);
+            CHECK(
+                session.findNodeMaterial(targetId)->parameters.roughnessFactor ==
+                Catch::Approx(0.91F));
+        }
+
+        // Step B: Edit transform (move X by +2.0).
+        {
+            const auto cur = session.findSceneNode(targetId);
+            ar::scene::Transform moved{cur->position, cur->rotation, cur->scale};
+            moved.position[0] += 2.0F;
+            auto trD = history.commitTransformSingleStep(*cur, moved);
+            REQUIRE(trD.has_value());
+            auto applied = session.updateNodeTransform(trD->request);
+            REQUIRE(applied.has_value());
+            history.onTransformEditResult(true, *applied);
+        }
+
+        // Step C: Rename targetId -> "EditedNode".
+        {
+            const auto before = session.findSceneNode(targetId);
+            auto renamed = session.renameNode(targetId, "EditedNode");
+            REQUIRE(renamed.has_value());
+            history.recordRename(
+                ar::app::RenameNodeCommand{gen, targetId, before->name, renamed->name});
+        }
+
+        // Step D: Reparent targetId under parentId (KeepWorld).
+        {
+            const auto before = session.findSceneNode(targetId);
+            REQUIRE(session.setNodeParent(targetId, parentId, ar::scene::ReparentMode::KeepWorld)
+                        .has_value());
+            const auto after = session.findSceneNode(targetId);
+            history.recordReparent(
+                ar::app::ReparentNodeCommand{
+                    gen,
+                    targetId,
+                    before->parentId,
+                    ar::scene::Transform{before->position, before->rotation, before->scale},
+                    after->parentId,
+                    ar::scene::Transform{after->position, after->rotation, after->scale}});
+        }
+
+        // Step E: Delete parentId (removes parentId + child targetId subtree!).
+        {
+            const auto beforeSnap = session.captureSubtreeSnapshot(parentId);
+            REQUIRE(beforeSnap.has_value());
+            CHECK(beforeSnap->nodes.size() == 2u);
+            REQUIRE(session.removeNode(parentId).has_value());
+            history.recordDeleteSubtree(ar::app::DeleteSubtreeCommand{gen, parentId, *beforeSnap});
+            CHECK_FALSE(session.findSceneNode(parentId).has_value());
+            CHECK_FALSE(session.findSceneNode(targetId).has_value());
+        }
+
+        // Undo 1: Restore deleted subtree (parentId + targetId with original IDs & material
+        // override).
+        {
+            auto op = history.requestSceneOpUndo(gen);
+            REQUIRE(op.has_value());
+            REQUIRE(op->action == ar::app::SceneOpAction::RestoreSubtree);
+            auto restored = session.restoreSubtreeSnapshot(op->snapshot);
+            REQUIRE(restored.has_value());
+            std::vector<std::pair<std::uint64_t, std::uint32_t>> restoredMats;
+            for (const auto& n : op->snapshot.nodes) {
+                if (const auto m = session.findNodeMaterial(n.id)) {
+                    restoredMats.emplace_back(n.id, m->materialId);
+                }
+            }
+            history.onSceneOpResult(true, restoredMats);
+            REQUIRE(session.findSceneNode(parentId).has_value());
+            REQUIRE(session.findSceneNode(targetId).has_value());
+            CHECK(session.findSceneNode(targetId)->name == "EditedNode");
+            CHECK(session.findSceneNode(targetId)->parentId == parentId);
+            CHECK(
+                session.findNodeMaterial(targetId)->parameters.roughnessFactor ==
+                Catch::Approx(0.91F));
+        }
+
+        // Undo 2: Undo Reparent (restores original parent and localTransform).
+        {
+            auto op = history.requestSceneOpUndo(gen);
+            REQUIRE(op.has_value());
+            REQUIRE(op->action == ar::app::SceneOpAction::Reparent);
+            REQUIRE(
+                session
+                    .setNodeParent(op->objectId, op->parentId, ar::scene::ReparentMode::KeepLocal)
+                    .has_value());
+            REQUIRE(session.setNodeTransform(op->objectId, op->localTransform).has_value());
+            history.onSceneOpResult(true);
+            CHECK(session.findSceneNode(targetId)->parentId == origTarget->parentId);
+        }
+
+        // Undo 3: Undo Rename.
+        {
+            auto op = history.requestSceneOpUndo(gen);
+            REQUIRE(op.has_value());
+            REQUIRE(op->action == ar::app::SceneOpAction::Rename);
+            REQUIRE(session.renameNode(op->objectId, op->name).has_value());
+            history.onSceneOpResult(true);
+            CHECK(session.findSceneNode(targetId)->name == origTarget->name);
+        }
+
+        // Undo 4: Undo Transform.
+        {
+            const auto cur = session.findSceneNode(targetId);
+            auto trU = history.requestTransformUndo(&*cur, gen);
+            REQUIRE(trU.has_value());
+            auto applied = session.updateNodeTransform(trU->request);
+            REQUIRE(applied.has_value());
+            history.onTransformEditResult(true, *applied);
+            CHECK(
+                session.findSceneNode(targetId)->position[0] ==
+                Catch::Approx(origTarget->position[0]).margin(1e-3F));
+        }
+
+        // Undo 5: Undo Material override (remapped materialId works seamlessly after restore!).
+        {
+            const auto curMat = session.findNodeMaterial(targetId);
+            auto matU = history.requestUndo(&*curMat, gen);
+            REQUIRE(matU.has_value());
+            auto applied = session.updateNodeMaterial(matU->request);
+            REQUIRE(applied.has_value());
+            history.onMaterialEditResult(true, *applied);
+            CHECK(
+                session.findNodeMaterial(targetId)->parameters.roughnessFactor ==
+                Catch::Approx(origRoughness).margin(1e-3F));
+        }
+
+        // Save and reopen roundtrip confirms clean restored state.
+        const fs::path savedPath = temp.path / "unified_undo_saved.json";
+        REQUIRE(session.save(savedPath).has_value());
+        ar::runtime::StaticSceneSession reopened(showroomAssets, true);
+        REQUIRE(reopened.open(savedPath).has_value());
+        CHECK(reopened.findSceneNode(targetId)->name == origTarget->name);
+        CHECK(reopened.findSceneNode(targetId)->parentId == origTarget->parentId);
+        CHECK(
+            reopened.findNodeMaterial(targetId)->parameters.roughnessFactor ==
+            Catch::Approx(origRoughness).margin(1e-3F));
+
+        // F-key focus shortcut in EditorShell emits requestedFocusNode.
+        ar::app::EditorShell shell(ar::app::EditorShellConfig{});
+        REQUIRE(shell.buildFontAtlas().atlas.width > 0u);
+        shell.setSelection({gen, targetId});
+        ar::app::EditorFrameInput fi{};
+        fi.deltaSeconds = 1.0F / 60.F;
+        fi.windowInput = makeSteadyWindowInput(1280, 720);
+        fi.outline = &session.sceneOutline();
+        ar::platform::UiInputEvent fEv{};
+        fEv.kind = ar::platform::UiInputEvent::Kind::Key;
+        fEv.key = ar::platform::KeyCode::F;
+        fEv.pressed = true;
+        fi.windowInput.uiEvents.push_back(fEv);
+        const auto fAct = shell.tick(fi);
+        REQUIRE(fAct.requestedFocusNode.has_value());
+        CHECK(*fAct.requestedFocusNode == targetId);
+    }
 }

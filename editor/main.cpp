@@ -441,6 +441,21 @@ int wmain(int argc, wchar_t** argv) {
                 editorInput.assetRoot = *assetDir;
 
                 auto actions = editorShell->tick(editorInput);
+                if (actions.requestSaveAndExit) {
+                    if (sceneFile && !sceneFile->empty()) {
+                        static_cast<void>(editorShell->commitActiveMaterialPreview());
+                        static_cast<void>(editorShell->commitActiveTransformPreview());
+                        if (auto saved = (*session)->saveStaticScene(*sceneFile); !saved) {
+                            editorShell->notifySceneSaved(false, saved.error().message);
+                        } else {
+                            editorShell->notifySceneSaved(
+                                true, "Saved scene: " + pathToUtf8(sceneFile->filename()));
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
                 if (actions.requestExit) {
                     break;
                 }
@@ -534,6 +549,62 @@ int wmain(int argc, wchar_t** argv) {
                         editorShell->notifyMaterialEditResult(true, *edited);
                     }
                 }
+                const auto executeSceneOp = [&](const ar::app::SceneOpCommandDispatch& d,
+                                                const char* successLabel) {
+                    using ar::app::SceneOpAction;
+                    switch (d.action) {
+                    case SceneOpAction::Rename:
+                        if (auto ok = (*session)->renameNode(d.objectId, d.name); !ok) {
+                            editorShell->notifySceneOpResult(false, {}, ok.error().message);
+                        } else {
+                            editorShell->notifySceneOpResult(true);
+                            editorShell->setStatus(true, successLabel);
+                        }
+                        break;
+                    case SceneOpAction::Reparent:
+                        if (auto ok = (*session)->setNodeParent(
+                                d.objectId, d.parentId, ar::scene::ReparentMode::KeepLocal);
+                            !ok) {
+                            editorShell->notifySceneOpResult(false, {}, ok.error().message);
+                        } else if (auto trOk =
+                                       (*session)->setNodeTransform(d.objectId, d.localTransform);
+                                   !trOk) {
+                            editorShell->notifySceneOpResult(false, {}, trOk.error().message);
+                        } else {
+                            editorShell->notifySceneOpResult(true);
+                            editorShell->setStatus(true, successLabel);
+                        }
+                        break;
+                    case SceneOpAction::RemoveSubtree:
+                        if (auto ok = (*session)->removeNode(d.objectId); !ok) {
+                            editorShell->notifySceneOpResult(false, {}, ok.error().message);
+                        } else {
+                            if (editorShell->selection().objectId == d.objectId) {
+                                editorShell->setSelection(ar::app::EditorSelection{});
+                            }
+                            editorShell->notifySceneOpResult(true);
+                            editorShell->setStatus(true, successLabel);
+                        }
+                        break;
+                    case SceneOpAction::RestoreSubtree:
+                        if (auto restored = (*session)->restoreSubtreeSnapshot(d.snapshot);
+                            !restored) {
+                            editorShell->notifySceneOpResult(false, {}, restored.error().message);
+                        } else {
+                            std::vector<std::pair<std::uint64_t, std::uint32_t>> restoredMats;
+                            for (const auto& n : d.snapshot.nodes) {
+                                if (const auto mat = (*session)->findNodeMaterial(n.id)) {
+                                    restoredMats.emplace_back(n.id, mat->materialId);
+                                }
+                            }
+                            editorShell->notifySceneOpResult(true, restoredMats);
+                            editorShell->setSelection(
+                                ar::app::EditorSelection{restored->sceneGeneration, restored->id});
+                            editorShell->setStatus(true, successLabel);
+                        }
+                        break;
+                    }
+                };
                 if (actions.requestUndo) {
                     const auto target = editorShell->nextUndoTarget();
                     const std::uint64_t activeGen = (*session)->sceneOutline().sceneGeneration;
@@ -569,7 +640,7 @@ int wmain(int argc, wchar_t** argv) {
                             editorShell->notifyVisibilityEditResult(true);
                             editorShell->setStatus(true, "Undo applied");
                         }
-                    } else {
+                    } else if (target->kind == ar::app::EditorCommandTargetKind::Material) {
                         const auto targetSnap = (*session)->findNodeMaterial(target->objectId);
                         auto dispatch =
                             editorShell->beginUndo(targetSnap ? &*targetSnap : nullptr, activeGen);
@@ -582,6 +653,13 @@ int wmain(int argc, wchar_t** argv) {
                         } else {
                             editorShell->notifyMaterialEditResult(true, *edited);
                             editorShell->setStatus(true, "Undo applied");
+                        }
+                    } else {
+                        auto dispatch = editorShell->beginSceneOpUndo(activeGen);
+                        if (!dispatch) {
+                            editorShell->setStatus(false, dispatch.error());
+                        } else {
+                            executeSceneOp(*dispatch, "Undo applied");
                         }
                     }
                 }
@@ -620,7 +698,7 @@ int wmain(int argc, wchar_t** argv) {
                             editorShell->notifyVisibilityEditResult(true);
                             editorShell->setStatus(true, "Redo applied");
                         }
-                    } else {
+                    } else if (target->kind == ar::app::EditorCommandTargetKind::Material) {
                         const auto targetSnap = (*session)->findNodeMaterial(target->objectId);
                         auto dispatch =
                             editorShell->beginRedo(targetSnap ? &*targetSnap : nullptr, activeGen);
@@ -633,6 +711,13 @@ int wmain(int argc, wchar_t** argv) {
                         } else {
                             editorShell->notifyMaterialEditResult(true, *edited);
                             editorShell->setStatus(true, "Redo applied");
+                        }
+                    } else {
+                        auto dispatch = editorShell->beginSceneOpRedo(activeGen);
+                        if (!dispatch) {
+                            editorShell->setStatus(false, dispatch.error());
+                        } else {
+                            executeSceneOp(*dispatch, "Redo applied");
                         }
                     }
                 }
@@ -650,18 +735,34 @@ int wmain(int argc, wchar_t** argv) {
                         static_cast<void>((*session)->emitDiagnostic(errEv));
                         editorShell->setStatus(false, errEv.message);
                     } else {
+                        if (auto snap = (*session)->captureSubtreeSnapshot(spawned->id)) {
+                            editorShell->recordCreateSubtreeCommand(
+                                ar::app::CreateSubtreeCommand{
+                                    spawned->sceneGeneration, spawned->id, std::move(*snap)});
+                        } else {
+                            editorShell->markSceneDirty();
+                        }
                         editorShell->setSelection(
                             ar::app::EditorSelection{spawned->sceneGeneration, spawned->id});
-                        editorShell->markSceneDirty();
                         editorShell->setStatus(true, "Spawned: " + spawned->name);
                     }
                 }
                 if (actions.requestedNodeRename) {
                     const auto& req = *actions.requestedNodeRename;
+                    const auto beforeNode = (*session)->findSceneNode(req.objectId);
                     if (auto renamed = (*session)->renameNode(req.objectId, req.name); !renamed) {
                         editorShell->setStatus(false, renamed.error().message);
                     } else {
-                        editorShell->markSceneDirty();
+                        if (beforeNode) {
+                            editorShell->recordRenameCommand(
+                                ar::app::RenameNodeCommand{
+                                    renamed->sceneGeneration,
+                                    renamed->id,
+                                    beforeNode->name,
+                                    renamed->name});
+                        } else {
+                            editorShell->markSceneDirty();
+                        }
                         editorShell->setStatus(
                             true,
                             "Renamed #" + std::to_string(renamed->id) + " -> " +
@@ -673,38 +774,90 @@ int wmain(int argc, wchar_t** argv) {
                         !dup) {
                         editorShell->setStatus(false, dup.error().message);
                     } else {
+                        if (auto snap = (*session)->captureSubtreeSnapshot(dup->id)) {
+                            editorShell->recordCreateSubtreeCommand(
+                                ar::app::CreateSubtreeCommand{
+                                    dup->sceneGeneration, dup->id, std::move(*snap)});
+                        } else {
+                            editorShell->markSceneDirty();
+                        }
                         editorShell->setSelection(
                             ar::app::EditorSelection{dup->sceneGeneration, dup->id});
-                        editorShell->markSceneDirty();
                         editorShell->setStatus(true, "Duplicated: " + dup->name);
                     }
                 }
                 if (actions.requestedDeleteNode) {
                     const std::uint64_t targetId = *actions.requestedDeleteNode;
+                    const auto beforeSnap = (*session)->captureSubtreeSnapshot(targetId);
                     if (auto removed = (*session)->removeNode(targetId); !removed) {
                         editorShell->setStatus(false, removed.error().message);
                     } else {
+                        if (beforeSnap) {
+                            editorShell->recordDeleteSubtreeCommand(
+                                ar::app::DeleteSubtreeCommand{
+                                    beforeSnap->sceneGeneration, targetId, *beforeSnap});
+                        } else {
+                            editorShell->markSceneDirty();
+                        }
                         if (editorShell->selection().objectId == targetId) {
                             editorShell->setSelection(ar::app::EditorSelection{});
                         }
-                        editorShell->markSceneDirty();
                         editorShell->setStatus(true, "Deleted node #" + std::to_string(targetId));
                     }
                 }
                 if (actions.requestedNodeReparent) {
                     const auto& req = *actions.requestedNodeReparent;
+                    const auto beforeNode = (*session)->findSceneNode(req.objectId);
                     if (auto ok = (*session)->setNodeParent(
                             req.objectId, req.newParentId, ar::scene::ReparentMode::KeepWorld);
                         !ok) {
                         editorShell->setStatus(false, ok.error().message);
                     } else {
-                        editorShell->markSceneDirty();
+                        const auto afterNode = (*session)->findSceneNode(req.objectId);
+                        if (beforeNode && afterNode) {
+                            editorShell->recordReparentCommand(
+                                ar::app::ReparentNodeCommand{
+                                    afterNode->sceneGeneration,
+                                    req.objectId,
+                                    beforeNode->parentId,
+                                    ar::scene::Transform{
+                                        beforeNode->position,
+                                        beforeNode->rotation,
+                                        beforeNode->scale},
+                                    afterNode->parentId,
+                                    ar::scene::Transform{
+                                        afterNode->position,
+                                        afterNode->rotation,
+                                        afterNode->scale}});
+                        } else {
+                            editorShell->markSceneDirty();
+                        }
                         editorShell->setStatus(
                             true,
                             req.newParentId == ar::scene::kNoParent
                                 ? ("Moved #" + std::to_string(req.objectId) + " to Root")
                                 : ("Reparented #" + std::to_string(req.objectId) + " -> #" +
                                    std::to_string(req.newParentId)));
+                    }
+                }
+                if (actions.requestedFocusNode) {
+                    if (const auto targetNode =
+                            (*session)->findSceneNode(*actions.requestedFocusNode)) {
+                        ar::render::StaticCamera cam =
+                            (*session)->activeCamera().value_or(freeCamera->camera());
+                        const auto& q = cam.orientation; // (x, y, z, w)
+                        // Rotate local -Z forward vector by quaternion q.
+                        const float fx = -2.F * (q[0] * q[2] + q[3] * q[1]);
+                        const float fy = -2.F * (q[1] * q[2] - q[3] * q[0]);
+                        const float fz = -(1.F - 2.F * (q[0] * q[0] + q[1] * q[1]));
+                        constexpr float kFocusDistance = 3.2F;
+                        cam.position = {
+                            targetNode->worldMatrix[12] - fx * kFocusDistance,
+                            targetNode->worldMatrix[13] - fy * kFocusDistance,
+                            targetNode->worldMatrix[14] - fz * kFocusDistance};
+                        static_cast<void>(freeCamera->reset(cam));
+                        static_cast<void>((*session)->setCamera(cam));
+                        editorShell->setStatus(true, "Focused #" + std::to_string(targetNode->id));
                     }
                 }
                 if (actions.requestImportAssetsDir && sceneFile && !sceneFile->empty()) {

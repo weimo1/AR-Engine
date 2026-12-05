@@ -55,6 +55,10 @@ public:
     std::expected<SceneNodeDetails, core::Error>
     duplicateNode(std::uint64_t id, const Prepare& prepare);
     std::expected<void, core::Error> removeNode(std::uint64_t id, const Prepare& prepare);
+    [[nodiscard]] std::optional<SceneSubtreeSnapshot>
+    captureSubtreeSnapshot(std::uint64_t rootId) const;
+    std::expected<SceneNodeDetails, core::Error>
+    restoreSubtreeSnapshot(const SceneSubtreeSnapshot& snapshot, const Prepare& prepare);
     std::expected<void, core::Error> save(const std::filesystem::path&) const;
     [[nodiscard]] bool hasSession() const noexcept {
         return m_session != nullptr;

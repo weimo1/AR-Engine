@@ -91,6 +91,10 @@ public:
     duplicateNode(std::uint64_t id, const PrepareRender& prepareRender = {});
     [[nodiscard]] std::expected<void, StaticSceneError>
     removeNode(std::uint64_t id, const PrepareRender& prepareRender = {});
+    [[nodiscard]] std::optional<SceneSubtreeSnapshot>
+    captureSubtreeSnapshot(std::uint64_t rootId) const;
+    [[nodiscard]] std::expected<SceneNodeDetails, StaticSceneError> restoreSubtreeSnapshot(
+        const SceneSubtreeSnapshot& snapshot, const PrepareRender& prepareRender = {});
     [[nodiscard]] std::expected<void, StaticSceneError>
     setDirectionalLight(const scene::DirectionalLight& light);
 

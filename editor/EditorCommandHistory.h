@@ -26,6 +26,10 @@ enum class EditorCommandTargetKind {
     Material,
     Transform,
     Visibility,
+    Rename,
+    Reparent,
+    CreateSubtree,
+    DeleteSubtree,
 };
 
 struct UndoRedoTarget {
@@ -61,8 +65,60 @@ struct VisibilityEditCommand {
     bool afterCastShadows = true;
 };
 
-using EditorCommand =
-    std::variant<MaterialEditCommand, TransformEditCommand, VisibilityEditCommand>;
+struct RenameNodeCommand {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    std::string beforeName;
+    std::string afterName;
+};
+
+struct ReparentNodeCommand {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    std::uint64_t beforeParentId = scene::kNoParent;
+    scene::Transform beforeTransform{};
+    std::uint64_t afterParentId = scene::kNoParent;
+    scene::Transform afterTransform{};
+};
+
+struct CreateSubtreeCommand {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t rootId = 0u;
+    runtime::SceneSubtreeSnapshot snapshot{};
+};
+
+struct DeleteSubtreeCommand {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t rootId = 0u;
+    runtime::SceneSubtreeSnapshot snapshot{};
+};
+
+using EditorCommand = std::variant<
+    MaterialEditCommand,
+    TransformEditCommand,
+    VisibilityEditCommand,
+    RenameNodeCommand,
+    ReparentNodeCommand,
+    CreateSubtreeCommand,
+    DeleteSubtreeCommand>;
+
+enum class SceneOpAction {
+    Rename,
+    Reparent,
+    RemoveSubtree,
+    RestoreSubtree,
+};
+
+struct SceneOpCommandDispatch {
+    MaterialDispatchKind kind = MaterialDispatchKind::Undo;
+    SceneOpAction action = SceneOpAction::Rename;
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    std::string name;
+    std::uint64_t parentId = scene::kNoParent;
+    scene::Transform localTransform{};
+    runtime::SceneSubtreeSnapshot snapshot{};
+};
 
 struct ActiveMaterialPreview {
     std::uint64_t sceneGeneration = 0u;
@@ -175,6 +231,21 @@ public:
 
     void onVisibilityEditResult(bool succeeded) noexcept;
 
+    // --- Scene structure commands (Rename / Reparent / Spawn / Duplicate / Delete) ---
+    void recordRename(RenameNodeCommand cmd);
+    void recordReparent(ReparentNodeCommand cmd);
+    void recordCreateSubtree(CreateSubtreeCommand cmd);
+    void recordDeleteSubtree(DeleteSubtreeCommand cmd);
+
+    [[nodiscard]] std::expected<SceneOpCommandDispatch, std::string>
+    requestSceneOpUndo(std::uint64_t activeSceneGeneration);
+    [[nodiscard]] std::expected<SceneOpCommandDispatch, std::string>
+    requestSceneOpRedo(std::uint64_t activeSceneGeneration);
+    void onSceneOpResult(
+        bool succeeded,
+        const std::vector<std::pair<std::uint64_t, std::uint32_t>>& restoredMaterialIds =
+            {}) noexcept;
+
     void markDirty() noexcept {
         m_dirty = true;
     }
@@ -202,7 +273,7 @@ public:
     }
     [[nodiscard]] bool hasPendingDispatch() const noexcept {
         return m_pending.has_value() || m_pendingTransform.has_value() ||
-               m_pendingVisibility.has_value();
+               m_pendingVisibility.has_value() || m_pendingSceneOp.has_value();
     }
     [[nodiscard]] bool canUndo() const noexcept {
         return m_cursor > 0u && !hasPendingDispatch() && !hasAnyActivePreview();
@@ -240,6 +311,10 @@ private:
         MaterialDispatchKind kind = MaterialDispatchKind::SingleStepCommit;
         VisibilityEditCommand staged{};
     };
+    struct PendingSceneOpDispatch {
+        MaterialDispatchKind kind = MaterialDispatchKind::Undo;
+        SceneOpAction action = SceneOpAction::Rename;
+    };
 
     void pushCommand(EditorCommand command) noexcept;
 
@@ -252,6 +327,7 @@ private:
     std::optional<ActiveTransformPreview> m_transformPreview;
     std::optional<PendingTransformDispatch> m_pendingTransform;
     std::optional<PendingVisibilityDispatch> m_pendingVisibility;
+    std::optional<PendingSceneOpDispatch> m_pendingSceneOp;
     bool m_dirty = false;
 };
 

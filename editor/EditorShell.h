@@ -98,6 +98,7 @@ struct EditorFrameActions {
     bool pureViewportMode = false;
     bool modeChanged = false;
     bool requestExit = false;
+    bool requestSaveAndExit = false;
     bool wantCaptureKeyboard = false;
     bool wantCaptureMouse = false;
     bool cameraRoamActive = false;
@@ -129,6 +130,7 @@ struct EditorFrameActions {
     std::optional<std::uint64_t> requestedDuplicateNode;
     std::optional<std::uint64_t> requestedDeleteNode;
     std::optional<EditorNodeReparentRequest> requestedNodeReparent;
+    std::optional<std::uint64_t> requestedFocusNode;
     std::optional<std::filesystem::path> requestImportAssetsDir;
     bool requestResetCamera = false;
     std::optional<std::filesystem::path> requestSavePreset;
@@ -193,6 +195,18 @@ public:
         const std::optional<runtime::SceneNodeDetails>& resultingSnapshot,
         std::string errorMessage = {});
     void notifyVisibilityEditResult(bool succeeded, std::string errorMessage = {});
+    void recordRenameCommand(RenameNodeCommand cmd);
+    void recordReparentCommand(ReparentNodeCommand cmd);
+    void recordCreateSubtreeCommand(CreateSubtreeCommand cmd);
+    void recordDeleteSubtreeCommand(DeleteSubtreeCommand cmd);
+    [[nodiscard]] std::expected<SceneOpCommandDispatch, std::string>
+    beginSceneOpUndo(std::uint64_t activeSceneGeneration);
+    [[nodiscard]] std::expected<SceneOpCommandDispatch, std::string>
+    beginSceneOpRedo(std::uint64_t activeSceneGeneration);
+    void notifySceneOpResult(
+        bool succeeded,
+        const std::vector<std::pair<std::uint64_t, std::uint32_t>>& restoredMaterialIds = {},
+        std::string errorMessage = {});
     void notifySceneSaved(bool succeeded, std::string message = {});
     void markSceneDirty() noexcept;
     [[nodiscard]] bool isSceneDirty() const noexcept;
