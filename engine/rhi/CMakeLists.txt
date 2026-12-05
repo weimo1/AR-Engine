@@ -10,17 +10,9 @@ add_library(ar_rhi STATIC
     src/vulkan/core/RetireQueue.cpp
     src/vulkan/core/VulkanDevice.cpp
     src/vulkan/core/VulkanLoader.cpp
-    src/vulkan/OverlayDraw.cpp
-    src/vulkan/Presentation.cpp
-    src/vulkan/PresentationCapture.cpp
-    src/vulkan/RhiSession.cpp
-    src/vulkan/ViewportResources.cpp
     src/vulkan/binding/BindingSystem.cpp
     src/vulkan/binding/DescriptorHeapBackend.cpp
-    src/vulkan/binding/DescriptorHeapProbe.cpp
-    src/vulkan/binding/DescriptorHeapTable.cpp
     src/vulkan/binding/SetBindingBackend.cpp
-    src/vulkan/binding/SetBindingTable.cpp
     src/vulkan/execution/CommandContext.cpp
     src/vulkan/execution/GpuTimestampPool.cpp
     src/vulkan/execution/Swapchain.cpp
@@ -38,11 +30,6 @@ add_library(ar_rhi STATIC
     src/vulkan/resources/SpanAllocator.cpp
     src/vulkan/resources/TransientBufferPool.cpp
     src/vulkan/resources/TransientImagePool.cpp
-    src/vulkan/resources/DeviceResources.cpp
-    src/vulkan/resources/Transfers.cpp
-    src/vulkan/resources/GpuCull.cpp
-    src/vulkan/resources/StaticSceneDraw.cpp
-    src/vulkan/resources/StaticSceneIndirect.cpp
     src/vulkan/resources/Vma.cpp
 )
 

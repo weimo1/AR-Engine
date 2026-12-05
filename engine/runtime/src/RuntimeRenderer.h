@@ -13,10 +13,11 @@
 #include "render/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
 #include "rhi/EnvironmentUpload.h"
+#include "rhi/FrameOutput.h"
 #include "rhi/FrameTimings.h"
 #include "rhi/Overlay.h"
 #include "rhi/PresentationSpec.h"
-#include "rhi/RhiSession.h"
+#include "rhi/Query.h"
 #include "rhi/StaticSceneDraw.h"
 #include "runtime/RuntimeConfig.h"
 

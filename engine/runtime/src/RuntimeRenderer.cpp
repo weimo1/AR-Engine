@@ -477,10 +477,128 @@ bool RuntimeRenderer::supportsGpuDrivenDemo(
     }
 }
 
+std::optional<core::Error> validateQueryConfig(const rhi::QueryConfig& config) {
+    const auto validSpirv = [](const auto& words) {
+        return words.size() >= 5u && words.front() == 0x07230203u;
+    };
+    const std::uint32_t version = config.requestedApi;
+    const std::uint32_t major = (version >> 22u) & 0x7Fu;
+    const std::uint32_t minor = (version >> 12u) & 0x3FFu;
+    if (version == 0u || (version >> 29u) != 0u || major != 1u || minor > 4u) {
+        return makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "requested_api must name a valid Vulkan 1.x (<= 1.4) version");
+    }
+    if (config.createGraphicsDevice && version < rhi::makeApiVersion(1, 3)) {
+        return makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "a graphics device requires a Vulkan API request of at least 1.3");
+    }
+    if (config.enableSetBinding && config.enableDescriptorHeap) {
+        return makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "descriptor set binding and descriptor heap cannot be enabled together");
+    }
+    if (config.enableDescriptorHeap &&
+        (!config.createGraphicsDevice || version < rhi::kApiVersion1_4)) {
+        return makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "descriptor heap requires a Vulkan 1.4 graphics device");
+    }
+    if (config.enableDescriptorHeap && config.presentation &&
+        (!config.enableGBuffer || !config.enableStaticScene)) {
+        return makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "descriptor heap presentation requires GBuffer and static scene");
+    }
+    if (config.staticIndirect) {
+        const auto& si = *config.staticIndirect;
+        const bool badSpirv =
+            (!si.graphics.vertex.empty() && !validSpirv(si.graphics.vertex)) ||
+            (!si.graphics.fragment.empty() && !validSpirv(si.graphics.fragment)) ||
+            (!si.compute.empty() && !validSpirv(si.compute));
+        if (!config.enableGBuffer || !config.enableStaticScene || badSpirv) {
+            return makeError(
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "static indirect requires GBuffer, static scene and valid SPIR-V");
+        }
+    }
+    if (config.deferredLighting) {
+        const auto& lighting = *config.deferredLighting;
+        const bool badSpirv =
+            (!lighting.vertex.empty() && !validSpirv(lighting.vertex)) ||
+            (!lighting.directFragment.empty() && !validSpirv(lighting.directFragment)) ||
+            (!lighting.displayFragment.empty() && !validSpirv(lighting.displayFragment));
+        if (!config.enableGBuffer || badSpirv || !std::isfinite(lighting.exposureEV) ||
+            std::abs(lighting.exposureEV) > 16.F) {
+            return makeError(
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "deferred lighting requires GBuffer, valid SPIR-V and EV in [-16, 16]");
+        }
+        if (!lighting.skyboxFragment.empty() &&
+            (!lighting.environmentLighting || !validSpirv(lighting.skyboxFragment))) {
+            return makeError(
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "skybox pass requires environment lighting and valid fragment SPIR-V");
+        }
+        if (lighting.shadow) {
+            const auto& sh = *lighting.shadow;
+            const bool pow2 = sh.resolution >= 256u && sh.resolution <= 4096u &&
+                              (sh.resolution & (sh.resolution - 1u)) == 0u;
+            const bool hasLegacyIndirect =
+                config.staticIndirect.has_value() && !config.staticIndirect->compute.empty();
+            const bool badShadowSpirv =
+                (!sh.directVertex.empty() && !validSpirv(sh.directVertex)) ||
+                (hasLegacyIndirect && !validSpirv(sh.indirectVertex)) ||
+                (!sh.indirectVertex.empty() && !validSpirv(sh.indirectVertex));
+            if (!pow2 || badShadowSpirv || !std::isfinite(sh.normalBias) || sh.normalBias < 0.F ||
+                !std::isfinite(sh.depthBias) || sh.depthBias < 0.F ||
+                !std::isfinite(sh.pcfRadiusTexels) || sh.pcfRadiusTexels < 0.F) {
+                return makeError(
+                    core::ErrorCategory::InvalidArguments,
+                    core::ErrorStage::Validation,
+                    "invalid shadow map configuration");
+            }
+        }
+    }
+    if (config.presentationSpec && config.presentationSpec->buildDisplayPush) {
+        const auto probe = config.presentationSpec->buildDisplayPush(rhi::DisplayPushParams{});
+        if (probe.size > 20u) {
+            return makeError(
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "display push constant size exceeds 20-byte contract");
+        }
+    }
+    if (config.presentation &&
+        (!config.createGraphicsDevice || config.presentation->windowHandle == nullptr ||
+         config.presentation->width == 0u || config.presentation->height == 0u)) {
+        return makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "presentation requires a graphics device and a nonempty window");
+    }
+    return std::nullopt;
+}
+
 std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRenderer::open(
     const RuntimeConfig& config,
     const rhi::QueryConfig& query,
     core::DiagnosticSession& diagnostics) {
+    if (auto invalid = validateQueryConfig(query)) {
+        rhi::QueryFailure failure{};
+        failure.error = std::move(*invalid);
+        failure.report.result = resultKindFor(failure.error.category);
+        return std::unexpected(std::move(failure));
+    }
     auto impl = std::make_unique<Impl>();
     impl->diagnostics = &diagnostics;
     impl->query = query;

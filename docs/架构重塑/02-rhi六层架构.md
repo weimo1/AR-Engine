@@ -12,11 +12,11 @@
 
 | 现存文件 | 实测问题 | 结构性危害 |
 | --- | --- | --- |
-| [RhiSession.h](../../engine/rhi/include/rhi/RhiSession.h)（303 行）与 [RhiSession.cpp](../../engine/rhi/src/vulkan/RhiSession.cpp)（~2,832 行） | `QueryConfig` 塞满 `enableStaticScene`、`enableGBuffer`、`deferredLighting`、`staticIndirect`、`overlayShaders` 等业务开关；`RhiSession` 直接暴露 `replaceStaticScene`、`setDirectionalLighting`、`setExposureEV`、`setDebugView`、`replaceEnvironment`、`uploadOverlayFont` | RHI 沦为“全引擎上帝后端”，任何上层渲染特性变化都直接侵入 RHI 公开契约 |
+| `RhiSession.h`（303 行）与 `RhiSession.cpp`（~2,832 行） | `QueryConfig` 塞满 `enableStaticScene`、`enableGBuffer`、`deferredLighting`、`staticIndirect`、`overlayShaders` 等业务开关；`RhiSession` 直接暴露 `replaceStaticScene`、`setDirectionalLighting`、`setExposureEV`、`setDebugView`、`replaceEnvironment`、`uploadOverlayFont` | RHI 沦为“全引擎上帝后端”，任何上层渲染特性变化都直接侵入 RHI 公开契约 |
 | [DescriptorHeapLayout.h](../../engine/rhi/src/vulkan/binding/DescriptorHeapLayout.h) | 硬编码 `kHeapSceneImageLimit`、`kHeapEnvironmentImageBase`、`kHeapShadowImageBase`、`kHeapOverlayFontImage`、`kHeapLightingBufferBase` 等业务槽位偏移 | 每新增一个 Pass（如 Bloom/GTAO/CSM），都必须手工修改 RHI 内部偏移算术，极易越界错位 |
 | `PresentationGraph.h` 与 `vulkan/passes/`（已于 P4c-2 清退） | RHI 定义了写死的 `PresentationImage` / `PresentationPass` 枚举并持有全部 6 个效果 Pass 的录制代码 | `ar_render` 失去执行权，RenderGraph 退化为静态枚举校验壳 |
 | [FrameTimings.h](../../engine/rhi/include/rhi/FrameTimings.h) | `GpuFrameTimings` 硬编码 `shadowMs`、`geometryMs`、`lightingMs`、`skyboxMs`、`displayMs`、`overlayMs` 字段 | RHI 强耦合具体渲染管线阶段，新增 Pass 无法自动接入 GPU 计时 |
-| [Buffer.h](../../engine/rhi/include/rhi/Buffer.h) / [Image.h](../../engine/rhi/include/rhi/Image.h) / [Transfers.cpp](../../engine/rhi/src/vulkan/resources/Transfers.cpp) | `ImageDesc` 仅支持单 mip/单层 RGBA8；`BufferDesc` 缺少 `Usage` 位标志；每次上传单独分配 staging 并同步等上一笔 fence | 无法支撑通用 RenderTarget、HDR/Depth/Cube/Mipmap 与高频增量每帧上传 |
+| [Buffer.h](../../engine/rhi/include/rhi/Buffer.h) / [Image.h](../../engine/rhi/include/rhi/Image.h) / `Transfers.cpp`（已于 T102 清退） | `ImageDesc` 仅支持单 mip/单层 RGBA8；`BufferDesc` 缺少 `Usage` 位标志；每次上传单独分配 staging 并同步等上一笔 fence | 无法支撑通用 RenderTarget、HDR/Depth/Cube/Mipmap 与高频增量每帧上传 |
 
 ### 1.2 横向参考取舍（借鉴 Chord/Flower 实用封装 vs AR Engine 更优抽象）
 

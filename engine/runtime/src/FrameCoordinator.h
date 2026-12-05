@@ -11,7 +11,6 @@ class AssetCoordinator;
 // Explicit single-Vulkan routing, not a generic backend abstraction. Borrowed for one call.
 struct FrameBackend {
     RuntimeRenderer* modern;
-    rhi::RhiSession* legacy;
 };
 struct FrameSettings {
     float exposureEV = 0;

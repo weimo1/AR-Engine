@@ -5,7 +5,7 @@
 
 #include "core/Diagnostics.h"
 #include "platform/Window.h"
-#include "rhi/RhiSession.h"
+#include "rhi/Query.h"
 
 namespace ar::runtime {
 

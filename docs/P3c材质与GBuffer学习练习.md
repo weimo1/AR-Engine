@@ -2,7 +2,7 @@
 
 ## 第一段：一次场景切换
 
-以已交付的 T24 静态场景为实例。先看 [P3b 时序与所有权](../openspec/changes/p3b-static-scene-assets/design.md)，然后从 [RuntimeSession 公开接口](../engine/runtime/include/runtime/RuntimeSession.h) 跟到 [打开场景入口](../engine/runtime/src/RuntimeSession.cpp)，再沿 [渲染提交](../engine/render/src/StaticSceneRenderer.cpp) 和 [呈现切换](../engine/rhi/src/vulkan/Presentation.cpp) 查清：
+以已交付的 T24 静态场景为实例。先看 [P3b 时序与所有权](../openspec/changes/p3b-static-scene-assets/design.md)，然后从 [RuntimeSession 公开接口](../engine/runtime/include/runtime/RuntimeSession.h) 跟到 [打开场景入口](../engine/runtime/src/RuntimeSession.cpp)，再沿 [渲染提交](../engine/render/src/StaticSceneRenderer.cpp) 和旧 `Presentation.cpp`（已于 T102 清退）查清：
 
 1. 谁持有候选 CPU 场景、活跃 GPU 绘制列表和共享网格？
 2. 为什么纹理上传完成与旧帧使用完成是两个不同的条件？
@@ -10,7 +10,7 @@
 
 ## 第二段：同步调用如何建立在异步接口之上
 
-从 [RHI 公开接口](../engine/rhi/include/rhi/RhiSession.h) 找到 `uploadImage`、`TransferToken`、`pollTransfer` 和 `waitTransfer`。结合 [传输实现](../engine/rhi/src/vulkan/resources/Transfers.cpp) 与 [同步纹理创建](../engine/rhi/src/vulkan/resources/DeviceResources.cpp)，区分提交成功、GPU 完成和资源就绪。设想把加载改为后台进行，再说明谁轮询、何时允许切换、在途资源还要保留多久。
+从旧 `RhiSession.h`（已于 T102 清退）找到 `uploadImage`、`TransferToken`、`pollTransfer` 和 `waitTransfer`。结合旧 `Transfers.cpp` 与 `DeviceResources.cpp`（已于 T102 清退），区分提交成功、GPU 完成和资源就绪。设想把加载改为后台进行，再说明谁轮询、何时允许切换、在途资源还要保留多久。
 
 ## 第三段：T27 GBuffer
 

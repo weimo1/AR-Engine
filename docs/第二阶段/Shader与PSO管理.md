@@ -12,7 +12,7 @@
 
 ## 2. 当前 PSO 管理的起点
 
-现有原 `Presentation::createGraphicsPipeline`（`PresentationPasses.cpp`）按 PipelineKind 构建效果管线；原 `ShadowPass.cpp` 与 [OverlayDraw](../../engine/rhi/src/vulkan/OverlayDraw.cpp) 各有创建入口。图形创建调用传入 VK_NULL_HANDLE 作为 pipelineCache。当前有实际 VkPipeline 对象与重建/关闭处理，但本轮未发现统一的管线对象查找和磁盘 VkPipelineCache 管理。
+现有原 `Presentation::createGraphicsPipeline`（`PresentationPasses.cpp`）按 PipelineKind 构建效果管线；原 `ShadowPass.cpp` 与 `OverlayDraw`（已于 T102 清退） 各有创建入口。图形创建调用传入 VK_NULL_HANDLE 作为 pipelineCache。当前有实际 VkPipeline 对象与重建/关闭处理，但本轮未发现统一的管线对象查找和磁盘 VkPipelineCache 管理。
 
 PSO 表达 Shader 阶段及其绘制或计算所需状态。在 Vulkan 中对应图形、计算等 VkPipeline。本文首批覆盖现有 Graphics 与 Compute，后续 Mesh/RayTracing 用独立描述扩展。
 

@@ -39,7 +39,7 @@ PassCollector 的虚接口和类型注册服务于它自己的生命周期。AR 
 
 旧版 `engine/render/src/passes/GBufferPass.cpp` 与 `engine/rhi/src/vulkan/passes/GBufferPass.cpp` 曾分别承担资源声明与 `Presentation::recordGeometryPass` 录制（已于 Phase 4c-2 清退并迁入自治 `GBufferPassNode.cpp`）。当前按效果拆文件提高了可定位性，但多个录制函数仍共同访问 Presentation 的效果状态。
 
-[Presentation](../engine/rhi/src/vulkan/Presentation.h) 同时持有灯光、天空、阴影的管线/布局和资源，createGraphicsPipeline 等入口仍按 PipelineKind 识别效果。新增 Pass 容易同时修改 render 规划器、RHI 效果枚举、Presentation 字段及录制分支。建议以新增一个全屏效果时需要改动的文件集合衡量本次收口效果。
+`Presentation`（已于 T102 清退）同时持有灯光、天空、阴影的管线/布局和资源，createGraphicsPipeline 等入口仍按 PipelineKind 识别效果。新增 Pass 容易同时修改 render 规划器、RHI 效果枚举、Presentation 字段及录制分支。建议以新增一个全屏效果时需要改动的文件集合衡量本次收口效果。
 
 ## 3. 目标命令与资源边界
 

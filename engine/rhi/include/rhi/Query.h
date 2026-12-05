@@ -1,17 +1,91 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "core/Diagnostics.h"
 #include "core/Error.h"
 #include "rhi/Capabilities.h"
+#include "rhi/FrameOutput.h"
 #include "rhi/LoaderSource.h"
+#include "rhi/Overlay.h"
+#include "rhi/PresentationSpec.h"
+#include "rhi/StaticSceneDraw.h"
 
 namespace ar::rhi {
+
+struct TriangleShaders {
+    std::vector<std::uint32_t> vertex;
+    std::vector<std::uint32_t> fragment;
+};
+
+struct StaticIndirectShaders {
+    TriangleShaders graphics;
+    std::vector<std::uint32_t> compute;
+    std::uint32_t capacity = UINT32_MAX;
+    StaticCullMode cullMode = StaticCullMode::GpuCompute;
+    CpuFrustumCullFn cpuCull = nullptr;
+    bool readIndirectCounts = false;
+};
+
+struct ShadowMapConfig {
+    std::vector<std::uint32_t> directVertex;
+    std::vector<std::uint32_t> indirectVertex;
+    std::uint32_t resolution = 2048u;
+    float normalBias = 0.02F;
+    float depthBias = 0.0005F;
+    float pcfRadiusTexels = 1.0F;
+};
+
+struct DeferredLighting {
+    std::vector<std::uint32_t> vertex;
+    std::vector<std::uint32_t> directFragment;
+    std::vector<std::uint32_t> displayFragment;
+    float exposureEV = 0.F;
+    bool environmentLighting = false;
+    std::optional<ShadowMapConfig> shadow;
+    // Optional Reverse-Z skybox fragment shader (reuses vertex = fullscreen.vert).
+    std::vector<std::uint32_t> skyboxFragment{};
+};
+
+struct GpuDrivenInput {
+    std::vector<std::byte> planes;
+    std::vector<std::byte> objects;
+    std::vector<std::uint32_t> compute;
+    std::vector<float> positions;
+};
+
+// Runtime startup configuration shared between device-less capability queries and graphics
+// presentation. Query mode (inspect / require-product / development) is runtime policy.
+struct QueryConfig {
+    std::optional<GpuDrivenInput> gpuDriven;
+    LoaderSource loader = SystemLoader{};
+    std::uint32_t requestedApi = kApiVersion1_4;
+    DeviceSelection device = FirstEnumerated{};
+    // Optional device extensions the caller requires. A missing entry only clears the
+    // required_capabilities_supported judgment; product eligibility is runtime's decision.
+    std::vector<std::string> requiredDeviceExtensions;
+    bool createGraphicsDevice = false;
+    // Opt-in for a Vulkan 1.4 graphics device. Unsupported requests fail explicitly.
+    bool enableDescriptorHeap = false;
+    std::optional<Win32Presentation> presentation;
+    std::optional<TriangleShaders> triangleShaders;
+    bool enableScreenshot = false;
+    bool enableSetBinding = false;
+    bool enableSetBindingSample = false;
+    bool verifyBindingRetirement = false;
+    bool enableStaticScene = false;
+    bool enableGBuffer = false;
+    std::optional<DeferredLighting> deferredLighting;
+    std::optional<PresentationSpec> presentationSpec;
+    std::optional<StaticIndirectShaders> staticIndirect;
+    std::optional<OverlayShaders> overlayShaders;
+};
 
 // Narrow device-less Vulkan capability query request (zero rendering or presentation switches).
 struct CapabilityQuery {

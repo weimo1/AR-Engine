@@ -28,7 +28,7 @@
 #include "render/DirectionalShadow.h"
 #include "render/EnvironmentLighting.h"
 #include "render/PresentationSpec.h"
-#include "rhi/RhiSession.h"
+#include "rhi/Query.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/RuntimeSession.h"
 

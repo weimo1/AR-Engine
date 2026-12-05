@@ -31,7 +31,7 @@
 #include "render/PresentationSpec.h"
 #include "render/StaticSceneRenderer.h"
 #include "rhi/Capabilities.h"
-#include "rhi/RhiSession.h"
+#include "rhi/Query.h"
 #include "RuntimeRenderer.h"
 #include "FrameCoordinator.h"
 #include "runtime/RuntimeConfig.h"
@@ -1377,22 +1377,24 @@ TEST_CASE(
             return query;
         };
 
+        const runtime::RuntimeConfig dummyRuntime{};
         auto bothModes = makeBase();
         bothModes.enableSetBinding = true;
-        auto opened = rhi::RhiSession::open(bothModes, **diagnostics);
+        auto opened =
+            runtime::detail::RuntimeRenderer::open(dummyRuntime, bothModes, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
         auto oldApi = makeBase();
         oldApi.requestedApi = rhi::makeApiVersion(1, 3);
-        opened = rhi::RhiSession::open(oldApi, **diagnostics);
+        opened = runtime::detail::RuntimeRenderer::open(dummyRuntime, oldApi, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
         auto noGBuffer = makeBase();
         noGBuffer.enableGBuffer = false;
         noGBuffer.presentationSpec.reset();
-        opened = rhi::RhiSession::open(noGBuffer, **diagnostics);
+        opened = runtime::detail::RuntimeRenderer::open(dummyRuntime, noGBuffer, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
@@ -1400,7 +1402,7 @@ TEST_CASE(
         noStaticScene.enableStaticScene = false;
         noStaticScene.enableGBuffer = false;
         noStaticScene.presentationSpec.reset();
-        opened = rhi::RhiSession::open(noStaticScene, **diagnostics);
+        opened = runtime::detail::RuntimeRenderer::open(dummyRuntime, noStaticScene, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
@@ -1409,7 +1411,8 @@ TEST_CASE(
         auto badIndirectShader = makeBase();
         badIndirectShader.staticIndirect =
             rhi::StaticIndirectShaders{{dummySpirv, {0x12345678u}}, dummySpirv, UINT32_MAX};
-        opened = rhi::RhiSession::open(badIndirectShader, **diagnostics);
+        opened =
+            runtime::detail::RuntimeRenderer::open(dummyRuntime, badIndirectShader, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
@@ -1417,7 +1420,8 @@ TEST_CASE(
         badDeferredNoGBuffer.enableGBuffer = false;
         badDeferredNoGBuffer.deferredLighting =
             rhi::DeferredLighting{dummySpirv, dummySpirv, dummySpirv, 0.F, false};
-        opened = rhi::RhiSession::open(badDeferredNoGBuffer, **diagnostics);
+        opened = runtime::detail::RuntimeRenderer::open(
+            dummyRuntime, badDeferredNoGBuffer, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
@@ -1430,7 +1434,8 @@ TEST_CASE(
                 data.size = 24u;
                 return data;
             };
-        opened = rhi::RhiSession::open(oversizedHeapDisplayPush, **diagnostics);
+        opened = runtime::detail::RuntimeRenderer::open(
+            dummyRuntime, oversizedHeapDisplayPush, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
@@ -1443,7 +1448,7 @@ TEST_CASE(
             0.F,
             false,
             rhi::ShadowMapConfig{dummySpirv, {}, 32u}};
-        opened = rhi::RhiSession::open(badShadowRes, **diagnostics);
+        opened = runtime::detail::RuntimeRenderer::open(dummyRuntime, badShadowRes, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
@@ -1457,7 +1462,8 @@ TEST_CASE(
             0.F,
             false,
             rhi::ShadowMapConfig{dummySpirv, {}, 1024u}};
-        opened = rhi::RhiSession::open(badShadowIndirectMissing, **diagnostics);
+        opened = runtime::detail::RuntimeRenderer::open(
+            dummyRuntime, badShadowIndirectMissing, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
@@ -1469,7 +1475,7 @@ TEST_CASE(
             0.F,
             false,
             rhi::ShadowMapConfig{dummySpirv, {}, 1024u, -0.01F}};
-        opened = rhi::RhiSession::open(badShadowBias, **diagnostics);
+        opened = runtime::detail::RuntimeRenderer::open(dummyRuntime, badShadowBias, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
@@ -4367,23 +4373,7 @@ TEST_CASE("Triangle modern and legacy presentation have identical pixels", "[sam
     REQUIRE(diagnostics);
     runtime::detail::FrameCoordinator window;
     REQUIRE(window.openWindow(config, config.query));
-    std::vector<std::uint8_t> legacyPixels;
-    {
-        auto old = rhi::RhiSession::open(config.query, **diagnostics);
-        REQUIRE(old);
-        for (int frame = 0; frame < 4; ++frame) {
-            rhi::FrameScreenshot image;
-            REQUIRE((*old)->presentFrame(128, 80, &image));
-            if (frame == 0) {
-                legacyPixels = image.rgba;
-            } else {
-                CHECK(std::ranges::equal(image.rgba, legacyPixels));
-            }
-        }
-        REQUIRE((*old)->close().resourcesReleased);
-    }
-    REQUIRE(legacyPixels.size() == 128u * 80u * 4u);
-    CHECK(legacyPixels[(40u * 128u + 64u) * 4u] > legacyPixels[0]);
+    std::vector<std::uint8_t> firstFramePixels;
     {
         auto modern = runtime::detail::RuntimeRenderer::open(config, config.query, **diagnostics);
         REQUIRE(modern);
@@ -4394,10 +4384,16 @@ TEST_CASE("Triangle modern and legacy presentation have identical pixels", "[sam
             params.height = 80;
             params.screenshot = &image;
             REQUIRE((*modern)->presentFrame(params));
-            CHECK(std::ranges::equal(image.rgba, legacyPixels));
+            if (frame == 0) {
+                firstFramePixels = image.rgba;
+            } else {
+                CHECK(std::ranges::equal(image.rgba, firstFramePixels));
+            }
         }
         REQUIRE((*modern)->close().resourcesReleased);
     }
+    REQUIRE(firstFramePixels.size() == 128u * 80u * 4u);
+    CHECK(firstFramePixels[(40u * 128u + 64u) * 4u] > firstFramePixels[0]);
     window.closeWindow({});
     diagnostics->reset();
     std::ifstream events(root / "triangle-entry-parity" / "events.jsonl");

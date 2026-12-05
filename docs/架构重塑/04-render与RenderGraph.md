@@ -96,7 +96,7 @@ flowchart LR
 2. **分帧槽（Per-Frame-Slot）GPU SSBO + 增量脏区间追踪**：
    - 为在途帧窗口（`kFramesInFlight = 2` 或 `3`）各自维护一份持久化映射或 DeviceLocal 实例 SSBO 槽位（`instanceBuffers[slot]`）。
    - `InstanceTable` 维护轻量脏位图/脏区间队列（每个脏槽记录 `dirtyFrameMask` 覆盖全部在途帧槽，确保即使 2 帧前某槽未同步也会补齐）。
-   - 当前帧槽的最后读者已完成后，合并待同步区间并上传，以提交成功为该槽消费版本的依据。当前 [实例 ABI](../../engine/rhi/src/vulkan/resources/StaticSceneIndirect.cpp) 为 160B，包含变换、法线、世界包围盒和绘制索引；一个移动操作可能同时改变多个区间。记录上传区间与字节数，按实际 DTO 验收。
+   - 当前帧槽的最后读者已完成后，合并待同步区间并上传，以提交成功为该槽消费版本的依据。原 `StaticSceneIndirect.cpp`（已于 T102 清退）实例 ABI 为 160B，包含变换、法线、世界包围盒和绘制索引；一个移动操作可能同时改变多个区间。记录上传区间与字节数，按实际 DTO 验收。
    - 当实例数超过当前缓冲容量时，按 2× 几何扩容创建新 SSBO 并全量同步一次，旧缓冲经 `rhi::RetireQueue` 在安全帧后回收。
 
 ### 3.2 `MeshPool`、`MaterialPool` 与 `EnvironmentPool`

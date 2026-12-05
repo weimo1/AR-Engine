@@ -75,7 +75,7 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
             core::ErrorStage::Capability,
             "this runtime session has no active window"));
     }
-    if (!backend.modern && !backend.legacy) {
+    if (!backend.modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
@@ -108,25 +108,18 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
         }
     }
     const auto presented = [&]() {
-        if (backend.modern) {
-            detail::FrameParams params{};
-            params.width = static_cast<std::uint32_t>(size.width);
-            params.height = static_cast<std::uint32_t>(size.height);
-            params.camera = scenes.published().camera;
-            params.lighting = scenes.published().lighting;
-            params.exposureEV = m_settings.exposureEV;
-            params.debugView = m_settings.debugView;
-            params.outputMode = m_settings.outputMode;
-            params.sky = assets.sky();
-            params.overlay = overlay;
-            params.screenshot = screenshot;
-            return backend.modern->presentFrame(params);
-        }
-        return backend.legacy->presentFrame(
-            static_cast<std::uint32_t>(size.width),
-            static_cast<std::uint32_t>(size.height),
-            screenshot,
-            overlay);
+        detail::FrameParams params{};
+        params.width = static_cast<std::uint32_t>(size.width);
+        params.height = static_cast<std::uint32_t>(size.height);
+        params.camera = scenes.published().camera;
+        params.lighting = scenes.published().lighting;
+        params.exposureEV = m_settings.exposureEV;
+        params.debugView = m_settings.debugView;
+        params.outputMode = m_settings.outputMode;
+        params.sky = assets.sky();
+        params.overlay = overlay;
+        params.screenshot = screenshot;
+        return backend.modern->presentFrame(params);
     }();
     if (!presented) {
         if (presented.error().stage != core::ErrorStage::Validation) {

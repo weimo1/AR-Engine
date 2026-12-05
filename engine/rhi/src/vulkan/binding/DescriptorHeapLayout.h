@@ -6,7 +6,8 @@
 #include <limits>
 #include <optional>
 
-#include "rhi/RhiSession.h"
+#include "core/Error.h"
+#include "rhi/Capabilities.h"
 
 namespace ar::rhi::detail {
 

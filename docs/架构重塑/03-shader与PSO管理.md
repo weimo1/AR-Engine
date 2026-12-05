@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **CPU / GLSL 布局双份维护** | [static_scene_types.glsl](../../shaders/common/static_scene_types.glsl) 与 C++ 侧手工镜像结构体 | 建立 `shaders/shared/` C++/GLSL 双编译单一真源 GPU DTO + 构建期 `SPIRV-Reflect` 偏移/步幅/绑定自动校验 |
 | **应用层手读 `.spv` 塞进 RHI** | `QueryConfig` 里的 `deferredLighting`、`staticIndirect`、`overlayShaders` 直接传 `std::vector<uint32_t>` | 全部收口至 `rhi::ShaderLibrary`，Pass 仅凭逻辑 `ShaderId`（`core::NameId`）获取 `ShaderHandle` |
-| **硬编码 `PipelineKind` 与零缓存** | 原 `PresentationPasses.cpp`、`ShadowPass.cpp`、[OverlayDraw.cpp](../../engine/rhi/src/vulkan/OverlayDraw.cpp) 各自调 `vkCreateGraphicsPipelines(..., VK_NULL_HANDLE, ...)` | 废除 `PipelineKind`；统一由 `PipelineCache` 基于规范化值结构体 `GraphicsPipelineDesc` / `ComputePipelineDesc` 查表复用，并接入持久化 `DriverPipelineCache` |
+| **硬编码 `PipelineKind` 与零缓存** | 原 `PresentationPasses.cpp`、`ShadowPass.cpp`、`OverlayDraw.cpp`（已于 T102 清退）各自调 `vkCreateGraphicsPipelines(..., VK_NULL_HANDLE, ...)` | 废除 `PipelineKind`；统一由 `PipelineCache` 基于规范化值结构体 `GraphicsPipelineDesc` / `ComputePipelineDesc` 查表复用，并接入持久化 `DriverPipelineCache` |
 | **无构建期接口守卫** | [ArShaders.cmake](../../cmake/ArShaders.cmake) 当前仅跑 `glslc` → `spirv-val`，未校验绑定槽与 PushConstant 契约 | 扩展构建管线增加 `SPIRV-Reflect` 阶段，产出伴生接口元数据 `.armeta` 与内容哈希 `contentHash64`，违规在编译期即拦截 |
 
 ### 继承约束

@@ -4,7 +4,7 @@
 
 ## 当前代码与拆分
 
-当前 [Presentation](../../engine/rhi/src/vulkan/Presentation.h) 的 SwapchainResources 持有按帧槽的 GBuffer/HDR，OverlayDraw 采样字体且 OverlayDrawCommand 没有纹理字段。建议调整为下列私有对象，按实际所有权拆文件。
+当前 `Presentation`（已于 T102 清退）的 SwapchainResources 持有按帧槽的 GBuffer/HDR，OverlayDraw 采样字体且 OverlayDrawCommand 没有纹理字段。建议调整为下列私有对象，按实际所有权拆文件。
 
 | 代码位置 | 内容 |
 | --- | --- |

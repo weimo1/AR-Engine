@@ -73,23 +73,6 @@ set(AR_REQUIRED_RHI_CASES
     rhi-loader-unavailable
     rhi-loader-symbol-missing
     rhi-device-none
-    rhi-device-create
-    rhi-device-vulkan14-heap
-    rhi-vma-buffer
-    rhi-vma-image-view
-    rhi-upload-readback
-    rhi-resource-retirement
-    rhi-upload-retirement
-    rhi-set-binding-limits
-    rhi-descriptor-heap-layout
-    rhi-descriptor-heap-readback
-    rhi-descriptor-heap-retirement
-    rhi-set-binding-retirement
-    rhi-gpu-culling-reference
-    rhi-set-binding-device
-    rhi-device-enhanced-unavailable
-    rhi-device-missing-feature
-    rhi-device-selection
     rhi-device-index-out-of-range
     rhi-api-version-unsupported
     rhi-api-variant-unsupported
@@ -173,9 +156,7 @@ foreach(case IN LISTS AR_REQUIRED_RHI_CASES)
     )
 endforeach()
 
-set_tests_properties(rhi-device-create rhi-device-vulkan14-heap rhi-vma-buffer rhi-vma-image-view
-    PROPERTIES LABELS gpu TIMEOUT 30)
-set_tests_properties(rhi-upload-readback rhi-upload-retirement rhi-set-binding-device rhi-gpu-culling-reference rhi-descriptor-heap-readback rhi-descriptor-heap-retirement rhi-device-caps-immutable rhi-queue-timeline-sync-point rhi-resource-multimip-and-view-cache rhi-sampler-presets-dedup rhi-image-destroy-cascade-views rhi-transient-pool-reuse-and-ttl rhi-staging-ring-wrap rhi-async-uploader-cross-queue-sync rhi-readback-async-poll rhi-binding-set-and-heap-parity rhi-binding-slot-retire-no-hazard rhi-cmd-offscreen-compute-and-graphics rhi-gpu-timings-dynamic-passes rhi-swapchain-resize-no-leak rhi-format-features-and-access rhi-shader-library-load-and-route rhi-shader-validator-mismatch-reject rhi-pipeline-dynamic-viewport-no-rebuild rhi-driver-cache-roundtrip rhi-driver-cache-corrupt-and-mismatch-fallback rhi-pipeline-hot-reload-retire-safety PROPERTIES LABELS gpu TIMEOUT 45
+set_tests_properties(rhi-device-caps-immutable rhi-queue-timeline-sync-point rhi-resource-multimip-and-view-cache rhi-sampler-presets-dedup rhi-image-destroy-cascade-views rhi-transient-pool-reuse-and-ttl rhi-staging-ring-wrap rhi-async-uploader-cross-queue-sync rhi-readback-async-poll rhi-binding-set-and-heap-parity rhi-binding-slot-retire-no-hazard rhi-cmd-offscreen-compute-and-graphics rhi-gpu-timings-dynamic-passes rhi-swapchain-resize-no-leak rhi-format-features-and-access rhi-shader-library-load-and-route rhi-shader-validator-mismatch-reject rhi-pipeline-dynamic-viewport-no-rebuild rhi-driver-cache-roundtrip rhi-driver-cache-corrupt-and-mismatch-fallback rhi-pipeline-hot-reload-retire-safety PROPERTIES LABELS gpu TIMEOUT 45
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 set(AR_REQUIRED_RUNTIME_CASES
@@ -392,8 +373,6 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_rhi_presentation_spec.cpp
     public_headers/header_rhi_frame_output.cpp
     public_headers/header_rhi_query.cpp
-    public_headers/header_rhi_session.cpp
-    public_headers/header_rhi_verification.cpp
     public_headers/header_runtime_config.cpp
     public_headers/header_runtime_environment_types.cpp
     public_headers/header_runtime_observation_settings.cpp

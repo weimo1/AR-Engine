@@ -21,12 +21,10 @@
 #include "render/DirectionalShadow.h"
 #include "render/EnvironmentLighting.h"
 #include "render/PresentationSpec.h"
-#include "render/StaticSceneRenderer.h"
 #include "render/ViewPreparation.h"
 #include "render/StaticSceneVisibility.h"
 #include "rhi/Capabilities.h"
 #include "rhi/Query.h"
-#include "rhi/RhiSession.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/StaticSceneSession.h"
 
@@ -99,70 +97,12 @@ std::optional<core::Error> validateModeRequest(const RuntimeConfig& config) {
         core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, "unknown query mode");
 }
 
-// Only this fully enumerated legacy presentation slice has an equivalent Graph path.
-// Query-only, fixture and rendering demonstrations retain their existing validation entry.
-bool modernTriangle(const rhi::QueryConfig& query, bool permitStaticScene = false) {
-    const auto valid = [](const auto& words) {
-        return words.size() >= 5 && words.front() == 0x07230203u;
-    };
-    return std::holds_alternative<rhi::SystemLoader>(query.loader) && query.presentation &&
-           query.createGraphicsDevice && query.triangleShaders &&
-           valid(query.triangleShaders->vertex) && valid(query.triangleShaders->fragment) &&
-           !query.enableGBuffer && (!query.enableStaticScene || permitStaticScene) &&
-           !query.enableSetBinding && !query.enableDescriptorHeap &&
-           !query.enableSetBindingSample && !query.verifyBindingRetirement && !query.gpuDriven &&
-           !query.staticIndirect && !query.deferredLighting && !query.overlayShaders &&
-           !query.presentationSpec;
-}
-
-bool modernStaticPreview(const RuntimeConfig& config, const rhi::QueryConfig& query) {
-    return query.enableStaticScene && modernTriangle(query, true) &&
-           detail::RuntimeRenderer::supportsStaticPreview(config, query);
-}
-
-bool modernBindingSample(const RuntimeConfig& config, const rhi::QueryConfig& query) {
-    const auto valid = [](const auto& words) {
-        return words.size() >= 5 && words.front() == 0x07230203u;
-    };
-    return std::holds_alternative<rhi::SystemLoader>(query.loader) && query.presentation &&
-           query.createGraphicsDevice && query.triangleShaders &&
-           valid(query.triangleShaders->vertex) && valid(query.triangleShaders->fragment) &&
-           query.enableSetBindingSample && query.enableSetBinding && !query.enableDescriptorHeap &&
-           !query.enableGBuffer && !query.enableStaticScene && !query.gpuDriven &&
-           !query.staticIndirect && !query.deferredLighting && !query.overlayShaders &&
-           !query.presentationSpec && (!query.verifyBindingRetirement || query.enableScreenshot) &&
-           detail::RuntimeRenderer::supportsBindingSample(config, query);
-}
-
 bool isQueryOnly(const rhi::QueryConfig& query) noexcept {
     return !query.createGraphicsDevice && !query.presentation && !query.triangleShaders &&
            !query.enableScreenshot && !query.enableSetBinding && !query.enableSetBindingSample &&
            !query.verifyBindingRetirement && !query.enableStaticScene && !query.enableGBuffer &&
            !query.enableDescriptorHeap && !query.gpuDriven && !query.staticIndirect &&
            !query.deferredLighting && !query.overlayShaders && !query.presentationSpec;
-}
-
-bool modernClearOnly(const rhi::QueryConfig& query) noexcept {
-    return std::holds_alternative<rhi::SystemLoader>(query.loader) && query.presentation &&
-           query.createGraphicsDevice && !query.triangleShaders && !query.enableGBuffer &&
-           !query.enableStaticScene && !query.enableSetBinding && !query.enableDescriptorHeap &&
-           !query.enableSetBindingSample && !query.verifyBindingRetirement && !query.gpuDriven &&
-           !query.staticIndirect && !query.deferredLighting && !query.overlayShaders &&
-           !query.presentationSpec;
-}
-
-bool modernGpuDrivenDemo(const RuntimeConfig& config, const rhi::QueryConfig& query) {
-    const auto valid = [](const auto& words) {
-        return words.size() >= 5 && words.front() == 0x07230203u;
-    };
-    return std::holds_alternative<rhi::SystemLoader>(query.loader) && query.presentation &&
-           query.createGraphicsDevice && query.triangleShaders && query.gpuDriven &&
-           valid(query.triangleShaders->vertex) && valid(query.triangleShaders->fragment) &&
-           valid(query.gpuDriven->compute) && !query.enableDescriptorHeap &&
-           !query.enableSetBinding && !query.enableSetBindingSample &&
-           !query.verifyBindingRetirement && !query.enableGBuffer && !query.enableStaticScene &&
-           !query.staticIndirect && !query.deferredLighting && !query.overlayShaders &&
-           !query.presentationSpec && detail::RuntimeRenderer::supportsGpuDrivenDemo(config, query);
 }
 
 core::EndResult rejectedStart(const core::Error& error) {
@@ -188,17 +128,16 @@ struct RuntimeSession::Impl {
     std::unique_ptr<core::DiagnosticSession> diagnostics;
     detail::FrameCoordinator frames;
     std::unique_ptr<rhi::CapabilityQuerySession> querySession;
-    std::unique_ptr<rhi::RhiSession> rhi;
     std::unique_ptr<detail::RuntimeRenderer> modern;
     std::unique_ptr<core::JobSystem> envJobs; // Shared by scene imports and environment work.
     detail::AssetCoordinator assets;
     detail::SceneCoordinator scenes;
 
     [[nodiscard]] bool hasBackend() const noexcept {
-        return modern != nullptr || rhi != nullptr || querySession != nullptr;
+        return modern != nullptr || querySession != nullptr;
     }
     [[nodiscard]] bool backendShadowsEnabled() const noexcept {
-        return modern ? modern->shadowMappingEnabled() : (rhi && rhi->shadowMappingEnabled());
+        return modern != nullptr && modern->shadowMappingEnabled();
     }
     [[nodiscard]] rhi::CloseResult closeBackend() {
         if (modern) {
@@ -210,12 +149,6 @@ struct RuntimeSession::Impl {
         if (querySession) {
             auto res = querySession->close();
             querySession.reset();
-            return res;
-        }
-        if (rhi) {
-            staticSceneUploadCount = rhi->staticSceneUploadCount();
-            auto res = rhi->close();
-            rhi.reset();
             return res;
         }
         return {};
@@ -267,11 +200,14 @@ struct RuntimeSession::Impl {
     }
     std::expected<void, core::Error> prepareSceneInput(
         const render::StaticRenderInput& input, const render::StaticSceneDelta* delta) {
-        if (modern) {
-            return delta ? modern->applyStaticSceneDelta(input, *delta)
-                         : modern->replaceStaticScene(input);
+        if (!modern) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "no active render backend"));
         }
-        return render::publishStaticScene(*rhi, input, false, config.query.enableGBuffer);
+        return delta ? modern->applyStaticSceneDelta(input, *delta)
+                     : modern->replaceStaticScene(input);
     }
     detail::SceneCoordinator::Prepare scenePrepare() {
         return [this](
@@ -302,30 +238,24 @@ struct RuntimeSession::Impl {
                 }
                 publication.lighting = *lighting;
             }
-            auto ready =
-                full ? (modern ? modern->replaceStaticScene(input, verifyRollback)
-                               : render::publishStaticScene(
-                                     *rhi, input, verifyRollback, config.query.enableGBuffer))
-                     : prepareSceneInput(input, delta);
+            auto ready = full ? (modern ? modern->replaceStaticScene(input, verifyRollback)
+                                        : std::unexpected(makeError(
+                                              core::ErrorCategory::InvalidState,
+                                              core::ErrorStage::Capability,
+                                              "no active render backend")))
+                              : prepareSceneInput(input, delta);
             if (!ready) {
                 return std::unexpected(ready.error());
             }
-            if (config.query.deferredLighting && publication.light) {
-                if (!modern) {
-                    auto applied = rhi->setDirectionalLighting(publication.lighting);
-                    if (!applied) {
-                        return std::unexpected(applied.error());
-                    }
-                } else if (full && diagnostics) {
-                    static_cast<void>(diagnostics->emit(
-                        {core::LogLevel::Info,
-                         "rhi",
-                         "rhi.lighting.directional",
-                         publication.lighting.shadowEnabled
-                             ? "directional lighting updated (shadows=on)"
-                             : "directional lighting updated (shadows=off)",
-                         std::nullopt}));
-                }
+            if (config.query.deferredLighting && publication.light && full && diagnostics) {
+                static_cast<void>(diagnostics->emit(
+                    {core::LogLevel::Info,
+                     "rhi",
+                     "rhi.lighting.directional",
+                     publication.lighting.shadowEnabled
+                         ? "directional lighting updated (shadows=on)"
+                         : "directional lighting updated (shadows=off)",
+                     std::nullopt}));
             }
             return publication;
         };
@@ -435,23 +365,13 @@ RuntimeSession::start(const RuntimeConfig& config) {
         }
         session->querySession = std::move(*opened);
         session->report = session->querySession->report();
-    } else if (
-        query.enableGBuffer || modernTriangle(query) || modernClearOnly(query) ||
-        modernStaticPreview(config, query) || modernBindingSample(config, query) ||
-        modernGpuDrivenDemo(config, query)) {
+    } else {
         auto modern = detail::RuntimeRenderer::open(config, query, *session->diagnostics);
         if (!modern) {
             return std::unexpected(failStart(std::move(modern.error())));
         }
         session->modern = std::move(*modern);
         session->report = session->modern->report();
-    } else {
-        auto rhi = rhi::RhiSession::open(query, *session->diagnostics);
-        if (!rhi) {
-            return std::unexpected(failStart(std::move(rhi.error())));
-        }
-        session->rhi = std::move(*rhi);
-        session->report = session->rhi->report();
     }
 
     // require_product is the only mode that turns a complete but insufficient query into a
@@ -543,7 +463,7 @@ std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
             "this runtime session has no active window"));
     }
     return m_impl->frames.presentFrame(
-        {m_impl->modern.get(), m_impl->rhi.get()},
+        {m_impl->modern.get()},
         m_impl->scenes,
         m_impl->assets,
         [&] {
@@ -643,18 +563,14 @@ std::expected<void, core::Error> RuntimeSession::setCamera(const render::StaticC
             core::ErrorStage::Capability,
             "no active static scene session"));
     }
-    if (m_impl->modern) {
-        if (auto valid = render::buildCameraData(camera, {1u, 1u}); !valid) {
-            return std::unexpected(valid.error());
-        }
-    } else {
-        auto frameView = render::buildFrameView(camera, m_impl->config.query.enableGBuffer);
-        if (!frameView) {
-            return std::unexpected(std::move(frameView.error()));
-        }
-        if (auto updated = m_impl->rhi->setFrameView(*frameView); !updated) {
-            return updated;
-        }
+    if (!m_impl->modern) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render backend"));
+    }
+    if (auto valid = render::buildCameraData(camera, {1u, 1u}); !valid) {
+        return std::unexpected(valid.error());
     }
     m_impl->scenes.acceptCamera(camera);
     return {};
@@ -745,27 +661,24 @@ RuntimeSession::setDirectionalLight(const render::DirectionalLight& light) {
     if (!state) {
         return std::unexpected(std::move(state.error()));
     }
-    if (m_impl->modern) {
-        if (m_impl->diagnostics) {
-            static_cast<void>(m_impl->diagnostics->emit(
-                {core::LogLevel::Info,
-                 "rhi",
-                 "rhi.lighting.directional",
-                 state->shadowEnabled ? "directional lighting updated (shadows=on)"
-                                      : "directional lighting updated (shadows=off)",
-                 std::nullopt}));
-        }
-    } else {
-        if (auto applied = m_impl->rhi->setDirectionalLighting(*state); !applied) {
-            return applied;
-        }
+    if (!m_impl->modern) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render backend"));
+    }
+    if (m_impl->diagnostics) {
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.lighting.directional",
+             state->shadowEnabled ? "directional lighting updated (shadows=on)"
+                                  : "directional lighting updated (shadows=off)",
+             std::nullopt}));
     }
     m_impl->scenes.acceptLighting(*effective, *state);
     if (!effective->castShadows &&
         m_impl->frames.settings().debugView == rhi::DebugViewMode::ShadowDepth) {
-        if (!m_impl->modern) {
-            static_cast<void>(m_impl->rhi->setDebugView(rhi::DebugViewMode::Final));
-        }
         m_impl->frames.acceptDebugView(rhi::DebugViewMode::Final);
     }
     return {};
@@ -791,23 +704,17 @@ std::expected<void, core::Error> RuntimeSession::setExposureEV(float exposureEV)
             core::ErrorStage::Capability,
             "no active render session"));
     }
-    if (m_impl->modern && !m_impl->config.query.enableGBuffer) {
+    if (!m_impl->modern || !m_impl->config.query.enableGBuffer) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "deferred lighting is not active"));
     }
-    if (m_impl->modern) {
-        if (!std::isfinite(exposureEV)) {
-            return std::unexpected(makeError(
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "exposureEV must be finite"));
-        }
-    } else {
-        if (auto applied = m_impl->rhi->setExposureEV(exposureEV); !applied) {
-            return applied;
-        }
+    if (!std::isfinite(exposureEV)) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "exposureEV must be finite"));
     }
     m_impl->frames.acceptExposure(exposureEV);
     return {};
@@ -830,23 +737,17 @@ std::expected<void, core::Error> RuntimeSession::setDebugView(rhi::DebugViewMode
             core::ErrorStage::Capability,
             "shadow depth view is unavailable while directional shadows are disabled"));
     }
-    if (m_impl->modern && !m_impl->config.query.enableGBuffer) {
+    if (!m_impl->modern || !m_impl->config.query.enableGBuffer) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "deferred lighting is not active"));
     }
-    if (m_impl->modern) {
-        if (static_cast<std::uint32_t>(mode) >= rhi::kDebugViewModeCount) {
-            return std::unexpected(makeError(
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "unsupported debug view mode"));
-        }
-    } else {
-        if (auto applied = m_impl->rhi->setDebugView(mode); !applied) {
-            return applied;
-        }
+    if (static_cast<std::uint32_t>(mode) >= rhi::kDebugViewModeCount) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "unsupported debug view mode"));
     }
     m_impl->frames.acceptDebugView(mode);
     return {};
@@ -884,10 +785,6 @@ RuntimeSession::applyObservationSettings(const ObservationSettings& settings) {
     }
 
     // Build and validate all derived GPU inputs upfront before mutating live session state.
-    auto frameView = render::buildFrameView(settings.camera, m_impl->config.query.enableGBuffer);
-    if (!frameView) {
-        return std::unexpected(std::move(frameView.error()));
-    }
     auto effective =
         render::resolveDirectionalLight(settings.directionalLight, shadowPipelineEnabled);
     if (!effective) {
@@ -900,35 +797,26 @@ RuntimeSession::applyObservationSettings(const ObservationSettings& settings) {
         return std::unexpected(std::move(lightingState.error()));
     }
 
-    if (m_impl->modern) {
-        if (auto valid = render::buildCameraData(settings.camera, {1u, 1u}); !valid) {
-            return std::unexpected(valid.error());
-        }
-        if (!std::isfinite(settings.exposureEV)) {
-            return std::unexpected(makeError(
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "exposureEV must be finite"));
-        }
-        if (static_cast<std::uint32_t>(settings.viewMode) >= rhi::kDebugViewModeCount) {
-            return std::unexpected(makeError(
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "unsupported debug view mode"));
-        }
-    } else {
-        if (auto ok = m_impl->rhi->setFrameView(*frameView); !ok) {
-            return ok;
-        }
-        if (auto ok = m_impl->rhi->setDirectionalLighting(*lightingState); !ok) {
-            return ok;
-        }
-        if (auto ok = m_impl->rhi->setExposureEV(settings.exposureEV); !ok) {
-            return ok;
-        }
-        if (auto ok = m_impl->rhi->setDebugView(settings.viewMode); !ok) {
-            return ok;
-        }
+    if (!m_impl->modern) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render backend"));
+    }
+    if (auto valid = render::buildCameraData(settings.camera, {1u, 1u}); !valid) {
+        return std::unexpected(valid.error());
+    }
+    if (!std::isfinite(settings.exposureEV)) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "exposureEV must be finite"));
+    }
+    if (static_cast<std::uint32_t>(settings.viewMode) >= rhi::kDebugViewModeCount) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "unsupported debug view mode"));
     }
     m_impl->scenes.acceptObservation(settings.camera, *effective, *lightingState);
     m_impl->frames.acceptExposure(settings.exposureEV);
@@ -966,124 +854,120 @@ std::expected<void, core::Error> RuntimeSession::setSceneOutputMode(rhi::SceneOu
             core::ErrorStage::Capability,
             "no active render session"));
     }
-    if (m_impl->modern && !m_impl->config.query.enableGBuffer &&
-        mode == rhi::SceneOutputMode::EditorViewport) {
+    if (!m_impl->modern) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render backend"));
+    }
+    if (!m_impl->config.query.enableGBuffer && mode == rhi::SceneOutputMode::EditorViewport) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "editor offscreen viewport requires deferred lighting, GBuffer, static scene, and "
             "overlay rendering"));
     }
-    if (m_impl->modern) {
-        m_impl->frames.acceptOutputMode(mode);
-        return {};
-    }
-    return m_impl->rhi->setSceneOutputMode(mode);
+    m_impl->frames.acceptOutputMode(mode);
+    return {};
 }
 
 rhi::SceneOutputMode RuntimeSession::sceneOutputMode() const noexcept {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return rhi::SceneOutputMode::Direct;
     }
-    return m_impl->modern ? m_impl->frames.settings().outputMode : m_impl->rhi->sceneOutputMode();
+    return m_impl->frames.settings().outputMode;
 }
 
 std::expected<rhi::ViewportSnapshot, core::Error>
 RuntimeSession::configureViewport(rhi::ViewportRequest request) {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active render session"));
     }
-    return m_impl->modern ? m_impl->modern->configureViewport(request)
-                          : m_impl->rhi->configureViewport(request);
+    return m_impl->modern->configureViewport(request);
 }
 
 rhi::ViewportSnapshot RuntimeSession::viewportSnapshot() const noexcept {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return rhi::ViewportSnapshot{};
     }
-    return m_impl->modern ? m_impl->modern->viewportSnapshot() : m_impl->rhi->viewportSnapshot();
+    return m_impl->modern->viewportSnapshot();
 }
 
 std::expected<void, core::Error>
 RuntimeSession::uploadOverlayFont(const rhi::OverlayFontAtlas& atlas) {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active render session"));
     }
-    return m_impl->modern ? m_impl->modern->uploadOverlayFont(atlas)
-                          : m_impl->rhi->uploadOverlayFont(atlas);
+    return m_impl->modern->uploadOverlayFont(atlas);
 }
 
 std::expected<rhi::OverlayTextureId, core::Error>
 RuntimeSession::registerOverlayTexture(const rhi::OverlayTextureDesc& desc) {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active render session"));
     }
-    return m_impl->modern ? m_impl->modern->registerOverlayTexture(desc)
-                          : m_impl->rhi->registerOverlayTexture(desc);
+    return m_impl->modern->registerOverlayTexture(desc);
 }
 
 std::expected<void, core::Error>
 RuntimeSession::unregisterOverlayTexture(rhi::OverlayTextureId id) {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active render session"));
     }
-    return m_impl->modern ? m_impl->modern->unregisterOverlayTexture(id)
-                          : m_impl->rhi->unregisterOverlayTexture(id);
+    return m_impl->modern->unregisterOverlayTexture(id);
 }
 
 rhi::PresentMode RuntimeSession::activePresentMode() const noexcept {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return rhi::PresentMode::Fifo;
     }
-    return m_impl->modern ? m_impl->modern->activePresentMode() : m_impl->rhi->activePresentMode();
+    return m_impl->modern->activePresentMode();
 }
 
 rhi::CpuFrameTimings RuntimeSession::lastCpuTimings() const noexcept {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return rhi::CpuFrameTimings{};
     }
-    return m_impl->modern ? m_impl->modern->lastCpuTimings() : m_impl->rhi->lastCpuTimings();
+    return m_impl->modern->lastCpuTimings();
 }
 
 rhi::GpuFrameTimings RuntimeSession::latestGpuTimings() const noexcept {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         rhi::GpuFrameTimings unavailable{};
         unavailable.unavailableReason = "no active render session";
         return unavailable;
     }
-    return m_impl->modern ? m_impl->modern->latestGpuTimings() : m_impl->rhi->latestGpuTimings();
+    return m_impl->modern->latestGpuTimings();
 }
 
 std::vector<rhi::GpuFrameTimings> RuntimeSession::takeCompletedGpuTimings() {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return {};
     }
-    return m_impl->modern ? m_impl->modern->takeCompletedGpuTimings()
-                          : m_impl->rhi->takeCompletedGpuTimings();
+    return m_impl->modern->takeCompletedGpuTimings();
 }
 
 std::expected<std::vector<rhi::GpuFrameTimings>, core::Error>
 RuntimeSession::drainCompletedGpuTimings() {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active render session"));
     }
-    return m_impl->modern ? m_impl->modern->drainCompletedGpuTimings()
-                          : m_impl->rhi->drainCompletedGpuTimings();
+    return m_impl->modern->drainCompletedGpuTimings();
 }
 
 std::uint32_t RuntimeSession::activeInstanceCount() const noexcept {
@@ -1095,10 +979,8 @@ render::WorldUploadStats RuntimeSession::lastWorldUpdateStats() const noexcept {
 }
 
 std::uint64_t RuntimeSession::staticSceneUploadCount() const noexcept {
-    if (m_impl->modern) {
-        return m_impl->modern->staticSceneUploadCount();
-    }
-    return m_impl->rhi ? m_impl->rhi->staticSceneUploadCount() : m_impl->staticSceneUploadCount;
+    return m_impl->modern ? m_impl->modern->staticSceneUploadCount()
+                          : m_impl->staticSceneUploadCount;
 }
 
 const SceneOutline& RuntimeSession::sceneOutline() const noexcept {
@@ -1199,7 +1081,7 @@ std::expected<void, core::Error> RuntimeSession::emitDiagnostic(const core::Even
 
 std::expected<void, core::Error>
 RuntimeSession::replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback) {
-    if (!m_impl->hasBackend() || m_impl->closed) {
+    if (!m_impl->modern || m_impl->closed) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
@@ -1207,13 +1089,12 @@ RuntimeSession::replaceEnvironment(const rhi::EnvironmentUpload& upload, bool ve
                 "no active render session",
                 {}});
     }
-    return m_impl->modern ? m_impl->modern->replaceEnvironment(upload, verifyRollback)
-                          : m_impl->rhi->replaceEnvironment(upload, verifyRollback);
+    return m_impl->modern->replaceEnvironment(upload, verifyRollback);
 }
 
 std::expected<EnvironmentRequestId, core::Error>
 RuntimeSession::requestEnvironment(const EnvironmentRequest& request) {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
@@ -1222,17 +1103,14 @@ RuntimeSession::requestEnvironment(const EnvironmentRequest& request) {
     return m_impl->assets.requestEnvironment(request);
 }
 bool RuntimeSession::pollEnvironmentUpdates() {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return false;
     }
     return m_impl->assets.pollEnvironmentUpdates(
         [&](const rhi::EnvironmentUpload& upload,
             bool verify,
-            std::optional<rhi::SkySettings> sky) -> std::expected<void, core::Error> {
-            if (m_impl->modern) {
-                return m_impl->modern->replaceEnvironment(upload, verify);
-            }
-            return m_impl->rhi->replaceEnvironment(upload, verify, sky);
+            std::optional<rhi::SkySettings>) -> std::expected<void, core::Error> {
+            return m_impl->modern->replaceEnvironment(upload, verify);
         });
 }
 
@@ -1241,37 +1119,34 @@ EnvironmentStatus RuntimeSession::environmentStatus() const noexcept {
 }
 
 std::expected<void, core::Error> RuntimeSession::setSkySettings(const rhi::SkySettings& settings) {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active render session"));
     }
-    if (m_impl->modern && !m_impl->config.query.enableGBuffer) {
+    if (!m_impl->config.query.enableGBuffer) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "environment lighting is not enabled"));
     }
-    if (m_impl->modern) {
-        if (!std::isfinite(settings.intensity) || settings.intensity < 0.F ||
-            !std::isfinite(settings.rotationRadians)) {
-            return std::unexpected(makeError(
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "sky settings intensity must be non-negative finite and rotation must be finite"));
-        }
-        m_impl->assets.acceptSky(settings);
-        return {};
+    if (!std::isfinite(settings.intensity) || settings.intensity < 0.F ||
+        !std::isfinite(settings.rotationRadians)) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "sky settings intensity must be non-negative finite and rotation must be finite"));
     }
-    return m_impl->rhi->setSkySettings(settings);
+    m_impl->assets.acceptSky(settings);
+    return {};
 }
 
 rhi::SkySettings RuntimeSession::activeSkySettings() const noexcept {
-    if (m_impl->closed || !m_impl->hasBackend()) {
+    if (m_impl->closed || !m_impl->modern) {
         return {};
     }
-    return m_impl->modern ? m_impl->assets.sky() : m_impl->rhi->activeSkySettings();
+    return m_impl->assets.sky();
 }
 
 std::expected<void, core::Error>
