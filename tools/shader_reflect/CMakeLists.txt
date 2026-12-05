@@ -27,12 +27,12 @@ add_executable(ar_shader_reflect
     main.cpp
 )
 target_include_directories(ar_shader_reflect PRIVATE
+    "${PROJECT_SOURCE_DIR}/engine/core/include"
     "${PROJECT_SOURCE_DIR}/shaders/shared"
 )
 target_link_libraries(ar_shader_reflect
     PRIVATE
         ar_spirv_reflect_vendor
-        ar_core
         ar_cxx23
         ar_cxx_flags
         nlohmann_json::nlohmann_json

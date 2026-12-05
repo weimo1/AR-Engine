@@ -1,46 +1,38 @@
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 
-add_library(ar_runtime STATIC
-    src/AssetCoordinator.cpp
-    src/CapabilityJson.cpp
-    src/EnvironmentLoader.cpp
-    src/FrameCoordinator.cpp
-    src/ObservationSettings.cpp
-    src/RuntimeRenderer.cpp
-    src/RuntimeSession.cpp
-    src/SceneAssetLoader.cpp
-    src/SceneCoordinator.cpp
-    src/StaticSceneSession.cpp
+set(_ar_runtime_sources
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetCoordinator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/CapabilityJson.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/EnvironmentLoader.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/FrameCoordinator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ObservationSettings.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/RuntimeRenderer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/RuntimeSession.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SceneAssetLoader.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SceneCoordinator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/StaticSceneSession.cpp"
 )
 
-target_include_directories(ar_runtime
-    PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+target_sources(ar_engine_lib PRIVATE ${_ar_runtime_sources})
+source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "runtime" FILES ${_ar_runtime_sources})
+
+set(_ar_runtime_private_includes "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(AR_ENABLE_TEST_HOOKS)
+    list(APPEND _ar_runtime_private_includes "${PROJECT_SOURCE_DIR}/engine/render/src")
+endif()
+
+target_include_directories(ar_engine_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set_source_files_properties(${_ar_runtime_sources}
+    TARGET_DIRECTORY ar_engine_lib
+    PROPERTIES INCLUDE_DIRECTORIES "${_ar_runtime_private_includes}"
 )
 
-# rhi value types travel through the public header, so ar_rhi is a PUBLIC dependency; the JSON
-# library stays private because capability_json crosses the boundary as text.
-target_link_libraries(ar_runtime
-    PUBLIC
-        ar_core
-        ar_platform
-        ar_rhi
-        ar_render
-        ar_scene
-        ar_cxx23
-        ar_cxx_flags
-    PRIVATE
-        nlohmann_json::nlohmann_json
-        ar_assets
-        glm::glm
-)
-
-set_target_properties(ar_runtime PROPERTIES FOLDER "Engine")
+target_link_libraries(ar_engine_lib PRIVATE nlohmann_json::nlohmann_json glm::glm)
 
 if(AR_ENABLE_TEST_HOOKS)
-    target_compile_definitions(ar_runtime PRIVATE AR_ENABLE_TEST_HOOKS=1)
-    target_include_directories(ar_runtime PRIVATE "${PROJECT_SOURCE_DIR}/engine/render/src")
+    set_source_files_properties(${_ar_runtime_sources}
+        TARGET_DIRECTORY ar_engine_lib
+        PROPERTIES COMPILE_DEFINITIONS "AR_ENABLE_TEST_HOOKS=1"
+    )
 endif()

@@ -25,7 +25,7 @@ add_executable(ar_core_tests
 )
 target_link_libraries(ar_core_tests
     PRIVATE
-        ar_core
+        ar_engine_lib
         Catch2::Catch2WithMain
         nlohmann_json::nlohmann_json
 )
@@ -137,8 +137,7 @@ add_executable(ar_rhi_tests
 )
 target_link_libraries(ar_rhi_tests
     PRIVATE
-        ar_rhi
-        ar_platform
+        ar_engine_lib
         nlohmann_json::nlohmann_json
         Catch2::Catch2WithMain
 )
@@ -198,7 +197,7 @@ add_executable(ar_runtime_tests
 )
 target_link_libraries(ar_runtime_tests
     PRIVATE
-        ar_runtime
+        ar_engine_lib
         Catch2::Catch2WithMain
         nlohmann_json::nlohmann_json
 )
@@ -229,7 +228,7 @@ set_tests_properties(sample-resize sample-camera-view-update sample-static-scene
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_executable(ar_platform_tests platform/test_window.cpp platform/test_window_input.cpp)
-target_link_libraries(ar_platform_tests PRIVATE ar_platform Catch2::Catch2WithMain)
+target_link_libraries(ar_platform_tests PRIVATE ar_engine_lib Catch2::Catch2WithMain)
 target_include_directories(ar_platform_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/platform/src")
 foreach(case IN ITEMS platform-window-create platform-window-vulkan-extensions platform-input-state platform-window-input)
     add_test(NAME ${case} COMMAND ar_platform_tests "[${case}]")
@@ -241,7 +240,7 @@ find_package(Stb REQUIRED)
 add_executable(ar_sample_harness triangle/sample_harness.cpp)
 target_include_directories(ar_sample_harness SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
 add_dependencies(ar_sample_harness ar_triangle_shaders ar_engine_content)
-target_link_libraries(ar_sample_harness PRIVATE ar_runtime ar_render)
+target_link_libraries(ar_sample_harness PRIVATE ar_engine_lib)
 target_compile_definitions(ar_sample_harness PRIVATE
     AR_SAMPLE_HARNESS_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
     AR_SAMPLE_HARNESS_CONTENT_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content"
@@ -397,7 +396,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_platform_window.cpp
     public_headers/header_scene_static_scene.cpp
 )
-target_link_libraries(ar_public_header_probe PRIVATE ar_core ar_rhi ar_render ar_runtime ar_platform ar_scene ar_assets)
+target_link_libraries(ar_public_header_probe PRIVATE ar_engine_lib)
 add_test(NAME public-headers
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check_public_headers.py"
         --search-root "${CMAKE_CURRENT_BINARY_DIR}"
@@ -409,7 +408,7 @@ add_executable(ar_identity_probe
 )
 target_link_libraries(ar_identity_probe
     PRIVATE
-        ar_core
+        ar_engine_lib
         nlohmann_json::nlohmann_json
 )
 target_include_directories(ar_identity_probe
@@ -504,7 +503,7 @@ add_executable(ar_render_tests
     render/test_static_scene_visibility.cpp
     render/test_viewport_and_overlay_resources.cpp
 )
-target_link_libraries(ar_render_tests PRIVATE ar_render ar_assets ar_scene Catch2::Catch2WithMain)
+target_link_libraries(ar_render_tests PRIVATE ar_engine_lib Catch2::Catch2WithMain)
 target_include_directories(ar_render_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/render/src")
 add_dependencies(ar_render_tests ar_triangle_shaders)
 target_compile_definitions(ar_render_tests PRIVATE
@@ -564,13 +563,14 @@ add_executable(ar_assets_tests
     assets/test_hdr_and_pbr_material.cpp
     assets/test_scene_hierarchy.cpp
 )
-target_link_libraries(ar_assets_tests PRIVATE ar_assets ar_render ar_runtime ar_scene Catch2::Catch2WithMain)
+target_link_libraries(ar_assets_tests PRIVATE ar_engine_lib Catch2::Catch2WithMain)
 add_dependencies(ar_assets_tests ar_engine_content)
 target_compile_definitions(ar_assets_tests PRIVATE
     AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
 )
 # Direct Visual Studio launches need the same output root as CTest.
 set_target_properties(ar_assets_tests PROPERTIES
+    FOLDER "Tests"
     VS_DEBUGGER_ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
 )
 add_test(NAME assets-static-gltf COMMAND ar_assets_tests "[assets-static-gltf]")
@@ -584,7 +584,6 @@ add_test(NAME scene-hierarchy-and-migration COMMAND ar_assets_tests "[scene-hier
 set_tests_properties(scene-static-roundtrip scene-hierarchy-and-migration PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>")
 
-target_link_libraries(ar_rhi_tests PRIVATE ar_render)
 add_dependencies(ar_rhi_tests ar_triangle_shaders)
 target_compile_definitions(ar_rhi_tests PRIVATE
     AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
@@ -606,7 +605,7 @@ add_executable(ar_app_tests
     "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorShell.cpp"
 )
 target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}/examples/triangle")
-target_link_libraries(ar_app_tests PRIVATE ar_assets ar_render ar_runtime imgui::imgui nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
+target_link_libraries(ar_app_tests PRIVATE ar_engine_lib imgui::imgui nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
 add_dependencies(ar_app_tests ar_triangle_shaders ar_engine_content)
 target_compile_definitions(ar_app_tests PRIVATE
     AR_SHOWROOM_SOURCE_DIR=u8"${PROJECT_SOURCE_DIR}/examples/triangle/content/showroom"

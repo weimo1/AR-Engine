@@ -2,8 +2,8 @@ cmake_minimum_required(VERSION 4.2)
 
 project(ArEngine VERSION 0.1.0 LANGUAGES C CXX)
 
-# Group the generated Visual Studio solution. Every target assigns a FOLDER; see the per-module
-# CMakeLists.txt files (Engine) and tests/CMakeLists.txt (Tests, TestSupport).
+# Group the generated Visual Studio solution. Every target assigns a FOLDER:
+# App (ar_engine, shaders, content), Engine (ar_engine_lib), Tools, Tests, TestSupport.
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 if(NOT MSVC)
@@ -71,10 +71,17 @@ if(NOT AR_EXPECTED_CONFIGURATION)
         "is rejected instead of compiled in.")
 endif()
 
+# Restrict the Visual Studio solution configuration dropdown to the single configuration this build
+# tree was prepared for, preventing accidental cross-configuration switches inside VS.
+if(CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_CONFIGURATION_TYPES "${AR_EXPECTED_CONFIGURATION}" CACHE STRING
+        "Single build configuration bound to this build directory" FORCE)
+endif()
+
 set(AR_P0_REQUIRED_CONFIGURATIONS Debug RelWithDebInfo)
 
 # The diagnostics fault-injection hooks exist only for tests. Production builds keep them out of
-# ar_core so a shipped static library has no test entry points.
+# ar_engine_lib so a shipped static library has no test entry points.
 option(AR_ENABLE_TEST_HOOKS "Compile the test-only diagnostics fault-injection hooks" OFF)
 
 # Optional Tracy CPU profiling; defaults OFF so release packages and benchmarks carry zero overhead.
@@ -90,13 +97,21 @@ include(ArBuildIdentity)
 
 ar_require_cxx23_preview()
 
-add_subdirectory(engine/core)
+# Build-time shader reflector stays independent of ar_engine_lib so shader compilation never waits
+# on compiling the engine.
 add_subdirectory(tools/shader_reflect)
+
+# Single engine static library; each engine/<module>/CMakeLists.txt contributes its own sources,
+# public headers, and per-source private include paths / compile definitions.
+add_library(ar_engine_lib STATIC)
+set_target_properties(ar_engine_lib PROPERTIES FOLDER "Engine")
+
+add_subdirectory(engine/core)
 add_subdirectory(engine/assets)
 add_subdirectory(engine/platform)
+add_subdirectory(engine/scene)
 add_subdirectory(engine/rhi)
 add_subdirectory(engine/render)
-add_subdirectory(engine/scene)
 add_subdirectory(engine/runtime)
 add_subdirectory(examples/triangle)
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT ar_engine)

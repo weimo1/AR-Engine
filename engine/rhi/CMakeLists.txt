@@ -2,63 +2,60 @@ find_package(volk CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
-add_library(ar_rhi STATIC
-    src/vulkan/core/CapabilityQuerySession.cpp
-    src/vulkan/core/Device.cpp
-    src/vulkan/core/ProcessState.cpp
-    src/vulkan/core/QueueScheduler.cpp
-    src/vulkan/core/RetireQueue.cpp
-    src/vulkan/core/VulkanDevice.cpp
-    src/vulkan/core/VulkanLoader.cpp
-    src/vulkan/binding/BindingSystem.cpp
-    src/vulkan/binding/DescriptorHeapBackend.cpp
-    src/vulkan/binding/SetBindingBackend.cpp
-    src/vulkan/execution/CommandContext.cpp
-    src/vulkan/execution/GpuTimestampPool.cpp
-    src/vulkan/execution/Swapchain.cpp
-    src/vulkan/pipeline/DriverPipelineCache.cpp
-    src/vulkan/pipeline/PipelineCache.cpp
-    src/vulkan/pipeline/PipelineKey.cpp
-    src/vulkan/pipeline/ShaderLibrary.cpp
-    src/vulkan/pipeline/ShaderValidator.cpp
-    src/vulkan/resources/AsyncUploader.cpp
-    src/vulkan/resources/BufferStore.cpp
-    src/vulkan/resources/FrameStagingRing.cpp
-    src/vulkan/resources/ImageStore.cpp
-    src/vulkan/resources/ReadbackChannel.cpp
-    src/vulkan/resources/SamplerLibrary.cpp
-    src/vulkan/resources/SpanAllocator.cpp
-    src/vulkan/resources/TransientBufferPool.cpp
-    src/vulkan/resources/TransientImagePool.cpp
-    src/vulkan/resources/Vma.cpp
+set(_ar_rhi_sources
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/core/CapabilityQuerySession.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/core/Device.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/core/ProcessState.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/core/QueueScheduler.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/core/RetireQueue.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/core/VulkanDevice.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/core/VulkanLoader.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/binding/BindingSystem.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/binding/DescriptorHeapBackend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/binding/SetBindingBackend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/execution/CommandContext.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/execution/GpuTimestampPool.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/execution/Swapchain.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/pipeline/DriverPipelineCache.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/pipeline/PipelineCache.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/pipeline/PipelineKey.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/pipeline/ShaderLibrary.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/pipeline/ShaderValidator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/AsyncUploader.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/BufferStore.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/FrameStagingRing.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/ImageStore.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/ReadbackChannel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/SamplerLibrary.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/SpanAllocator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/TransientBufferPool.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/TransientImagePool.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/resources/Vma.cpp"
 )
 
-target_compile_definitions(ar_rhi PRIVATE
+target_sources(ar_engine_lib PRIVATE ${_ar_rhi_sources})
+source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "rhi" FILES ${_ar_rhi_sources})
+
+set(_ar_rhi_defs
     VMA_STATIC_VULKAN_FUNCTIONS=0
     VMA_DYNAMIC_VULKAN_FUNCTIONS=1
 )
-
-target_include_directories(ar_rhi
-    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan"
-)
-
 if(AR_ENABLE_TEST_HOOKS)
-    target_compile_definitions(ar_rhi PRIVATE AR_ENABLE_TEST_HOOKS=1)
+    list(APPEND _ar_rhi_defs AR_ENABLE_TEST_HOOKS=1)
     message(STATUS "ar: rhi test hooks enabled (quarantine and call counters are observable)")
 endif()
 
-target_link_libraries(ar_rhi
-    PUBLIC
-        ar_core
-        ar_cxx23
-        ar_cxx_flags
+target_include_directories(ar_engine_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set_source_files_properties(${_ar_rhi_sources}
+    TARGET_DIRECTORY ar_engine_lib
+    PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src;${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan"
+        COMPILE_DEFINITIONS "${_ar_rhi_defs}"
+)
+
+target_link_libraries(ar_engine_lib
     PRIVATE
         volk::volk
         GPUOpen::VulkanMemoryAllocator
         nlohmann_json::nlohmann_json
 )
-
-set_target_properties(ar_rhi PROPERTIES FOLDER "Engine")

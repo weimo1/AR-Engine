@@ -11,7 +11,7 @@ ar_configure_shaders(
     BINDING_LIMITS "${PROJECT_SOURCE_DIR}/engine/rhi/src/vulkan/binding/SetBindingLimits.h"
     REFLECT_TARGET ar_shader_reflect
     DEPLOY_DIR "${triangle_runtime_shader_dir}"
-    FOLDER "Examples"
+    FOLDER "App"
 )
 
 set(triangle_showroom_source_dir "${PROJECT_SOURCE_DIR}/examples/triangle/content/showroom")
@@ -93,7 +93,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 target_include_directories(ar_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(ar_engine SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
 add_dependencies(ar_engine ar_triangle_shaders ar_engine_content)
-target_link_libraries(ar_engine PRIVATE ar_runtime ar_render imgui::imgui nlohmann_json::nlohmann_json)
+target_link_libraries(ar_engine PRIVATE ar_engine_lib imgui::imgui nlohmann_json::nlohmann_json)
 set_target_properties(ar_engine PROPERTIES
     FOLDER "App"
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
