@@ -53,6 +53,8 @@ def check(executable: str, output_root: Path, configuration: str, mode: str,
             raise RuntimeError("Debug did not enable Vulkan Validation")
         if ("rhi.presentation.triangle-pipeline" in ids) != (mode != "clear"):
             raise RuntimeError(f"unexpected graphics pipeline state for {mode}: {ids}")
+        if mode == "clear" and "runtime.renderer.graph-clear" not in ids:
+            raise RuntimeError(f"expected RenderGraph ClearOnly pass for clear mode: {ids}")
         if mode in {"set-binding", "set-binding-retirement"} and (
             "runtime.renderer.graph-binding-sample" not in ids
         ):

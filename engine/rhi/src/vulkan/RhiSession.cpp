@@ -24,6 +24,7 @@
 #include "PresentationUtil.h"
 #include "TestingHooks.h"
 #include "VulkanResult.h"
+#include "vulkan/core/ProcessState.h"
 #include "binding/DescriptorHeapLayout.h"
 #include "binding/DescriptorHeapProbe.h"
 #include "binding/DescriptorHeapTable.h"
@@ -39,31 +40,7 @@ namespace {
 constexpr const char* kModuleName = "rhi";
 constexpr int kMaxEnumerationAttempts = 3;
 
-// Process-wide facts, not per-session: a cleanup that retained resources leaves the loaded
-// library and possibly the volk entry table behind, so reusing them from a new session would
-// silently work on a polluted process. P0 runs one owner thread, so plain members are enough.
-struct ProcessState {
-    bool active = false;
-    bool quarantined = false;
-#ifdef AR_ENABLE_TEST_HOOKS
-    std::size_t loadCalls = 0;
-    std::size_t volkInitializeCalls = 0;
-    std::size_t instanceCreateCalls = 0;
-    std::size_t destroyInstanceCalls = 0;
-    std::size_t volkFinalizeCalls = 0;
-    std::size_t unloadCalls = 0;
-    std::size_t reportCallsAfterClose = 0;
-    std::size_t quarantineChecks = 0;
-    // Release steps in execution order, as defined in TestingHooks.h.
-    std::vector<int> shutdownOrder;
-    // Injected once by runtime-cleanup-failure: the OS refuses to unload an already destroyed
-    // instance's module. The module stays loaded until process exit, which is what the assertion
-    // about a retained OS module describes.
-    bool failUnloadOnce = false;
-#endif
-};
-
-ProcessState g_process;
+detail::ProcessState& g_process = detail::processState();
 
 core::Error makeError(
     core::ErrorCategory category,
@@ -2908,53 +2885,5 @@ std::expected<void, core::Error> RhiSession::waitTransfer(TransferToken token) {
     }
     return m_impl->resources->waitTransfer(token);
 }
-
-#ifdef AR_ENABLE_TEST_HOOKS
-
-namespace detail {
-
-bool isProcessQuarantined() noexcept {
-    return g_process.quarantined;
-}
-
-void clearProcessQuarantine() noexcept {
-    g_process.quarantined = false;
-}
-
-ProcessCounters processCounters() noexcept {
-    return ProcessCounters{
-        g_process.loadCalls,
-        g_process.volkInitializeCalls,
-        g_process.instanceCreateCalls,
-        g_process.destroyInstanceCalls,
-        g_process.volkFinalizeCalls,
-        g_process.unloadCalls,
-        g_process.reportCallsAfterClose,
-        g_process.quarantineChecks};
-}
-
-void resetProcessCounters() noexcept {
-    g_process.loadCalls = 0;
-    g_process.volkInitializeCalls = 0;
-    g_process.instanceCreateCalls = 0;
-    g_process.destroyInstanceCalls = 0;
-    g_process.volkFinalizeCalls = 0;
-    g_process.unloadCalls = 0;
-    g_process.reportCallsAfterClose = 0;
-    g_process.quarantineChecks = 0;
-    g_process.shutdownOrder.clear();
-}
-
-std::vector<int> processShutdownOrder() {
-    return g_process.shutdownOrder;
-}
-
-void failNextUnloadForTesting() noexcept {
-    g_process.failUnloadOnce = true;
-}
-
-} // namespace detail
-
-#endif // AR_ENABLE_TEST_HOOKS
 
 } // namespace ar::rhi

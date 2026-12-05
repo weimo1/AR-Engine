@@ -959,6 +959,53 @@ TEST_CASE("close is idempotent and keeps a single cleanup record", "[rhi-repeat-
     CHECK(closeStarts == 1);
 }
 
+TEST_CASE(
+    "CapabilityQuerySession executes device-less queries and idempotent teardown",
+    "[rhi-repeat-close]") {
+    const std::string runId = "rhi-capability-query-session";
+    auto session = makeSession(freshRunDirectory(runId), runId);
+    rhi::detail::clearProcessQuarantine();
+    rhi::detail::resetProcessCounters();
+
+    // 1. Invalid API version is rejected before touching the OS loader.
+    rhi::CapabilityQuery invalid{};
+    invalid.requestedApi = 0u;
+    auto bad = rhi::CapabilityQuerySession::open(invalid, *session);
+    REQUIRE_FALSE(bad.has_value());
+    CHECK(bad.error().error.category == core::ErrorCategory::InvalidArguments);
+    CHECK(bad.error().error.stage == core::ErrorStage::Validation);
+    CHECK(rhi::detail::processCounters().loadCalls == 0u);
+
+    // 2. Fixture query with 0 devices reports DeviceNotFound at Enumeration stage.
+    const rhi::QueryConfig zeroCfg = fixtureConfig("devices=0");
+    rhi::CapabilityQuery zeroQuery{
+        zeroCfg.loader, zeroCfg.requestedApi, zeroCfg.device, zeroCfg.requiredDeviceExtensions};
+    auto none = rhi::CapabilityQuerySession::open(zeroQuery, *session);
+    REQUIRE_FALSE(none.has_value());
+    CHECK(none.error().error.category == core::ErrorCategory::DeviceNotFound);
+    CHECK(none.error().error.stage == core::ErrorStage::Enumeration);
+    CHECK(none.error().residualResources.empty());
+
+    // 3. Fixture query with 1 device succeeds, fills CapabilityReport, and closes in order 1->2->3.
+    rhi::detail::resetProcessCounters();
+    const rhi::QueryConfig okCfg = fixtureConfig("devices=1");
+    rhi::CapabilityQuery okQuery{
+        okCfg.loader, okCfg.requestedApi, okCfg.device, okCfg.requiredDeviceExtensions};
+    auto opened = rhi::CapabilityQuerySession::open(okQuery, *session);
+    REQUIRE(opened.has_value());
+    CHECK(opened.value()->report().productTargetSupported);
+    CHECK(opened.value()->report().capabilitySource.simulated);
+    const rhi::CloseResult first = opened.value()->close();
+    const rhi::CloseResult second = opened.value()->close();
+    CHECK(first.closed);
+    CHECK(first.resourcesReleased);
+    CHECK(second.closed);
+    CHECK(second.resourcesReleased);
+    CHECK(rhi::detail::processShutdownOrder() == std::vector<int>{1, 2, 3});
+    opened.value().reset();
+    finishSession(*session, runId);
+}
+
 TEST_CASE("report() stays usable only while the session is open", "[rhi-report-after-close]") {
     const std::string runId = "rhi-report-after-close";
     auto session = makeSession(freshRunDirectory(runId), runId);

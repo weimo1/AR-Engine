@@ -46,6 +46,8 @@ EXPECTED_STEMS = (
     "header_rhi_swapchain",
     "header_rhi_gpu_timings",
     "header_rhi_presentation_spec",
+    "header_rhi_frame_output",
+    "header_rhi_query",
     "header_rhi_session",
     "header_rhi_verification",
     "header_runtime_config",

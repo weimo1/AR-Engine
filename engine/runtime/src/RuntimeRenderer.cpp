@@ -787,6 +787,21 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
                  std::to_string(impl->gpuDrivenDemo.objectCount),
              std::nullopt}));
     }
+    if (!query.enableGBuffer && !query.enableStaticScene && !query.enableSetBindingSample &&
+        !query.gpuDriven && !query.triangleShaders && impl->swapchain) {
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.presentation.ready",
+             "Vulkan swapchain ready for RenderGraph clear",
+             std::nullopt}));
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "runtime",
+             "runtime.renderer.graph-clear",
+             "clear-only presentation uses RenderGraph",
+             std::nullopt}));
+    }
     if (!query.enableGBuffer && query.triangleShaders) {
         static_cast<void>(diagnostics.emit(
             {core::LogLevel::Info,
@@ -1379,6 +1394,20 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             return std::unexpected(output.error());
         }
         finalSwapchainTex = *output;
+    } else if (
+        !m_impl->query.enableGBuffer && !m_impl->query.enableStaticScene &&
+        !m_impl->bindingSample.active && !m_impl->gpuDrivenDemo.active &&
+        !m_impl->query.triangleShaders) {
+        auto target = graph.importTexture(
+            "ClearOutput", m_impl->device->images(), acquired->image, rhi::ImageLayout::PresentSrc);
+        const auto clear = rhi::ClearColorValue{rhi::PresentationSpec{}.clearColor};
+        graph.addRasterPass<int>(
+            "ClearOnly",
+            [&](render::RasterPassBuilder& b, int&) {
+                target = b.writeColor(0u, target, rhi::LoadOp::Clear, rhi::StoreOp::Store, clear);
+            },
+            [](render::RasterContext&, const int&) {});
+        finalSwapchainTex = target;
     } else if (renderScene && !editorMode) {
         auto overlayInputs = m_impl->overlayResources.preparePassInputs(
             *m_impl->device, graph, slotIdx, params.overlay, m_impl->viewportTargets, std::nullopt);
@@ -1833,7 +1862,8 @@ rhi::CloseResult RuntimeRenderer::close() {
              "published=3 retired=2 reused=1 waits=" + std::to_string(bindingWaits),
              core::ErrorStage::Cleanup}));
     }
-    if (!m_impl->query.enableGBuffer && m_impl->query.triangleShaders) {
+    if (!m_impl->query.enableGBuffer &&
+        (m_impl->query.triangleShaders || m_impl->query.presentation)) {
         static_cast<void>(m_impl->diagnostics->emit(
             {result.resourcesReleased ? core::LogLevel::Info : core::LogLevel::Error,
              "rhi",

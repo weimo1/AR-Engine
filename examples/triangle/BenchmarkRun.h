@@ -10,8 +10,8 @@
 
 #include "AppPaths.h"
 #include "render/StaticRenderInput.h"
+#include "rhi/FrameOutput.h"
 #include "rhi/FrameTimings.h"
-#include "rhi/RhiSession.h"
 #include "rhi/StaticSceneDraw.h"
 
 namespace ar::app {

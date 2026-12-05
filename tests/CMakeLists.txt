@@ -390,6 +390,8 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_rhi_gpu_timings.cpp
     public_headers/header_rhi_overlay.cpp
     public_headers/header_rhi_presentation_spec.cpp
+    public_headers/header_rhi_frame_output.cpp
+    public_headers/header_rhi_query.cpp
     public_headers/header_rhi_session.cpp
     public_headers/header_rhi_verification.cpp
     public_headers/header_runtime_config.cpp

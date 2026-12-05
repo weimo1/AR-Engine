@@ -16,10 +16,12 @@
 #include "core/Error.h"
 #include "rhi/Capabilities.h"
 #include "rhi/EnvironmentUpload.h"
+#include "rhi/FrameOutput.h"
 #include "rhi/FrameTimings.h"
 #include "rhi/LoaderSource.h"
 #include "rhi/Overlay.h"
 #include "rhi/PresentationSpec.h"
+#include "rhi/Query.h"
 #include "rhi/StaticSceneDraw.h"
 #include "rhi/Types.h"
 
@@ -98,44 +100,6 @@ struct DeferredLighting {
     std::vector<std::uint32_t> skyboxFragment{};
 };
 
-struct GBufferProbe {
-    std::array<std::uint32_t, 2> pixel{};
-    std::array<float, 4> baseColor{};
-    std::array<float, 3> normal{};
-    std::array<float, 2> material{};
-    float depth = 0;
-    std::array<float, 3> viewPosition{};
-    std::optional<std::array<float, 3>> hdrColor;
-    std::array<float, 3> emissive{0.F, 0.F, 0.F};
-    float ambientOcclusion = 1.F;
-};
-
-struct FrameScreenshot {
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    std::vector<std::uint8_t> rgba;
-    // Diagnostic GBuffer samples decoded by render from rawProbes.
-    std::vector<GBufferProbe> gbuffer{};
-    std::optional<RawProbeCapture> rawProbes;
-    struct IndirectVisibility {
-        std::uint32_t visible;
-        std::vector<std::uint64_t> drawnIds;
-    };
-    std::optional<IndirectVisibility> indirect;
-};
-
-enum class PresentStatus { Presented, Retry };
-
-struct Win32Presentation {
-    // Borrowed HWND. Keep the window alive through close, or until process exit if
-    // close reports a retained Presentation.
-    void* windowHandle = nullptr;
-    std::vector<std::string> instanceExtensions;
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    PresentMode presentMode = PresentMode::Fifo;
-};
-
 // Everything open needs. Query mode (inspect / require-product / development) is runtime policy
 // and deliberately absent here.
 struct GpuDrivenInput {
@@ -175,16 +139,6 @@ struct GraphicsDeviceInfo {
     bool validationEnabled = false;
     // Populated only after enabling the extension and resolving the required device commands.
     std::optional<DescriptorHeapLimits> descriptorHeap;
-};
-
-// Returned when open cannot produce a session. The report holds whatever was already established
-// and is owned by the caller. A rollback that could not release everything lists the leftovers in
-// residualResources, so the caller's summary can state them instead of implying a clean release.
-struct QueryFailure {
-    core::Error error;
-    std::vector<core::Error> cleanupErrors;
-    std::vector<core::ResidualResource> residualResources;
-    CapabilityReport report;
 };
 
 // Owns the Vulkan loader, instance and optional graphics device. One live session per process;

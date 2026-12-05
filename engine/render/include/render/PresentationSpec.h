@@ -4,8 +4,8 @@
 #include <vector>
 
 #include "render/StaticRenderInput.h"
+#include "rhi/FrameOutput.h"
 #include "rhi/PresentationSpec.h"
-#include "rhi/RhiSession.h"
 
 namespace ar::render {
 

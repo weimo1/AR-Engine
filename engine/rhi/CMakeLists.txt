@@ -3,7 +3,9 @@ find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
 add_library(ar_rhi STATIC
+    src/vulkan/core/CapabilityQuerySession.cpp
     src/vulkan/core/Device.cpp
+    src/vulkan/core/ProcessState.cpp
     src/vulkan/core/QueueScheduler.cpp
     src/vulkan/core/RetireQueue.cpp
     src/vulkan/core/VulkanDevice.cpp

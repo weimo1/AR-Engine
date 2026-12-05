@@ -25,6 +25,7 @@
 #include "render/ViewPreparation.h"
 #include "render/StaticSceneVisibility.h"
 #include "rhi/Capabilities.h"
+#include "rhi/Query.h"
 #include "rhi/RhiSession.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/StaticSceneSession.h"
@@ -133,6 +134,23 @@ bool modernBindingSample(const RuntimeConfig& config, const rhi::QueryConfig& qu
            detail::RuntimeRenderer::supportsBindingSample(config, query);
 }
 
+bool isQueryOnly(const rhi::QueryConfig& query) noexcept {
+    return !query.createGraphicsDevice && !query.presentation && !query.triangleShaders &&
+           !query.enableScreenshot && !query.enableSetBinding && !query.enableSetBindingSample &&
+           !query.verifyBindingRetirement && !query.enableStaticScene && !query.enableGBuffer &&
+           !query.enableDescriptorHeap && !query.gpuDriven && !query.staticIndirect &&
+           !query.deferredLighting && !query.overlayShaders && !query.presentationSpec;
+}
+
+bool modernClearOnly(const rhi::QueryConfig& query) noexcept {
+    return std::holds_alternative<rhi::SystemLoader>(query.loader) && query.presentation &&
+           query.createGraphicsDevice && !query.triangleShaders && !query.enableGBuffer &&
+           !query.enableStaticScene && !query.enableSetBinding && !query.enableDescriptorHeap &&
+           !query.enableSetBindingSample && !query.verifyBindingRetirement && !query.gpuDriven &&
+           !query.staticIndirect && !query.deferredLighting && !query.overlayShaders &&
+           !query.presentationSpec;
+}
+
 bool modernGpuDrivenDemo(const RuntimeConfig& config, const rhi::QueryConfig& query) {
     const auto valid = [](const auto& words) {
         return words.size() >= 5 && words.front() == 0x07230203u;
@@ -169,6 +187,7 @@ struct RuntimeSession::Impl {
     RuntimeConfig config;
     std::unique_ptr<core::DiagnosticSession> diagnostics;
     detail::FrameCoordinator frames;
+    std::unique_ptr<rhi::CapabilityQuerySession> querySession;
     std::unique_ptr<rhi::RhiSession> rhi;
     std::unique_ptr<detail::RuntimeRenderer> modern;
     std::unique_ptr<core::JobSystem> envJobs; // Shared by scene imports and environment work.
@@ -176,7 +195,7 @@ struct RuntimeSession::Impl {
     detail::SceneCoordinator scenes;
 
     [[nodiscard]] bool hasBackend() const noexcept {
-        return modern != nullptr || rhi != nullptr;
+        return modern != nullptr || rhi != nullptr || querySession != nullptr;
     }
     [[nodiscard]] bool backendShadowsEnabled() const noexcept {
         return modern ? modern->shadowMappingEnabled() : (rhi && rhi->shadowMappingEnabled());
@@ -186,6 +205,11 @@ struct RuntimeSession::Impl {
             staticSceneUploadCount = modern->staticSceneUploadCount();
             auto res = modern->close();
             modern.reset();
+            return res;
+        }
+        if (querySession) {
+            auto res = querySession->close();
+            querySession.reset();
             return res;
         }
         if (rhi) {
@@ -402,8 +426,19 @@ RuntimeSession::start(const RuntimeConfig& config) {
         return std::unexpected(failStart(std::move(failure)));
     }
 
-    if (query.enableGBuffer || modernTriangle(query) || modernStaticPreview(config, query) ||
-        modernBindingSample(config, query) || modernGpuDrivenDemo(config, query)) {
+    if (isQueryOnly(query)) {
+        const rhi::CapabilityQuery capQuery{
+            query.loader, query.requestedApi, query.device, query.requiredDeviceExtensions};
+        auto opened = rhi::CapabilityQuerySession::open(capQuery, *session->diagnostics);
+        if (!opened) {
+            return std::unexpected(failStart(std::move(opened.error())));
+        }
+        session->querySession = std::move(*opened);
+        session->report = session->querySession->report();
+    } else if (
+        query.enableGBuffer || modernTriangle(query) || modernClearOnly(query) ||
+        modernStaticPreview(config, query) || modernBindingSample(config, query) ||
+        modernGpuDrivenDemo(config, query)) {
         auto modern = detail::RuntimeRenderer::open(config, query, *session->diagnostics);
         if (!modern) {
             return std::unexpected(failStart(std::move(modern.error())));
