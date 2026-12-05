@@ -47,8 +47,10 @@ public:
         const rhi::QueryConfig& query,
         core::DiagnosticSession& diagnostics);
 
-    // Only migrate the known legacy unlit shader pair; custom programs retain their old entry.
+    // Only migrate known legacy shader pairs; custom programs retain their old entry.
     [[nodiscard]] static bool supportsStaticPreview(const RuntimeConfig&, const rhi::QueryConfig&);
+    [[nodiscard]] static bool supportsBindingSample(const RuntimeConfig&, const rhi::QueryConfig&);
+    [[nodiscard]] static bool supportsGpuDrivenDemo(const RuntimeConfig&, const rhi::QueryConfig&);
 
     ~RuntimeRenderer();
 

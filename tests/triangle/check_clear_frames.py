@@ -53,6 +53,14 @@ def check(executable: str, output_root: Path, configuration: str, mode: str,
             raise RuntimeError("Debug did not enable Vulkan Validation")
         if ("rhi.presentation.triangle-pipeline" in ids) != (mode != "clear"):
             raise RuntimeError(f"unexpected graphics pipeline state for {mode}: {ids}")
+        if mode in {"set-binding", "set-binding-retirement"} and (
+            "runtime.renderer.graph-binding-sample" not in ids
+        ):
+            raise RuntimeError(f"expected RenderGraph BindingSamplePass for {mode}: {ids}")
+        if mode in {"gpu-driven", "gpu-driven-empty"} and (
+            "runtime.renderer.graph-gpu-driven-demo" not in ids
+        ):
+            raise RuntimeError(f"expected RenderGraph GpuDrivenDemoPass for {mode}: {ids}")
         errors = [event for event in events if event["event_id"] == "rhi.validation.error"]
         if errors:
             raise RuntimeError(f"Vulkan Validation errors: {errors}")

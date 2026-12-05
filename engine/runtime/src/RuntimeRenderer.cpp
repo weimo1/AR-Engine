@@ -72,6 +72,93 @@ bool isSrgbFormat(rhi::Format format) noexcept {
     return format == rhi::Format::Rgba8Srgb || format == rhi::Format::Bgra8Srgb;
 }
 
+std::expected<void, core::Error> uploadRgba8Image(
+    rhi::Device& device,
+    rhi::ImageHandle image,
+    std::uint32_t width,
+    std::uint32_t height,
+    std::span<const std::uint8_t> rgba) {
+    rhi::ImageUploadRegion region{};
+    region.mipLevel = 0u;
+    region.baseArrayLayer = 0u;
+    region.imageExtent = {width, height, 1u};
+    if (auto queued = device.uploader().enqueueImageUpload(image, region, std::as_bytes(rgba));
+        !queued) {
+        return std::unexpected(queued.error());
+    }
+    auto batch = device.uploader().flush();
+    if (!batch) {
+        return std::unexpected(batch.error());
+    }
+    if (batch->copyCount == 0u) {
+        return {};
+    }
+    auto acquired = device.uploader().acquireOnGraphics(*batch);
+    if (!acquired) {
+        return std::unexpected(acquired.error());
+    }
+    return device.queues().wait(*acquired);
+}
+
+std::expected<rhi::BufferHandle, core::Error> createAndUploadBuffer(
+    rhi::Device& device,
+    rhi::BufferUsage usage,
+    std::span<const std::byte> data,
+    const char* debugName) {
+    auto buffer = device.buffers().create(
+        rhi::BufferDesc{
+            data.size(),
+            usage | rhi::BufferUsage::TransferDst,
+            rhi::MemoryDomain::DeviceLocal,
+            debugName});
+    if (!buffer) {
+        return std::unexpected(buffer.error());
+    }
+    if (auto staged = device.staging().stageBufferCopy(*buffer, 0u, data); !staged) {
+        static_cast<void>(device.buffers().destroy(*buffer));
+        return std::unexpected(staged.error());
+    }
+    auto sync = device.staging().flushCopies();
+    if (!sync) {
+        static_cast<void>(device.buffers().destroy(*buffer));
+        return std::unexpected(sync.error());
+    }
+    if (auto waited = device.queues().wait(*sync); !waited) {
+        static_cast<void>(device.buffers().destroy(*buffer));
+        return std::unexpected(waited.error());
+    }
+    return *buffer;
+}
+
+std::expected<void, core::Error> verifyBindingSamplePixel(
+    const render::CaptureResult& result,
+    std::array<std::uint8_t, 3> expectedRgb,
+    std::string_view label) {
+    if (result.width == 0u || result.height == 0u ||
+        result.rgba.size() < std::size_t{result.width} * result.height * 4u) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::OutputFailed,
+            core::ErrorStage::Output,
+            std::string("binding retirement capture missing RGBA data for ") + std::string(label)));
+    }
+    const std::size_t x = (std::size_t{result.width} * 3u) / 8u;
+    const std::size_t y = std::size_t{result.height} / 2u;
+    const std::size_t idx = (y * result.width + x) * 4u;
+    for (std::size_t c = 0u; c < 3u; ++c) {
+        if (std::abs(static_cast<int>(result.rgba[idx + c]) - static_cast<int>(expectedRgb[c])) >
+            4) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::OutputFailed,
+                core::ErrorStage::Output,
+                std::string("binding retirement pixel mismatch for ") + std::string(label) +
+                    ": got (" + std::to_string(result.rgba[idx]) + "," +
+                    std::to_string(result.rgba[idx + 1u]) + "," +
+                    std::to_string(result.rgba[idx + 2u]) + ")"));
+        }
+    }
+    return {};
+}
+
 render::DebugViewMode toRenderDebugView(rhi::DebugViewMode mode) noexcept {
     return static_cast<render::DebugViewMode>(static_cast<std::uint32_t>(mode));
 }
@@ -168,6 +255,34 @@ struct RuntimeRenderer::Impl {
     std::unique_ptr<render::Renderer> renderer;
     render::TrianglePass triangle;
     render::StaticPreviewPass preview;
+    struct BindingSampleState {
+        render::BindingSamplePass pass;
+        rhi::ImageHandle stripesImage{};
+        rhi::ImageHandle blueImage{};
+        rhi::ImageViewHandle stripesView{};
+        rhi::ImageViewHandle blueView{};
+        rhi::BindingInfo stripesPrimary{};
+        rhi::BindingInfo stripesSecondary{};
+        rhi::BindingInfo bluePrimary{};
+        rhi::BindingInfo replacementSlot1{};
+        rhi::BindingInfo activeSlot1{};
+        rhi::ImageHandle activeSlot1Image{};
+        std::vector<render::CaptureTicket> deferredCaptures;
+        std::uint32_t presentedFrames = 0u;
+        std::uint32_t retirementWaits = 0u;
+        bool retirementExecuted = false;
+        bool retirementVerified = false;
+        bool active = false;
+    } bindingSample;
+    struct GpuDrivenDemoState {
+        render::GpuDrivenDemoPass pass;
+        rhi::BufferHandle planesBuffer{};
+        rhi::BufferHandle objectsBuffer{};
+        rhi::BufferHandle verticesBuffer{};
+        std::uint32_t objectCount = 0u;
+        std::uint32_t capacity = 0u;
+        bool active = false;
+    } gpuDrivenDemo;
     render::ViewportTargets viewportTargets;
     render::OverlayResources overlayResources;
     render::FrameCapture frameCapture;
@@ -194,6 +309,47 @@ struct RuntimeRenderer::Impl {
         if (!device) {
             return;
         }
+        for (auto& ticket : bindingSample.deferredCaptures) {
+            frameCapture.discardSubmitted(*device, ticket);
+        }
+        bindingSample.deferredCaptures.clear();
+        bindingSample.pass.release(device->binding());
+        const auto unregisterBinding = [&](rhi::BindingInfo& info) noexcept {
+            if (info.handle.valid()) {
+                device->binding().unregister(info.handle);
+                info = {};
+            }
+        };
+        unregisterBinding(bindingSample.stripesPrimary);
+        unregisterBinding(bindingSample.stripesSecondary);
+        unregisterBinding(bindingSample.bluePrimary);
+        unregisterBinding(bindingSample.replacementSlot1);
+        bindingSample.activeSlot1 = {};
+        bindingSample.activeSlot1Image = {};
+        if (bindingSample.stripesImage.valid()) {
+            static_cast<void>(device->images().destroy(bindingSample.stripesImage));
+            bindingSample.stripesImage = {};
+            bindingSample.stripesView = {};
+        }
+        if (bindingSample.blueImage.valid()) {
+            static_cast<void>(device->images().destroy(bindingSample.blueImage));
+            bindingSample.blueImage = {};
+            bindingSample.blueView = {};
+        }
+        bindingSample.active = false;
+        if (gpuDrivenDemo.planesBuffer.valid()) {
+            static_cast<void>(device->buffers().destroy(gpuDrivenDemo.planesBuffer));
+            gpuDrivenDemo.planesBuffer = {};
+        }
+        if (gpuDrivenDemo.objectsBuffer.valid()) {
+            static_cast<void>(device->buffers().destroy(gpuDrivenDemo.objectsBuffer));
+            gpuDrivenDemo.objectsBuffer = {};
+        }
+        if (gpuDrivenDemo.verticesBuffer.valid()) {
+            static_cast<void>(device->buffers().destroy(gpuDrivenDemo.verticesBuffer));
+            gpuDrivenDemo.verticesBuffer = {};
+        }
+        gpuDrivenDemo.active = false;
         preview.release(device->binding());
         viewportTargets.release(*device);
         overlayResources.release(*device);
@@ -239,6 +395,83 @@ bool RuntimeRenderer::supportsStaticPreview(
         };
         return matches("static_scene.vert.spv", query.triangleShaders->vertex) &&
                matches("static_scene.frag.spv", query.triangleShaders->fragment);
+    } catch (const std::filesystem::filesystem_error&) {
+        return false;
+    }
+}
+
+bool RuntimeRenderer::supportsBindingSample(
+    const RuntimeConfig& config, const rhi::QueryConfig& query) {
+    if (!query.triangleShaders) {
+        return false;
+    }
+    try {
+        const auto directory = resolveShaderDirectory(config.shaderDirectory);
+        for (const char* name :
+             {"shader-manifest.json",
+              "render_binding_sample.vert.spv",
+              "render_binding_sample.frag.spv"}) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(directory / name, ec) || ec) {
+                return false;
+            }
+        }
+        const auto matches = [&](const char* name, const std::vector<std::uint32_t>& words) {
+            std::ifstream file(directory / name, std::ios::binary | std::ios::ate);
+            if (!file ||
+                file.tellg() != static_cast<std::streamoff>(words.size() * sizeof(std::uint32_t))) {
+                return false;
+            }
+            std::vector<std::uint32_t> stored(words.size());
+            return bool(file.seekg(0).read(
+                       reinterpret_cast<char*>(stored.data()),
+                       static_cast<std::streamsize>(stored.size() * sizeof(std::uint32_t)))) &&
+                   stored == words;
+        };
+        return matches("set_binding.vert.spv", query.triangleShaders->vertex) &&
+               matches("set_binding.frag.spv", query.triangleShaders->fragment);
+    } catch (const std::filesystem::filesystem_error&) {
+        return false;
+    }
+}
+
+bool RuntimeRenderer::supportsGpuDrivenDemo(
+    const RuntimeConfig& config, const rhi::QueryConfig& query) {
+    if (!query.triangleShaders || !query.gpuDriven) {
+        return false;
+    }
+    const auto& gd = *query.gpuDriven;
+    if (gd.planes.size() != 96u || gd.objects.empty() || (gd.objects.size() % 32u) != 0u ||
+        gd.positions.size() < 9u || (gd.positions.size() % 3u) != 0u) {
+        return false;
+    }
+    try {
+        const auto directory = resolveShaderDirectory(config.shaderDirectory);
+        for (const char* name :
+             {"shader-manifest.json",
+              "render_gpu_driven_cull.comp.spv",
+              "render_gpu_driven_draw.vert.spv",
+              "render_gpu_driven_draw.frag.spv"}) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(directory / name, ec) || ec) {
+                return false;
+            }
+        }
+        const auto matches = [&](const char* name, const std::vector<std::uint32_t>& words) {
+            std::ifstream file(directory / name, std::ios::binary | std::ios::ate);
+            if (!file ||
+                file.tellg() != static_cast<std::streamoff>(words.size() * sizeof(std::uint32_t))) {
+                return false;
+            }
+            std::vector<std::uint32_t> stored(words.size());
+            return bool(file.seekg(0).read(
+                       reinterpret_cast<char*>(stored.data()),
+                       static_cast<std::streamsize>(stored.size() * sizeof(std::uint32_t)))) &&
+                   stored == words;
+        };
+        return matches("gpu_cull.comp.spv", gd.compute) &&
+               matches("gpu_draw.vert.spv", query.triangleShaders->vertex) &&
+               matches("gpu_draw.frag.spv", query.triangleShaders->fragment);
     } catch (const std::filesystem::filesystem_error&) {
         return false;
     }
@@ -344,17 +577,19 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
         impl->swapchain = std::move(*sc);
     }
 
-    const std::filesystem::path shaderDir = (query.enableGBuffer || query.enableStaticScene)
-                                                ? resolveShaderDirectory(config.shaderDirectory)
-                                                : std::filesystem::path{};
+    const std::filesystem::path shaderDir =
+        (query.enableGBuffer || query.enableStaticScene || query.enableSetBindingSample ||
+         query.gpuDriven.has_value())
+            ? resolveShaderDirectory(config.shaderDirectory)
+            : std::filesystem::path{};
     auto renderer = render::Renderer::create(*impl->device, shaderDir);
     if (!renderer) {
         return std::unexpected(failAfterDevice(std::move(renderer.error())));
     }
     impl->renderer = std::move(*renderer);
 
-    if (!query.enableGBuffer && !query.enableStaticScene && query.triangleShaders &&
-        impl->swapchain) {
+    if (!query.enableGBuffer && !query.enableStaticScene && !query.enableSetBindingSample &&
+        !query.gpuDriven && query.triangleShaders && impl->swapchain) {
         render::PassPrepareContext context(*impl->device);
         auto prepared = impl->triangle.prepare(
             context,
@@ -364,6 +599,136 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
         if (!prepared) {
             return std::unexpected(failAfterDevice(std::move(prepared.error())));
         }
+    }
+
+    if (!query.enableGBuffer && query.gpuDriven && impl->swapchain) {
+        render::PassPrepareContext context(*impl->device);
+        if (auto prepared = impl->gpuDrivenDemo.pass.prepare(context, impl->swapchain->format());
+            !prepared) {
+            return std::unexpected(failAfterDevice(std::move(prepared.error())));
+        }
+        auto planesBuf = createAndUploadBuffer(
+            *impl->device,
+            rhi::BufferUsage::StorageBuffer,
+            query.gpuDriven->planes,
+            "GpuDrivenDemo/planes");
+        if (!planesBuf) {
+            return std::unexpected(failAfterDevice(std::move(planesBuf.error())));
+        }
+        impl->gpuDrivenDemo.planesBuffer = *planesBuf;
+
+        auto objectsBuf = createAndUploadBuffer(
+            *impl->device,
+            rhi::BufferUsage::StorageBuffer,
+            query.gpuDriven->objects,
+            "GpuDrivenDemo/objects");
+        if (!objectsBuf) {
+            return std::unexpected(failAfterDevice(std::move(objectsBuf.error())));
+        }
+        impl->gpuDrivenDemo.objectsBuffer = *objectsBuf;
+
+        auto verticesBuf = createAndUploadBuffer(
+            *impl->device,
+            rhi::BufferUsage::VertexBuffer,
+            std::as_bytes(std::span{query.gpuDriven->positions}),
+            "GpuDrivenDemo/vertices");
+        if (!verticesBuf) {
+            return std::unexpected(failAfterDevice(std::move(verticesBuf.error())));
+        }
+        impl->gpuDrivenDemo.verticesBuffer = *verticesBuf;
+        impl->gpuDrivenDemo.objectCount =
+            static_cast<std::uint32_t>(query.gpuDriven->objects.size() / 32u);
+        impl->gpuDrivenDemo.capacity = impl->gpuDrivenDemo.objectCount;
+        impl->gpuDrivenDemo.active = true;
+    }
+
+    if (!query.enableGBuffer && query.enableSetBindingSample && impl->swapchain) {
+        render::PassPrepareContext context(*impl->device);
+        if (auto prepared = impl->bindingSample.pass.prepare(context, impl->swapchain->format());
+            !prepared) {
+            return std::unexpected(failAfterDevice(std::move(prepared.error())));
+        }
+        auto stripesImg = impl->device->images().create(
+            rhi::ImageDesc{
+                rhi::ImageType::Image2D,
+                rhi::Format::Rgba8Unorm,
+                2u,
+                1u,
+                1u,
+                1u,
+                1u,
+                rhi::SampleCount::Count1,
+                rhi::ImageUsage::Sampled | rhi::ImageUsage::TransferDst,
+                "BindingSample/stripes"});
+        if (!stripesImg) {
+            return std::unexpected(failAfterDevice(std::move(stripesImg.error())));
+        }
+        impl->bindingSample.stripesImage = *stripesImg;
+
+        auto blueImg = impl->device->images().create(
+            rhi::ImageDesc{
+                rhi::ImageType::Image2D,
+                rhi::Format::Rgba8Unorm,
+                1u,
+                1u,
+                1u,
+                1u,
+                1u,
+                rhi::SampleCount::Count1,
+                rhi::ImageUsage::Sampled | rhi::ImageUsage::TransferDst,
+                "BindingSample/blue"});
+        if (!blueImg) {
+            return std::unexpected(failAfterDevice(std::move(blueImg.error())));
+        }
+        impl->bindingSample.blueImage = *blueImg;
+
+        constexpr std::array<std::uint8_t, 8> kStripesRgba{255u, 0u, 0u, 255u, 0u, 255u, 0u, 255u};
+        constexpr std::array<std::uint8_t, 4> kBlueRgba{0u, 0u, 255u, 255u};
+        if (auto up = uploadRgba8Image(
+                *impl->device, impl->bindingSample.stripesImage, 2u, 1u, kStripesRgba);
+            !up) {
+            return std::unexpected(failAfterDevice(std::move(up.error())));
+        }
+        if (auto up =
+                uploadRgba8Image(*impl->device, impl->bindingSample.blueImage, 1u, 1u, kBlueRgba);
+            !up) {
+            return std::unexpected(failAfterDevice(std::move(up.error())));
+        }
+
+        auto stripesView = impl->device->images().getDefaultView(impl->bindingSample.stripesImage);
+        if (!stripesView) {
+            return std::unexpected(failAfterDevice(std::move(stripesView.error())));
+        }
+        impl->bindingSample.stripesView = *stripesView;
+
+        auto blueView = impl->device->images().getDefaultView(impl->bindingSample.blueImage);
+        if (!blueView) {
+            return std::unexpected(failAfterDevice(std::move(blueView.error())));
+        }
+        impl->bindingSample.blueView = *blueView;
+
+        auto stripesPrimary = impl->device->binding().registerSampledImage(*stripesView);
+        if (!stripesPrimary) {
+            return std::unexpected(failAfterDevice(std::move(stripesPrimary.error())));
+        }
+        impl->bindingSample.stripesPrimary = *stripesPrimary;
+
+        auto bluePrimary = impl->device->binding().registerSampledImage(*blueView);
+        if (!bluePrimary) {
+            return std::unexpected(failAfterDevice(std::move(bluePrimary.error())));
+        }
+        impl->bindingSample.bluePrimary = *bluePrimary;
+
+        if (query.verifyBindingRetirement) {
+            auto stripesSecondary = impl->device->binding().registerSampledImage(*stripesView);
+            if (!stripesSecondary) {
+                return std::unexpected(failAfterDevice(std::move(stripesSecondary.error())));
+            }
+            impl->bindingSample.stripesSecondary = *stripesSecondary;
+        }
+        impl->bindingSample.activeSlot1 = impl->bindingSample.stripesPrimary;
+        impl->bindingSample.activeSlot1Image = impl->bindingSample.stripesImage;
+        impl->bindingSample.active = true;
     }
 
     if (!query.enableGBuffer && query.enableStaticScene && impl->swapchain) {
@@ -402,6 +767,24 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
              "runtime.renderer.graph-static-preview",
              std::string("static preview uses RenderGraph srgb=") +
                  (isSrgbFormat(impl->swapchain->format()) ? "1" : "0"),
+             std::nullopt}));
+    }
+    if (impl->bindingSample.active) {
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "runtime",
+             "runtime.renderer.graph-binding-sample",
+             std::string("binding sample uses RenderGraph retirement=") +
+                 (query.verifyBindingRetirement ? "1" : "0"),
+             std::nullopt}));
+    }
+    if (impl->gpuDrivenDemo.active) {
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "runtime",
+             "runtime.renderer.graph-gpu-driven-demo",
+             "gpu-driven demo uses RenderGraph objects=" +
+                 std::to_string(impl->gpuDrivenDemo.objectCount),
              std::nullopt}));
     }
     if (!query.enableGBuffer && query.triangleShaders) {
@@ -479,6 +862,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             return rhi::PresentStatus::Retry;
         }
         if (!m_impl->query.enableGBuffer && !m_impl->query.enableStaticScene &&
+            !m_impl->query.enableSetBindingSample && !m_impl->query.gpuDriven &&
             m_impl->query.triangleShaders) {
             render::PassPrepareContext context(*m_impl->device);
             auto prepared = m_impl->triangle.prepare(
@@ -487,6 +871,22 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
                 m_impl->query.triangleShaders->vertex,
                 m_impl->query.triangleShaders->fragment);
             if (!prepared) {
+                return std::unexpected(prepared.error());
+            }
+        }
+        if (m_impl->bindingSample.active) {
+            render::PassPrepareContext context(*m_impl->device);
+            if (auto prepared =
+                    m_impl->bindingSample.pass.prepare(context, m_impl->swapchain->format());
+                !prepared) {
+                return std::unexpected(prepared.error());
+            }
+        }
+        if (m_impl->gpuDrivenDemo.active) {
+            render::PassPrepareContext context(*m_impl->device);
+            if (auto prepared =
+                    m_impl->gpuDrivenDemo.pass.prepare(context, m_impl->swapchain->format());
+                !prepared) {
                 return std::unexpected(prepared.error());
             }
         }
@@ -515,6 +915,116 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             return std::unexpected(cam.error());
         }
         cameraData = *cam;
+    }
+
+    // Execute binding-retirement verification transition before frame 2 renders.
+    if (m_impl->bindingSample.active && m_impl->query.verifyBindingRetirement &&
+        m_impl->bindingSample.presentedFrames == 2u && !m_impl->bindingSample.retirementExecuted) {
+        auto& bs = m_impl->bindingSample;
+        const std::uint32_t primarySlot = bs.stripesPrimary.shaderIndex;
+        m_impl->device->binding().unregister(bs.stripesPrimary.handle);
+        bs.stripesPrimary = {};
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Debug,
+             "rhi",
+             "rhi.binding.retirement.request",
+             "slot=" + std::to_string(primarySlot) + " resource=stripes_view_1",
+             std::nullopt}));
+
+        auto tickets = std::move(bs.deferredCaptures);
+        bs.deferredCaptures.clear();
+        for (std::size_t i = 0u; i < tickets.size(); ++i) {
+            auto& ticket = tickets[i];
+            const std::uint64_t frameId = ticket.submittedFrame;
+            const std::uint64_t subVal = ticket.syncPoint ? ticket.syncPoint->value : 0u;
+            const std::string waitPrefix = "frame=" + std::to_string(frameId) +
+                                           " submission=" + std::to_string(subVal) +
+                                           " reason=descriptor_update";
+            static_cast<void>(m_impl->diagnostics->emit(
+                {core::LogLevel::Debug,
+                 "rhi",
+                 "rhi.binding.wait",
+                 waitPrefix + " phase=begin",
+                 std::nullopt}));
+            auto decoded = m_impl->frameCapture.waitAndDecode(*m_impl->device, ticket);
+            static_cast<void>(m_impl->diagnostics->emit(
+                {core::LogLevel::Debug,
+                 "rhi",
+                 "rhi.binding.wait",
+                 waitPrefix + " phase=complete",
+                 std::nullopt}));
+            ++bs.retirementWaits;
+            if (!decoded) {
+                for (std::size_t j = i + 1u; j < tickets.size(); ++j) {
+                    m_impl->frameCapture.discardSubmitted(*m_impl->device, tickets[j]);
+                }
+                return std::unexpected(decoded.error());
+            }
+            if (auto checked = verifyBindingSamplePixel(
+                    *decoded, {255u, 0u, 0u}, "old_frame_" + std::to_string(i));
+                !checked) {
+                for (std::size_t j = i + 1u; j < tickets.size(); ++j) {
+                    m_impl->frameCapture.discardSubmitted(*m_impl->device, tickets[j]);
+                }
+                return std::unexpected(checked.error());
+            }
+        }
+
+        auto completed = m_impl->device->queues().refreshCompletedValues();
+        if (!completed) {
+            return std::unexpected(completed.error());
+        }
+        m_impl->device->retireQueue().reclaim(*completed);
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Debug,
+             "rhi",
+             "rhi.binding.publish",
+             "slot=" + std::to_string(primarySlot) + " before=stripes_view_1 after=default",
+             std::nullopt}));
+
+        const std::uint32_t secondarySlot = bs.stripesSecondary.shaderIndex;
+        m_impl->device->binding().unregister(bs.stripesSecondary.handle);
+        bs.stripesSecondary = {};
+        completed = m_impl->device->queues().refreshCompletedValues();
+        if (!completed) {
+            return std::unexpected(completed.error());
+        }
+        m_impl->device->retireQueue().reclaim(*completed);
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Debug,
+             "rhi",
+             "rhi.binding.retirement.request",
+             "slot=" + std::to_string(secondarySlot) + " resource=stripes_view_2",
+             std::nullopt}));
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Debug,
+             "rhi",
+             "rhi.binding.publish",
+             "slot=" + std::to_string(secondarySlot) + " before=stripes_view_2 after=default",
+             std::nullopt}));
+
+        auto replacement = m_impl->device->binding().registerSampledImage(bs.blueView);
+        if (!replacement) {
+            return std::unexpected(replacement.error());
+        }
+        bs.replacementSlot1 = *replacement;
+        bs.activeSlot1 = bs.replacementSlot1;
+        bs.activeSlot1Image = bs.blueImage;
+        bs.retirementExecuted = true;
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Debug,
+             "rhi",
+             "rhi.binding.register",
+             "slot=" + std::to_string(bs.replacementSlot1.shaderIndex) +
+                 " resource=blue_replacement_view",
+             std::nullopt}));
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Debug,
+             "rhi",
+             "rhi.binding.publish",
+             "slot=" + std::to_string(bs.replacementSlot1.shaderIndex) +
+                 " before=default after=blue_replacement_view",
+             std::nullopt}));
     }
 
     // Stage 2: Prepare frame slot, harvest previous slot counts & GPU timings independently,
@@ -803,6 +1313,60 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             return std::unexpected(preview.error());
         }
         finalSwapchainTex = *preview;
+    } else if (m_impl->bindingSample.active) {
+        auto target = graph.importTexture(
+            "BindingSampleOutput",
+            m_impl->device->images(),
+            acquired->image,
+            rhi::ImageLayout::PresentSrc);
+        const std::array<rhi::ImageHandle, 3> groupImages{
+            m_impl->device->binding().defaultSampledImage(),
+            m_impl->bindingSample.activeSlot1Image,
+            m_impl->bindingSample.blueImage};
+        render::BindingSampleInputs inputs{};
+        inputs.textures = graph.importBindlessGroup(
+            "BindingSampleTextures", m_impl->device->images(), groupImages);
+        inputs.defaultTextureSlot = rhi::kBindlessDefaultSlot;
+        inputs.slot1TextureSlot = m_impl->bindingSample.activeSlot1.shaderIndex;
+        inputs.blueTextureSlot = m_impl->bindingSample.bluePrimary.shaderIndex;
+        auto output = m_impl->bindingSample.pass.addToGraph(
+            graph, inputs, target, rhi::ClearColorValue{rhi::PresentationSpec{}.clearColor});
+        if (!output) {
+            return std::unexpected(output.error());
+        }
+        finalSwapchainTex = *output;
+    } else if (m_impl->gpuDrivenDemo.active) {
+        auto target = graph.importTexture(
+            "GpuDrivenDemoOutput",
+            m_impl->device->images(),
+            acquired->image,
+            rhi::ImageLayout::PresentSrc);
+        const render::RgBufferSyncState ready{
+            rhi::PipelineStage::AllCommands, rhi::AccessFlags::MemoryRead};
+        render::GpuDrivenDemoInputs inputs{};
+        inputs.planes = graph.importBuffer(
+            "GpuDrivenDemoPlanes",
+            m_impl->device->buffers(),
+            m_impl->gpuDrivenDemo.planesBuffer,
+            ready);
+        inputs.objects = graph.importBuffer(
+            "GpuDrivenDemoObjects",
+            m_impl->device->buffers(),
+            m_impl->gpuDrivenDemo.objectsBuffer,
+            ready);
+        inputs.vertices = graph.importBuffer(
+            "GpuDrivenDemoVertices",
+            m_impl->device->buffers(),
+            m_impl->gpuDrivenDemo.verticesBuffer,
+            ready);
+        inputs.objectCount = m_impl->gpuDrivenDemo.objectCount;
+        inputs.capacity = m_impl->gpuDrivenDemo.capacity;
+        auto output = m_impl->gpuDrivenDemo.pass.addToGraph(
+            graph, inputs, target, rhi::ClearColorValue{rhi::PresentationSpec{}.clearColor});
+        if (!output) {
+            return std::unexpected(output.error());
+        }
+        finalSwapchainTex = *output;
     } else if (!m_impl->query.enableGBuffer && m_impl->query.triangleShaders) {
         auto target = graph.importTexture(
             "TriangleOutput",
@@ -866,8 +1430,11 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         finalSwapchainTex = *comp;
     }
 
-    // Optional synchronous capture (FrameScreenshot + GBuffer probes + IndirectVisibility).
-    if (params.screenshot != nullptr && m_impl->screenshotEnabled) {
+    // Optional synchronous capture (FrameScreenshot + GBuffer probes + IndirectVisibility),
+    // or automatic capture for binding-retirement pixel verification.
+    const bool needRetirementCapture =
+        m_impl->bindingSample.active && m_impl->query.verifyBindingRetirement;
+    if ((params.screenshot != nullptr && m_impl->screenshotEnabled) || needRetirementCapture) {
         render::CaptureRequest captureReq{};
         captureReq.viewId = 0u;
         captureReq.submittedFrame = slotInfo->frameIndex;
@@ -942,6 +1509,33 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     cpuTiming.scheduledGpuCountsReadback = scheduledGpuCounts;
     cpuTiming.indirectCapacity = m_impl->indirectCapacity;
     m_impl->frameTelemetry.recordPresentedFrame(slotInfo->frameIndex, slotIdx, cpuTiming);
+
+    if (m_impl->bindingSample.active) {
+        ++m_impl->bindingSample.presentedFrames;
+        if (needRetirementCapture && captureTicket.valid()) {
+            if (!m_impl->bindingSample.retirementExecuted) {
+                m_impl->bindingSample.deferredCaptures.push_back(std::move(captureTicket));
+                captureTicket = {};
+            } else {
+                auto decoded = m_impl->frameCapture.waitAndDecode(*m_impl->device, captureTicket);
+                if (!decoded) {
+                    return std::unexpected(decoded.error());
+                }
+                if (auto checked =
+                        verifyBindingSamplePixel(*decoded, {0u, 0u, 255u}, "replacement_frame");
+                    !checked) {
+                    return std::unexpected(checked.error());
+                }
+                m_impl->bindingSample.retirementVerified = true;
+                static_cast<void>(m_impl->diagnostics->emit(
+                    {core::LogLevel::Info,
+                     "rhi",
+                     "rhi.binding.retirement.verified",
+                     "old_frames=2 replacement_frames=1",
+                     std::nullopt}));
+            }
+        }
+    }
 
     if (captureTicket.valid() && params.screenshot != nullptr) {
         auto decoded = m_impl->frameCapture.waitAndDecode(*m_impl->device, captureTicket);
@@ -1208,6 +1802,9 @@ rhi::CloseResult RuntimeRenderer::close() {
         return m_impl->cachedClose;
     }
     rhi::CloseResult result{};
+    const bool emitBindingSummary =
+        m_impl->query.verifyBindingRetirement && m_impl->bindingSample.retirementExecuted;
+    const std::uint32_t bindingWaits = m_impl->bindingSample.retirementWaits;
     if (m_impl->renderer) {
         if (auto closed = m_impl->renderer->close(); !closed) {
             result.errors.push_back(closed.error());
@@ -1227,6 +1824,14 @@ rhi::CloseResult RuntimeRenderer::close() {
         m_impl->device.reset();
     } else {
         result.resourcesReleased = result.errors.empty();
+    }
+    if (emitBindingSummary) {
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.binding.summary",
+             "published=3 retired=2 reused=1 waits=" + std::to_string(bindingWaits),
+             core::ErrorStage::Cleanup}));
     }
     if (!m_impl->query.enableGBuffer && m_impl->query.triangleShaders) {
         static_cast<void>(m_impl->diagnostics->emit(

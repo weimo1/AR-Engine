@@ -1,0 +1,57 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+
+layout(local_size_x = 64) in;
+
+struct CullObject {
+    vec4 sphere;
+    uvec4 draw;
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer PlanesBuf {
+    vec4 planes[6];
+} gPlanes[];
+
+layout(set = 0, binding = 2, std430) readonly buffer ObjectsBuf {
+    CullObject objects[];
+} gObjects[];
+
+layout(set = 0, binding = 2, std430) writeonly buffer CommandsBuf {
+    uvec4 commands[];
+} gCommands[];
+
+layout(set = 0, binding = 2, std430) buffer CountersBuf {
+    uint visibleCount;
+    uint commandCount;
+} gCounters[];
+
+layout(push_constant) uniform GpuDrivenCullPush {
+    uint planesSlot;
+    uint objectsSlot;
+    uint commandsSlot;
+    uint countersSlot;
+    uint objectCount;
+    uint capacity;
+} pc;
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= pc.objectCount) {
+        return;
+    }
+    CullObject object = gObjects[nonuniformEXT(pc.objectsSlot)].objects[index];
+    for (uint plane = 0u; plane < 6u; ++plane) {
+        vec4 p = gPlanes[nonuniformEXT(pc.planesSlot)].planes[plane];
+        if (dot(p, vec4(object.sphere.xyz, 1.0)) < -object.sphere.w) {
+            return;
+        }
+    }
+
+    uint slot = atomicAdd(gCounters[nonuniformEXT(pc.countersSlot)].visibleCount, 1u);
+    if (slot >= pc.capacity) {
+        return;
+    }
+    gCommands[nonuniformEXT(pc.commandsSlot)].commands[slot] =
+        uvec4(object.draw.z, 1u, object.draw.y, 0u);
+    atomicAdd(gCounters[nonuniformEXT(pc.countersSlot)].commandCount, 1u);
+}

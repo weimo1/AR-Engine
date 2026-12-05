@@ -119,6 +119,34 @@ bool modernStaticPreview(const RuntimeConfig& config, const rhi::QueryConfig& qu
            detail::RuntimeRenderer::supportsStaticPreview(config, query);
 }
 
+bool modernBindingSample(const RuntimeConfig& config, const rhi::QueryConfig& query) {
+    const auto valid = [](const auto& words) {
+        return words.size() >= 5 && words.front() == 0x07230203u;
+    };
+    return std::holds_alternative<rhi::SystemLoader>(query.loader) && query.presentation &&
+           query.createGraphicsDevice && query.triangleShaders &&
+           valid(query.triangleShaders->vertex) && valid(query.triangleShaders->fragment) &&
+           query.enableSetBindingSample && query.enableSetBinding && !query.enableDescriptorHeap &&
+           !query.enableGBuffer && !query.enableStaticScene && !query.gpuDriven &&
+           !query.staticIndirect && !query.deferredLighting && !query.overlayShaders &&
+           !query.presentationSpec && (!query.verifyBindingRetirement || query.enableScreenshot) &&
+           detail::RuntimeRenderer::supportsBindingSample(config, query);
+}
+
+bool modernGpuDrivenDemo(const RuntimeConfig& config, const rhi::QueryConfig& query) {
+    const auto valid = [](const auto& words) {
+        return words.size() >= 5 && words.front() == 0x07230203u;
+    };
+    return std::holds_alternative<rhi::SystemLoader>(query.loader) && query.presentation &&
+           query.createGraphicsDevice && query.triangleShaders && query.gpuDriven &&
+           valid(query.triangleShaders->vertex) && valid(query.triangleShaders->fragment) &&
+           valid(query.gpuDriven->compute) && !query.enableDescriptorHeap &&
+           !query.enableSetBinding && !query.enableSetBindingSample &&
+           !query.verifyBindingRetirement && !query.enableGBuffer && !query.enableStaticScene &&
+           !query.staticIndirect && !query.deferredLighting && !query.overlayShaders &&
+           !query.presentationSpec && detail::RuntimeRenderer::supportsGpuDrivenDemo(config, query);
+}
+
 core::EndResult rejectedStart(const core::Error& error) {
     core::EndResult result;
     const core::ResultKind kind = resultKindFor(error.category);
@@ -374,7 +402,8 @@ RuntimeSession::start(const RuntimeConfig& config) {
         return std::unexpected(failStart(std::move(failure)));
     }
 
-    if (query.enableGBuffer || modernTriangle(query) || modernStaticPreview(config, query)) {
+    if (query.enableGBuffer || modernTriangle(query) || modernStaticPreview(config, query) ||
+        modernBindingSample(config, query) || modernGpuDrivenDemo(config, query)) {
         auto modern = detail::RuntimeRenderer::open(config, query, *session->diagnostics);
         if (!modern) {
             return std::unexpected(failStart(std::move(modern.error())));

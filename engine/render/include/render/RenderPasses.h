@@ -38,6 +38,75 @@ private:
     std::uint64_t m_vertexHash = 0, m_fragmentHash = 0;
 };
 
+struct BindingSampleInputs {
+    RgBindlessGroup textures{};
+    std::uint32_t defaultTextureSlot = rhi::kBindlessDefaultSlot;
+    std::uint32_t slot1TextureSlot = rhi::kBindlessDefaultSlot;
+    std::uint32_t blueTextureSlot = rhi::kBindlessDefaultSlot;
+};
+
+// Compatibility bindless-sampling demonstration migrated from legacy SetBindingSample.
+// Preserves the 4-strip sampling contract (default white, slot1 nearest, blue nearest,
+// slot1 linear) and supports runtime slot retirement/reuse verification.
+// Release its samplers before BindingSystem shutdown.
+class BindingSamplePass {
+public:
+    BindingSamplePass() = default;
+    BindingSamplePass(const BindingSamplePass&) = delete;
+    BindingSamplePass& operator=(const BindingSamplePass&) = delete;
+
+    [[nodiscard]] std::expected<void, core::Error>
+    prepare(PassPrepareContext& ctx, rhi::Format format);
+
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        const BindingSampleInputs& inputs,
+        RgTexture output,
+        rhi::ClearColorValue clear) const;
+
+    void release(rhi::BindingSystem& bindings) noexcept;
+
+private:
+    rhi::PipelineHandle m_pipeline{};
+    rhi::BindlessHandle m_nearestSampler{};
+    rhi::BindlessHandle m_linearSampler{};
+    std::uint32_t m_nearestSamplerSlot = 0u;
+    std::uint32_t m_linearSamplerSlot = 0u;
+    rhi::Format m_format = rhi::Format::Undefined;
+};
+
+struct GpuDrivenDemoInputs {
+    RgBuffer planes{};
+    RgBuffer objects{};
+    RgBuffer vertices{};
+    std::uint32_t objectCount = 0u;
+    std::uint32_t capacity = 0u;
+};
+
+// Compatibility GPU-driven compute-cull + indirect-draw demonstration migrated from legacy
+// RhiSession::gpuDriven. Clears indirect commands/counters, culls bounding spheres against
+// 6 frustum planes on Compute, and draws surviving triangles indirectly.
+class GpuDrivenDemoPass {
+public:
+    GpuDrivenDemoPass() = default;
+    GpuDrivenDemoPass(const GpuDrivenDemoPass&) = delete;
+    GpuDrivenDemoPass& operator=(const GpuDrivenDemoPass&) = delete;
+
+    [[nodiscard]] std::expected<void, core::Error>
+    prepare(PassPrepareContext& ctx, rhi::Format format);
+
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        const GpuDrivenDemoInputs& inputs,
+        RgTexture output,
+        rhi::ClearColorValue clear) const;
+
+private:
+    rhi::PipelineHandle m_cullPipeline{};
+    rhi::PipelineHandle m_drawPipeline{};
+    rhi::Format m_format = rhi::Format::Undefined;
+};
+
 struct DisplayPassInputs {
     RgTexture hdr{};
     RgTexture baseColor{};
