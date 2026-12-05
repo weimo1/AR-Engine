@@ -1092,4 +1092,97 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
     return *findNodeMaterial(request.objectId);
 }
 
+std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnMeshNode(
+    const std::filesystem::path& assetRef,
+    std::string name,
+    const scene::Transform& localTransform,
+    std::uint64_t parentId,
+    const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->active || !m_state->loader) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, assetRef, "there is no active scene"});
+    }
+    auto loaded = m_state->loader->loadSingleMesh(assetRef);
+    if (!loaded) {
+        return std::unexpected(std::move(loaded.error()));
+    }
+
+    auto& active = *m_state->active;
+    scene::SceneNode node{};
+    node.id = 0u;
+    node.parentId = parentId;
+    node.name = name.empty() ? assetRef.stem().string() : std::move(name);
+    node.localTransform = localTransform;
+    node.mesh = scene::MeshRenderer{assetRef, true, true, std::nullopt};
+    auto addedId = active.scene.addNode(std::move(node));
+    if (!addedId) {
+        return std::unexpected(sceneError(std::move(addedId.error())));
+    }
+    const std::uint64_t newId = *addedId;
+
+    const auto keyU8 = assetRef.generic_u8string();
+    const std::string assetKeyUtf8(keyU8.begin(), keyU8.end());
+    std::uint32_t sharedMatId = 0u;
+    bool createdSharedMat = false;
+    const std::uint32_t prevNextMatId = active.nextMaterialId;
+    for (const auto& [matId, existingKey] : active.assetKeyBySharedMaterialId) {
+        if (existingKey == assetKeyUtf8) {
+            sharedMatId = matId;
+            break;
+        }
+    }
+    if (sharedMatId == 0u) {
+        sharedMatId = active.nextMaterialId++;
+        createdSharedMat = true;
+        const MaterialParameters assetDefaults =
+            materialParametersFromAsset(loaded->mesh->material);
+        MaterialParameters resolvedShared = assetDefaults;
+        if (const auto sharedOv = active.scene.findSharedMaterialOverride(assetKeyUtf8)) {
+            resolvedShared = applySceneMaterialOverrides(resolvedShared, *sharedOv);
+        }
+        active.materialParamsById.emplace(sharedMatId, resolvedShared);
+        active.assetKeyBySharedMaterialId.emplace(sharedMatId, assetKeyUtf8);
+        active.assetDefaultParamsBySharedId.emplace(sharedMatId, assetDefaults);
+    }
+
+    active.meshByNodeId.emplace(newId, loaded->mesh);
+    active.materialIdByNodeId.emplace(newId, sharedMatId);
+    active.sharedMaterialIdByNodeId.emplace(newId, sharedMatId);
+    active.isOverrideByNodeId.emplace(newId, false);
+    active.versions.push_back(loaded->version);
+
+    const auto rollback = [&]() {
+        active.versions.pop_back();
+        active.isOverrideByNodeId.erase(newId);
+        active.sharedMaterialIdByNodeId.erase(newId);
+        active.materialIdByNodeId.erase(newId);
+        active.meshByNodeId.erase(newId);
+        if (createdSharedMat) {
+            active.assetDefaultParamsBySharedId.erase(sharedMatId);
+            active.assetKeyBySharedMaterialId.erase(sharedMatId);
+            active.materialParamsById.erase(sharedMatId);
+            active.nextMaterialId = prevNextMatId;
+        }
+        static_cast<void>(active.scene.removeNode(newId));
+    };
+
+    auto extracted = m_state->extractChanges();
+    if (!extracted) {
+        rollback();
+        return std::unexpected(std::move(extracted.error()));
+    }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        rollback();
+        return std::unexpected(std::move(accepted.error()));
+    }
+    ++m_state->revision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
+    return *findSceneNode(newId);
+}
+
 } // namespace ar::runtime

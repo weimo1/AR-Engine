@@ -1659,4 +1659,29 @@ TEST_CASE(
     staleReq.position = {99.F, 0.F, 0.F};
     CHECK_FALSE(session.updateNodeTransform(staleReq).has_value());
     CHECK(session.findSceneNode(20u)->worldMatrix[12] == Catch::Approx(3.0F).margin(1e-3F));
+
+    // E4a: Spawning a mesh node from asset root, failure rollback, and save/reopen persistence.
+    {
+        const std::size_t nodeCountBefore = session.sceneOutline().nodes.size();
+        ar::scene::Transform spawnTr{};
+        spawnTr.position = {1.5F, 0.34F, -0.5F};
+        CHECK_FALSE(session.spawnMeshNode("nonexistent_asset.gltf", "Bad", spawnTr).has_value());
+        CHECK(session.sceneOutline().nodes.size() == nodeCountBefore);
+
+        auto spawned = session.spawnMeshNode("pillar.gltf", "SpawnedPillar", spawnTr);
+        REQUIRE(spawned.has_value());
+        CHECK(session.sceneOutline().nodes.size() == nodeCountBefore + 1u);
+        CHECK(spawned->name == "SpawnedPillar");
+        CHECK(spawned->position[0] == Catch::Approx(1.5F));
+
+        const fs::path savedSpawnScene = temp.path / "spawned_saved.json";
+        REQUIRE(session.save(savedSpawnScene).has_value());
+
+        StaticSceneSession reopened(showroomAssets, true);
+        REQUIRE(reopened.open(savedSpawnScene).has_value());
+        const auto reloadedSpawn = reopened.findSceneNode(spawned->id);
+        REQUIRE(reloadedSpawn.has_value());
+        CHECK(reloadedSpawn->name == "SpawnedPillar");
+        CHECK(reloadedSpawn->position[0] == Catch::Approx(1.5F));
+    }
 }

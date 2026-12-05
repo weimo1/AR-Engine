@@ -149,6 +149,49 @@ std::expected<MaterialSnapshot, core::Error> SceneCoordinator::updateMaterial(
     }
     return *result;
 }
+std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnMeshNode(
+    const std::filesystem::path& assetRef,
+    std::string name,
+    const scene::Transform& localTransform,
+    std::uint64_t parentId,
+    const Prepare& prepare) {
+    if (!m_session) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "no active static scene session"});
+    }
+    std::optional<ScenePublication> publication;
+    std::optional<core::Error> renderError;
+    auto result = m_session->spawnMeshNode(
+        assetRef,
+        std::move(name),
+        localTransform,
+        parentId,
+        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+            if (!ready) {
+                renderError = ready.error();
+                return std::unexpected(
+                    StaticSceneError{StaticSceneStage::Asset, assetRef, renderError->message});
+            }
+            publication = std::move(*ready);
+            return {};
+        });
+    if (!result) {
+        return std::unexpected(
+            renderError ? std::move(*renderError)
+                        : core::Error{
+                              core::ErrorCategory::InvalidArguments,
+                              core::ErrorStage::Validation,
+                              result.error().message});
+    }
+    if (publication) {
+        m_published = std::move(*publication);
+    }
+    return *result;
+}
 void SceneCoordinator::acceptLighting(
     const render::EffectiveDirectionalLight& light,
     const rhi::DirectionalLightingState& state) noexcept {

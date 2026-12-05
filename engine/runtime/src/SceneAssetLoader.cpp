@@ -1,6 +1,8 @@
 #include "SceneAssetLoader.h"
 #include <algorithm>
+#include <chrono>
 #include <limits>
+#include <thread>
 #include "assets/StaticAssetCache.h"
 
 namespace ar::runtime::detail {
@@ -238,6 +240,65 @@ std::expected<std::optional<PreparedSceneAssets>, StaticSceneError> SceneAssetLo
             cancel();
             return std::unexpected(std::move(error));
         }
+    }
+}
+
+std::expected<SceneAssetLoader::LoadedMesh, StaticSceneError>
+SceneAssetLoader::loadSingleMesh(const std::filesystem::path& reference) {
+    if (reference.empty() || reference.is_absolute()) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Asset,
+                reference,
+                "mesh asset reference must be a relative path"});
+    }
+    const std::uint64_t attempt = m_nextAttempt++;
+    auto handle = m_requests->requestMesh(reference, assets::AssetSubscriber{attempt, {}});
+    if (!handle) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Asset, handle.error().source, handle.error().message});
+    }
+    struct Guard {
+        assets::AssetRequests& requests;
+        assets::AssetRequestHandle h;
+        bool active = true;
+        ~Guard() {
+            if (active) {
+                requests.release(h);
+            }
+        }
+    } guard{*m_requests, *handle, true};
+
+    for (;;) {
+        m_requests->pump({attempt, {}});
+        auto snapshot = m_requests->snapshot(*handle);
+        if (!snapshot) {
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Asset, reference, "asset request snapshot unavailable"});
+        }
+        if (snapshot->state == assets::AssetRequestState::Pending) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        if (snapshot->state != assets::AssetRequestState::CpuReady || !snapshot->meshVersion) {
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Asset,
+                    snapshot->error ? snapshot->error->source : reference,
+                    snapshot->error ? snapshot->error->message : "mesh import failed"});
+        }
+        auto version = std::move(snapshot->meshVersion);
+        guard.active = false;
+        m_requests->release(*handle);
+        auto& cached = m_cache[version->assets->mesh->id];
+        auto mesh = cached.version.lock() == version ? cached.mesh.lock() : nullptr;
+        if (!mesh) {
+            mesh = legacyMesh(*version->assets);
+            cached = Cached{version, mesh};
+        }
+        return LoadedMesh{std::move(mesh), std::move(version)};
     }
 }
 } // namespace ar::runtime::detail

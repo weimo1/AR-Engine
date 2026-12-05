@@ -334,6 +334,18 @@ struct EditorShell::Impl {
     ConsoleBuffer console{};
     ConsoleFilter consoleFilter{};
     std::array<char, 128> consoleSearchBuf{};
+    std::array<char, 128> contentSearchBuf{};
+    int contentTypeFilter = 0; // 0=All, 1=Mesh, 2=HDR, 3=Texture
+    struct ContentAssetEntry {
+        enum class Kind { Mesh, Hdr, Texture };
+        Kind kind = Kind::Mesh;
+        std::filesystem::path relativePath;
+        std::string displayName;
+        std::string relativeUtf8;
+    };
+    std::filesystem::path cachedContentRoot;
+    std::vector<ContentAssetEntry> contentEntries;
+    bool contentScanned = false;
     std::array<char, 128> presetFilenameBuf{};
     std::array<char, 256> hdrPathBuf{};
     bool hdrPathInitialized = false;
@@ -440,13 +452,19 @@ struct EditorShell::Impl {
                 statusOk = false;
                 statusMessage = loadedPrefs.warning;
             }
-            const auto loadedLayout = loadLayoutIni(layoutPath);
-            if (loadedLayout.iniText) {
-                savedWorkbenchIni = *loadedLayout.iniText;
-                loadedIniFromDisk = true;
-            } else if (!loadedLayout.warning.empty() && statusMessage.empty()) {
-                statusOk = false;
-                statusMessage = loadedLayout.warning;
+            const bool layoutSchemaOutdated =
+                loadedPrefs.loadedFromFile && prefs.layoutVersion < kCurrentEditorLayoutVersion;
+            if (layoutSchemaOutdated) {
+                prefs.layoutVersion = kCurrentEditorLayoutVersion;
+            } else {
+                const auto loadedLayout = loadLayoutIni(layoutPath);
+                if (loadedLayout.iniText) {
+                    savedWorkbenchIni = *loadedLayout.iniText;
+                    loadedIniFromDisk = true;
+                } else if (!loadedLayout.warning.empty() && statusMessage.empty()) {
+                    statusOk = false;
+                    statusMessage = loadedLayout.warning;
+                }
             }
         }
         prefs.pureViewport = config.initialPureViewport;
@@ -532,15 +550,20 @@ struct EditorShell::Impl {
 
         if (size.x >= 1800.F) {
             // Wide screen: inner column Hierarchy (top) + Inspector (bottom), outer column Render
-            // Settings (with Renderer Info tabbed on demand).
+            // Settings (with Renderer Info tabbed on demand); bottom split Content Browser |
+            // Console.
             ImGuiID dockRightOuter =
                 ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Right, 0.45F, nullptr, &dockRight);
             ImGuiID dockRightBottom =
                 ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Down, 0.62F, nullptr, &dockRight);
+            ImGuiID dockBottomRight = ImGui::DockBuilderSplitNode(
+                dockBottom, ImGuiDir_Right, 0.45F, nullptr, &dockBottom);
             ImGui::DockBuilderDockWindow("Hierarchy", dockRight);
             ImGui::DockBuilderDockWindow("Inspector", dockRightBottom);
             ImGui::DockBuilderDockWindow("Render Settings", dockRightOuter);
             ImGui::DockBuilderDockWindow("Renderer Info", dockRightOuter);
+            ImGui::DockBuilderDockWindow("Content Browser", dockBottom);
+            ImGui::DockBuilderDockWindow("Console", dockBottomRight);
         } else {
             // Compact / laptop screen: single right column (Hierarchy top, Inspector / Render
             // Settings / Renderer Info tabbed below) so 1280x720 retains >= 880 px viewport width.
@@ -550,13 +573,15 @@ struct EditorShell::Impl {
             ImGui::DockBuilderDockWindow("Inspector", dockRightBottom);
             ImGui::DockBuilderDockWindow("Render Settings", dockRightBottom);
             ImGui::DockBuilderDockWindow("Renderer Info", dockRightBottom);
+            ImGui::DockBuilderDockWindow("Content Browser", dockBottom);
+            ImGui::DockBuilderDockWindow("Console", dockBottom);
             if (!loadedIniFromDisk && size.x < 1400.F) {
                 prefs.panels.console = false;
+                prefs.panels.contentBrowser = false;
             }
         }
 
         ImGui::DockBuilderDockWindow("Scene View", dockMain);
-        ImGui::DockBuilderDockWindow("Console", dockBottom);
         ImGui::DockBuilderFinish(dockspaceId);
     }
 
@@ -1081,6 +1106,200 @@ struct EditorShell::Impl {
         ImGui::End();
     }
 
+    void refreshContentEntries(const std::filesystem::path& assetRoot) {
+        contentEntries.clear();
+        cachedContentRoot = assetRoot;
+        contentScanned = true;
+        if (assetRoot.empty()) {
+            return;
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_directory(assetRoot, ec)) {
+            return;
+        }
+        for (const auto& dirEntry : std::filesystem::recursive_directory_iterator(
+                 assetRoot, std::filesystem::directory_options::skip_permission_denied, ec)) {
+            if (ec || !dirEntry.is_regular_file(ec)) {
+                continue;
+            }
+            const auto extPath = dirEntry.path().extension();
+            std::string ext = pathToUtf8(extPath);
+            std::ranges::transform(ext, ext.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            ContentAssetEntry::Kind kind{};
+            if (ext == ".gltf" || ext == ".glb") {
+                kind = ContentAssetEntry::Kind::Mesh;
+            } else if (ext == ".hdr") {
+                kind = ContentAssetEntry::Kind::Hdr;
+            } else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") {
+                kind = ContentAssetEntry::Kind::Texture;
+            } else {
+                continue;
+            }
+            std::error_code relErr;
+            const auto rel = std::filesystem::relative(dirEntry.path(), assetRoot, relErr);
+            if (relErr || rel.empty()) {
+                continue;
+            }
+            ContentAssetEntry item{};
+            item.kind = kind;
+            item.relativePath = rel;
+            item.displayName = sanitizeDisplayUtf8(pathToUtf8(rel.filename()), 64u);
+            const auto u8Rel = rel.generic_u8string();
+            item.relativeUtf8.assign(u8Rel.begin(), u8Rel.end());
+            contentEntries.push_back(std::move(item));
+        }
+        std::ranges::sort(contentEntries, [](const auto& a, const auto& b) {
+            if (a.kind != b.kind) {
+                return static_cast<int>(a.kind) < static_cast<int>(b.kind);
+            }
+            return a.relativeUtf8 < b.relativeUtf8;
+        });
+    }
+
+    static std::array<float, 3> computeDefaultSpawnPosition(const render::StaticCamera& cam) {
+        const auto ray = buildCameraRay(cam, 1280.F, 720.F, 0.5F, 0.5F);
+        if (ray) {
+            return {
+                ray->origin[0] + ray->direction[0] * 3.0F,
+                std::max(0.34F, ray->origin[1] + ray->direction[1] * 3.0F),
+                ray->origin[2] + ray->direction[2] * 3.0F};
+        }
+        return {0.F, 0.5F, 0.F};
+    }
+
+    void drawContentBrowserPanel(const EditorFrameInput& input, EditorFrameActions& actions) {
+        if (!prefs.panels.contentBrowser) {
+            return;
+        }
+        if (!contentScanned || cachedContentRoot != input.assetRoot) {
+            refreshContentEntries(input.assetRoot);
+        }
+        if (ImGui::Begin("Content Browser", &prefs.panels.contentBrowser)) {
+            if (ImGui::SmallButton("Refresh")) {
+                refreshContentEntries(input.assetRoot);
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(160.F);
+            ImGui::InputTextWithHint(
+                "##content_search",
+                "Filter assets...",
+                contentSearchBuf.data(),
+                contentSearchBuf.size());
+            ImGui::SameLine();
+            const auto filterBtn = [&](const char* label, int idx) {
+                const bool active = (contentTypeFilter == idx);
+                if (active) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24F, 0.48F, 0.78F, 0.90F));
+                }
+                if (ImGui::SmallButton(label)) {
+                    contentTypeFilter = idx;
+                }
+                if (active) {
+                    ImGui::PopStyleColor();
+                }
+            };
+            filterBtn("All", 0);
+            ImGui::SameLine();
+            filterBtn("Mesh", 1);
+            ImGui::SameLine();
+            filterBtn("HDR", 2);
+            ImGui::SameLine();
+            filterBtn("Tex", 3);
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%zu items | drag Mesh into Scene View)", contentEntries.size());
+            ImGui::Separator();
+
+            std::string searchLower(contentSearchBuf.data());
+            std::ranges::transform(searchLower, searchLower.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+
+            const float cellWidth = 112.F;
+            const float availW = std::max(cellWidth, ImGui::GetContentRegionAvail().x);
+            const int cols = std::max(1, static_cast<int>(availW / (cellWidth + 8.F)));
+
+            if (ImGui::BeginTable("##content_grid", cols, ImGuiTableFlags_SizingFixedSame)) {
+                int itemIndex = 0;
+                for (const auto& entry : contentEntries) {
+                    if (contentTypeFilter == 1 && entry.kind != ContentAssetEntry::Kind::Mesh) {
+                        continue;
+                    }
+                    if (contentTypeFilter == 2 && entry.kind != ContentAssetEntry::Kind::Hdr) {
+                        continue;
+                    }
+                    if (contentTypeFilter == 3 && entry.kind != ContentAssetEntry::Kind::Texture) {
+                        continue;
+                    }
+                    if (!searchLower.empty()) {
+                        std::string hay = entry.relativeUtf8;
+                        std::ranges::transform(hay, hay.begin(), [](unsigned char c) {
+                            return static_cast<char>(std::tolower(c));
+                        });
+                        if (hay.find(searchLower) == std::string::npos) {
+                            continue;
+                        }
+                    }
+
+                    ImGui::TableNextColumn();
+                    ImGui::PushID(itemIndex++);
+                    const char* badge = "TEX";
+                    ImVec4 badgeCol(0.32F, 0.56F, 0.44F, 0.90F);
+                    if (entry.kind == ContentAssetEntry::Kind::Mesh) {
+                        badge = "MESH";
+                        badgeCol = ImVec4(0.24F, 0.46F, 0.74F, 0.90F);
+                    } else if (entry.kind == ContentAssetEntry::Kind::Hdr) {
+                        badge = "HDR";
+                        badgeCol = ImVec4(0.72F, 0.52F, 0.22F, 0.90F);
+                    }
+
+                    ImGui::PushStyleColor(ImGuiCol_Button, badgeCol);
+                    const std::string btnLabel =
+                        std::string(badge) + "\n" + entry.displayName + "##card";
+                    const bool clicked = ImGui::Button(btnLabel.c_str(), ImVec2(cellWidth, 46.F));
+                    ImGui::PopStyleColor();
+
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("%s", entry.relativeUtf8.c_str());
+                    }
+
+                    if (entry.kind == ContentAssetEntry::Kind::Mesh) {
+                        if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                            ImGui::SetDragDropPayload(
+                                "AR_ASSET_MESH",
+                                entry.relativeUtf8.c_str(),
+                                entry.relativeUtf8.size() + 1u);
+                            ImGui::Text("Spawn %s", entry.displayName.c_str());
+                            ImGui::EndDragDropSource();
+                        }
+                        if (clicked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                            EditorSpawnMeshRequest req{};
+                            req.assetRef = entry.relativePath;
+                            req.name = entry.relativePath.stem().string();
+                            req.localTransform.position =
+                                computeDefaultSpawnPosition(input.activeCamera);
+                            actions.requestedSpawnMesh = std::move(req);
+                        }
+                    } else if (
+                        entry.kind == ContentAssetEntry::Kind::Hdr && clicked &&
+                        ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                        runtime::EnvironmentRequest req{};
+                        req.kind = runtime::EnvironmentSourceKind::HdrFile;
+                        req.hdrPath = input.assetRoot / entry.relativePath;
+                        rhi::SkySettings nextSky = input.activeSkySettings;
+                        nextSky.renderSkybox = true;
+                        req.applySkySettings = nextSky;
+                        actions.requestedEnvironment = std::move(req);
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+        }
+        ImGui::End();
+    }
+
     void drawConsolePanel() {
         if (!prefs.panels.console) {
             return;
@@ -1492,6 +1711,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                 ImGui::MenuItem("Render Settings", nullptr, &m_impl->prefs.panels.renderSettings);
                 ImGui::MenuItem("Profiler Overlay", nullptr, &m_impl->prefs.panels.profilerOverlay);
                 ImGui::MenuItem("Renderer Info", nullptr, &m_impl->prefs.panels.rendererInfo);
+                ImGui::MenuItem("Content Browser", nullptr, &m_impl->prefs.panels.contentBrowser);
                 ImGui::MenuItem("Console", nullptr, &m_impl->prefs.panels.console);
                 ImGui::Separator();
                 if (ImGui::MenuItem("Reset Layout")) {
@@ -1582,6 +1802,48 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     ImGui::Image(ImTextureRef(texId), contentSize);
                     sceneViewHovered = ImGui::IsItemHovered();
 
+                    if (ImGui::BeginDragDropTarget()) {
+                        if (const ImGuiPayload* payload =
+                                ImGui::AcceptDragDropPayload("AR_ASSET_MESH")) {
+                            const char* relStr = static_cast<const char*>(payload->Data);
+                            if (relStr != nullptr && relStr[0] != '\0') {
+                                const ImVec2 dropMouse = ImGui::GetMousePos();
+                                const float du = (dropMouse.x - contentPos.x) / contentSize.x;
+                                const float dv = (dropMouse.y - contentPos.y) / contentSize.y;
+                                const auto dropRay = buildCameraRay(
+                                    input.activeCamera, contentSize.x, contentSize.y, du, dv);
+                                std::array<float, 3> spawnPos =
+                                    m_impl->computeDefaultSpawnPosition(input.activeCamera);
+                                if (dropRay) {
+                                    // Intersect ground plane y=0 if ray points downward; otherwise
+                                    // place 3m along ray.
+                                    if (dropRay->direction[1] < -1e-4F) {
+                                        const float t = -dropRay->origin[1] / dropRay->direction[1];
+                                        if (t > 0.2F && t < 30.F) {
+                                            spawnPos = {
+                                                dropRay->origin[0] + dropRay->direction[0] * t,
+                                                0.34F,
+                                                dropRay->origin[2] + dropRay->direction[2] * t};
+                                        }
+                                    } else {
+                                        spawnPos = {
+                                            dropRay->origin[0] + dropRay->direction[0] * 3.0F,
+                                            std::max(
+                                                0.34F,
+                                                dropRay->origin[1] + dropRay->direction[1] * 3.0F),
+                                            dropRay->origin[2] + dropRay->direction[2] * 3.0F};
+                                    }
+                                }
+                                EditorSpawnMeshRequest req{};
+                                req.assetRef = std::filesystem::path(relStr);
+                                req.name = req.assetRef.stem().string();
+                                req.localTransform.position = spawnPos;
+                                actions.requestedSpawnMesh = std::move(req);
+                            }
+                        }
+                        ImGui::EndDragDropTarget();
+                    }
+
                     // Floating Gizmo mode toolbar at top-right of Scene View (clear of top-left
                     // Profiler overlay).
                     bool toolbarHovered = false;
@@ -1613,7 +1875,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     // Background & graph use ImDrawList so mouse picking/gizmo/roam pass through;
                     // only explicit toggle/details buttons consume hits.
                     if (m_impl->prefs.panels.profilerOverlay && contentSize.x >= 240.F &&
-                        contentSize.y >= 120.F) {
+                        contentSize.y >= 80.F) {
                         ImDrawList* dl = ImGui::GetWindowDrawList();
                         const bool expanded = m_impl->prefs.panels.profilerExpanded;
                         const bool compactCard = contentSize.x < 520.F;
@@ -1951,11 +2213,12 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
             ImGui::End();
         }
 
-        // 2..6. Remaining fixed workbench panels
+        // 2..7. Remaining fixed workbench panels
         m_impl->drawHierarchyPanel(input.outline);
         m_impl->drawInspectorPanel(input, actions);
         m_impl->drawRenderSettingsPanel(input, actions);
         m_impl->drawRendererInfoPanel(input);
+        m_impl->drawContentBrowserPanel(input, actions);
         m_impl->drawConsolePanel();
 
         menuOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
@@ -2214,6 +2477,10 @@ void EditorShell::notifySceneSaved(bool succeeded, std::string message) {
     if (!message.empty()) {
         setStatus(succeeded, std::move(message));
     }
+}
+
+void EditorShell::markSceneDirty() noexcept {
+    m_impl->history.markDirty();
 }
 
 bool EditorShell::isSceneDirty() const noexcept {

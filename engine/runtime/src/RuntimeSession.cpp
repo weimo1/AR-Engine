@@ -1084,6 +1084,20 @@ RuntimeSession::updateNodeTransform(const TransformEditRequest& request) {
     }
     return *details;
 }
+std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnMeshNode(
+    const std::filesystem::path& assetRef,
+    std::string name,
+    const scene::Transform& localTransform,
+    std::uint64_t parentId) {
+    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    return m_impl->scenes.spawnMeshNode(
+        assetRef, std::move(name), localTransform, parentId, m_impl->scenePrepare());
+}
 std::expected<void, core::Error>
 RuntimeSession::setNodeParent(std::uint64_t id, std::uint64_t parent, scene::ReparentMode mode) {
     if (m_impl->closed || !m_impl->hasBackend()) {

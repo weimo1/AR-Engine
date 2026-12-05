@@ -19,6 +19,12 @@ public:
     ~SceneAssetLoader();
     std::expected<std::uint64_t, StaticSceneError> begin(const std::filesystem::path& source);
     std::expected<std::optional<PreparedSceneAssets>, StaticSceneError> takeReady();
+    struct LoadedMesh {
+        std::shared_ptr<const assets::StaticMesh> mesh;
+        std::shared_ptr<const assets::MeshAssetVersion> version;
+    };
+    std::expected<LoadedMesh, StaticSceneError>
+    loadSingleMesh(const std::filesystem::path& reference);
     [[nodiscard]] bool pending() const noexcept {
         return m_pending != nullptr;
     }

@@ -79,6 +79,12 @@ public:
         std::uint64_t id, bool visible, bool castShadows, const PrepareRender& prepareRender = {});
     [[nodiscard]] std::expected<MaterialSnapshot, StaticSceneError>
     updateNodeMaterial(const MaterialEditRequest& request, const PrepareRender& prepareRender = {});
+    [[nodiscard]] std::expected<SceneNodeDetails, StaticSceneError> spawnMeshNode(
+        const std::filesystem::path& assetRef,
+        std::string name,
+        const scene::Transform& localTransform,
+        std::uint64_t parentId = scene::kNoParent,
+        const PrepareRender& prepareRender = {});
 
 private:
     std::expected<void, StaticSceneError>

@@ -978,6 +978,103 @@ StaticScene::setMeshVisibility(std::uint64_t id, bool visible, bool castShadows)
     return {};
 }
 
+std::expected<std::uint64_t, FileError> StaticScene::addNode(SceneNode node) {
+    if (m_data->byId.size() >= maxInstances) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "scene exceeds maximum instance count");
+    }
+    if (node.id == 0u) {
+        std::uint64_t maxId = 0u;
+        for (const auto& [existingId, entity] : m_data->byId) {
+            (void)entity;
+            maxId = std::max(maxId, existingId);
+        }
+        node.id = maxId + 1u;
+    } else if (m_data->byId.contains(node.id)) {
+        return fail(
+            FileStage::Validate,
+            m_data->sourcePath,
+            "duplicate object ID " + std::to_string(node.id));
+    }
+    if (node.parentId != kNoParent && !m_data->byId.contains(node.parentId)) {
+        return fail(
+            FileStage::Validate,
+            m_data->sourcePath,
+            "parent ID does not exist: " + std::to_string(node.parentId));
+    }
+    if (node.name.find('\0') != std::string::npos) {
+        return fail(FileStage::Validate, m_data->sourcePath, "node name must not contain NUL");
+    }
+    try {
+        validateTransform(node.localTransform);
+    } catch (const std::invalid_argument& ex) {
+        return fail(FileStage::Validate, m_data->sourcePath, ex.what());
+    }
+    if (node.mesh) {
+        if (node.mesh->asset.empty() || node.mesh->asset.is_absolute()) {
+            return fail(
+                FileStage::Validate,
+                m_data->sourcePath,
+                "mesh asset path must be a non-empty relative path");
+        }
+        if (node.mesh->materialOverride && !node.mesh->materialOverride->empty()) {
+            if (const auto err = validateMaterialOverrides(*node.mesh->materialOverride);
+                err.has_value()) {
+                return fail(FileStage::Validate, m_data->sourcePath, *err);
+            }
+        }
+    }
+    if (m_data->revision == std::numeric_limits<std::uint64_t>::max()) {
+        return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
+    }
+
+    const auto entity = m_data->registry.create();
+    m_data->registry.emplace<NodeIdComp>(entity, node.id);
+    m_data->registry.emplace<NodeNameComp>(entity, node.name);
+    m_data->registry.emplace<NodeHierarchyComp>(entity, node.parentId);
+    m_data->registry.emplace<NodeTransformComp>(
+        entity, NodeTransformComp{node.localTransform, glm::mat4(1.F), true});
+    m_data->registry.emplace<NodeChangeComp>(entity);
+    if (node.mesh) {
+        m_data->registry.emplace<MeshRenderer>(entity, *node.mesh);
+    }
+    m_data->byId.emplace(node.id, entity);
+    m_data->children.try_emplace(node.id);
+    m_data->children[node.parentId].push_back(node.id);
+    m_data->dirtyIds.reserve(m_data->byId.size());
+    m_data->traversal.reserve(m_data->byId.size());
+    ++m_data->revision;
+    m_data->markChanged(node.id, SceneChangeFlags::Added | SceneChangeFlags::WorldTransform);
+    return node.id;
+}
+
+std::expected<void, FileError> StaticScene::removeNode(std::uint64_t id) {
+    const auto it = m_data->byId.find(id);
+    if (it == m_data->byId.end()) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "unknown object ID " + std::to_string(id));
+    }
+    if (const auto childIt = m_data->children.find(id);
+        childIt != m_data->children.end() && !childIt->second.empty()) {
+        return fail(
+            FileStage::Validate,
+            m_data->sourcePath,
+            "cannot remove node with children: " + std::to_string(id));
+    }
+    const auto entity = it->second;
+    const std::uint64_t parentId = m_data->registry.get<const NodeHierarchyComp>(entity).parentId;
+    if (const auto parentIt = m_data->children.find(parentId); parentIt != m_data->children.end()) {
+        auto& siblings = parentIt->second;
+        siblings.erase(std::remove(siblings.begin(), siblings.end(), id), siblings.end());
+    }
+    m_data->dirtyIds.erase(
+        std::remove(m_data->dirtyIds.begin(), m_data->dirtyIds.end(), id), m_data->dirtyIds.end());
+    m_data->children.erase(id);
+    m_data->byId.erase(it);
+    m_data->registry.destroy(entity);
+    return {};
+}
+
 std::optional<MaterialParameterOverrides>
 StaticScene::findSharedMaterialOverride(std::string_view assetKey) const {
     const auto it = m_data->sharedMaterialOverrides.find(std::string(assetKey));

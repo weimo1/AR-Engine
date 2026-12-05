@@ -67,6 +67,13 @@ struct EditorFrameInput {
     runtime::EnvironmentStatus environmentStatus{};
     std::filesystem::path defaultHdrPath;
     std::filesystem::path presetDirectory;
+    std::filesystem::path assetRoot;
+};
+
+struct EditorSpawnMeshRequest {
+    std::filesystem::path assetRef;
+    std::string name;
+    scene::Transform localTransform{};
 };
 
 struct EditorNodeVisibilityRequest {
@@ -104,6 +111,7 @@ struct EditorFrameActions {
     bool escapeConsumed = false;
     std::optional<EditorNodeVisibilityRequest> requestedNodeVisibility;
     bool visibilityEditFromHistory = false;
+    std::optional<EditorSpawnMeshRequest> requestedSpawnMesh;
     bool requestResetCamera = false;
     std::optional<std::filesystem::path> requestSavePreset;
     std::optional<std::filesystem::path> requestLoadPreset;
@@ -168,6 +176,7 @@ public:
         std::string errorMessage = {});
     void notifyVisibilityEditResult(bool succeeded, std::string errorMessage = {});
     void notifySceneSaved(bool succeeded, std::string message = {});
+    void markSceneDirty() noexcept;
     [[nodiscard]] bool isSceneDirty() const noexcept;
     void setGizmoMode(GizmoMode mode) noexcept;
     [[nodiscard]] GizmoMode gizmoMode() const noexcept;

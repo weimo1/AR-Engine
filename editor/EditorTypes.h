@@ -35,6 +35,7 @@ struct EditorPanelVisibility {
     bool inspector = true;
     bool renderSettings = true;
     bool rendererInfo = false;
+    bool contentBrowser = true;
     bool console = true;
     bool profilerOverlay = true;
     bool profilerExpanded = false;
@@ -42,8 +43,11 @@ struct EditorPanelVisibility {
     constexpr bool operator==(const EditorPanelVisibility&) const noexcept = default;
 };
 
+inline constexpr int kCurrentEditorLayoutVersion = 2;
+
 struct EditorPreferences {
     int version = 1;
+    int layoutVersion = kCurrentEditorLayoutVersion;
     bool pureViewport = false;
     EditorPanelVisibility panels{};
     std::string presetFilename = "observation_preset.json";

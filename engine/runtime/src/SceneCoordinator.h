@@ -45,6 +45,12 @@ public:
     std::expected<void, core::Error> editGeometry(const SceneGeometryEdit&, const Prepare&);
     std::expected<MaterialSnapshot, core::Error>
     updateMaterial(const MaterialEditRequest&, const PrepareMaterial&);
+    std::expected<SceneNodeDetails, core::Error> spawnMeshNode(
+        const std::filesystem::path& assetRef,
+        std::string name,
+        const scene::Transform& localTransform,
+        std::uint64_t parentId,
+        const Prepare& prepare);
     std::expected<void, core::Error> save(const std::filesystem::path&) const;
     [[nodiscard]] bool hasSession() const noexcept {
         return m_session != nullptr;

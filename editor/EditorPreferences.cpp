@@ -142,6 +142,17 @@ EditorPreferencesLoadResult loadEditorPreferences(const fs::path& path) {
         }
         prefs.version = it->get<int>();
     }
+    if (const auto it = parsed.find("layout_version"); it != parsed.end()) {
+        if (!it->is_number_integer() || it->get<int>() < 1) {
+            result.warning =
+                "invalid layout_version field in editor preferences; using factory defaults";
+            return result;
+        }
+        prefs.layoutVersion = it->get<int>();
+    } else {
+        // Legacy preference file without layout_version predates the §7 Flower layout.
+        prefs.layoutVersion = 1;
+    }
     if (const auto it = parsed.find("pure_viewport"); it != parsed.end()) {
         if (!it->is_boolean()) {
             result.warning =
@@ -182,6 +193,7 @@ EditorPreferencesLoadResult loadEditorPreferences(const fs::path& path) {
             !readPanelBool("inspector", prefs.panels.inspector) ||
             !readPanelBool("render_settings", prefs.panels.renderSettings) ||
             !readPanelBool("renderer_info", prefs.panels.rendererInfo) ||
+            !readPanelBool("content_browser", prefs.panels.contentBrowser) ||
             !readPanelBool("console", prefs.panels.console) ||
             !readPanelBool("profiler_overlay", prefs.panels.profilerOverlay) ||
             !readPanelBool("profiler_expanded", prefs.panels.profilerExpanded)) {
@@ -199,6 +211,7 @@ std::expected<void, std::string>
 saveEditorPreferences(const fs::path& path, const EditorPreferences& preferences) {
     nlohmann::json root = {
         {"version", preferences.version},
+        {"layout_version", preferences.layoutVersion},
         {"pure_viewport", preferences.pureViewport},
         {"preset_filename", sanitizeDisplayUtf8(preferences.presetFilename, 120u)},
         {"panels",
@@ -208,6 +221,7 @@ saveEditorPreferences(const fs::path& path, const EditorPreferences& preferences
              {"inspector", preferences.panels.inspector},
              {"render_settings", preferences.panels.renderSettings},
              {"renderer_info", preferences.panels.rendererInfo},
+             {"content_browser", preferences.panels.contentBrowser},
              {"console", preferences.panels.console},
              {"profiler_overlay", preferences.panels.profilerOverlay},
              {"profiler_expanded", preferences.panels.profilerExpanded},

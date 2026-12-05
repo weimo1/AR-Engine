@@ -145,6 +145,11 @@ public:
     setNodeTransform(std::uint64_t id, const scene::Transform&);
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
     updateNodeTransform(const TransformEditRequest& request);
+    [[nodiscard]] std::expected<SceneNodeDetails, core::Error> spawnMeshNode(
+        const std::filesystem::path& assetRef,
+        std::string name,
+        const scene::Transform& localTransform,
+        std::uint64_t parentId = scene::kNoParent);
     [[nodiscard]] std::expected<void, core::Error> setNodeParent(
         std::uint64_t id,
         std::uint64_t parent,

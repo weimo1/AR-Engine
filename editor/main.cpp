@@ -436,6 +436,7 @@ int wmain(int argc, wchar_t** argv) {
                 editorInput.environmentStatus = (*session)->environmentStatus();
                 editorInput.defaultHdrPath = std::filesystem::path("assets/studio_sky.hdr");
                 editorInput.presetDirectory = presetDir;
+                editorInput.assetRoot = *assetDir;
 
                 auto actions = editorShell->tick(editorInput);
                 if (actions.requestExit) {
@@ -624,6 +625,26 @@ int wmain(int argc, wchar_t** argv) {
                             editorShell->notifyMaterialEditResult(true, *edited);
                             editorShell->setStatus(true, "Redo applied");
                         }
+                    }
+                }
+                if (actions.requestedSpawnMesh) {
+                    const auto& spawn = *actions.requestedSpawnMesh;
+                    if (auto spawned = (*session)->spawnMeshNode(
+                            spawn.assetRef, spawn.name, spawn.localTransform);
+                        !spawned) {
+                        ar::core::Event errEv{};
+                        errEv.level = ar::core::LogLevel::Error;
+                        errEv.module = "editor.assets";
+                        errEv.eventId = "asset.spawn.failed";
+                        errEv.message = "Failed to spawn '" + pathToUtf8(spawn.assetRef) +
+                                        "': " + spawned.error().message;
+                        static_cast<void>((*session)->emitDiagnostic(errEv));
+                        editorShell->setStatus(false, errEv.message);
+                    } else {
+                        editorShell->setSelection(
+                            ar::app::EditorSelection{spawned->sceneGeneration, spawned->id});
+                        editorShell->markSceneDirty();
+                        editorShell->setStatus(true, "Spawned: " + spawned->name);
                     }
                 }
                 if (actions.requestSaveScene && !sceneFile->empty()) {

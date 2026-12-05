@@ -171,6 +171,8 @@ public:
         std::uint64_t id, std::uint64_t newParentId, ReparentMode mode = ReparentMode::KeepLocal);
     [[nodiscard]] std::expected<void, FileError>
     setMeshVisibility(std::uint64_t id, bool visible, bool castShadows);
+    [[nodiscard]] std::expected<std::uint64_t, FileError> addNode(SceneNode node);
+    [[nodiscard]] std::expected<void, FileError> removeNode(std::uint64_t id);
 
     [[nodiscard]] std::optional<MaterialParameterOverrides>
     findSharedMaterialOverride(std::string_view assetKey) const;
