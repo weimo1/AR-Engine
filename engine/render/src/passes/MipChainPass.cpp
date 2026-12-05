@@ -1,4 +1,5 @@
 #include "render/MipChainPass.h"
+#include "render/RenderPasses.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -6,24 +7,11 @@
 #include "PushConstants.h"
 namespace ar::render {
 std::expected<void, core::Error> MipChainPass::prepare(PassPrepareContext& context) {
-    auto vertex = context.shaders().getOrLoad("fullscreen.vert");
-    if (!vertex) {
-        return std::unexpected(vertex.error());
-    }
-    auto fragment = context.shaders().getOrLoad("render_mip.frag");
-    if (!fragment) {
-        return std::unexpected(fragment.error());
-    }
-    rhi::GraphicsPipelineDesc desc{};
-    desc.vertexShader = *vertex;
-    desc.fragmentShader = *fragment;
-    desc.colorFormatCount = 1;
-    desc.colorFormats[0] = rhi::Format::Rgba16Float;
-    desc.raster.cullMode = rhi::CullMode::None;
-    desc.debugName = "MipChain";
-    auto pipeline = context.pipelines().getOrCreateGraphicsPipeline(desc);
+    auto pipeline = prepareFullscreenPipeline(
+        context,
+        FullscreenPipelineDesc{"render_mip.frag", rhi::Format::Rgba16Float, {}, "MipChain"});
     if (!pipeline) {
-        return std::unexpected(pipeline.error());
+        return std::unexpected(std::move(pipeline.error()));
     }
     m_pipeline = *pipeline;
     return {};

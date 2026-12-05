@@ -57,26 +57,8 @@ std::expected<void, core::Error> DisplayPass::prepare(
         return {};
     }
 
-    auto vert = ctx.shaders().getOrLoad(core::NameId::fromLiteral("fullscreen.vert"));
-    if (!vert) {
-        return std::unexpected(std::move(vert.error()));
-    }
-    auto frag = ctx.shaders().getOrLoad(core::NameId::fromLiteral("render_display.frag"));
-    if (!frag) {
-        return std::unexpected(std::move(frag.error()));
-    }
-
-    rhi::GraphicsPipelineDesc desc{};
-    desc.vertexShader = *vert;
-    desc.fragmentShader = *frag;
-    desc.colorFormats[0] = outputFormat;
-    desc.colorFormatCount = 1u;
-    desc.raster.cullMode = rhi::CullMode::None;
-    desc.depthStencil.depthTestEnable = false;
-    desc.depthStencil.depthWriteEnable = false;
-    desc.debugName = "DisplayPassPSO";
-
-    auto pso = ctx.pipelines().getOrCreateGraphicsPipeline(desc);
+    auto pso = prepareFullscreenPipeline(
+        ctx, FullscreenPipelineDesc{"render_display.frag", outputFormat, {}, "DisplayPassPSO"});
     if (!pso) {
         return std::unexpected(std::move(pso.error()));
     }

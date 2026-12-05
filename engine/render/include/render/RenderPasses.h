@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <span>
+#include <string_view>
 
 #include "core/Error.h"
 #include "render/OverlayData.h"
@@ -15,6 +16,18 @@
 #include "rhi/Types.h"
 
 namespace ar::render {
+
+// Standard single-target fullscreen triangle PSO specification (loads "fullscreen.vert",
+// CullMode::None, depth test/write disabled).
+struct FullscreenPipelineDesc {
+    std::string_view fragmentShader{};
+    rhi::Format colorFormat = rhi::Format::Undefined;
+    rhi::BlendState blend{};
+    std::string_view debugName{};
+};
+
+[[nodiscard]] std::expected<rhi::PipelineHandle, core::Error>
+prepareFullscreenPipeline(PassPrepareContext& ctx, const FullscreenPipelineDesc& desc);
 
 // Compatibility triangle migrated from the legacy presentation recorder. Shader words remain
 // fixed for this pass lifetime; modules and PSOs belong to the device libraries.
