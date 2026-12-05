@@ -26,3 +26,11 @@ TrianglePass 独立头/实现。正高度 viewport 与旧 triangle.vert 的方�
 普通三角形只使用传入 SPIR-V，不依赖磁盘上的 PBR/Overlay Shader 清单。Renderer 的空 Shader 目录明确表示自备 Shader 的自定义图入口；内置 renderView/renderOverlay 仍须显式 prepareOutput 和相应清单。Triangle 路径不准备无关 PBR 管线。原呈现 ready、triangle-pipeline 与 close.complete 事件在实际成功准备或关闭时发出，重复 close 不重复发事件。
 
 迁移后仍拒绝曝光、调试视图、天空、环境替换、Overlay 注册/字体及编辑器视口等未启用能力，保持 InvalidState/Capability。当前真机验证运行在本机支持 R2 Device 能力的设备上，不据同机 Set 模式推定所有独立 1.3 物理设备都已验证。
+
+## T100 首段：静态 Unlit 预览
+
+静态预览只迁移项目原版 static_scene Shader 对；RuntimeRenderer 将提供的字节与当前 Shader 目录下原版产物比较，自定义程序保留旧入口。独立 StaticPreviewPass 复用 RenderWorld 的几何/实例/材质纹理和 Renderer 的分槽相机数据，不创建第二套场景资源管理器。Shader 只读位置、UV、model/viewProj 和基础色槽，硬件 sRGB 解码及输出编码各一次，alpha 线性；不乘 PBR 因子/UV 覆盖，不建深度附件，不跑光照/ACES。
+
+Renderer::prepareViewFrame 把现有分槽相机上传提取为 renderView 与独立 Pass 的公共准备入口，返回仅当前图有效的逻辑缓冲，数据由 Renderer 拥有。静态预览 CPU 剔除后按 StaticSceneSession 的对象 ID 顺序恢复 painter order，不使用 InstanceTable 的紧凑行顺序；清空场景允许不带几何句柄的颜色清屏。Sampler 由 Pass 注册，关闭时在 BindingSystem 前归还，PSO/Shader 由 Device 库和缓存持有。
+
+帧槽准备/世界上传、acquire、取消/恢复、Graph 截图和提交后退役沿用现代组合根。失败发布不换活动输入或 World；ready/rollback 事件仍按发布事实发出。此段未迁移 SetBindingSample、旧 GPU-driven 演示或查询接口，不删除旧资源实现，不宣称 CPU/GPU 性能收益。硬件 sRGB 与旧手动解码的颜色对照以原验收容差及1码值探针验证，不事先宣称所有像素逐字节相同。

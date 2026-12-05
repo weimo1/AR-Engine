@@ -100,17 +100,23 @@ std::optional<core::Error> validateModeRequest(const RuntimeConfig& config) {
 
 // Only this fully enumerated legacy presentation slice has an equivalent Graph path.
 // Query-only, fixture and rendering demonstrations retain their existing validation entry.
-bool modernTriangle(const rhi::QueryConfig& query) {
+bool modernTriangle(const rhi::QueryConfig& query, bool permitStaticScene = false) {
     const auto valid = [](const auto& words) {
         return words.size() >= 5 && words.front() == 0x07230203u;
     };
     return std::holds_alternative<rhi::SystemLoader>(query.loader) && query.presentation &&
            query.createGraphicsDevice && query.triangleShaders &&
            valid(query.triangleShaders->vertex) && valid(query.triangleShaders->fragment) &&
-           !query.enableGBuffer && !query.enableStaticScene && !query.enableSetBinding &&
-           !query.enableDescriptorHeap && !query.enableSetBindingSample &&
-           !query.verifyBindingRetirement && !query.gpuDriven && !query.staticIndirect &&
-           !query.deferredLighting && !query.overlayShaders && !query.presentationSpec;
+           !query.enableGBuffer && (!query.enableStaticScene || permitStaticScene) &&
+           !query.enableSetBinding && !query.enableDescriptorHeap &&
+           !query.enableSetBindingSample && !query.verifyBindingRetirement && !query.gpuDriven &&
+           !query.staticIndirect && !query.deferredLighting && !query.overlayShaders &&
+           !query.presentationSpec;
+}
+
+bool modernStaticPreview(const RuntimeConfig& config, const rhi::QueryConfig& query) {
+    return query.enableStaticScene && modernTriangle(query, true) &&
+           detail::RuntimeRenderer::supportsStaticPreview(config, query);
 }
 
 core::EndResult rejectedStart(const core::Error& error) {
@@ -368,7 +374,7 @@ RuntimeSession::start(const RuntimeConfig& config) {
         return std::unexpected(failStart(std::move(failure)));
     }
 
-    if (query.enableGBuffer || modernTriangle(query)) {
+    if (query.enableGBuffer || modernTriangle(query) || modernStaticPreview(config, query)) {
         auto modern = detail::RuntimeRenderer::open(config, query, *session->diagnostics);
         if (!modern) {
             return std::unexpected(failStart(std::move(modern.error())));

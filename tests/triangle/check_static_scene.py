@@ -102,12 +102,82 @@ def run(executable: str, output_root: Path, config: str, verifier: str) -> None:
             raise RuntimeError("Debug must enable Vulkan Validation")
         if "rhi.validation.error" in ids:
             raise RuntimeError("static scene Vulkan Validation error")
+        if "runtime.renderer.graph-static-preview" not in ids:
+            raise RuntimeError("static preview still uses the legacy presentation entry")
         changes = [event["message"] for event in events
                    if event["event_id"] in {"rhi.static-scene.ready", "rhi.static-scene.rollback"}]
         rollback_messages = {"injected failure after first candidate mesh upload",
                              "injected failure after world candidate resources were prepared"}
         if len(changes) != 4 or changes[1] not in rollback_messages or changes[::2] != ["draws=2", "draws=2"] or changes[3] != "draws=3":
             raise RuntimeError(f"unexpected scene transaction order: {changes}")
+
+
+        from check_showroom_launch import decode_png_rgba
+
+        preview_event = next(event for event in events if event["event_id"] == "runtime.renderer.graph-static-preview")
+        output_srgb = "srgb=1" in preview_event["message"]
+        def output_color(rgba):
+            if output_srgb:
+                return rgba
+            def decode(v):
+                x = v / 255
+                return round(255 * (x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4))
+            return (*map(decode, rgba[:3]), rgba[3])
+
+        # Fixed truth: draw order wins without depth; raw texture ignores PBR factors.
+        near_mesh = make_mesh(assets, "near-order", bytes([32, 224, 48, 255] * 4))
+        far_mesh = make_mesh(assets, "far-order", bytes([128, 64, 192, 128] * 4))
+        model = assets / far_mesh
+        gltf = json.loads(model.read_text(encoding="utf-8"))
+        gltf["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = [.1, .2, .3, .4]
+        model.write_text(json.dumps(gltf), encoding="utf-8")
+        for far_last in [True, False]:
+            objects = []
+            for is_far, asset in [(False, near_mesh), (True, far_mesh)]:
+                objects.append({"id": 2 if is_far == far_last else 1, "asset": asset,
+                    "position": [0, 0, -.5 if is_far else .5], "rotation": [0, 0, 0, 1],
+                    "scale": [1, 1, 1]})
+            scene = output / f"order-{far_last}.json"
+            scene.write_text(json.dumps({"version": 1, "camera": camera, "objects": objects}), encoding="utf-8")
+            image = output / f"order-{far_last}.png"
+            subprocess.run([executable, "--hidden", "--frames", "4", "--output", str(output / f"order-logs-{far_last}"),
+                "--static-scene", str(scene), "--asset-root", str(assets), "--screenshot", str(image)],
+                check=True, timeout=40, capture_output=True)
+            width, height, rgba = decode_png_rgba(image.read_bytes())
+            offset = ((height // 2) * width + width // 2) * 4
+            expected = output_color((128, 64, 192, 128) if far_last else (32, 224, 48, 255))
+            actual = rgba[offset:offset+4]
+            if any(abs(a-b) > 1 for a,b in zip(actual,expected)):
+                raise RuntimeError(f"unlit draw-order / color contract: {tuple(actual)} != {expected}")
+
+
+        empty = output / "empty.json"
+        empty.write_text(json.dumps({"version": 1, "camera": camera, "objects": []}), encoding="utf-8")
+        image = output / "empty.png"
+        subprocess.run([executable, "--hidden", "--frames", "4", "--output", str(output / "empty-logs"),
+            "--static-scene", str(empty), "--asset-root", str(assets), "--screenshot", str(image)],
+            check=True, timeout=40, capture_output=True)
+        _, _, rgba = decode_png_rgba(image.read_bytes())
+        if rgba != rgba[:4] * (len(rgba) // 4):
+            raise RuntimeError("empty preview did not clear the entire image")
+
+        # Removing the first dense row swaps the last instance into its position.
+        # The session's stable ID order, not the storage row order, must still win.
+        objects = [{"id": i, "asset": far_mesh if i == 4 else near_mesh,
+            "position": [0, 0, -.5 if i == 4 else .5], "rotation": [0, 0, 0, 1],
+            "scale": [1, 1, 1]} for i in range(1, 5)]
+        source = output / "dense-before.json"
+        target = output / "dense-after.json"
+        source.write_text(json.dumps({"version": 1, "camera": camera, "objects": objects}), encoding="utf-8")
+        target.write_text(json.dumps({"version": 1, "camera": camera, "objects": objects[1:]}), encoding="utf-8")
+        image = output / "dense.png"
+        subprocess.run([executable, "--hidden", "--frames", "4", "--output", str(output / "dense-logs"),
+            "--static-scene", str(source), "--static-scene-test", str(target), "--asset-root", str(assets),
+            "--screenshot", str(image)], check=True, timeout=40, capture_output=True)
+        width, height, rgba = decode_png_rgba(image.read_bytes())
+        offset = ((height // 2) * width + width // 2) * 4
+        if any(abs(a-b) > 1 for a,b in zip(rgba[offset:offset+4], output_color((128,64,192,128)))):
+            raise RuntimeError("dense-row compaction changed preview painter order")
 
 
 if __name__ == "__main__":

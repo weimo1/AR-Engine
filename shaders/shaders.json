@@ -432,6 +432,26 @@
       "defines": {},
       "extra_flags": [],
       "product": false
+    },
+    {
+      "id": "render_static_preview.vert",
+      "source": "render_static_preview.vert",
+      "stage": "vertex",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
+    },
+    {
+      "id": "render_static_preview.frag",
+      "source": "render_static_preview.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": false
     }
   ]
 }

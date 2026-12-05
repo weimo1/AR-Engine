@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <string_view>
 #include <utility>
@@ -166,6 +167,7 @@ struct RuntimeRenderer::Impl {
     std::unique_ptr<rhi::Swapchain> swapchain;
     std::unique_ptr<render::Renderer> renderer;
     render::TrianglePass triangle;
+    render::StaticPreviewPass preview;
     render::ViewportTargets viewportTargets;
     render::OverlayResources overlayResources;
     render::FrameCapture frameCapture;
@@ -192,6 +194,7 @@ struct RuntimeRenderer::Impl {
         if (!device) {
             return;
         }
+        preview.release(device->binding());
         viewportTargets.release(*device);
         overlayResources.release(*device);
         frameTelemetry.release(*device);
@@ -203,6 +206,42 @@ RuntimeRenderer::RuntimeRenderer(std::unique_ptr<Impl> impl) noexcept : m_impl(s
 
 RuntimeRenderer::~RuntimeRenderer() {
     static_cast<void>(close());
+}
+
+bool RuntimeRenderer::supportsStaticPreview(
+    const RuntimeConfig& config, const rhi::QueryConfig& query) {
+    if (!query.triangleShaders) {
+        return false;
+    }
+    try {
+        const auto directory = resolveShaderDirectory(config.shaderDirectory);
+        // A legacy-only deployment remains valid through its original entry.
+        for (const char* name :
+             {"shader-manifest.json",
+              "render_static_preview.vert.spv",
+              "render_static_preview.frag.spv"}) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(directory / name, ec) || ec) {
+                return false;
+            }
+        }
+        const auto matches = [&](const char* name, const std::vector<std::uint32_t>& words) {
+            std::ifstream file(directory / name, std::ios::binary | std::ios::ate);
+            if (!file ||
+                file.tellg() != static_cast<std::streamoff>(words.size() * sizeof(std::uint32_t))) {
+                return false;
+            }
+            std::vector<std::uint32_t> stored(words.size());
+            return bool(file.seekg(0).read(
+                       reinterpret_cast<char*>(stored.data()),
+                       static_cast<std::streamsize>(stored.size() * sizeof(std::uint32_t)))) &&
+                   stored == words;
+        };
+        return matches("static_scene.vert.spv", query.triangleShaders->vertex) &&
+               matches("static_scene.frag.spv", query.triangleShaders->fragment);
+    } catch (const std::filesystem::filesystem_error&) {
+        return false;
+    }
 }
 
 std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRenderer::open(
@@ -219,6 +258,9 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
     if (query.deferredLighting && query.deferredLighting->shadow) {
         impl->shadowsEnabled = true;
         impl->shadowResolution = query.deferredLighting->shadow->resolution;
+    }
+    if (!query.enableGBuffer && query.enableStaticScene) {
+        impl->cullMode = rhi::StaticCullMode::CpuFrustum;
     }
     if (query.staticIndirect) {
         impl->cullMode = query.staticIndirect->cullMode;
@@ -302,7 +344,7 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
         impl->swapchain = std::move(*sc);
     }
 
-    const std::filesystem::path shaderDir = query.enableGBuffer
+    const std::filesystem::path shaderDir = (query.enableGBuffer || query.enableStaticScene)
                                                 ? resolveShaderDirectory(config.shaderDirectory)
                                                 : std::filesystem::path{};
     auto renderer = render::Renderer::create(*impl->device, shaderDir);
@@ -311,7 +353,8 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
     }
     impl->renderer = std::move(*renderer);
 
-    if (!query.enableGBuffer && query.triangleShaders && impl->swapchain) {
+    if (!query.enableGBuffer && !query.enableStaticScene && query.triangleShaders &&
+        impl->swapchain) {
         render::PassPrepareContext context(*impl->device);
         auto prepared = impl->triangle.prepare(
             context,
@@ -323,6 +366,12 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
         }
     }
 
+    if (!query.enableGBuffer && query.enableStaticScene && impl->swapchain) {
+        render::PassPrepareContext context(*impl->device);
+        if (auto prepared = impl->preview.prepare(context, impl->swapchain->format()); !prepared) {
+            return std::unexpected(failAfterDevice(std::move(prepared.error())));
+        }
+    }
     if (impl->swapchain && query.enableGBuffer) {
         if (auto prepared = impl->renderer->prepareOutput(impl->swapchain->format()); !prepared) {
             return std::unexpected(failAfterDevice(std::move(prepared.error())));
@@ -346,6 +395,15 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
     }
     impl->world = std::move(*world);
 
+    if (!query.enableGBuffer && query.enableStaticScene) {
+        static_cast<void>(diagnostics.emit(
+            {core::LogLevel::Info,
+             "runtime",
+             "runtime.renderer.graph-static-preview",
+             std::string("static preview uses RenderGraph srgb=") +
+                 (isSrgbFormat(impl->swapchain->format()) ? "1" : "0"),
+             std::nullopt}));
+    }
     if (!query.enableGBuffer && query.triangleShaders) {
         static_cast<void>(diagnostics.emit(
             {core::LogLevel::Info,
@@ -420,7 +478,8 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             *resized == rhi::SwapchainStatus::OutOfDate) {
             return rhi::PresentStatus::Retry;
         }
-        if (!m_impl->query.enableGBuffer && m_impl->query.triangleShaders) {
+        if (!m_impl->query.enableGBuffer && !m_impl->query.enableStaticScene &&
+            m_impl->query.triangleShaders) {
             render::PassPrepareContext context(*m_impl->device);
             auto prepared = m_impl->triangle.prepare(
                 context,
@@ -428,6 +487,13 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
                 m_impl->query.triangleShaders->vertex,
                 m_impl->query.triangleShaders->fragment);
             if (!prepared) {
+                return std::unexpected(prepared.error());
+            }
+        }
+        if (!m_impl->query.enableGBuffer && m_impl->query.enableStaticScene) {
+            render::PassPrepareContext context(*m_impl->device);
+            if (auto prepared = m_impl->preview.prepare(context, m_impl->swapchain->format());
+                !prepared) {
                 return std::unexpected(prepared.error());
             }
         }
@@ -514,6 +580,14 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             cpuDrawCount = static_cast<std::uint32_t>(mainResult.commands.size());
             cpuOverflowed = (mainResult.visibleCount > cap);
             mainCpuDraws = std::move(mainResult.commands);
+            if (!m_impl->query.enableGBuffer && m_impl->query.enableStaticScene) {
+                // StaticSceneSession extracts visible draws in stable object-id order, while
+                // InstanceTable rows may swap during deletion. Preserve the painter order.
+                const auto ids = m_impl->world->objectIds();
+                std::ranges::sort(mainCpuDraws, {}, [ids](const render::SceneDrawCommand& draw) {
+                    return ids[draw.firstInstance];
+                });
+            }
 
             if (enableShadows) {
                 glm::mat4 lightVp{1.F};
@@ -704,7 +778,32 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         isSrgbFormat(acquired->format),
         true};
 
-    if (!m_impl->query.enableGBuffer && m_impl->query.triangleShaders) {
+    if (!m_impl->query.enableGBuffer && m_impl->query.enableStaticScene) {
+        auto target = graph.importTexture(
+            "StaticPreviewOutput",
+            m_impl->device->images(),
+            acquired->image,
+            rhi::ImageLayout::PresentSrc);
+        render::SceneGeometryInputs geometry{};
+        if (renderScene) {
+            geometry = makeScenePipelineInputs().geometry;
+            render::ViewDesc view{};
+            view.camera = cameraData;
+            view.renderExtent = sceneExtent;
+            view.output = swapchainTarget;
+            auto frame = m_impl->renderer->prepareViewFrame(view);
+            if (!frame) {
+                return std::unexpected(frame.error());
+            }
+            geometry.frame = *frame;
+        }
+        auto preview = m_impl->preview.addToGraph(
+            graph, geometry, target, rhi::ClearColorValue{rhi::PresentationSpec{}.clearColor});
+        if (!preview) {
+            return std::unexpected(preview.error());
+        }
+        finalSwapchainTex = *preview;
+    } else if (!m_impl->query.enableGBuffer && m_impl->query.triangleShaders) {
         auto target = graph.importTexture(
             "TriangleOutput",
             m_impl->device->images(),
@@ -902,6 +1001,14 @@ RuntimeRenderer::replaceStaticScene(const render::StaticRenderInput& input, bool
     m_impl->world = std::move(*candidate);
     m_impl->lastWorldUpdate = m_impl->world->candidateUploads();
     ++m_impl->staticSceneUploads;
+    if (!m_impl->query.enableGBuffer && m_impl->query.enableStaticScene) {
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Info,
+             "rhi",
+             "rhi.static-scene.ready",
+             "draws=" + std::to_string(input.draws.size()),
+             std::nullopt}));
+    }
     return {};
 }
 

@@ -232,16 +232,13 @@ RenderGraph& Renderer::graph() noexcept {
     return m_impl->graph;
 }
 
-std::expected<RenderPipelineOutputs, core::Error>
-Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
+std::expected<RgBuffer, core::Error> Renderer::prepareViewFrame(const ViewDesc& view) {
     if (!m_impl->active || m_impl->closed) {
         return stateError("Renderer requires an active frame");
     }
-    if (!m_impl->pipeline.isOutputPrepared(view.output.format)) {
-        return stateError("Renderer output format must be prepared before the frame");
-    }
     const auto image = m_impl->device.images().info(view.output.image);
-    if (!image || image->format != view.output.format || image->width != view.output.extent.width ||
+    if (view.renderExtent.width == 0 || view.renderExtent.height == 0 || !image ||
+        image->format != view.output.format || image->width != view.output.extent.width ||
         image->height != view.output.extent.height || !finite(view.camera.view) ||
         !finite(view.camera.proj) || !finite(view.camera.viewProj) ||
         !finite(view.camera.invViewProj) || !std::isfinite(view.camera.position.x) ||
@@ -299,8 +296,25 @@ Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
     }
 
     const RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
-    inputs.geometry.frame =
-        m_impl->graph.importBuffer("FrameView", m_impl->device.buffers(), buffers.frame, host);
+    return m_impl->graph.importBuffer("FrameView", m_impl->device.buffers(), buffers.frame, host);
+}
+
+std::expected<RenderPipelineOutputs, core::Error>
+Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
+    if (!m_impl->active || m_impl->closed) {
+        return stateError("Renderer requires an active frame");
+    }
+    if (!m_impl->pipeline.isOutputPrepared(view.output.format)) {
+        return stateError("Renderer output format must be prepared before the frame");
+    }
+    auto prepared = prepareViewFrame(view);
+    if (!prepared) {
+        return std::unexpected(prepared.error());
+    }
+    inputs.geometry.frame = *prepared;
+    auto& slot = *m_impl->current;
+    auto& buffers = *slot.views[slot.usedViews - 1u];
+    const RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
 
     const auto uploadCpuIndirect = [&](SceneGeometryInputs& geom,
                                        Impl::CpuIndirectBuffers& indirectBuf,

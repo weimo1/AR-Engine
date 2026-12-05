@@ -36,6 +36,9 @@ public:
     // Extension point for resource imports and custom passes; valid until next prepareFrame.
     [[nodiscard]] RenderGraph& graph() noexcept;
 
+    // Uploads camera data into the current safe frame slot; returned Graph handle is frame-local.
+    [[nodiscard]] std::expected<RgBuffer, core::Error> prepareViewFrame(const ViewDesc& view);
+
     [[nodiscard]] std::expected<RenderPipelineOutputs, core::Error>
     renderView(const ViewDesc& view, RenderPipelineInputs inputs);
 

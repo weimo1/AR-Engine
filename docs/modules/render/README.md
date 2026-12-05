@@ -114,3 +114,9 @@ R5b T87 已通过独立评审（0cf79183），提供 StaticSceneDelta 与 Render
 DeferredLighting 的五个固定 GBuffer 输入由效果私有的 `LightingGBufferBinding` 表定义：每行关联 `GBufferOutputs` 成员、预期格式、颜色或深度 aspect 与 `RenderLightingPushParams` 槽成员。输入校验、Graph 读取声明及录制时的槽解析共用这张表；访问令牌只在当前 PassData 内保留。阴影和环境的可选读取仍按输入显式声明，不为复用整组资源而扩大其他 Pass 的读集。
 
 该试点保持 Shader ABI、采样策略及 RHI 公开接口不变，不引入绑定 DSL 或公共 Pass 基类。验证除 Set/Heap 对照外，分别固定材质改变法线、固定法线改变粗糙度，与独立 CPU BRDF 参考核对。工程与统一评审状态见 TASK 的 T98，不据结构调整宣称性能收益。
+
+### 兼容静态 Unlit 预览
+
+StaticPreviewPass 独立组织 Shader、PSO 与图访问，复用 RenderWorld 镜像及 Renderer::prepareViewFrame 的安全帧槽相机数据；不使用深度、PBR 因子、光照或色调映射。Pass 按调用方的 Direct 列表顺序绘制；Runtime 适配器按 StaticSceneSession 的稳定对象 ID 顺序恢复该列表，不能用紧凑存储行顺序代替。空输入可只声明输出清屏。材质/实例/相机缓冲和贴图组通过 Graph 声明，PointRepeat 采样器由 Pass 注册并在 BindingSystem 关闭前归还。
+
+该入口只迁移与项目原版静态 Shader 对匹配且具备预览产物的会话，自定义 Shader 和其余演示仍保留旧消费者。状态见 TASK 的 T100；该切片不代表旧 RHI 全部清退。

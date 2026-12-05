@@ -4406,3 +4406,25 @@ TEST_CASE("Triangle modern and legacy presentation have identical pixels", "[sam
         CHECK(Json::parse(line).at("event_id") != "rhi.validation.error");
     }
 }
+
+TEST_CASE("Static preview only selects the known legacy shader pair", "[sample-resize]") {
+    runtime::RuntimeConfig config;
+    config.shaderDirectory = std::filesystem::path(AR_TEST_SHADER_DIR);
+    const auto load = [&](const char* name) {
+        std::ifstream in(config.shaderDirectory / name, std::ios::binary | std::ios::ate);
+        REQUIRE(in.good());
+        auto size = static_cast<std::streamoff>(in.tellg());
+        REQUIRE(size > 0);
+        REQUIRE(size % 4 == 0);
+        std::vector<std::uint32_t> result(static_cast<std::size_t>(size / 4));
+        REQUIRE(in.seekg(0).read(reinterpret_cast<char*>(result.data()), size));
+        return result;
+    };
+    config.query.triangleShaders =
+        rhi::TriangleShaders{load("static_scene.vert.spv"), load("static_scene.frag.spv")};
+    REQUIRE(runtime::detail::RuntimeRenderer::supportsStaticPreview(config, config.query));
+    config.query.triangleShaders->fragment.back() ^= 1;
+    CHECK_FALSE(runtime::detail::RuntimeRenderer::supportsStaticPreview(config, config.query));
+    config.query.triangleShaders.reset();
+    CHECK_FALSE(runtime::detail::RuntimeRenderer::supportsStaticPreview(config, config.query));
+}

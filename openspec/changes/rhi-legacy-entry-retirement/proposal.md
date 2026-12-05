@@ -24,4 +24,11 @@ Runtime SHALL 将系统加载器下合法、无资产/绑定演示/间接剔除/
 #### Scenario: 兼容消费者仍运行
 - **WHEN** 执行既有 runtime/rhi 查询与失败夹具、静态预览或绑定演示
 - **THEN** 未迁移配置不进入新三角形路径，错误分类及关闭事实不因新分支而改变
+### Requirement: 静态预览保留 Unlit 语义
+
+Runtime SHALL 仅将匹配项目原版 static_scene SPIR-V 的系统加载器非 GBuffer 静态预览交给独立 StaticPreviewPass。自定义 Shader、绑定演示和旧 GPU-driven 配置 SHALL 保留兼容入口。预览 SHALL 不启用深度、PBR 因子、UV 覆盖、光照或色调映射，保持会话稳定对象 ID 顺序以及既有 sRGB/alpha、PointRepeat 采样和失败保旧协议。
+
+#### Scenario: 重叠、删除与空预览
+- **WHEN** sample-static-scene-pixels 交换近远物体 ID 顺序、删除首行触发紧凑存储交换，或打开空场景；sample-resize 检查已构建与自定义 Shader 对的选择
+- **THEN** 最后一个可见 ID 的贴图覆盖前者，非端点颜色和 alpha 与按实际输出格式编码后的贴图参考相差不超过1码值，材质因子不生效；空场景全图清屏，失败保旧后可重试，不能静默替换自定义 Shader
 <!-- /AR:CONTRACT -->

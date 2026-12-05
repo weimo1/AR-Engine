@@ -47,6 +47,9 @@ public:
         const rhi::QueryConfig& query,
         core::DiagnosticSession& diagnostics);
 
+    // Only migrate the known legacy unlit shader pair; custom programs retain their old entry.
+    [[nodiscard]] static bool supportsStaticPreview(const RuntimeConfig&, const rhi::QueryConfig&);
+
     ~RuntimeRenderer();
 
     RuntimeRenderer(const RuntimeRenderer&) = delete;

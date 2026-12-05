@@ -77,6 +77,25 @@ struct SceneGeometryInputs {
     std::optional<std::uint32_t> indirectDrawCount{};
 };
 
+// Legacy static preview: texture only, no depth, material factors, lighting or tone mapping.
+// CPU direct-draw order is preserved. Release its sampler before BindingSystem shutdown.
+class StaticPreviewPass {
+public:
+    StaticPreviewPass() = default;
+    StaticPreviewPass(const StaticPreviewPass&) = delete;
+    StaticPreviewPass& operator=(const StaticPreviewPass&) = delete;
+    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext&, rhi::Format);
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph&, const SceneGeometryInputs&, RgTexture output, rhi::ClearColorValue) const;
+    void release(rhi::BindingSystem&) noexcept;
+
+private:
+    rhi::PipelineHandle m_pipeline{};
+    rhi::BindlessHandle m_sampler{};
+    std::uint32_t m_samplerSlot = 0;
+    rhi::Format m_format = rhi::Format::Undefined;
+};
+
 // Opaque shadow casters only. Reads geometry + instances, never camera/material inputs.
 // Optional indirect commands must be generated for the LIGHT view, not the main camera.
 class ShadowPass {
