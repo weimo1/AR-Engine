@@ -21,6 +21,10 @@ std::expected<void, core::Error> DisplayPass::prepare(
                 core::ErrorStage::Validation,
                 "DisplayPass::prepare requires a valid output color format"});
     }
+    if (!sharedLinearSamplerSlot.has_value() && ctx.sharedSamplers() != nullptr &&
+        ctx.sharedSamplers()->valid()) {
+        sharedLinearSamplerSlot = ctx.sharedSamplers()->linearClamp;
+    }
     if (sharedLinearSamplerSlot.has_value() && *sharedLinearSamplerSlot == 0u) {
         return std::unexpected(
             core::Error{

@@ -72,20 +72,6 @@ public:
     void release(rhi::BindingSystem& binding) noexcept;
 
 private:
-    struct SharedSamplers {
-        rhi::BindlessHandle pointRepeat{};
-        rhi::BindlessHandle linearClamp{};
-        rhi::BindlessHandle linearMipClamp{};
-        rhi::BindlessHandle shadowComparison{};
-        std::uint32_t pointRepeatSlot = 0u;
-        std::uint32_t linearClampSlot = 0u;
-        std::uint32_t linearMipClampSlot = 0u;
-        std::uint32_t shadowComparisonSlot = 0u;
-        bool valid = false;
-
-        void release(rhi::BindingSystem& binding) noexcept;
-    };
-
     struct FormatOutputs {
         DisplayPass display;
         OverlayPass overlay;

@@ -1,10 +1,15 @@
 #include "render/ScenePasses.h"
+#include "render/RenderPasses.h"
 #include <cmath>
 #include "FrameGpu.h"
 #include "PushConstants.h"
 namespace ar::render {
 std::expected<void, core::Error>
 SkyboxPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sharedSamplerSlot) {
+    if (!sharedSamplerSlot.has_value() && context.sharedSamplers() != nullptr &&
+        context.sharedSamplers()->valid()) {
+        sharedSamplerSlot = context.sharedSamplers()->linearMipClamp;
+    }
     if (sharedSamplerSlot.has_value() && *sharedSamplerSlot == 0u) {
         return std::unexpected(
             core::Error{
@@ -12,21 +17,7 @@ SkyboxPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sh
                 core::ErrorStage::Validation,
                 "SkyboxPass shared sampler slot must be non-zero"});
     }
-    auto vert = context.shaders().getOrLoad("fullscreen.vert");
-    if (!vert) {
-        return std::unexpected(vert.error());
-    }
-    auto frag = context.shaders().getOrLoad("render_skybox.frag");
-    if (!frag) {
-        return std::unexpected(frag.error());
-    }
-    rhi::GraphicsPipelineDesc desc{};
-    desc.vertexShader = *vert;
-    desc.fragmentShader = *frag;
-    desc.colorFormatCount = 1;
-    desc.colorFormats[0] = rhi::Format::Rgba16Float;
-    desc.raster.cullMode = rhi::CullMode::None;
-    desc.colorBlends[0] = {
+    const rhi::BlendState premultipliedAlpha{
         true,
         rhi::BlendFactor::One,
         rhi::BlendFactor::OneMinusSrcAlpha,
@@ -34,8 +25,10 @@ SkyboxPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sh
         rhi::BlendFactor::One,
         rhi::BlendFactor::OneMinusSrcAlpha,
         rhi::BlendOp::Add};
-    desc.debugName = "Skybox";
-    auto pipeline = context.pipelines().getOrCreateGraphicsPipeline(desc);
+    auto pipeline = prepareFullscreenPipeline(
+        context,
+        FullscreenPipelineDesc{
+            "render_skybox.frag", rhi::Format::Rgba16Float, premultipliedAlpha, "Skybox"});
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }

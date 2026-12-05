@@ -38,6 +38,7 @@ add_library(ar_render STATIC
     src/passes/BindingSamplePass.cpp
     src/passes/FullscreenPipeline.cpp
     src/passes/GpuDrivenDemoPass.cpp
+    src/passes/SharedSamplers.cpp
     src/passes/StaticPreviewPass.cpp
     src/passes/TrianglePass.cpp
     src/passes/SkyboxPassNode.cpp

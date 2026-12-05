@@ -19,106 +19,22 @@ std::unexpected<core::Error> invalidState(const char* message) {
 
 } // namespace
 
-void RenderPipeline::SharedSamplers::release(rhi::BindingSystem& binding) noexcept {
-    const auto drop = [&](rhi::BindlessHandle& handle) {
-        if (handle.valid()) {
-            if (binding.resolve(handle).has_value()) {
-                binding.unregister(handle);
-            }
-            handle = {};
-        }
-    };
-    drop(shadowComparison);
-    drop(linearMipClamp);
-    drop(linearClamp);
-    drop(pointRepeat);
-    pointRepeatSlot = 0u;
-    linearClampSlot = 0u;
-    linearMipClampSlot = 0u;
-    shadowComparisonSlot = 0u;
-    valid = false;
-}
-
 std::expected<void, core::Error> RenderPipeline::prepareCore(PassPrepareContext& context) {
     if (m_coreReady) {
         return {};
     }
 
-    if (!m_samplers.valid) {
-        rhi::SamplerDesc shadowDesc{};
-        const auto filtering = context.formatFeatures(rhi::Format::D32Sfloat) &
-                               rhi::FormatFeatures::SampledLinearFilter;
-        shadowDesc.magFilter = shadowDesc.minFilter =
-            filtering != rhi::FormatFeatures::None ? rhi::Filter::Linear : rhi::Filter::Nearest;
-        shadowDesc.mipmapMode = rhi::SamplerMipmapMode::Nearest;
-        shadowDesc.addressU = shadowDesc.addressV = shadowDesc.addressW =
-            rhi::SamplerAddressMode::ClampToBorder;
-        shadowDesc.borderColor = rhi::BorderColor::FloatOpaqueWhite;
-        shadowDesc.compareEnable = true;
-        shadowDesc.compareOp = rhi::CompareOp::LessOrEqual;
-        shadowDesc.maxLod = 0.F;
-        auto comparison = context.samplers().getOrCreate(shadowDesc);
-        if (!comparison) {
-            return std::unexpected(comparison.error());
-        }
-
-        const std::array<rhi::SamplerHandle, 4> handles{
-            context.samplers().preset(rhi::SamplerPreset::PointRepeat),
-            context.samplers().preset(rhi::SamplerPreset::LinearClamp),
-            context.samplers().preset(rhi::SamplerPreset::LinearMipClamp),
-            *comparison};
-
-        SharedSamplers staged{};
-        struct RollbackGuard {
-            rhi::BindingSystem& binding;
-            SharedSamplers& samplers;
-            bool committed = false;
-            ~RollbackGuard() {
-                if (!committed) {
-                    samplers.release(binding);
-                }
-            }
-        } guard{context.binding(), staged};
-
-        for (std::size_t i = 0u; i < handles.size(); ++i) {
-            if (!handles[i].valid()) {
-                return std::unexpected(
-                    core::Error{
-                        core::ErrorCategory::InitializationFailed,
-                        core::ErrorStage::Capability,
-                        "RenderPipeline failed to acquire shared sampler handle"});
-            }
-            auto reg = context.binding().registerSampler(handles[i]);
-            if (!reg) {
-                return std::unexpected(reg.error());
-            }
-            if (i == 0u) {
-                staged.pointRepeat = reg->handle;
-                staged.pointRepeatSlot = reg->shaderIndex;
-            } else if (i == 1u) {
-                staged.linearClamp = reg->handle;
-                staged.linearClampSlot = reg->shaderIndex;
-            } else if (i == 2u) {
-                staged.linearMipClamp = reg->handle;
-                staged.linearMipClampSlot = reg->shaderIndex;
-            } else {
-                staged.shadowComparison = reg->handle;
-                staged.shadowComparisonSlot = reg->shaderIndex;
-            }
-        }
-        staged.valid = true;
-        guard.committed = true;
-        m_samplers = staged;
+    if (auto ok = m_samplers.prepare(context); !ok) {
+        return std::unexpected(ok.error());
     }
 
-    const std::array<std::uint32_t, 2> lightingSamplers{
-        m_samplers.linearMipClampSlot, m_samplers.shadowComparisonSlot};
+    PassPrepareContext sharedCtx = context.withSharedSamplers(m_samplers.slots());
     for (auto result :
-         {m_cull.prepare(context),
-          m_shadow.prepare(context),
-          m_gbuffer.prepare(context, m_samplers.pointRepeatSlot),
-          m_lighting.prepare(context, lightingSamplers),
-          m_skybox.prepare(context, m_samplers.linearMipClampSlot)}) {
+         {m_cull.prepare(sharedCtx),
+          m_shadow.prepare(sharedCtx),
+          m_gbuffer.prepare(sharedCtx),
+          m_lighting.prepare(sharedCtx),
+          m_skybox.prepare(sharedCtx)}) {
         if (!result) {
             m_skybox.release(context.binding());
             m_lighting.release(context.binding());
@@ -149,14 +65,13 @@ RenderPipeline::prepare(PassPrepareContext& context, rhi::Format outputFormat) {
         return {};
     }
 
+    PassPrepareContext sharedCtx = context.withSharedSamplers(m_samplers.slots());
     auto out = std::make_unique<FormatOutputs>();
-    if (auto display = out->display.prepare(context, outputFormat, m_samplers.linearClampSlot);
-        !display) {
+    if (auto display = out->display.prepare(sharedCtx, outputFormat); !display) {
         out->display.release(context.binding());
         return std::unexpected(display.error());
     }
-    if (auto overlay = out->overlay.prepare(context, outputFormat, m_samplers.linearClampSlot);
-        !overlay) {
+    if (auto overlay = out->overlay.prepare(sharedCtx, outputFormat); !overlay) {
         out->overlay.release(context.binding());
         out->display.release(context.binding());
         return std::unexpected(overlay.error());

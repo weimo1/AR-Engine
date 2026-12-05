@@ -30,13 +30,64 @@ struct RgGraphState;
 struct RgExecutionState;
 } // namespace detail
 
+class PassPrepareContext;
+
+// Named Bindless sampler slots shared across passes to avoid duplicate registration/rollback.
+struct SharedSamplerSlots {
+    std::uint32_t pointRepeat = 0u;
+    std::uint32_t linearClamp = 0u;
+    std::uint32_t linearMipClamp = 0u;
+    std::uint32_t shadowComparison = 0u;
+
+    [[nodiscard]] constexpr bool valid() const noexcept {
+        return pointRepeat != 0u && linearClamp != 0u && linearMipClamp != 0u &&
+               shadowComparison != 0u;
+    }
+};
+
+// Owns the 4 standard Bindless samplers shared across scene, display, and overlay passes.
+// Call release(binding) before BindingSystem shutdown.
+class SharedSamplers {
+public:
+    SharedSamplers() = default;
+    SharedSamplers(const SharedSamplers&) = delete;
+    SharedSamplers& operator=(const SharedSamplers&) = delete;
+
+    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
+    void release(rhi::BindingSystem& binding) noexcept;
+
+    [[nodiscard]] const SharedSamplerSlots& slots() const noexcept {
+        return m_slots;
+    }
+    [[nodiscard]] bool valid() const noexcept {
+        return m_slots.valid();
+    }
+
+private:
+    rhi::BindlessHandle m_pointRepeat{};
+    rhi::BindlessHandle m_linearClamp{};
+    rhi::BindlessHandle m_linearMipClamp{};
+    rhi::BindlessHandle m_shadowComparison{};
+    SharedSamplerSlots m_slots{};
+};
+
 // Narrow preparation context passed to effect passes during init / resize / hot-reload.
 // Exposes capability queries, shader/pipeline caches, samplers, bindless registration, and
 // read-only buffer/image metadata without exposing queue submission, command contexts, or device
 // teardown.
 class PassPrepareContext {
 public:
-    explicit PassPrepareContext(rhi::Device& device) noexcept : m_device(&device) {}
+    explicit PassPrepareContext(
+        rhi::Device& device, const SharedSamplerSlots* sharedSamplers = nullptr) noexcept
+        : m_device(&device), m_sharedSamplers(sharedSamplers) {}
+
+    [[nodiscard]] PassPrepareContext
+    withSharedSamplers(const SharedSamplerSlots& slots) const noexcept {
+        return PassPrepareContext(*m_device, &slots);
+    }
+    [[nodiscard]] const SharedSamplerSlots* sharedSamplers() const noexcept {
+        return m_sharedSamplers;
+    }
 
     [[nodiscard]] const rhi::DeviceCaps& caps() const noexcept {
         return m_device->caps();
@@ -70,6 +121,7 @@ public:
 
 private:
     rhi::Device* m_device = nullptr;
+    const SharedSamplerSlots* m_sharedSamplers = nullptr;
 };
 
 // Setup-phase builder for Raster passes. Declares color/depth attachments and resource reads,

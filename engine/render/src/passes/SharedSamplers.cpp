@@ -1,0 +1,98 @@
+#include "render/PassContext.h"
+
+#include <array>
+
+namespace ar::render {
+
+std::expected<void, core::Error> SharedSamplers::prepare(PassPrepareContext& ctx) {
+    if (m_slots.valid()) {
+        return {};
+    }
+
+    rhi::SamplerDesc shadowDesc{};
+    const auto filtering =
+        ctx.formatFeatures(rhi::Format::D32Sfloat) & rhi::FormatFeatures::SampledLinearFilter;
+    shadowDesc.magFilter = shadowDesc.minFilter =
+        filtering != rhi::FormatFeatures::None ? rhi::Filter::Linear : rhi::Filter::Nearest;
+    shadowDesc.mipmapMode = rhi::SamplerMipmapMode::Nearest;
+    shadowDesc.addressU = shadowDesc.addressV = shadowDesc.addressW =
+        rhi::SamplerAddressMode::ClampToBorder;
+    shadowDesc.borderColor = rhi::BorderColor::FloatOpaqueWhite;
+    shadowDesc.compareEnable = true;
+    shadowDesc.compareOp = rhi::CompareOp::LessOrEqual;
+    shadowDesc.maxLod = 0.F;
+    auto comparison = ctx.samplers().getOrCreate(shadowDesc);
+    if (!comparison) {
+        return std::unexpected(comparison.error());
+    }
+
+    const std::array<rhi::SamplerHandle, 4> handles{
+        ctx.samplers().preset(rhi::SamplerPreset::PointRepeat),
+        ctx.samplers().preset(rhi::SamplerPreset::LinearClamp),
+        ctx.samplers().preset(rhi::SamplerPreset::LinearMipClamp),
+        *comparison};
+
+    SharedSamplers staged{};
+    struct RollbackGuard {
+        rhi::BindingSystem& binding;
+        SharedSamplers& samplers;
+        bool committed = false;
+        ~RollbackGuard() {
+            if (!committed) {
+                samplers.release(binding);
+            }
+        }
+    } guard{ctx.binding(), staged};
+
+    for (std::size_t i = 0u; i < handles.size(); ++i) {
+        if (!handles[i].valid()) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InitializationFailed,
+                    core::ErrorStage::Capability,
+                    "SharedSamplers failed to acquire sampler handle"});
+        }
+        auto reg = ctx.binding().registerSampler(handles[i]);
+        if (!reg) {
+            return std::unexpected(reg.error());
+        }
+        if (i == 0u) {
+            staged.m_pointRepeat = reg->handle;
+            staged.m_slots.pointRepeat = reg->shaderIndex;
+        } else if (i == 1u) {
+            staged.m_linearClamp = reg->handle;
+            staged.m_slots.linearClamp = reg->shaderIndex;
+        } else if (i == 2u) {
+            staged.m_linearMipClamp = reg->handle;
+            staged.m_slots.linearMipClamp = reg->shaderIndex;
+        } else {
+            staged.m_shadowComparison = reg->handle;
+            staged.m_slots.shadowComparison = reg->shaderIndex;
+        }
+    }
+    guard.committed = true;
+    m_pointRepeat = staged.m_pointRepeat;
+    m_linearClamp = staged.m_linearClamp;
+    m_linearMipClamp = staged.m_linearMipClamp;
+    m_shadowComparison = staged.m_shadowComparison;
+    m_slots = staged.m_slots;
+    return {};
+}
+
+void SharedSamplers::release(rhi::BindingSystem& binding) noexcept {
+    const auto drop = [&](rhi::BindlessHandle& handle) {
+        if (handle.valid()) {
+            if (binding.resolve(handle).has_value()) {
+                binding.unregister(handle);
+            }
+            handle = {};
+        }
+    };
+    drop(m_shadowComparison);
+    drop(m_linearMipClamp);
+    drop(m_linearClamp);
+    drop(m_pointRepeat);
+    m_slots = {};
+}
+
+} // namespace ar::render

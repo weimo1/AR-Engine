@@ -1,4 +1,5 @@
 #include "render/ScenePasses.h"
+#include "render/RenderPasses.h"
 #include <algorithm>
 #include <cmath>
 #include "FrameGpu.h"
@@ -60,6 +61,11 @@ struct LightingGBufferReads {
 } // namespace
 std::expected<void, core::Error> DeferredLightingPass::prepare(
     PassPrepareContext& ctx, std::optional<std::array<std::uint32_t, 2>> sharedSamplerSlots) {
+    if (!sharedSamplerSlots.has_value() && ctx.sharedSamplers() != nullptr &&
+        ctx.sharedSamplers()->valid()) {
+        sharedSamplerSlots = std::array<std::uint32_t, 2>{
+            ctx.sharedSamplers()->linearMipClamp, ctx.sharedSamplers()->shadowComparison};
+    }
     if (sharedSamplerSlots.has_value() &&
         ((*sharedSamplerSlots)[0] == 0u || (*sharedSamplerSlots)[1] == 0u)) {
         return std::unexpected(
@@ -68,22 +74,10 @@ std::expected<void, core::Error> DeferredLightingPass::prepare(
                 core::ErrorStage::Validation,
                 "DeferredLightingPass shared sampler slots must be non-zero"});
     }
-    auto vs = ctx.shaders().getOrLoad("fullscreen.vert");
-    if (!vs) {
-        return std::unexpected(vs.error());
-    }
-    auto fs = ctx.shaders().getOrLoad("render_deferred.frag");
-    if (!fs) {
-        return std::unexpected(fs.error());
-    }
-    rhi::GraphicsPipelineDesc desc{};
-    desc.vertexShader = *vs;
-    desc.fragmentShader = *fs;
-    desc.colorFormatCount = 1;
-    desc.colorFormats[0] = rhi::Format::Rgba16Float;
-    desc.raster.cullMode = rhi::CullMode::None;
-    desc.debugName = "DeferredLighting";
-    auto pipeline = ctx.pipelines().getOrCreateGraphicsPipeline(desc);
+    auto pipeline = prepareFullscreenPipeline(
+        ctx,
+        FullscreenPipelineDesc{
+            "render_deferred.frag", rhi::Format::Rgba16Float, {}, "DeferredLighting"});
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }

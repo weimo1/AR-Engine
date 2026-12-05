@@ -11,6 +11,10 @@ namespace ar::render {
 
 std::expected<void, core::Error>
 GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedSamplerSlot) {
+    if (!sharedSamplerSlot.has_value() && ctx.sharedSamplers() != nullptr &&
+        ctx.sharedSamplers()->valid()) {
+        sharedSamplerSlot = ctx.sharedSamplers()->pointRepeat;
+    }
     if (sharedSamplerSlot.has_value() && *sharedSamplerSlot == 0u) {
         return std::unexpected(
             core::Error{
