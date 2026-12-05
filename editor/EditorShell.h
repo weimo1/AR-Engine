@@ -83,6 +83,16 @@ struct EditorNodeVisibilityRequest {
     bool castShadows = true;
 };
 
+struct EditorNodeRenameRequest {
+    std::uint64_t objectId = 0u;
+    std::string name;
+};
+
+struct EditorNodeReparentRequest {
+    std::uint64_t objectId = 0u;
+    std::uint64_t newParentId = scene::kNoParent;
+};
+
 struct EditorFrameActions {
     bool pureViewportMode = false;
     bool modeChanged = false;
@@ -113,6 +123,10 @@ struct EditorFrameActions {
     std::optional<EditorNodeVisibilityRequest> requestedNodeVisibility;
     bool visibilityEditFromHistory = false;
     std::optional<EditorSpawnMeshRequest> requestedSpawnMesh;
+    std::optional<EditorNodeRenameRequest> requestedNodeRename;
+    std::optional<std::uint64_t> requestedDuplicateNode;
+    std::optional<std::uint64_t> requestedDeleteNode;
+    std::optional<EditorNodeReparentRequest> requestedNodeReparent;
     std::optional<std::filesystem::path> requestImportAssetsDir;
     bool requestResetCamera = false;
     std::optional<std::filesystem::path> requestSavePreset;

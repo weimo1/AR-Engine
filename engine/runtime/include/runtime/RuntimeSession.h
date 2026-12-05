@@ -150,6 +150,10 @@ public:
         std::string name,
         const scene::Transform& localTransform,
         std::uint64_t parentId = scene::kNoParent);
+    [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
+    renameNode(std::uint64_t id, std::string name);
+    [[nodiscard]] std::expected<SceneNodeDetails, core::Error> duplicateNode(std::uint64_t id);
+    [[nodiscard]] std::expected<void, core::Error> removeNode(std::uint64_t id);
     [[nodiscard]] std::expected<void, core::Error> setNodeParent(
         std::uint64_t id,
         std::uint64_t parent,

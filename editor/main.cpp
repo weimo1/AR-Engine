@@ -467,6 +467,8 @@ int wmain(int argc, wchar_t** argv) {
                 if (actions.requestedLight) {
                     if (auto ok = (*session)->setDirectionalLight(*actions.requestedLight); !ok) {
                         editorShell->setStatus(false, ok.error().message);
+                    } else {
+                        editorShell->markSceneDirty();
                     }
                 }
                 if (actions.requestedViewMode) {
@@ -646,6 +648,57 @@ int wmain(int argc, wchar_t** argv) {
                             ar::app::EditorSelection{spawned->sceneGeneration, spawned->id});
                         editorShell->markSceneDirty();
                         editorShell->setStatus(true, "Spawned: " + spawned->name);
+                    }
+                }
+                if (actions.requestedNodeRename) {
+                    const auto& req = *actions.requestedNodeRename;
+                    if (auto renamed = (*session)->renameNode(req.objectId, req.name); !renamed) {
+                        editorShell->setStatus(false, renamed.error().message);
+                    } else {
+                        editorShell->markSceneDirty();
+                        editorShell->setStatus(
+                            true,
+                            "Renamed #" + std::to_string(renamed->id) + " -> " +
+                                (renamed->name.empty() ? "(unnamed)" : renamed->name));
+                    }
+                }
+                if (actions.requestedDuplicateNode) {
+                    if (auto dup = (*session)->duplicateNode(*actions.requestedDuplicateNode);
+                        !dup) {
+                        editorShell->setStatus(false, dup.error().message);
+                    } else {
+                        editorShell->setSelection(
+                            ar::app::EditorSelection{dup->sceneGeneration, dup->id});
+                        editorShell->markSceneDirty();
+                        editorShell->setStatus(true, "Duplicated: " + dup->name);
+                    }
+                }
+                if (actions.requestedDeleteNode) {
+                    const std::uint64_t targetId = *actions.requestedDeleteNode;
+                    if (auto removed = (*session)->removeNode(targetId); !removed) {
+                        editorShell->setStatus(false, removed.error().message);
+                    } else {
+                        if (editorShell->selection().objectId == targetId) {
+                            editorShell->setSelection(ar::app::EditorSelection{});
+                        }
+                        editorShell->markSceneDirty();
+                        editorShell->setStatus(true, "Deleted node #" + std::to_string(targetId));
+                    }
+                }
+                if (actions.requestedNodeReparent) {
+                    const auto& req = *actions.requestedNodeReparent;
+                    if (auto ok = (*session)->setNodeParent(
+                            req.objectId, req.newParentId, ar::scene::ReparentMode::KeepWorld);
+                        !ok) {
+                        editorShell->setStatus(false, ok.error().message);
+                    } else {
+                        editorShell->markSceneDirty();
+                        editorShell->setStatus(
+                            true,
+                            req.newParentId == ar::scene::kNoParent
+                                ? ("Moved #" + std::to_string(req.objectId) + " to Root")
+                                : ("Reparented #" + std::to_string(req.objectId) + " -> #" +
+                                   std::to_string(req.newParentId)));
                     }
                 }
                 if (actions.requestImportAssetsDir && sceneFile && !sceneFile->empty()) {

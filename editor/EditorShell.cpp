@@ -342,6 +342,9 @@ struct EditorShell::Impl {
     std::array<char, 128> presetFilenameBuf{};
     std::array<char, 256> hdrPathBuf{};
     bool hdrPathInitialized = false;
+    std::array<char, 128> nodeRenameBuf{};
+    std::uint64_t nodeRenameTargetId = 0u;
+    std::string nodeRenameLastSynced;
     runtime::MaterialEditScope materialEditScope = runtime::MaterialEditScope::SharedMaterial;
     EditorCommandHistory history{};
     GizmoMode gizmoMode = GizmoMode::Translate;
@@ -585,7 +588,7 @@ struct EditorShell::Impl {
         ImGui::DockBuilderFinish(dockspaceId);
     }
 
-    void drawHierarchyPanel(const runtime::SceneOutline* outline) {
+    void drawHierarchyPanel(const runtime::SceneOutline* outline, EditorFrameActions& actions) {
         if (!prefs.panels.hierarchy) {
             return;
         }
@@ -598,6 +601,18 @@ struct EditorShell::Impl {
                     static_cast<unsigned long long>(outline->sceneGeneration),
                     static_cast<unsigned long long>(outline->revision),
                     outline->nodes.size());
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const ImGuiPayload* payload =
+                            ImGui::AcceptDragDropPayload("AR_HIERARCHY_NODE")) {
+                        if (payload->DataSize == sizeof(std::uint64_t)) {
+                            const auto draggedId =
+                                *static_cast<const std::uint64_t*>(payload->Data);
+                            actions.requestedNodeReparent =
+                                EditorNodeReparentRequest{draggedId, scene::kNoParent};
+                        }
+                    }
+                    ImGui::EndDragDropTarget();
+                }
                 ImGui::Separator();
 
                 ensureHierarchyTree(*outline);
@@ -637,6 +652,46 @@ struct EditorShell::Impl {
                     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
                         selection = EditorSelection{outline->sceneGeneration, node.id};
                     }
+                    if (ImGui::BeginDragDropSource()) {
+                        const std::uint64_t payloadId = node.id;
+                        ImGui::SetDragDropPayload(
+                            "AR_HIERARCHY_NODE", &payloadId, sizeof(payloadId));
+                        ImGui::Text("Reparent #%llu", static_cast<unsigned long long>(node.id));
+                        ImGui::EndDragDropSource();
+                    }
+                    if (ImGui::BeginDragDropTarget()) {
+                        if (const ImGuiPayload* payload =
+                                ImGui::AcceptDragDropPayload("AR_HIERARCHY_NODE")) {
+                            if (payload->DataSize == sizeof(std::uint64_t)) {
+                                const auto draggedId =
+                                    *static_cast<const std::uint64_t*>(payload->Data);
+                                if (draggedId != node.id) {
+                                    actions.requestedNodeReparent =
+                                        EditorNodeReparentRequest{draggedId, node.id};
+                                }
+                            }
+                        }
+                        ImGui::EndDragDropTarget();
+                    }
+                    if (ImGui::BeginPopupContextItem()) {
+                        selection = EditorSelection{outline->sceneGeneration, node.id};
+                        if (ImGui::MenuItem("Duplicate", "Ctrl+D")) {
+                            actions.requestedDuplicateNode = node.id;
+                        }
+                        if (ImGui::MenuItem(
+                                "Move to Root",
+                                nullptr,
+                                false,
+                                node.parentId != scene::kNoParent)) {
+                            actions.requestedNodeReparent =
+                                EditorNodeReparentRequest{node.id, scene::kNoParent};
+                        }
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("Delete", "Del")) {
+                            actions.requestedDeleteNode = node.id;
+                        }
+                        ImGui::EndPopup();
+                    }
                     if (hasChildren && opened) {
                         hierarchyStackScratch.push_back(
                             HierarchyStackFrame{current.nodeIndex, true});
@@ -644,6 +699,22 @@ struct EditorShell::Impl {
                             hierarchyStackScratch.push_back(HierarchyStackFrame{*it, false});
                         }
                     }
+                }
+
+                // Bottom drop zone for unparenting nodes to scene root.
+                const float remH = std::max(24.F, ImGui::GetContentRegionAvail().y);
+                ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, remH));
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const ImGuiPayload* payload =
+                            ImGui::AcceptDragDropPayload("AR_HIERARCHY_NODE")) {
+                        if (payload->DataSize == sizeof(std::uint64_t)) {
+                            const auto draggedId =
+                                *static_cast<const std::uint64_t*>(payload->Data);
+                            actions.requestedNodeReparent =
+                                EditorNodeReparentRequest{draggedId, scene::kNoParent};
+                        }
+                    }
+                    ImGui::EndDragDropTarget();
                 }
             }
         }
@@ -658,10 +729,47 @@ struct EditorShell::Impl {
             ImGui::SeparatorText("Selected Node");
             if (input.selectedNodeDetails) {
                 const auto& node = *input.selectedNodeDetails;
-                const std::string safeName = sanitizeDisplayUtf8(node.name, 128u);
-                ImGui::Text("ID: %llu", static_cast<unsigned long long>(node.id));
-                ImGui::Text("Name: %s", safeName.empty() ? "(unnamed)" : safeName.c_str());
-                ImGui::Text("Parent ID: %llu", static_cast<unsigned long long>(node.parentId));
+                const std::string safeName = sanitizeDisplayUtf8(node.name, 120u);
+                if (nodeRenameTargetId != node.id || nodeRenameLastSynced != safeName) {
+                    nodeRenameTargetId = node.id;
+                    nodeRenameLastSynced = safeName;
+                    std::snprintf(
+                        nodeRenameBuf.data(), nodeRenameBuf.size(), "%s", safeName.c_str());
+                }
+                ImGui::Text(
+                    "ID: %llu  |  Parent: %llu",
+                    static_cast<unsigned long long>(node.id),
+                    static_cast<unsigned long long>(node.parentId));
+                ImGui::SetNextItemWidth(-1.F);
+                const bool renameSubmitted = ImGui::InputTextWithHint(
+                    "##node_name",
+                    "(unnamed)",
+                    nodeRenameBuf.data(),
+                    nodeRenameBuf.size(),
+                    ImGuiInputTextFlags_EnterReturnsTrue);
+                if (renameSubmitted || ImGui::IsItemDeactivatedAfterEdit()) {
+                    const std::string nextName = sanitizeDisplayUtf8(nodeRenameBuf.data(), 120u);
+                    if (nextName != safeName) {
+                        actions.requestedNodeRename = EditorNodeRenameRequest{node.id, nextName};
+                        nodeRenameLastSynced = nextName;
+                    }
+                }
+                if (ImGui::SmallButton("Duplicate")) {
+                    actions.requestedDuplicateNode = node.id;
+                }
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.58F, 0.22F, 0.22F, 0.90F));
+                if (ImGui::SmallButton("Delete")) {
+                    actions.requestedDeleteNode = node.id;
+                }
+                ImGui::PopStyleColor();
+                if (node.parentId != scene::kNoParent) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Unparent")) {
+                        actions.requestedNodeReparent =
+                            EditorNodeReparentRequest{node.id, scene::kNoParent};
+                    }
+                }
 
                 scene::Transform editTransform{node.position, node.rotation, node.scale};
                 std::array<float, 3> eulerDeg = quaternionToEulerDegrees(editTransform.rotation);
@@ -1365,6 +1473,8 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     bool undoShortcutPressed = false;
     bool redoShortcutPressed = false;
     bool saveShortcutPressed = false;
+    bool duplicateShortcutPressed = false;
+    bool deleteShortcutPressed = false;
     std::optional<GizmoMode> gizmoShortcutMode;
     const bool currentlyRoaming = m_impl->router.cameraRoamActive();
     for (const auto& event : input.windowInput.uiEvents) {
@@ -1406,6 +1516,8 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     redoShortcutPressed = true;
                 } else if (event.key == platform::KeyCode::S && !event.repeat) {
                     saveShortcutPressed = true;
+                } else if (event.key == platform::KeyCode::D && !event.repeat) {
+                    duplicateShortcutPressed = true;
                 }
             } else if (
                 event.pressed && !event.repeat && !ctrlDown && !altDown && !currentlyRoaming) {
@@ -1415,6 +1527,8 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     gizmoShortcutMode = GizmoMode::Rotate;
                 } else if (event.key == platform::KeyCode::R) {
                     gizmoShortcutMode = GizmoMode::Scale;
+                } else if (event.key == platform::KeyCode::Delete) {
+                    deleteShortcutPressed = true;
                 }
             }
             io.AddKeyEvent(ImGuiMod_Ctrl, ctrlDown);
@@ -1553,6 +1667,14 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                 }
                 if (ImGui::MenuItem("Redo", "Ctrl+Y", false, m_impl->history.canRedo())) {
                     actions.requestRedo = true;
+                }
+                ImGui::Separator();
+                const bool hasSel = m_impl->selection.valid();
+                if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, hasSel)) {
+                    actions.requestedDuplicateNode = m_impl->selection.objectId;
+                }
+                if (ImGui::MenuItem("Delete", "Del", false, hasSel)) {
+                    actions.requestedDeleteNode = m_impl->selection.objectId;
                 }
                 ImGui::EndMenu();
             }
@@ -2066,7 +2188,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
         }
 
         // 2..7. Remaining fixed workbench panels
-        m_impl->drawHierarchyPanel(input.outline);
+        m_impl->drawHierarchyPanel(input.outline, actions);
         m_impl->drawInspectorPanel(input, actions);
         m_impl->drawRenderSettingsPanel(input, actions);
         m_impl->drawRendererInfoPanel(input);
@@ -2161,6 +2283,10 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
             if (m_impl->history.canRedo()) {
                 actions.requestRedo = true;
             }
+        } else if (duplicateShortcutPressed && m_impl->selection.valid()) {
+            actions.requestedDuplicateNode = m_impl->selection.objectId;
+        } else if (deleteShortcutPressed && m_impl->selection.valid()) {
+            actions.requestedDeleteNode = m_impl->selection.objectId;
         } else if (gizmoShortcutMode && !m_impl->activeGizmoDrag) {
             m_impl->gizmoMode = *gizmoShortcutMode;
         }

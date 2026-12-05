@@ -6,6 +6,7 @@
 #include <limits>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <glm/glm.hpp>
@@ -1189,6 +1190,226 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnMeshN
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return *findSceneNode(newId);
+}
+
+std::expected<SceneNodeDetails, StaticSceneError>
+StaticSceneSession::renameNode(std::uint64_t id, std::string name) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->active) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
+    }
+    auto& active = *m_state->active;
+    if (auto renamed = active.scene.setName(id, std::move(name)); !renamed) {
+        return std::unexpected(sceneError(std::move(renamed.error())));
+    }
+    if (auto batch = active.scene.prepareChanges(); batch) {
+        static_cast<void>(active.scene.acknowledgeChanges(*batch));
+    }
+    ++m_state->revision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
+    return *findSceneNode(id);
+}
+
+std::expected<SceneNodeDetails, StaticSceneError>
+StaticSceneSession::duplicateNode(std::uint64_t id, const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->active) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
+    }
+    auto& active = *m_state->active;
+    const auto src = active.scene.findNode(id);
+    if (!src) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                active.source,
+                "cannot duplicate unknown object ID " + std::to_string(id)});
+    }
+
+    scene::SceneNode copy = *src;
+    copy.id = 0u;
+    copy.localTransform.position[0] += 0.5F;
+    if (!copy.name.empty()) {
+        copy.name += " Copy";
+    } else if (copy.mesh) {
+        copy.name = copy.mesh->asset.stem().string() + " Copy";
+    } else {
+        copy.name = "Node " + std::to_string(id) + " Copy";
+    }
+
+    auto addedId = active.scene.addNode(std::move(copy));
+    if (!addedId) {
+        return std::unexpected(sceneError(std::move(addedId.error())));
+    }
+    const std::uint64_t newId = *addedId;
+
+    bool createdOverrideMat = false;
+    std::uint32_t newMatId = 0u;
+    const std::uint32_t prevNextMatId = active.nextMaterialId;
+    if (src->mesh) {
+        const auto meshIt = active.meshByNodeId.find(id);
+        const auto matIt = active.materialIdByNodeId.find(id);
+        const auto sharedIt = active.sharedMaterialIdByNodeId.find(id);
+        if (meshIt == active.meshByNodeId.end() || matIt == active.materialIdByNodeId.end() ||
+            sharedIt == active.sharedMaterialIdByNodeId.end()) {
+            static_cast<void>(active.scene.removeNode(newId));
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Asset,
+                    active.source,
+                    "source node has incomplete mesh/material bindings"});
+        }
+        const bool srcIsOverride =
+            active.isOverrideByNodeId.contains(id) && active.isOverrideByNodeId.at(id);
+        if (srcIsOverride) {
+            newMatId = active.nextMaterialId++;
+            createdOverrideMat = true;
+            active.materialParamsById.emplace(
+                newMatId, active.materialParamsById.at(matIt->second));
+        } else {
+            newMatId = matIt->second;
+        }
+        active.meshByNodeId.emplace(newId, meshIt->second);
+        active.materialIdByNodeId.emplace(newId, newMatId);
+        active.sharedMaterialIdByNodeId.emplace(newId, sharedIt->second);
+        active.isOverrideByNodeId.emplace(newId, srcIsOverride);
+    }
+
+    const auto rollback = [&]() {
+        active.isOverrideByNodeId.erase(newId);
+        active.sharedMaterialIdByNodeId.erase(newId);
+        active.materialIdByNodeId.erase(newId);
+        active.meshByNodeId.erase(newId);
+        if (createdOverrideMat) {
+            active.materialParamsById.erase(newMatId);
+            active.nextMaterialId = prevNextMatId;
+        }
+        static_cast<void>(active.scene.removeNode(newId));
+    };
+
+    auto extracted = m_state->extractChanges();
+    if (!extracted) {
+        rollback();
+        return std::unexpected(std::move(extracted.error()));
+    }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        rollback();
+        return std::unexpected(std::move(accepted.error()));
+    }
+    ++m_state->revision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
+    return *findSceneNode(newId);
+}
+
+std::expected<void, StaticSceneError>
+StaticSceneSession::removeNode(std::uint64_t id, const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->active) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
+    }
+    auto& active = *m_state->active;
+    if (!active.scene.findNode(id)) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                active.source,
+                "cannot remove unknown object ID " + std::to_string(id)});
+    }
+
+    // Collect subtree in post-order (children before parent) so StaticScene::removeNode succeeds.
+    std::vector<std::uint64_t> postOrder;
+    std::vector<std::pair<std::uint64_t, bool>> stack;
+    stack.emplace_back(id, false);
+    while (!stack.empty()) {
+        const auto [cur, expanded] = stack.back();
+        stack.pop_back();
+        if (expanded) {
+            postOrder.push_back(cur);
+            continue;
+        }
+        stack.emplace_back(cur, true);
+        for (const auto childId : active.scene.childrenOf(cur)) {
+            stack.emplace_back(childId, false);
+        }
+    }
+
+    std::unordered_set<std::uint64_t> removingSet(postOrder.begin(), postOrder.end());
+    auto candidate = std::make_shared<render::StaticRenderInput>(*active.input);
+    render::StaticSceneDelta delta{};
+    std::erase_if(candidate->draws, [&](const render::StaticDraw& d) {
+        if (removingSet.contains(d.objectId)) {
+            delta.removed.push_back(d.objectId);
+            return true;
+        }
+        return false;
+    });
+
+    if (!delta.removed.empty()) {
+        if (auto prepared = m_state->callPrepare(*candidate, prepareRender, &delta); !prepared) {
+            return std::unexpected(std::move(prepared.error()));
+        }
+    }
+
+    for (const auto nid : postOrder) {
+        const auto matIt = active.materialIdByNodeId.find(nid);
+        const auto sharedIt = active.sharedMaterialIdByNodeId.find(nid);
+        const std::uint32_t oldMatId =
+            (matIt != active.materialIdByNodeId.end()) ? matIt->second : 0u;
+        const std::uint32_t oldSharedId =
+            (sharedIt != active.sharedMaterialIdByNodeId.end()) ? sharedIt->second : 0u;
+
+        static_cast<void>(active.scene.removeNode(nid));
+        active.meshByNodeId.erase(nid);
+        active.materialIdByNodeId.erase(nid);
+        active.sharedMaterialIdByNodeId.erase(nid);
+        active.isOverrideByNodeId.erase(nid);
+
+        if (oldMatId != 0u && oldMatId != oldSharedId) {
+            bool stillUsed = false;
+            for (const auto& [otherNode, assignedMat] : active.materialIdByNodeId) {
+                (void)otherNode;
+                if (assignedMat == oldMatId) {
+                    stillUsed = true;
+                    break;
+                }
+            }
+            if (!stillUsed) {
+                active.materialParamsById.erase(oldMatId);
+            }
+        }
+    }
+    if (auto batch = active.scene.prepareChanges(); batch) {
+        static_cast<void>(active.scene.acknowledgeChanges(*batch));
+    }
+    active.input = std::move(candidate);
+    ++m_state->revision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
+    return {};
+}
+
+std::expected<void, StaticSceneError>
+StaticSceneSession::setDirectionalLight(const scene::DirectionalLight& light) {
+    if (!m_state->active) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
+    }
+    if (auto ok = m_state->active->scene.setDirectionalLight(light); !ok) {
+        return std::unexpected(sceneError(std::move(ok.error())));
+    }
+    return {};
 }
 
 } // namespace ar::runtime

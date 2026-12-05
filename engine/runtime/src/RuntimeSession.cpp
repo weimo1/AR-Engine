@@ -1098,6 +1098,34 @@ std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnMeshNode(
     return m_impl->scenes.spawnMeshNode(
         assetRef, std::move(name), localTransform, parentId, m_impl->scenePrepare());
 }
+std::expected<SceneNodeDetails, core::Error>
+RuntimeSession::renameNode(std::uint64_t id, std::string name) {
+    if (m_impl->closed || !m_impl->scenes.hasSession()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    return m_impl->scenes.renameNode(id, std::move(name));
+}
+std::expected<SceneNodeDetails, core::Error> RuntimeSession::duplicateNode(std::uint64_t id) {
+    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    return m_impl->scenes.duplicateNode(id, m_impl->scenePrepare());
+}
+std::expected<void, core::Error> RuntimeSession::removeNode(std::uint64_t id) {
+    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    return m_impl->scenes.removeNode(id, m_impl->scenePrepare());
+}
 std::expected<void, core::Error>
 RuntimeSession::setNodeParent(std::uint64_t id, std::uint64_t parent, scene::ReparentMode mode) {
     if (m_impl->closed || !m_impl->hasBackend()) {

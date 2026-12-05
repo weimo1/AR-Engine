@@ -156,6 +156,7 @@ public:
     [[nodiscard]] int sourceVersion() const noexcept;
     [[nodiscard]] Camera camera() const;
     [[nodiscard]] std::optional<DirectionalLight> directionalLight() const;
+    [[nodiscard]] std::expected<void, FileError> setDirectionalLight(const DirectionalLight& light);
     [[nodiscard]] std::vector<Instance> instances() const;
 
     [[nodiscard]] std::vector<SceneNode> nodes() const;

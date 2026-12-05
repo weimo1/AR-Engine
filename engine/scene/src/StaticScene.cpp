@@ -753,6 +753,31 @@ std::optional<DirectionalLight> StaticScene::directionalLight() const {
     return m_data->directionalLight;
 }
 
+std::expected<void, FileError> StaticScene::setDirectionalLight(const DirectionalLight& light) {
+    const auto finiteVec = [](const std::array<float, 3>& v) {
+        return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+    };
+    if (!finiteVec(light.direction) || !finiteVec(light.color) || !std::isfinite(light.intensity)) {
+        return fail(FileStage::Validate, m_data->sourcePath, "directional light contains NaN/Inf");
+    }
+    const float lenSq = light.direction[0] * light.direction[0] +
+                        light.direction[1] * light.direction[1] +
+                        light.direction[2] * light.direction[2];
+    if (lenSq < 1e-8F) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "directional light direction cannot be zero");
+    }
+    if (light.color[0] < 0.F || light.color[1] < 0.F || light.color[2] < 0.F ||
+        light.intensity < 0.F) {
+        return fail(
+            FileStage::Validate,
+            m_data->sourcePath,
+            "directional light color and intensity must be non-negative");
+    }
+    m_data->directionalLight = light;
+    return {};
+}
+
 std::vector<Instance> StaticScene::instances() const {
     std::vector<Instance> result;
     const auto view = std::as_const(m_data->registry)

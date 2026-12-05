@@ -192,11 +192,108 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnMeshNode(
     }
     return *result;
 }
+std::expected<SceneNodeDetails, core::Error>
+SceneCoordinator::renameNode(std::uint64_t id, std::string name) {
+    if (!m_session) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "no active static scene session"});
+    }
+    auto result = m_session->renameNode(id, std::move(name));
+    if (!result) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                result.error().message});
+    }
+    return *result;
+}
+std::expected<SceneNodeDetails, core::Error>
+SceneCoordinator::duplicateNode(std::uint64_t id, const Prepare& prepare) {
+    if (!m_session) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "no active static scene session"});
+    }
+    std::optional<ScenePublication> publication;
+    std::optional<core::Error> renderError;
+    auto result = m_session->duplicateNode(
+        id, [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+            if (!ready) {
+                renderError = ready.error();
+                return std::unexpected(
+                    StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
+            }
+            publication = std::move(*ready);
+            return {};
+        });
+    if (!result) {
+        return std::unexpected(
+            renderError ? std::move(*renderError)
+                        : core::Error{
+                              core::ErrorCategory::InvalidArguments,
+                              core::ErrorStage::Validation,
+                              result.error().message});
+    }
+    if (publication) {
+        m_published = std::move(*publication);
+    }
+    return *result;
+}
+std::expected<void, core::Error>
+SceneCoordinator::removeNode(std::uint64_t id, const Prepare& prepare) {
+    if (!m_session) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "no active static scene session"});
+    }
+    std::optional<ScenePublication> publication;
+    std::optional<core::Error> renderError;
+    auto result = m_session->removeNode(
+        id, [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+            if (!ready) {
+                renderError = ready.error();
+                return std::unexpected(
+                    StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
+            }
+            publication = std::move(*ready);
+            return {};
+        });
+    if (!result) {
+        return std::unexpected(
+            renderError ? std::move(*renderError)
+                        : core::Error{
+                              core::ErrorCategory::InvalidArguments,
+                              core::ErrorStage::Validation,
+                              result.error().message});
+    }
+    if (publication) {
+        m_published = std::move(*publication);
+    }
+    return {};
+}
 void SceneCoordinator::acceptLighting(
     const render::EffectiveDirectionalLight& light,
     const rhi::DirectionalLightingState& state) noexcept {
     m_published.light = light;
     m_published.lighting = state;
+    if (m_session) {
+        scene::DirectionalLight sceneLight{};
+        sceneLight.direction = light.directionWorld;
+        sceneLight.color = light.color;
+        sceneLight.intensity = light.intensity;
+        sceneLight.castShadows = light.castShadows;
+        static_cast<void>(m_session->setDirectionalLight(sceneLight));
+    }
 }
 void SceneCoordinator::acceptObservation(
     const render::StaticCamera& camera,

@@ -51,6 +51,10 @@ public:
         const scene::Transform& localTransform,
         std::uint64_t parentId,
         const Prepare& prepare);
+    std::expected<SceneNodeDetails, core::Error> renameNode(std::uint64_t id, std::string name);
+    std::expected<SceneNodeDetails, core::Error>
+    duplicateNode(std::uint64_t id, const Prepare& prepare);
+    std::expected<void, core::Error> removeNode(std::uint64_t id, const Prepare& prepare);
     std::expected<void, core::Error> save(const std::filesystem::path&) const;
     [[nodiscard]] bool hasSession() const noexcept {
         return m_session != nullptr;

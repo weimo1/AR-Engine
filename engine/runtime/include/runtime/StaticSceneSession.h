@@ -85,6 +85,14 @@ public:
         const scene::Transform& localTransform,
         std::uint64_t parentId = scene::kNoParent,
         const PrepareRender& prepareRender = {});
+    [[nodiscard]] std::expected<SceneNodeDetails, StaticSceneError>
+    renameNode(std::uint64_t id, std::string name);
+    [[nodiscard]] std::expected<SceneNodeDetails, StaticSceneError>
+    duplicateNode(std::uint64_t id, const PrepareRender& prepareRender = {});
+    [[nodiscard]] std::expected<void, StaticSceneError>
+    removeNode(std::uint64_t id, const PrepareRender& prepareRender = {});
+    [[nodiscard]] std::expected<void, StaticSceneError>
+    setDirectionalLight(const scene::DirectionalLight& light);
 
 private:
     std::expected<void, StaticSceneError>

@@ -1846,4 +1846,92 @@ TEST_CASE(
         CHECK_FALSE(badTarget.anyImported());
         CHECK_FALSE(badTarget.errors.empty());
     }
+
+    // 5. Node rename, duplicate, remove (subtree), reparent (cycle guard), directional light save
+    // roundtrip, and Ctrl+D / Delete shortcuts.
+    {
+        TempDir temp(testOutputRoot(), "node-ops");
+        ar::runtime::StaticSceneSession session(showroomAssets, true);
+        REQUIRE(session.open(showroomScene).has_value());
+
+        const auto origNodes = session.sceneOutline().nodes;
+        REQUIRE(origNodes.size() >= 2u);
+        const std::uint64_t nodeA = origNodes[0].id;
+        const std::uint64_t nodeB = origNodes[1].id;
+
+        // Rename nodeA and verify outline updates immediately.
+        auto renamed = session.renameNode(nodeA, "HeroFloor");
+        REQUIRE(renamed.has_value());
+        CHECK(renamed->name == "HeroFloor");
+        CHECK(session.findSceneNode(nodeA)->name == "HeroFloor");
+
+        // Duplicate nodeB: offset X by +0.5m, gets "Copy" suffix, draws increase by 1.
+        const std::size_t drawsBeforeDup = session.input()->draws.size();
+        auto dup = session.duplicateNode(nodeB);
+        REQUIRE(dup.has_value());
+        CHECK(dup->id != nodeB);
+        CHECK(dup->name.find("Copy") != std::string::npos);
+        CHECK(session.input()->draws.size() == drawsBeforeDup + 1u);
+
+        // Reparent dup under nodeA (KeepWorld), then verify cycle rejection (nodeA under dup).
+        REQUIRE(
+            session.setNodeParent(dup->id, nodeA, ar::scene::ReparentMode::KeepWorld).has_value());
+        CHECK(session.findSceneNode(dup->id)->parentId == nodeA);
+        CHECK_FALSE(
+            session.setNodeParent(nodeA, dup->id, ar::scene::ReparentMode::KeepWorld).has_value());
+
+        // Directional light persistence via save/reopen.
+        ar::scene::DirectionalLight customLight{};
+        customLight.direction = {-0.2F, -0.9F, -0.35F};
+        customLight.color = {1.0F, 0.85F, 0.7F};
+        customLight.intensity = 9.5F;
+        customLight.castShadows = false;
+        REQUIRE(session.setDirectionalLight(customLight).has_value());
+
+        const fs::path savedPath = temp.path / "node_ops_saved.json";
+        REQUIRE(session.save(savedPath).has_value());
+
+        ar::runtime::StaticSceneSession reopened(showroomAssets, true);
+        REQUIRE(reopened.open(savedPath).has_value());
+        CHECK(reopened.findSceneNode(nodeA)->name == "HeroFloor");
+        REQUIRE(reopened.findSceneNode(dup->id).has_value());
+        CHECK(reopened.findSceneNode(dup->id)->parentId == nodeA);
+        REQUIRE(reopened.scene()->directionalLight().has_value());
+        CHECK(reopened.scene()->directionalLight()->intensity == Catch::Approx(9.5F));
+        CHECK_FALSE(reopened.scene()->directionalLight()->castShadows);
+
+        // Removing nodeA removes both nodeA and its child dup cleanly from scene and draws.
+        const std::size_t drawsBeforeRemove = session.input()->draws.size();
+        REQUIRE(session.removeNode(nodeA).has_value());
+        CHECK_FALSE(session.findSceneNode(nodeA).has_value());
+        CHECK_FALSE(session.findSceneNode(dup->id).has_value());
+        CHECK(session.input()->draws.size() == drawsBeforeRemove - 2u);
+
+        // Ctrl+D and Delete shortcuts in EditorShell emit expected actions when a node is selected.
+        ar::app::EditorShell shell(ar::app::EditorShellConfig{});
+        REQUIRE(shell.buildFontAtlas().atlas.width > 0u);
+        shell.setSelection({session.sceneGeneration(), nodeB});
+
+        auto makeKeyInput = [&](ar::platform::KeyCode key, std::uint8_t mods) {
+            ar::app::EditorFrameInput fi{};
+            fi.deltaSeconds = 1.0F / 60.F;
+            fi.windowInput = makeSteadyWindowInput(1280, 720);
+            fi.outline = &session.sceneOutline();
+            ar::platform::UiInputEvent ev{};
+            ev.kind = ar::platform::UiInputEvent::Kind::Key;
+            ev.key = key;
+            ev.pressed = true;
+            ev.modifiers = mods;
+            fi.windowInput.uiEvents.push_back(ev);
+            return fi;
+        };
+        const auto dupAct =
+            shell.tick(makeKeyInput(ar::platform::KeyCode::D, ar::platform::kKeyModCtrl));
+        REQUIRE(dupAct.requestedDuplicateNode.has_value());
+        CHECK(*dupAct.requestedDuplicateNode == nodeB);
+
+        const auto delAct = shell.tick(makeKeyInput(ar::platform::KeyCode::Delete, 0u));
+        REQUIRE(delAct.requestedDeleteNode.has_value());
+        CHECK(*delAct.requestedDeleteNode == nodeB);
+    }
 }
