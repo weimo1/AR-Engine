@@ -1,8 +1,60 @@
 #include "editor/EditorCommandHistory.h"
 
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace ar::app {
+namespace {
+
+bool transformEquals(const scene::Transform& a, const scene::Transform& b) noexcept {
+    constexpr float kEps = 1e-5F;
+    for (std::size_t i = 0u; i < 3u; ++i) {
+        if (std::abs(a.position[i] - b.position[i]) > kEps ||
+            std::abs(a.scale[i] - b.scale[i]) > kEps) {
+            return false;
+        }
+    }
+    // Quaternions q and -q represent the same rotation.
+    float dot = 0.F;
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        dot += a.rotation[i] * b.rotation[i];
+    }
+    return std::abs(std::abs(dot) - 1.F) <= 1e-4F;
+}
+
+bool validateTransformValue(const scene::Transform& t) noexcept {
+    const auto finite = [](float v) { return std::isfinite(v); };
+    if (!std::ranges::all_of(t.position, finite) || !std::ranges::all_of(t.rotation, finite) ||
+        !std::ranges::all_of(t.scale, finite)) {
+        return false;
+    }
+    const float qLenSq = t.rotation[0] * t.rotation[0] + t.rotation[1] * t.rotation[1] +
+                         t.rotation[2] * t.rotation[2] + t.rotation[3] * t.rotation[3];
+    if (!std::isfinite(qLenSq) || qLenSq <= 1e-6F) {
+        return false;
+    }
+    for (float s : t.scale) {
+        if (std::abs(s) <= 1e-5F) {
+            return false;
+        }
+    }
+    return true;
+}
+
+scene::Transform transformFromDetails(const runtime::SceneNodeDetails& details) noexcept {
+    return scene::Transform{details.position, details.rotation, details.scale};
+}
+
+UndoRedoTarget targetOf(const EditorCommand& cmd) noexcept {
+    if (const auto* mat = std::get_if<MaterialEditCommand>(&cmd)) {
+        return UndoRedoTarget{EditorCommandTargetKind::Material, mat->objectId};
+    }
+    const auto& tr = std::get<TransformEditCommand>(cmd);
+    return UndoRedoTarget{EditorCommandTargetKind::Transform, tr.objectId};
+}
+
+} // namespace
 
 EditorCommandHistory::EditorCommandHistory(std::size_t maxHistory) noexcept
     : m_maxHistory(maxHistory == 0u ? 1u : maxHistory) {}
@@ -16,6 +68,8 @@ void EditorCommandHistory::onSceneGenerationChanged(std::uint64_t sceneGeneratio
     m_cursor = 0u;
     m_preview.reset();
     m_pending.reset();
+    m_transformPreview.reset();
+    m_pendingTransform.reset();
     m_dirty = false;
 }
 
@@ -24,10 +78,13 @@ std::optional<MaterialCommandDispatch> EditorCommandHistory::updatePreview(
     MaterialField field,
     runtime::MaterialEditScope scope,
     const MaterialFieldValue& newValue) {
-    if (m_pending.has_value() || !validateMaterialFieldValue(field, newValue)) {
+    if (hasPendingDispatch() || !validateMaterialFieldValue(field, newValue)) {
         return std::nullopt;
     }
     onSceneGenerationChanged(current.sceneGeneration);
+    if (m_transformPreview.has_value()) {
+        static_cast<void>(commitTransformPreview());
+    }
 
     const MaterialFieldValue currentValue = readMaterialField(current.parameters, field);
     if (m_preview.has_value() && (m_preview->sceneGeneration != current.sceneGeneration ||
@@ -108,12 +165,15 @@ std::optional<MaterialCommandDispatch> EditorCommandHistory::commitSingleStep(
     MaterialField field,
     runtime::MaterialEditScope scope,
     const MaterialFieldValue& newValue) {
-    if (m_pending.has_value() || !validateMaterialFieldValue(field, newValue)) {
+    if (hasPendingDispatch() || !validateMaterialFieldValue(field, newValue)) {
         return std::nullopt;
     }
     onSceneGenerationChanged(current.sceneGeneration);
     if (m_preview.has_value()) {
         static_cast<void>(commitPreview());
+    }
+    if (m_transformPreview.has_value()) {
+        static_cast<void>(commitTransformPreview());
     }
     const MaterialFieldValue beforeValue = readMaterialField(current.parameters, field);
     if (materialFieldEquals(beforeValue, newValue)) {
@@ -148,7 +208,7 @@ std::optional<MaterialCommandDispatch> EditorCommandHistory::commitSingleStep(
 
 std::optional<MaterialCommandDispatch>
 EditorCommandHistory::cancelPreview(const runtime::MaterialSnapshot& current) {
-    if (!m_preview.has_value() || m_pending.has_value()) {
+    if (!m_preview.has_value() || hasPendingDispatch()) {
         return std::nullopt;
     }
     ActiveMaterialPreview preview = std::move(*m_preview);
@@ -156,7 +216,6 @@ EditorCommandHistory::cancelPreview(const runtime::MaterialSnapshot& current) {
     if (!preview.hasAppliedPreview) {
         return std::nullopt;
     }
-    // External modification guard: do not overwrite if another operation changed this property.
     const MaterialFieldValue liveValue = readMaterialField(current.parameters, preview.field);
     if (current.sceneGeneration != preview.sceneGeneration ||
         current.objectId != preview.objectId || current.materialId != preview.latestMaterialId ||
@@ -185,37 +244,40 @@ EditorCommandHistory::cancelPreview(const runtime::MaterialSnapshot& current) {
 
 std::expected<MaterialCommandDispatch, std::string> EditorCommandHistory::requestUndo(
     const runtime::MaterialSnapshot* targetSnapshot, std::uint64_t activeSceneGeneration) {
-    if (m_pending.has_value()) {
-        return std::unexpected("another material command is still in flight");
+    if (hasPendingDispatch()) {
+        return std::unexpected("another command is still in flight");
     }
-    if (m_preview.has_value()) {
+    if (hasAnyActivePreview()) {
         return std::unexpected("finish or cancel the active preview before undo");
     }
     if (m_cursor == 0u) {
         return std::unexpected("nothing to undo");
     }
-    const MaterialEditCommand& cmd = m_history[m_cursor - 1u];
-    if (cmd.sceneGeneration != activeSceneGeneration) {
+    const auto* cmd = std::get_if<MaterialEditCommand>(&m_history[m_cursor - 1u]);
+    if (cmd == nullptr) {
+        return std::unexpected("next undo command is not a material edit");
+    }
+    if (cmd->sceneGeneration != activeSceneGeneration) {
         return std::unexpected("undo rejected: scene generation changed");
     }
-    if (targetSnapshot == nullptr || targetSnapshot->objectId != cmd.objectId) {
+    if (targetSnapshot == nullptr || targetSnapshot->objectId != cmd->objectId) {
         return std::unexpected("undo rejected: target object no longer exists");
     }
-    if (targetSnapshot->materialId != cmd.afterMaterialId) {
+    if (targetSnapshot->materialId != cmd->afterMaterialId) {
         return std::unexpected("undo rejected: target material was replaced");
     }
 
     const runtime::MaterialEditScope undoScope =
-        cmd.createdInstanceOverride ? runtime::MaterialEditScope::RestoreShared : cmd.scope;
+        cmd->createdInstanceOverride ? runtime::MaterialEditScope::RestoreShared : cmd->scope;
     const runtime::MaterialParameters undoParams =
-        writeMaterialField(targetSnapshot->parameters, cmd.field, cmd.beforeValue);
-    m_pending = PendingDispatch{MaterialDispatchKind::Undo, cmd};
+        writeMaterialField(targetSnapshot->parameters, cmd->field, cmd->beforeValue);
+    m_pending = PendingDispatch{MaterialDispatchKind::Undo, *cmd};
     return MaterialCommandDispatch{
         MaterialDispatchKind::Undo,
         runtime::MaterialEditRequest{
-            cmd.sceneGeneration,
-            cmd.objectId,
-            cmd.afterMaterialId,
+            cmd->sceneGeneration,
+            cmd->objectId,
+            cmd->afterMaterialId,
             undoScope,
             undoParams,
         },
@@ -224,37 +286,40 @@ std::expected<MaterialCommandDispatch, std::string> EditorCommandHistory::reques
 
 std::expected<MaterialCommandDispatch, std::string> EditorCommandHistory::requestRedo(
     const runtime::MaterialSnapshot* targetSnapshot, std::uint64_t activeSceneGeneration) {
-    if (m_pending.has_value()) {
-        return std::unexpected("another material command is still in flight");
+    if (hasPendingDispatch()) {
+        return std::unexpected("another command is still in flight");
     }
-    if (m_preview.has_value()) {
+    if (hasAnyActivePreview()) {
         return std::unexpected("finish or cancel the active preview before redo");
     }
     if (m_cursor >= m_history.size()) {
         return std::unexpected("nothing to redo");
     }
-    const MaterialEditCommand& cmd = m_history[m_cursor];
-    if (cmd.sceneGeneration != activeSceneGeneration) {
+    const auto* cmd = std::get_if<MaterialEditCommand>(&m_history[m_cursor]);
+    if (cmd == nullptr) {
+        return std::unexpected("next redo command is not a material edit");
+    }
+    if (cmd->sceneGeneration != activeSceneGeneration) {
         return std::unexpected("redo rejected: scene generation changed");
     }
-    if (targetSnapshot == nullptr || targetSnapshot->objectId != cmd.objectId) {
+    if (targetSnapshot == nullptr || targetSnapshot->objectId != cmd->objectId) {
         return std::unexpected("redo rejected: target object no longer exists");
     }
-    if (targetSnapshot->materialId != cmd.beforeMaterialId) {
+    if (targetSnapshot->materialId != cmd->beforeMaterialId) {
         return std::unexpected("redo rejected: target material was replaced");
     }
 
     const runtime::MaterialEditScope redoScope =
-        cmd.createdInstanceOverride ? runtime::MaterialEditScope::InstanceOverride : cmd.scope;
+        cmd->createdInstanceOverride ? runtime::MaterialEditScope::InstanceOverride : cmd->scope;
     const runtime::MaterialParameters redoParams =
-        writeMaterialField(targetSnapshot->parameters, cmd.field, cmd.afterValue);
-    m_pending = PendingDispatch{MaterialDispatchKind::Redo, cmd};
+        writeMaterialField(targetSnapshot->parameters, cmd->field, cmd->afterValue);
+    m_pending = PendingDispatch{MaterialDispatchKind::Redo, *cmd};
     return MaterialCommandDispatch{
         MaterialDispatchKind::Redo,
         runtime::MaterialEditRequest{
-            cmd.sceneGeneration,
-            cmd.objectId,
-            cmd.beforeMaterialId,
+            cmd->sceneGeneration,
+            cmd->objectId,
+            cmd->beforeMaterialId,
             redoScope,
             redoParams,
         },
@@ -296,16 +361,18 @@ void EditorCommandHistory::onMaterialEditResult(
     case MaterialDispatchKind::Undo:
         if (m_cursor > 0u) {
             --m_cursor;
-            if (resultingSnapshot.has_value()) {
-                m_history[m_cursor].beforeMaterialId = resultingSnapshot->materialId;
+            if (auto* mat = std::get_if<MaterialEditCommand>(&m_history[m_cursor]);
+                mat != nullptr && resultingSnapshot.has_value()) {
+                mat->beforeMaterialId = resultingSnapshot->materialId;
             }
             m_dirty = true;
         }
         break;
     case MaterialDispatchKind::Redo:
         if (m_cursor < m_history.size()) {
-            if (resultingSnapshot.has_value()) {
-                m_history[m_cursor].afterMaterialId = resultingSnapshot->materialId;
+            if (auto* mat = std::get_if<MaterialEditCommand>(&m_history[m_cursor]);
+                mat != nullptr && resultingSnapshot.has_value()) {
+                mat->afterMaterialId = resultingSnapshot->materialId;
             }
             ++m_cursor;
             m_dirty = true;
@@ -314,7 +381,272 @@ void EditorCommandHistory::onMaterialEditResult(
     }
 }
 
-void EditorCommandHistory::pushCommand(MaterialEditCommand command) noexcept {
+std::optional<TransformCommandDispatch> EditorCommandHistory::updateTransformPreview(
+    const runtime::SceneNodeDetails& current, const scene::Transform& newTransform) {
+    if (hasPendingDispatch() || !validateTransformValue(newTransform) || current.id == 0u) {
+        return std::nullopt;
+    }
+    onSceneGenerationChanged(current.sceneGeneration);
+    if (m_preview.has_value()) {
+        static_cast<void>(commitPreview());
+    }
+
+    const scene::Transform currentTransform = transformFromDetails(current);
+    if (m_transformPreview.has_value() &&
+        (m_transformPreview->sceneGeneration != current.sceneGeneration ||
+         m_transformPreview->objectId != current.id)) {
+        static_cast<void>(commitTransformPreview());
+    }
+
+    if (!m_transformPreview.has_value()) {
+        if (transformEquals(currentTransform, newTransform)) {
+            return std::nullopt;
+        }
+        m_transformPreview = ActiveTransformPreview{
+            current.sceneGeneration,
+            current.id,
+            currentTransform,
+            currentTransform,
+            false,
+        };
+    } else if (transformEquals(m_transformPreview->latestTransform, newTransform)) {
+        return std::nullopt;
+    }
+
+    TransformEditCommand staged{};
+    staged.sceneGeneration = current.sceneGeneration;
+    staged.objectId = current.id;
+    staged.afterTransform = newTransform;
+    m_pendingTransform = PendingTransformDispatch{MaterialDispatchKind::Preview, std::move(staged)};
+    return TransformCommandDispatch{
+        MaterialDispatchKind::Preview,
+        runtime::TransformEditRequest{
+            current.sceneGeneration,
+            current.id,
+            newTransform.position,
+            newTransform.rotation,
+            newTransform.scale,
+        },
+    };
+}
+
+bool EditorCommandHistory::commitTransformPreview() noexcept {
+    if (!m_transformPreview.has_value()) {
+        return false;
+    }
+    ActiveTransformPreview preview = std::move(*m_transformPreview);
+    m_transformPreview.reset();
+    if (!preview.hasAppliedPreview ||
+        transformEquals(preview.initialTransform, preview.latestTransform)) {
+        return false;
+    }
+    TransformEditCommand cmd{};
+    cmd.sceneGeneration = preview.sceneGeneration;
+    cmd.objectId = preview.objectId;
+    cmd.beforeTransform = preview.initialTransform;
+    cmd.afterTransform = preview.latestTransform;
+    pushCommand(std::move(cmd));
+    return true;
+}
+
+std::optional<TransformCommandDispatch> EditorCommandHistory::commitTransformSingleStep(
+    const runtime::SceneNodeDetails& current, const scene::Transform& newTransform) {
+    if (hasPendingDispatch() || !validateTransformValue(newTransform) || current.id == 0u) {
+        return std::nullopt;
+    }
+    onSceneGenerationChanged(current.sceneGeneration);
+    if (m_preview.has_value()) {
+        static_cast<void>(commitPreview());
+    }
+    if (m_transformPreview.has_value()) {
+        static_cast<void>(commitTransformPreview());
+    }
+    const scene::Transform before = transformFromDetails(current);
+    if (transformEquals(before, newTransform)) {
+        return std::nullopt;
+    }
+    TransformEditCommand staged{current.sceneGeneration, current.id, before, newTransform};
+    m_pendingTransform =
+        PendingTransformDispatch{MaterialDispatchKind::SingleStepCommit, std::move(staged)};
+    return TransformCommandDispatch{
+        MaterialDispatchKind::SingleStepCommit,
+        runtime::TransformEditRequest{
+            current.sceneGeneration,
+            current.id,
+            newTransform.position,
+            newTransform.rotation,
+            newTransform.scale,
+        },
+    };
+}
+
+std::optional<TransformCommandDispatch>
+EditorCommandHistory::cancelTransformPreview(const runtime::SceneNodeDetails& current) {
+    if (!m_transformPreview.has_value() || hasPendingDispatch()) {
+        return std::nullopt;
+    }
+    ActiveTransformPreview preview = std::move(*m_transformPreview);
+    m_transformPreview.reset();
+    if (!preview.hasAppliedPreview) {
+        return std::nullopt;
+    }
+    const scene::Transform liveTransform = transformFromDetails(current);
+    if (current.sceneGeneration != preview.sceneGeneration || current.id != preview.objectId ||
+        !transformEquals(liveTransform, preview.latestTransform)) {
+        return std::nullopt;
+    }
+
+    m_pendingTransform =
+        PendingTransformDispatch{MaterialDispatchKind::CancelPreview, TransformEditCommand{}};
+    return TransformCommandDispatch{
+        MaterialDispatchKind::CancelPreview,
+        runtime::TransformEditRequest{
+            preview.sceneGeneration,
+            preview.objectId,
+            preview.initialTransform.position,
+            preview.initialTransform.rotation,
+            preview.initialTransform.scale,
+        },
+    };
+}
+
+std::expected<TransformCommandDispatch, std::string> EditorCommandHistory::requestTransformUndo(
+    const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    if (hasPendingDispatch()) {
+        return std::unexpected("another command is still in flight");
+    }
+    if (hasAnyActivePreview()) {
+        return std::unexpected("finish or cancel the active preview before undo");
+    }
+    if (m_cursor == 0u) {
+        return std::unexpected("nothing to undo");
+    }
+    const auto* cmd = std::get_if<TransformEditCommand>(&m_history[m_cursor - 1u]);
+    if (cmd == nullptr) {
+        return std::unexpected("next undo command is not a transform edit");
+    }
+    if (cmd->sceneGeneration != activeSceneGeneration) {
+        return std::unexpected("undo rejected: scene generation changed");
+    }
+    if (targetSnapshot == nullptr || targetSnapshot->id != cmd->objectId) {
+        return std::unexpected("undo rejected: target object no longer exists");
+    }
+
+    m_pendingTransform = PendingTransformDispatch{MaterialDispatchKind::Undo, *cmd};
+    return TransformCommandDispatch{
+        MaterialDispatchKind::Undo,
+        runtime::TransformEditRequest{
+            cmd->sceneGeneration,
+            cmd->objectId,
+            cmd->beforeTransform.position,
+            cmd->beforeTransform.rotation,
+            cmd->beforeTransform.scale,
+        },
+    };
+}
+
+std::expected<TransformCommandDispatch, std::string> EditorCommandHistory::requestTransformRedo(
+    const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    if (hasPendingDispatch()) {
+        return std::unexpected("another command is still in flight");
+    }
+    if (hasAnyActivePreview()) {
+        return std::unexpected("finish or cancel the active preview before redo");
+    }
+    if (m_cursor >= m_history.size()) {
+        return std::unexpected("nothing to redo");
+    }
+    const auto* cmd = std::get_if<TransformEditCommand>(&m_history[m_cursor]);
+    if (cmd == nullptr) {
+        return std::unexpected("next redo command is not a transform edit");
+    }
+    if (cmd->sceneGeneration != activeSceneGeneration) {
+        return std::unexpected("redo rejected: scene generation changed");
+    }
+    if (targetSnapshot == nullptr || targetSnapshot->id != cmd->objectId) {
+        return std::unexpected("redo rejected: target object no longer exists");
+    }
+
+    m_pendingTransform = PendingTransformDispatch{MaterialDispatchKind::Redo, *cmd};
+    return TransformCommandDispatch{
+        MaterialDispatchKind::Redo,
+        runtime::TransformEditRequest{
+            cmd->sceneGeneration,
+            cmd->objectId,
+            cmd->afterTransform.position,
+            cmd->afterTransform.rotation,
+            cmd->afterTransform.scale,
+        },
+    };
+}
+
+void EditorCommandHistory::onTransformEditResult(
+    bool succeeded, const std::optional<runtime::SceneNodeDetails>& resultingSnapshot) noexcept {
+    if (!m_pendingTransform.has_value()) {
+        return;
+    }
+    PendingTransformDispatch completed = std::move(*m_pendingTransform);
+    m_pendingTransform.reset();
+    if (!succeeded) {
+        return;
+    }
+
+    switch (completed.kind) {
+    case MaterialDispatchKind::Preview:
+        if (m_transformPreview.has_value() && resultingSnapshot.has_value() &&
+            m_transformPreview->objectId == resultingSnapshot->id) {
+            m_transformPreview->latestTransform = transformFromDetails(*resultingSnapshot);
+            m_transformPreview->hasAppliedPreview = true;
+        }
+        break;
+    case MaterialDispatchKind::SingleStepCommit:
+        if (resultingSnapshot.has_value()) {
+            completed.staged.afterTransform = transformFromDetails(*resultingSnapshot);
+            pushCommand(std::move(completed.staged));
+        }
+        break;
+    case MaterialDispatchKind::CancelPreview:
+        break;
+    case MaterialDispatchKind::Undo:
+        if (m_cursor > 0u) {
+            --m_cursor;
+            m_dirty = true;
+        }
+        break;
+    case MaterialDispatchKind::Redo:
+        if (m_cursor < m_history.size()) {
+            ++m_cursor;
+            m_dirty = true;
+        }
+        break;
+    }
+}
+
+std::optional<UndoRedoTarget> EditorCommandHistory::nextUndoTarget() const noexcept {
+    if (m_cursor == 0u) {
+        return std::nullopt;
+    }
+    return targetOf(m_history[m_cursor - 1u]);
+}
+
+std::optional<UndoRedoTarget> EditorCommandHistory::nextRedoTarget() const noexcept {
+    if (m_cursor >= m_history.size()) {
+        return std::nullopt;
+    }
+    return targetOf(m_history[m_cursor]);
+}
+
+std::optional<std::uint64_t> EditorCommandHistory::nextUndoObjectId() const noexcept {
+    const auto target = nextUndoTarget();
+    return target ? std::optional<std::uint64_t>(target->objectId) : std::nullopt;
+}
+
+std::optional<std::uint64_t> EditorCommandHistory::nextRedoObjectId() const noexcept {
+    const auto target = nextRedoTarget();
+    return target ? std::optional<std::uint64_t>(target->objectId) : std::nullopt;
+}
+
+void EditorCommandHistory::pushCommand(EditorCommand command) noexcept {
     if (m_cursor < m_history.size()) {
         m_history.resize(m_cursor);
     }

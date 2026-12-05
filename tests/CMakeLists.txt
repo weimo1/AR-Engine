@@ -603,6 +603,7 @@ add_executable(ar_app_tests
     "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorTypes.cpp"
     "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorPreferences.cpp"
     "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorCommandHistory.cpp"
+    "${PROJECT_SOURCE_DIR}/examples/triangle/editor/SceneGizmo.cpp"
     "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorShell.cpp"
 )
 target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}/examples/triangle")
@@ -623,8 +624,9 @@ add_test(NAME app-benchmark-run COMMAND ar_app_tests "[app-benchmark-run]")
 add_test(NAME editor-input-routing COMMAND ar_app_tests "[editor-input-routing]")
 add_test(NAME editor-layout-and-selection COMMAND ar_app_tests "[editor-layout-and-selection]")
 add_test(NAME editor-material-transactions COMMAND ar_app_tests "[editor-material-transactions]")
+add_test(NAME editor-scene-picking-and-gizmo COMMAND ar_app_tests "[editor-scene-picking-and-gizmo]")
 add_test(NAME sample-editor-workbench COMMAND ar_app_tests "[sample-editor-workbench]")
-set_tests_properties(app-paths-and-showroom-cli app-benchmark-run editor-input-routing editor-layout-and-selection editor-material-transactions PROPERTIES
+set_tests_properties(app-paths-and-showroom-cli app-benchmark-run editor-input-routing editor-layout-and-selection editor-material-transactions editor-scene-picking-and-gizmo PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
 )
 set_tests_properties(sample-editor-workbench PROPERTIES

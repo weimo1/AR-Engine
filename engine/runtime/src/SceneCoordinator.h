@@ -62,6 +62,8 @@ public:
     [[nodiscard]] std::uint64_t outlineBuildCount() const noexcept;
     [[nodiscard]] std::optional<SceneNodeDetails> findNode(std::uint64_t) const;
     [[nodiscard]] std::optional<MaterialSnapshot> findMaterial(std::uint64_t) const;
+    [[nodiscard]] std::optional<std::uint64_t>
+    pickNodeByRay(std::array<float, 3> rayOrigin, std::array<float, 3> rayDirection) const;
     void closeAssetRequests();
     // Called only after the caller has validated/applied the complete backend update.
     void acceptCamera(const render::StaticCamera& camera) noexcept {

@@ -485,6 +485,31 @@ int wmain(int argc, wchar_t** argv) {
                         editorShell->setStatus(true, "Baking environment...");
                     }
                 }
+                if (actions.requestedPickRay) {
+                    const auto pickedId = (*session)->pickNodeByRay(
+                        actions.requestedPickRay->origin, actions.requestedPickRay->direction);
+                    if (pickedId) {
+                        editorShell->setSelection(
+                            ar::app::EditorSelection{
+                                (*session)->sceneOutline().sceneGeneration, *pickedId});
+                    } else {
+                        editorShell->setSelection(ar::app::EditorSelection{});
+                    }
+                }
+                if (actions.requestedTransformEdit) {
+                    if (auto edited =
+                            (*session)->updateNodeTransform(*actions.requestedTransformEdit);
+                        !edited) {
+                        if (actions.transformEditFromHistory) {
+                            editorShell->notifyTransformEditResult(
+                                false, std::nullopt, edited.error().message);
+                        } else {
+                            editorShell->setStatus(false, edited.error().message);
+                        }
+                    } else if (actions.transformEditFromHistory) {
+                        editorShell->notifyTransformEditResult(true, *edited);
+                    }
+                }
                 if (actions.requestedMaterialEdit) {
                     if (auto edited =
                             (*session)->updateNodeMaterial(*actions.requestedMaterialEdit);
@@ -500,43 +525,78 @@ int wmain(int argc, wchar_t** argv) {
                     }
                 }
                 if (actions.requestUndo) {
-                    const auto targetId = editorShell->nextUndoObjectId();
-                    const auto targetSnap =
-                        targetId ? (*session)->findNodeMaterial(*targetId) : std::nullopt;
-                    auto dispatch = editorShell->beginUndo(
-                        targetSnap ? &*targetSnap : nullptr,
-                        (*session)->sceneOutline().sceneGeneration);
-                    if (!dispatch) {
-                        editorShell->setStatus(false, dispatch.error());
-                    } else if (auto edited = (*session)->updateNodeMaterial(dispatch->request);
-                               !edited) {
-                        editorShell->notifyMaterialEditResult(
-                            false, std::nullopt, edited.error().message);
+                    const auto target = editorShell->nextUndoTarget();
+                    const std::uint64_t activeGen = (*session)->sceneOutline().sceneGeneration;
+                    if (!target) {
+                        editorShell->setStatus(false, "Nothing to undo");
+                    } else if (target->kind == ar::app::EditorCommandTargetKind::Transform) {
+                        const auto nodeSnap = (*session)->findSceneNode(target->objectId);
+                        auto dispatch = editorShell->beginTransformUndo(
+                            nodeSnap ? &*nodeSnap : nullptr, activeGen);
+                        if (!dispatch) {
+                            editorShell->setStatus(false, dispatch.error());
+                        } else if (auto edited = (*session)->updateNodeTransform(dispatch->request);
+                                   !edited) {
+                            editorShell->notifyTransformEditResult(
+                                false, std::nullopt, edited.error().message);
+                        } else {
+                            editorShell->notifyTransformEditResult(true, *edited);
+                            editorShell->setStatus(true, "Undo applied");
+                        }
                     } else {
-                        editorShell->notifyMaterialEditResult(true, *edited);
-                        editorShell->setStatus(true, "Undo applied");
+                        const auto targetSnap = (*session)->findNodeMaterial(target->objectId);
+                        auto dispatch =
+                            editorShell->beginUndo(targetSnap ? &*targetSnap : nullptr, activeGen);
+                        if (!dispatch) {
+                            editorShell->setStatus(false, dispatch.error());
+                        } else if (auto edited = (*session)->updateNodeMaterial(dispatch->request);
+                                   !edited) {
+                            editorShell->notifyMaterialEditResult(
+                                false, std::nullopt, edited.error().message);
+                        } else {
+                            editorShell->notifyMaterialEditResult(true, *edited);
+                            editorShell->setStatus(true, "Undo applied");
+                        }
                     }
                 }
                 if (actions.requestRedo) {
-                    const auto targetId = editorShell->nextRedoObjectId();
-                    const auto targetSnap =
-                        targetId ? (*session)->findNodeMaterial(*targetId) : std::nullopt;
-                    auto dispatch = editorShell->beginRedo(
-                        targetSnap ? &*targetSnap : nullptr,
-                        (*session)->sceneOutline().sceneGeneration);
-                    if (!dispatch) {
-                        editorShell->setStatus(false, dispatch.error());
-                    } else if (auto edited = (*session)->updateNodeMaterial(dispatch->request);
-                               !edited) {
-                        editorShell->notifyMaterialEditResult(
-                            false, std::nullopt, edited.error().message);
+                    const auto target = editorShell->nextRedoTarget();
+                    const std::uint64_t activeGen = (*session)->sceneOutline().sceneGeneration;
+                    if (!target) {
+                        editorShell->setStatus(false, "Nothing to redo");
+                    } else if (target->kind == ar::app::EditorCommandTargetKind::Transform) {
+                        const auto nodeSnap = (*session)->findSceneNode(target->objectId);
+                        auto dispatch = editorShell->beginTransformRedo(
+                            nodeSnap ? &*nodeSnap : nullptr, activeGen);
+                        if (!dispatch) {
+                            editorShell->setStatus(false, dispatch.error());
+                        } else if (auto edited = (*session)->updateNodeTransform(dispatch->request);
+                                   !edited) {
+                            editorShell->notifyTransformEditResult(
+                                false, std::nullopt, edited.error().message);
+                        } else {
+                            editorShell->notifyTransformEditResult(true, *edited);
+                            editorShell->setStatus(true, "Redo applied");
+                        }
                     } else {
-                        editorShell->notifyMaterialEditResult(true, *edited);
-                        editorShell->setStatus(true, "Redo applied");
+                        const auto targetSnap = (*session)->findNodeMaterial(target->objectId);
+                        auto dispatch =
+                            editorShell->beginRedo(targetSnap ? &*targetSnap : nullptr, activeGen);
+                        if (!dispatch) {
+                            editorShell->setStatus(false, dispatch.error());
+                        } else if (auto edited = (*session)->updateNodeMaterial(dispatch->request);
+                                   !edited) {
+                            editorShell->notifyMaterialEditResult(
+                                false, std::nullopt, edited.error().message);
+                        } else {
+                            editorShell->notifyMaterialEditResult(true, *edited);
+                            editorShell->setStatus(true, "Redo applied");
+                        }
                     }
                 }
                 if (actions.requestSaveScene && !sceneFile->empty()) {
                     static_cast<void>(editorShell->commitActiveMaterialPreview());
+                    static_cast<void>(editorShell->commitActiveTransformPreview());
                     if (auto saved = (*session)->saveStaticScene(*sceneFile); !saved) {
                         editorShell->notifySceneSaved(false, saved.error().message);
                     } else {

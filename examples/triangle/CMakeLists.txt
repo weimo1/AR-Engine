@@ -86,6 +86,7 @@ add_executable(ar_engine
     editor/EditorTypes.cpp
     editor/EditorPreferences.cpp
     editor/EditorCommandHistory.cpp
+    editor/SceneGizmo.cpp
     editor/EditorShell.cpp
 )
 find_package(Stb REQUIRED)

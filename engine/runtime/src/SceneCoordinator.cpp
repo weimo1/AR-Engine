@@ -181,6 +181,10 @@ std::optional<SceneNodeDetails> SceneCoordinator::findNode(std::uint64_t id) con
 std::optional<MaterialSnapshot> SceneCoordinator::findMaterial(std::uint64_t id) const {
     return m_session ? m_session->findNodeMaterial(id) : std::nullopt;
 }
+std::optional<std::uint64_t> SceneCoordinator::pickNodeByRay(
+    std::array<float, 3> rayOrigin, std::array<float, 3> rayDirection) const {
+    return m_session ? m_session->pickNodeByRay(rayOrigin, rayDirection) : std::nullopt;
+}
 void SceneCoordinator::closeAssetRequests() {
     if (m_session) {
         m_session->closeAssetRequests();

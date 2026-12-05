@@ -30,20 +30,35 @@ struct SceneOutline {
     bool operator==(const SceneOutline&) const = default;
 };
 
-// Owned read-only node snapshot for Inspector display.
+// Owned read-only node snapshot for Inspector display and Gizmo placement.
 struct SceneNodeDetails {
+    std::uint64_t sceneGeneration = 0u;
     std::uint64_t id = 0u;
     std::uint64_t parentId = 0u;
     std::string name;
     std::array<float, 3> position{0.F, 0.F, 0.F};
     std::array<float, 4> rotation{0.F, 0.F, 0.F, 1.F};
     std::array<float, 3> scale{1.F, 1.F, 1.F};
+    std::array<float, 16> worldMatrix{
+        1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F};
+    std::array<float, 16> parentWorldMatrix{
+        1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F};
     bool hasMesh = false;
     std::string meshAsset;
     bool visible = true;
     bool castShadows = true;
 
     bool operator==(const SceneNodeDetails&) const = default;
+};
+
+struct TransformEditRequest {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    std::array<float, 3> position{0.F, 0.F, 0.F};
+    std::array<float, 4> rotation{0.F, 0.F, 0.F, 1.F};
+    std::array<float, 3> scale{1.F, 1.F, 1.F};
+
+    bool operator==(const TransformEditRequest&) const = default;
 };
 
 // Editable PBR material parameter value set; crosses runtime/editor boundary by value.

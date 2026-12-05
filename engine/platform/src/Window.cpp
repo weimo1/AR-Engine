@@ -86,6 +86,8 @@ KeyCode mapGlfwKey(int key) noexcept {
         return KeyCode::E;
     case GLFW_KEY_Q:
         return KeyCode::Q;
+    case GLFW_KEY_R:
+        return KeyCode::R;
     case GLFW_KEY_S:
         return KeyCode::S;
     case GLFW_KEY_V:

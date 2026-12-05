@@ -5,10 +5,12 @@
 #include <expected>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "editor/MaterialProperties.h"
 #include "runtime/SceneOutline.h"
+#include "scene/StaticScene.h"
 
 namespace ar::app {
 
@@ -18,6 +20,16 @@ enum class MaterialDispatchKind {
     CancelPreview,
     Undo,
     Redo,
+};
+
+enum class EditorCommandTargetKind {
+    Material,
+    Transform,
+};
+
+struct UndoRedoTarget {
+    EditorCommandTargetKind kind = EditorCommandTargetKind::Material;
+    std::uint64_t objectId = 0u;
 };
 
 struct MaterialEditCommand {
@@ -31,6 +43,15 @@ struct MaterialEditCommand {
     MaterialFieldValue beforeValue{};
     MaterialFieldValue afterValue{};
 };
+
+struct TransformEditCommand {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    scene::Transform beforeTransform{};
+    scene::Transform afterTransform{};
+};
+
+using EditorCommand = std::variant<MaterialEditCommand, TransformEditCommand>;
 
 struct ActiveMaterialPreview {
     std::uint64_t sceneGeneration = 0u;
@@ -46,12 +67,26 @@ struct ActiveMaterialPreview {
     bool hasAppliedPreview = false;
 };
 
+struct ActiveTransformPreview {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    scene::Transform initialTransform{};
+    scene::Transform latestTransform{};
+    bool hasAppliedPreview = false;
+};
+
 struct MaterialCommandDispatch {
     MaterialDispatchKind kind = MaterialDispatchKind::Preview;
     runtime::MaterialEditRequest request{};
 };
 
-// Pure CPU transaction, preview coalescing, and undo/redo history for migrated material fields.
+struct TransformCommandDispatch {
+    MaterialDispatchKind kind = MaterialDispatchKind::Preview;
+    runtime::TransformEditRequest request{};
+};
+
+// Pure CPU transaction, preview coalescing, and unified undo/redo history shared by
+// Material Inspector, Transform Inspector, and Scene View 3D Gizmo.
 // Every history cursor advance happens only after runtime confirms the write succeeded.
 class EditorCommandHistory {
 public:
@@ -61,25 +96,21 @@ public:
 
     void onSceneGenerationChanged(std::uint64_t sceneGeneration) noexcept;
 
+    // --- Material commands ---
     [[nodiscard]] std::optional<MaterialCommandDispatch> updatePreview(
         const runtime::MaterialSnapshot& current,
         MaterialField field,
         runtime::MaterialEditScope scope,
         const MaterialFieldValue& newValue);
 
-    // Finalizes an active drag preview on item release; pushes a single coalesced undo entry if
-    // the value actually changed and runtime accepted at least one preview update.
     bool commitPreview() noexcept;
 
-    // Single-step non-drag edit (e.g., direct typed input); enters history only after runtime ack.
     [[nodiscard]] std::optional<MaterialCommandDispatch> commitSingleStep(
         const runtime::MaterialSnapshot& current,
         MaterialField field,
         runtime::MaterialEditScope scope,
         const MaterialFieldValue& newValue);
 
-    // Esc cancellation: reverts an active preview without pushing an undo entry. Refuses to
-    // overwrite if the same property was modified externally since the last preview apply.
     [[nodiscard]] std::optional<MaterialCommandDispatch>
     cancelPreview(const runtime::MaterialSnapshot& current);
 
@@ -89,10 +120,29 @@ public:
     [[nodiscard]] std::expected<MaterialCommandDispatch, std::string> requestRedo(
         const runtime::MaterialSnapshot* targetSnapshot, std::uint64_t activeSceneGeneration);
 
-    // Must be called after runtime executes the dispatched request.
-    // On failure, undo/redo cursors do not advance and uncommitted single-step edits are dropped.
     void onMaterialEditResult(
         bool succeeded, const std::optional<runtime::MaterialSnapshot>& resultingSnapshot) noexcept;
+
+    // --- Transform commands (shared by Inspector Transform and Scene View Gizmo) ---
+    [[nodiscard]] std::optional<TransformCommandDispatch> updateTransformPreview(
+        const runtime::SceneNodeDetails& current, const scene::Transform& newTransform);
+
+    bool commitTransformPreview() noexcept;
+
+    [[nodiscard]] std::optional<TransformCommandDispatch> commitTransformSingleStep(
+        const runtime::SceneNodeDetails& current, const scene::Transform& newTransform);
+
+    [[nodiscard]] std::optional<TransformCommandDispatch>
+    cancelTransformPreview(const runtime::SceneNodeDetails& current);
+
+    [[nodiscard]] std::expected<TransformCommandDispatch, std::string> requestTransformUndo(
+        const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration);
+
+    [[nodiscard]] std::expected<TransformCommandDispatch, std::string> requestTransformRedo(
+        const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration);
+
+    void onTransformEditResult(
+        bool succeeded, const std::optional<runtime::SceneNodeDetails>& resultingSnapshot) noexcept;
 
     void markDirty() noexcept {
         m_dirty = true;
@@ -106,17 +156,27 @@ public:
     [[nodiscard]] bool hasActivePreview() const noexcept {
         return m_preview.has_value();
     }
+    [[nodiscard]] bool hasActiveTransformPreview() const noexcept {
+        return m_transformPreview.has_value();
+    }
+    [[nodiscard]] bool hasAnyActivePreview() const noexcept {
+        return m_preview.has_value() || m_transformPreview.has_value();
+    }
     [[nodiscard]] const std::optional<ActiveMaterialPreview>& activePreview() const noexcept {
         return m_preview;
     }
+    [[nodiscard]] const std::optional<ActiveTransformPreview>&
+    activeTransformPreview() const noexcept {
+        return m_transformPreview;
+    }
     [[nodiscard]] bool hasPendingDispatch() const noexcept {
-        return m_pending.has_value();
+        return m_pending.has_value() || m_pendingTransform.has_value();
     }
     [[nodiscard]] bool canUndo() const noexcept {
-        return m_cursor > 0u && !m_pending.has_value() && !m_preview.has_value();
+        return m_cursor > 0u && !hasPendingDispatch() && !hasAnyActivePreview();
     }
     [[nodiscard]] bool canRedo() const noexcept {
-        return m_cursor < m_history.size() && !m_pending.has_value() && !m_preview.has_value();
+        return m_cursor < m_history.size() && !hasPendingDispatch() && !hasAnyActivePreview();
     }
     [[nodiscard]] std::size_t undoCount() const noexcept {
         return m_cursor;
@@ -130,30 +190,31 @@ public:
     [[nodiscard]] std::uint64_t sceneGeneration() const noexcept {
         return m_sceneGeneration;
     }
-    [[nodiscard]] std::optional<std::uint64_t> nextUndoObjectId() const noexcept {
-        return m_cursor > 0u ? std::optional<std::uint64_t>(m_history[m_cursor - 1u].objectId)
-                             : std::nullopt;
-    }
-    [[nodiscard]] std::optional<std::uint64_t> nextRedoObjectId() const noexcept {
-        return m_cursor < m_history.size()
-                   ? std::optional<std::uint64_t>(m_history[m_cursor].objectId)
-                   : std::nullopt;
-    }
+    [[nodiscard]] std::optional<UndoRedoTarget> nextUndoTarget() const noexcept;
+    [[nodiscard]] std::optional<UndoRedoTarget> nextRedoTarget() const noexcept;
+    [[nodiscard]] std::optional<std::uint64_t> nextUndoObjectId() const noexcept;
+    [[nodiscard]] std::optional<std::uint64_t> nextRedoObjectId() const noexcept;
 
 private:
     struct PendingDispatch {
         MaterialDispatchKind kind = MaterialDispatchKind::Preview;
         MaterialEditCommand staged{};
     };
+    struct PendingTransformDispatch {
+        MaterialDispatchKind kind = MaterialDispatchKind::Preview;
+        TransformEditCommand staged{};
+    };
 
-    void pushCommand(MaterialEditCommand command) noexcept;
+    void pushCommand(EditorCommand command) noexcept;
 
     std::size_t m_maxHistory = kDefaultMaxHistory;
     std::uint64_t m_sceneGeneration = 0u;
-    std::vector<MaterialEditCommand> m_history;
+    std::vector<EditorCommand> m_history;
     std::size_t m_cursor = 0u;
     std::optional<ActiveMaterialPreview> m_preview;
     std::optional<PendingDispatch> m_pending;
+    std::optional<ActiveTransformPreview> m_transformPreview;
+    std::optional<PendingTransformDispatch> m_pendingTransform;
     bool m_dirty = false;
 };
 

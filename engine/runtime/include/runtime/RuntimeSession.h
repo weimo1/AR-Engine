@@ -135,12 +135,16 @@ public:
     [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
     [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const;
     [[nodiscard]] std::optional<MaterialSnapshot> findNodeMaterial(std::uint64_t id) const;
+    [[nodiscard]] std::optional<std::uint64_t>
+    pickNodeByRay(std::array<float, 3> rayOrigin, std::array<float, 3> rayDirection) const;
     [[nodiscard]] std::expected<MaterialSnapshot, core::Error>
     updateNodeMaterial(const MaterialEditRequest& request);
     [[nodiscard]] std::expected<void, core::Error>
     setNodeVisibility(std::uint64_t id, bool visible, bool castShadows);
     [[nodiscard]] std::expected<void, core::Error>
     setNodeTransform(std::uint64_t id, const scene::Transform&);
+    [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
+    updateNodeTransform(const TransformEditRequest& request);
     [[nodiscard]] std::expected<void, core::Error> setNodeParent(
         std::uint64_t id,
         std::uint64_t parent,

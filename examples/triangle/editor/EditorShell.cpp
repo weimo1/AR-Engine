@@ -95,6 +95,8 @@ ImGuiKey mapKeyCode(platform::KeyCode key) noexcept {
         return ImGuiKey_E;
     case KeyCode::Q:
         return ImGuiKey_Q;
+    case KeyCode::R:
+        return ImGuiKey_R;
     case KeyCode::S:
         return ImGuiKey_S;
     case KeyCode::V:
@@ -337,6 +339,8 @@ struct EditorShell::Impl {
     bool hdrPathInitialized = false;
     runtime::MaterialEditScope materialEditScope = runtime::MaterialEditScope::SharedMaterial;
     EditorCommandHistory history{};
+    GizmoMode gizmoMode = GizmoMode::Translate;
+    std::optional<GizmoDragState> activeGizmoDrag;
 
     bool layoutInitialized = false;
     bool loadedIniFromDisk = false;
@@ -605,26 +609,40 @@ struct EditorShell::Impl {
             return;
         }
         if (ImGui::Begin("Inspector", &prefs.panels.inspector)) {
-            ImGui::SeparatorText("Selected Node (Read-Only)");
+            ImGui::SeparatorText("Selected Node");
             if (input.selectedNodeDetails) {
                 const auto& node = *input.selectedNodeDetails;
                 const std::string safeName = sanitizeDisplayUtf8(node.name, 128u);
                 ImGui::Text("ID: %llu", static_cast<unsigned long long>(node.id));
                 ImGui::Text("Name: %s", safeName.empty() ? "(unnamed)" : safeName.c_str());
                 ImGui::Text("Parent ID: %llu", static_cast<unsigned long long>(node.parentId));
-                ImGui::Text(
-                    "Position: (%.3f, %.3f, %.3f)",
-                    node.position[0],
-                    node.position[1],
-                    node.position[2]);
-                ImGui::Text(
-                    "Rotation: (%.3f, %.3f, %.3f, %.3f)",
-                    node.rotation[0],
-                    node.rotation[1],
-                    node.rotation[2],
-                    node.rotation[3]);
-                ImGui::Text(
-                    "Scale:    (%.3f, %.3f, %.3f)", node.scale[0], node.scale[1], node.scale[2]);
+
+                scene::Transform editTransform{node.position, node.rotation, node.scale};
+                std::array<float, 3> eulerDeg = quaternionToEulerDegrees(editTransform.rotation);
+                bool transformChanged = false;
+                bool transformDeactivated = false;
+                if (ImGui::DragFloat3("Position", editTransform.position.data(), 0.05F)) {
+                    transformChanged = true;
+                }
+                transformDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+                if (ImGui::DragFloat3("Rotation (deg)", eulerDeg.data(), 0.5F)) {
+                    editTransform.rotation = eulerDegreesToQuaternion(eulerDeg);
+                    transformChanged = true;
+                }
+                transformDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+                if (ImGui::DragFloat3("Scale", editTransform.scale.data(), 0.02F, 0.01F, 1000.F)) {
+                    transformChanged = true;
+                }
+                transformDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+                if (transformChanged && !actions.requestedTransformEdit) {
+                    if (auto dispatch = history.updateTransformPreview(node, editTransform)) {
+                        actions.requestedTransformEdit = std::move(dispatch->request);
+                        actions.transformEditFromHistory = true;
+                    }
+                }
+                if (transformDeactivated) {
+                    static_cast<void>(history.commitTransformPreview());
+                }
                 if (node.hasMesh) {
                     const std::string safeAsset = sanitizeDisplayUtf8(node.meshAsset, 160u);
                     ImGui::Text("Mesh: %s", safeAsset.c_str());
@@ -1226,6 +1244,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     bool undoShortcutPressed = false;
     bool redoShortcutPressed = false;
     bool saveShortcutPressed = false;
+    std::optional<GizmoMode> gizmoShortcutMode;
     const bool currentlyRoaming = m_impl->router.cameraRoamActive();
     for (const auto& event : input.windowInput.uiEvents) {
         switch (event.kind) {
@@ -1251,6 +1270,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
             }
             const bool ctrlDown = m_impl->modCtrlLeft || m_impl->modCtrlRight;
             const bool shiftDown = m_impl->modShiftLeft || m_impl->modShiftRight;
+            const bool altDown = m_impl->modAltLeft || m_impl->modAltRight;
             if (event.pressed && ctrlDown) {
                 if (event.key == platform::KeyCode::Z) {
                     if (shiftDown) {
@@ -1262,6 +1282,14 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     redoShortcutPressed = true;
                 } else if (event.key == platform::KeyCode::S) {
                     saveShortcutPressed = true;
+                }
+            } else if (event.pressed && !ctrlDown && !altDown && !currentlyRoaming) {
+                if (event.key == platform::KeyCode::W) {
+                    gizmoShortcutMode = GizmoMode::Translate;
+                } else if (event.key == platform::KeyCode::E) {
+                    gizmoShortcutMode = GizmoMode::Rotate;
+                } else if (event.key == platform::KeyCode::R) {
+                    gizmoShortcutMode = GizmoMode::Scale;
                 }
             }
             io.AddKeyEvent(ImGuiMod_Ctrl, m_impl->modCtrlLeft || m_impl->modCtrlRight);
@@ -1473,6 +1501,186 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                         static_cast<ImTextureID>(rhi::packOverlayTextureId(input.viewport.texture));
                     ImGui::Image(ImTextureRef(texId), contentSize);
                     sceneViewHovered = ImGui::IsItemHovered();
+
+                    // Floating Gizmo mode toolbar at top-left of Scene View.
+                    bool toolbarHovered = false;
+                    ImGui::SetCursorScreenPos(ImVec2(contentPos.x + 8.F, contentPos.y + 8.F));
+                    const auto drawModeBtn = [&](const char* label, GizmoMode mode) {
+                        const bool active = (m_impl->gizmoMode == mode);
+                        if (active) {
+                            ImGui::PushStyleColor(
+                                ImGuiCol_Button, ImVec4(0.24F, 0.48F, 0.78F, 0.92F));
+                        } else {
+                            ImGui::PushStyleColor(
+                                ImGuiCol_Button, ImVec4(0.14F, 0.16F, 0.20F, 0.80F));
+                        }
+                        if (ImGui::SmallButton(label)) {
+                            m_impl->gizmoMode = mode;
+                        }
+                        toolbarHovered |= ImGui::IsItemHovered();
+                        ImGui::PopStyleColor();
+                    };
+                    drawModeBtn("Move (W)", GizmoMode::Translate);
+                    ImGui::SameLine(0.F, 4.F);
+                    drawModeBtn("Rotate (E)", GizmoMode::Rotate);
+                    ImGui::SameLine(0.F, 4.F);
+                    drawModeBtn("Scale (R)", GizmoMode::Scale);
+
+                    // 3D Gizmo rendering & interaction + viewport Ray-OBB picking.
+                    const ImVec2 mouse = ImGui::GetMousePos();
+                    const ScreenPoint mousePt{mouse.x, mouse.y};
+                    const float u = (mouse.x - contentPos.x) / contentSize.x;
+                    const float v = (mouse.y - contentPos.y) / contentSize.y;
+                    const auto mouseRay =
+                        buildCameraRay(input.activeCamera, contentSize.x, contentSize.y, u, v);
+                    const auto viewProj =
+                        buildEditorViewProj(input.activeCamera, contentSize.x, contentSize.y);
+
+                    if (m_impl->activeGizmoDrag &&
+                        (!input.selectedNodeDetails ||
+                         input.selectedNodeDetails->id != m_impl->activeGizmoDrag->objectId ||
+                         input.selectedNodeDetails->sceneGeneration !=
+                             m_impl->activeGizmoDrag->sceneGeneration)) {
+                        m_impl->activeGizmoDrag.reset();
+                    }
+
+                    GizmoAxis hoveredAxis = GizmoAxis::None;
+                    if (input.selectedNodeDetails) {
+                        const auto& node = *input.selectedNodeDetails;
+                        const std::array<float, 3> origin{
+                            node.worldMatrix[12], node.worldMatrix[13], node.worldMatrix[14]};
+                        const float axisLen = computeGizmoAxisLength(
+                            input.activeCamera.position,
+                            origin,
+                            input.activeCamera.verticalFovRadians);
+
+                        hoveredAxis =
+                            m_impl->activeGizmoDrag
+                                ? m_impl->activeGizmoDrag->axis
+                                : ((sceneViewHovered && !toolbarHovered && !currentlyRoaming)
+                                       ? hitTestGizmo(
+                                             m_impl->gizmoMode,
+                                             viewProj,
+                                             node.worldMatrix,
+                                             axisLen,
+                                             actions.sceneViewRect,
+                                             mousePt)
+                                       : GizmoAxis::None);
+
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        const auto originPx =
+                            projectWorldToViewport(viewProj, origin, actions.sceneViewRect);
+                        constexpr std::array<GizmoAxis, 3> kAxes{
+                            GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z};
+                        const auto axisColor = [&](GizmoAxis axis) -> ImU32 {
+                            if (axis == hoveredAxis) {
+                                return IM_COL32(255, 230, 70, 255);
+                            }
+                            switch (axis) {
+                            case GizmoAxis::X:
+                                return IM_COL32(235, 78, 78, 255);
+                            case GizmoAxis::Y:
+                                return IM_COL32(78, 220, 98, 255);
+                            case GizmoAxis::Z:
+                                return IM_COL32(78, 148, 245, 255);
+                            case GizmoAxis::None:
+                                break;
+                            }
+                            return IM_COL32(220, 220, 220, 255);
+                        };
+
+                        if (originPx) {
+                            if (m_impl->gizmoMode == GizmoMode::Rotate) {
+                                for (GizmoAxis axis : kAxes) {
+                                    const auto pts = sampleRotateRingScreenPoints(
+                                        viewProj, origin, axis, axisLen, actions.sceneViewRect, 48);
+                                    if (pts.size() >= 2u) {
+                                        const float thickness = (axis == hoveredAxis) ? 3.5F : 2.2F;
+                                        const ImU32 col = axisColor(axis);
+                                        for (std::size_t i = 1u; i < pts.size(); ++i) {
+                                            dl->AddLine(
+                                                ImVec2(pts[i - 1u].x, pts[i - 1u].y),
+                                                ImVec2(pts[i].x, pts[i].y),
+                                                col,
+                                                thickness);
+                                        }
+                                    }
+                                }
+                            } else {
+                                for (GizmoAxis axis : kAxes) {
+                                    const auto dir = gizmoAxisDirectionWorld(
+                                        m_impl->gizmoMode, axis, node.worldMatrix);
+                                    const std::array<float, 3> tipWorld{
+                                        origin[0] + dir[0] * axisLen,
+                                        origin[1] + dir[1] * axisLen,
+                                        origin[2] + dir[2] * axisLen};
+                                    const auto tipPx = projectWorldToViewport(
+                                        viewProj, tipWorld, actions.sceneViewRect);
+                                    if (!tipPx) {
+                                        continue;
+                                    }
+                                    const float thickness = (axis == hoveredAxis) ? 3.5F : 2.5F;
+                                    const ImU32 col = axisColor(axis);
+                                    dl->AddLine(
+                                        ImVec2(originPx->x, originPx->y),
+                                        ImVec2(tipPx->x, tipPx->y),
+                                        col,
+                                        thickness);
+                                    if (m_impl->gizmoMode == GizmoMode::Scale) {
+                                        dl->AddRectFilled(
+                                            ImVec2(tipPx->x - 4.5F, tipPx->y - 4.5F),
+                                            ImVec2(tipPx->x + 4.5F, tipPx->y + 4.5F),
+                                            col);
+                                    } else {
+                                        dl->AddCircleFilled(ImVec2(tipPx->x, tipPx->y), 5.0F, col);
+                                    }
+                                }
+                            }
+                            dl->AddCircleFilled(
+                                ImVec2(originPx->x, originPx->y),
+                                3.5F,
+                                IM_COL32(255, 255, 255, 220));
+                        }
+
+                        // Handle gizmo drag start / update / release.
+                        if (!m_impl->activeGizmoDrag && hoveredAxis != GizmoAxis::None &&
+                            ImGui::IsMouseClicked(ImGuiMouseButton_Left) && mouseRay) {
+                            const scene::Transform startLocal{
+                                node.position, node.rotation, node.scale};
+                            m_impl->activeGizmoDrag = beginGizmoDrag(
+                                m_impl->gizmoMode,
+                                hoveredAxis,
+                                node.sceneGeneration,
+                                node.id,
+                                startLocal,
+                                node.parentWorldMatrix,
+                                node.worldMatrix,
+                                axisLen,
+                                *mouseRay);
+                        } else if (m_impl->activeGizmoDrag) {
+                            if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && mouseRay) {
+                                if (auto nextLocal =
+                                        evaluateGizmoDrag(*m_impl->activeGizmoDrag, *mouseRay)) {
+                                    if (auto dispatch = m_impl->history.updateTransformPreview(
+                                            node, *nextLocal)) {
+                                        actions.requestedTransformEdit =
+                                            std::move(dispatch->request);
+                                        actions.transformEditFromHistory = true;
+                                    }
+                                }
+                            } else {
+                                m_impl->activeGizmoDrag.reset();
+                                static_cast<void>(m_impl->history.commitTransformPreview());
+                            }
+                        }
+                    }
+
+                    // Viewport left-click picking when not dragging gizmo or roaming.
+                    if (!m_impl->activeGizmoDrag && hoveredAxis == GizmoAxis::None &&
+                        sceneViewHovered && !toolbarHovered && !currentlyRoaming &&
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Left) && mouseRay) {
+                        actions.requestedPickRay = *mouseRay;
+                    }
                 } else {
                     if (contentSize.x <= 0.F || contentSize.y <= 0.F) {
                         ImGui::TextDisabled("Viewport collapsed");
@@ -1519,6 +1727,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     routerFrame.uiWantCaptureKeyboard = uiWantCaptureKeyboard;
     routerFrame.uiWantTextInput = uiWantTextInput;
     routerFrame.menuOpen = menuOpen;
+    routerFrame.gizmoActive = m_impl->activeGizmoDrag.has_value();
 
     EditorInputDecision decision = m_impl->router.step(routerFrame);
     if (menuRequestedPureToggle && !decision.pureViewportMode) {
@@ -1535,7 +1744,19 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     m_impl->prevWantTextInput = !decision.pureViewportMode && uiWantTextInput;
     m_impl->prevMenuOpen = !decision.pureViewportMode && menuOpen;
 
-    if (escapePressed && m_impl->history.hasActivePreview() && input.selectedMaterial) {
+    if (escapePressed && (m_impl->activeGizmoDrag || m_impl->history.hasActiveTransformPreview()) &&
+        input.selectedNodeDetails) {
+        m_impl->activeGizmoDrag.reset();
+        if (auto revert = m_impl->history.cancelTransformPreview(*input.selectedNodeDetails)) {
+            actions.requestedTransformEdit = std::move(revert->request);
+            actions.transformEditFromHistory = true;
+            actions.escapeConsumed = true;
+            m_impl->statusOk = true;
+            m_impl->statusMessage = "Transform preview cancelled";
+        } else {
+            actions.escapeConsumed = true;
+        }
+    } else if (escapePressed && m_impl->history.hasActivePreview() && input.selectedMaterial) {
         if (auto revert = m_impl->history.cancelPreview(*input.selectedMaterial)) {
             actions.requestedMaterialEdit = std::move(revert->request);
             actions.materialEditFromHistory = true;
@@ -1552,6 +1773,8 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
             actions.requestUndo = true;
         } else if (redoShortcutPressed && m_impl->history.canRedo()) {
             actions.requestRedo = true;
+        } else if (gizmoShortcutMode && !m_impl->activeGizmoDrag) {
+            m_impl->gizmoMode = *gizmoShortcutMode;
         }
     }
 
@@ -1632,6 +1855,22 @@ bool EditorShell::commitActiveMaterialPreview() noexcept {
     return m_impl->history.commitPreview();
 }
 
+bool EditorShell::hasActiveTransformPreview() const noexcept {
+    return m_impl->history.hasActiveTransformPreview();
+}
+
+bool EditorShell::commitActiveTransformPreview() noexcept {
+    return m_impl->history.commitTransformPreview();
+}
+
+std::optional<UndoRedoTarget> EditorShell::nextUndoTarget() const noexcept {
+    return m_impl->history.nextUndoTarget();
+}
+
+std::optional<UndoRedoTarget> EditorShell::nextRedoTarget() const noexcept {
+    return m_impl->history.nextRedoTarget();
+}
+
 std::optional<std::uint64_t> EditorShell::nextUndoObjectId() const noexcept {
     return m_impl->history.nextUndoObjectId();
 }
@@ -1650,11 +1889,31 @@ std::expected<MaterialCommandDispatch, std::string> EditorShell::beginRedo(
     return m_impl->history.requestRedo(targetSnapshot, activeSceneGeneration);
 }
 
+std::expected<TransformCommandDispatch, std::string> EditorShell::beginTransformUndo(
+    const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    return m_impl->history.requestTransformUndo(targetSnapshot, activeSceneGeneration);
+}
+
+std::expected<TransformCommandDispatch, std::string> EditorShell::beginTransformRedo(
+    const runtime::SceneNodeDetails* targetSnapshot, std::uint64_t activeSceneGeneration) {
+    return m_impl->history.requestTransformRedo(targetSnapshot, activeSceneGeneration);
+}
+
 void EditorShell::notifyMaterialEditResult(
     bool succeeded,
     const std::optional<runtime::MaterialSnapshot>& resultingSnapshot,
     std::string errorMessage) {
     m_impl->history.onMaterialEditResult(succeeded, resultingSnapshot);
+    if (!succeeded && !errorMessage.empty()) {
+        setStatus(false, std::move(errorMessage));
+    }
+}
+
+void EditorShell::notifyTransformEditResult(
+    bool succeeded,
+    const std::optional<runtime::SceneNodeDetails>& resultingSnapshot,
+    std::string errorMessage) {
+    m_impl->history.onTransformEditResult(succeeded, resultingSnapshot);
     if (!succeeded && !errorMessage.empty()) {
         setStatus(false, std::move(errorMessage));
     }
@@ -1669,6 +1928,14 @@ void EditorShell::notifySceneSaved(bool succeeded, std::string message) {
 
 bool EditorShell::isSceneDirty() const noexcept {
     return m_impl->history.isDirty();
+}
+
+void EditorShell::setGizmoMode(GizmoMode mode) noexcept {
+    m_impl->gizmoMode = mode;
+}
+
+GizmoMode EditorShell::gizmoMode() const noexcept {
+    return m_impl->gizmoMode;
 }
 
 } // namespace ar::app

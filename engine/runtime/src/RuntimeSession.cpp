@@ -1012,6 +1012,14 @@ std::optional<MaterialSnapshot> RuntimeSession::findNodeMaterial(std::uint64_t i
     return m_impl->scenes.findMaterial(id);
 }
 
+std::optional<std::uint64_t> RuntimeSession::pickNodeByRay(
+    std::array<float, 3> rayOrigin, std::array<float, 3> rayDirection) const {
+    if (m_impl->closed || !m_impl->scenes.hasSession()) {
+        return std::nullopt;
+    }
+    return m_impl->scenes.pickNodeByRay(rayOrigin, rayDirection);
+}
+
 std::expected<MaterialSnapshot, core::Error>
 RuntimeSession::updateNodeMaterial(const MaterialEditRequest& request) {
     if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
@@ -1048,6 +1056,33 @@ RuntimeSession::setNodeTransform(std::uint64_t id, const scene::Transform& trans
     }
     return m_impl->scenes.editGeometry(
         detail::SetNodeTransform{id, transform}, m_impl->scenePrepare());
+}
+std::expected<SceneNodeDetails, core::Error>
+RuntimeSession::updateNodeTransform(const TransformEditRequest& request) {
+    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    if (request.sceneGeneration != m_impl->scenes.generation()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "stale sceneGeneration in transform edit request"));
+    }
+    const scene::Transform target{request.position, request.rotation, request.scale};
+    if (auto updated = setNodeTransform(request.objectId, target); !updated) {
+        return std::unexpected(std::move(updated.error()));
+    }
+    const auto details = findSceneNode(request.objectId);
+    if (!details) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Validation,
+            "transformed node disappeared"));
+    }
+    return *details;
 }
 std::expected<void, core::Error>
 RuntimeSession::setNodeParent(std::uint64_t id, std::uint64_t parent, scene::ReparentMode mode) {

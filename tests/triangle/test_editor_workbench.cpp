@@ -5,6 +5,7 @@
 #include "editor/EditorShell.h"
 #include "editor/EditorTypes.h"
 #include "editor/MaterialProperties.h"
+#include "editor/SceneGizmo.h"
 #include "render/EnvironmentLighting.h"
 #include "runtime/RuntimeSession.h"
 #include "runtime/StaticSceneSession.h"
@@ -1357,4 +1358,225 @@ TEST_CASE(
     CHECK(history.redoCount() == 0u);
     CHECK_FALSE(history.isDirty());
     CHECK_FALSE(history.hasActivePreview());
+}
+
+TEST_CASE(
+    "Editor viewport picking, parent-child gizmo transforms, cancel, and stale generation guard",
+    "[editor-scene-picking-and-gizmo]") {
+    using ar::app::EditorCommandHistory;
+    using ar::app::EditorCommandTargetKind;
+    using ar::app::GizmoAxis;
+    using ar::app::GizmoMode;
+    using ar::runtime::StaticSceneSession;
+
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const fs::path showroomScene = showroomDir / "scene.json";
+    const fs::path showroomAssets = showroomDir / "assets";
+    REQUIRE(fs::is_regular_file(showroomScene));
+
+    // 1. Viewport Ray-OBB picking matches Hierarchy node IDs and ignores hidden nodes.
+    {
+        StaticSceneSession session(showroomAssets, true);
+        REQUIRE(session.open(showroomScene).has_value());
+        constexpr std::uint64_t kPillarA = 3u;
+        const auto pillarA = session.findSceneNode(kPillarA);
+        REQUIRE(pillarA.has_value());
+
+        const ar::render::StaticCamera cam = session.input()->camera;
+        const ar::rhi::ViewportRect rect{0.F, 0.F, 1280.F, 720.F};
+        const auto viewProj = ar::app::buildEditorViewProj(cam, rect.width, rect.height);
+        const std::array<float, 3> worldCenter{
+            pillarA->worldMatrix[12], pillarA->worldMatrix[13], pillarA->worldMatrix[14]};
+        const auto screenPt = ar::app::projectWorldToViewport(viewProj, worldCenter, rect);
+        REQUIRE(screenPt.has_value());
+        const float u = (screenPt->x - rect.x) / rect.width;
+        const float v = (screenPt->y - rect.y) / rect.height;
+        const auto ray = ar::app::buildCameraRay(cam, rect.width, rect.height, u, v);
+        REQUIRE(ray.has_value());
+
+        const auto picked = session.pickNodeByRay(ray->origin, ray->direction);
+        REQUIRE(picked.has_value());
+        CHECK(*picked == kPillarA);
+
+        // Aiming straight up into empty sky returns nullopt.
+        CHECK_FALSE(session.pickNodeByRay(cam.position, {0.F, 1.F, 0.F}).has_value());
+
+        // Hiding pillar A prevents picking it along the same ray.
+        REQUIRE(session.setNodeVisibility(kPillarA, false, true).has_value());
+        const auto pickedAfterHide = session.pickNodeByRay(ray->origin, ray->direction);
+        CHECK((!pickedAfterHide.has_value() || *pickedAfterHide != kPillarA));
+    }
+
+    // 2. Parent-child world/local transform accuracy with Gizmo Translate/Rotate/Scale,
+    //    drag coalescing, Esc cancel, unified material+transform undo/redo, and stale gen guard.
+    TempDir temp(testOutputRoot(), "editor-gizmo-hierarchy");
+    const fs::path hierarchyScene = temp.path / "hierarchy.json";
+    {
+        // Parent (id=10) at (1, 0, 0) rotated +90 deg around Y; child (id=20) at local (0, 0, 2).
+        // World position of child = (1, 0, 0) + RotY(90)*(0, 0, 2) = (3, 0, 0).
+        const float s45 = std::sin(3.14159265F * 0.25F);
+        const float c45 = std::cos(3.14159265F * 0.25F);
+        nlohmann::json doc = {
+            {"version", 2},
+            {"camera",
+             {{"position", {3.0, 2.0, 8.0}},
+              {"orientation", {0.0, 0.0, 0.0, 1.0}},
+              {"fov_y", 0.7853982},
+              {"near", 0.1},
+              {"far", 100.0}}},
+            {"objects",
+             {{{"id", 10},
+               {"name", "ParentRig"},
+               {"position", {1.0, 0.0, 0.0}},
+               {"rotation", {0.0, s45, 0.0, c45}},
+               {"scale", {1.0, 1.0, 1.0}}},
+              {{"id", 20},
+               {"name", "ChildPillar"},
+               {"parent", 10},
+               {"asset", "pillar.gltf"},
+               {"position", {0.0, 0.0, 2.0}},
+               {"rotation", {0.0, 0.0, 0.0, 1.0}},
+               {"scale", {1.0, 1.0, 1.0}},
+               {"visible", true},
+               {"cast_shadows", true}}}}};
+        std::ofstream out(hierarchyScene, std::ios::binary);
+        out << doc.dump(2);
+    }
+
+    StaticSceneSession session(showroomAssets, true);
+    REQUIRE(session.open(hierarchyScene).has_value());
+    const auto child0 = session.findSceneNode(20u);
+    REQUIRE(child0.has_value());
+    CHECK(child0->worldMatrix[12] == Catch::Approx(3.0F).margin(1e-3F));
+    CHECK(child0->worldMatrix[13] == Catch::Approx(0.0F).margin(1e-3F));
+    CHECK(child0->worldMatrix[14] == Catch::Approx(0.0F).margin(1e-3F));
+
+    EditorCommandHistory history;
+    history.onSceneGenerationChanged(session.sceneGeneration());
+
+    const auto applyTransform = [&](const ar::app::TransformCommandDispatch& d) {
+        auto res = session.updateNodeTransform(d.request);
+        if (res) {
+            history.onTransformEditResult(true, *res);
+        } else {
+            history.onTransformEditResult(false, std::nullopt);
+        }
+        return res;
+    };
+
+    // Translate child along world +X by +2.0m using Gizmo rays.
+    const ar::scene::Transform startLocal{child0->position, child0->rotation, child0->scale};
+    const ar::app::Ray3 startRay{{3.0F, 0.0F, 5.0F}, {0.0F, 0.0F, -1.0F}};
+    const auto drag = ar::app::beginGizmoDrag(
+        GizmoMode::Translate,
+        GizmoAxis::X,
+        child0->sceneGeneration,
+        child0->id,
+        startLocal,
+        child0->parentWorldMatrix,
+        child0->worldMatrix,
+        1.0F,
+        startRay);
+    REQUIRE(drag.has_value());
+
+    for (float dx : {0.5F, 1.2F, 2.0F}) {
+        const ar::app::Ray3 curRay{{3.0F + dx, 0.0F, 5.0F}, {0.0F, 0.0F, -1.0F}};
+        const auto nextLocal = ar::app::evaluateGizmoDrag(*drag, curRay);
+        REQUIRE(nextLocal.has_value());
+        const auto curSnap = session.findSceneNode(20u);
+        REQUIRE(curSnap.has_value());
+        if (auto d = history.updateTransformPreview(*curSnap, *nextLocal)) {
+            REQUIRE(applyTransform(*d).has_value());
+        }
+    }
+    REQUIRE(history.commitTransformPreview());
+    CHECK(history.undoCount() == 1u);
+
+    const auto childMoved = session.findSceneNode(20u);
+    REQUIRE(childMoved.has_value());
+    // World X moved from 3.0 to 5.0; local Z moved from 2.0 to 4.0 because parent is rotated +90 Y.
+    CHECK(childMoved->worldMatrix[12] == Catch::Approx(5.0F).margin(1e-3F));
+    CHECK(childMoved->worldMatrix[14] == Catch::Approx(0.0F).margin(1e-3F));
+    CHECK(childMoved->position[2] == Catch::Approx(4.0F).margin(1e-3F));
+
+    // Mid-drag Esc cancel restores transform without pushing an undo entry.
+    {
+        const ar::app::Ray3 cancelStart{{5.0F, 0.0F, 5.0F}, {0.0F, 0.0F, -1.0F}};
+        const auto scaleDrag = ar::app::beginGizmoDrag(
+            GizmoMode::Scale,
+            GizmoAxis::Y,
+            childMoved->sceneGeneration,
+            childMoved->id,
+            ar::scene::Transform{childMoved->position, childMoved->rotation, childMoved->scale},
+            childMoved->parentWorldMatrix,
+            childMoved->worldMatrix,
+            1.0F,
+            cancelStart);
+        REQUIRE(scaleDrag.has_value());
+        const ar::app::Ray3 scaleCur{{5.0F, 1.0F, 5.0F}, {0.0F, 0.0F, -1.0F}};
+        const auto scaledLocal = ar::app::evaluateGizmoDrag(*scaleDrag, scaleCur);
+        REQUIRE(scaledLocal.has_value());
+        auto d = history.updateTransformPreview(*childMoved, *scaledLocal);
+        REQUIRE(d.has_value());
+        REQUIRE(applyTransform(*d).has_value());
+        CHECK(session.findSceneNode(20u)->scale[1] == Catch::Approx(2.0F).margin(1e-2F));
+
+        const auto live = session.findSceneNode(20u);
+        auto cancelD = history.cancelTransformPreview(*live);
+        REQUIRE(cancelD.has_value());
+        REQUIRE(applyTransform(*cancelD).has_value());
+        CHECK(session.findSceneNode(20u)->scale[1] == Catch::Approx(1.0F).margin(1e-3F));
+        CHECK(history.undoCount() == 1u);
+    }
+
+    // Unified timeline: material edit after transform edit; Undo reverses in exact LIFO order.
+    {
+        const auto mat20 = session.findNodeMaterial(20u);
+        REQUIRE(mat20.has_value());
+        auto matD = history.commitSingleStep(
+            *mat20,
+            ar::app::MaterialField::Roughness,
+            ar::runtime::MaterialEditScope::SharedMaterial,
+            0.25F);
+        REQUIRE(matD.has_value());
+        auto matRes = session.updateNodeMaterial(matD->request);
+        REQUIRE(matRes.has_value());
+        history.onMaterialEditResult(true, *matRes);
+    }
+    CHECK(history.undoCount() == 2u);
+    REQUIRE(history.nextUndoTarget().has_value());
+    CHECK(history.nextUndoTarget()->kind == EditorCommandTargetKind::Material);
+
+    // Undo #1 -> material
+    {
+        const auto mat20 = session.findNodeMaterial(20u);
+        auto u = history.requestUndo(&*mat20, session.sceneGeneration());
+        REQUIRE(u.has_value());
+        auto res = session.updateNodeMaterial(u->request);
+        REQUIRE(res.has_value());
+        history.onMaterialEditResult(true, *res);
+    }
+    REQUIRE(history.nextUndoTarget().has_value());
+    CHECK(history.nextUndoTarget()->kind == EditorCommandTargetKind::Transform);
+
+    // Undo #2 -> transform restores child back to world (3, 0, 0).
+    {
+        const auto cur = session.findSceneNode(20u);
+        auto u = history.requestTransformUndo(&*cur, session.sceneGeneration());
+        REQUIRE(u.has_value());
+        REQUIRE(applyTransform(*u).has_value());
+    }
+    CHECK(session.findSceneNode(20u)->worldMatrix[12] == Catch::Approx(3.0F).margin(1e-3F));
+
+    // Stale generation guard: reopening scene increments sceneGeneration so old request is
+    // rejected.
+    const std::uint64_t oldGen = session.sceneGeneration();
+    REQUIRE(session.open(hierarchyScene).has_value());
+    CHECK(session.sceneGeneration() == oldGen + 1u);
+    ar::runtime::TransformEditRequest staleReq{};
+    staleReq.sceneGeneration = oldGen;
+    staleReq.objectId = 20u;
+    staleReq.position = {99.F, 0.F, 0.F};
+    CHECK_FALSE(session.updateNodeTransform(staleReq).has_value());
+    CHECK(session.findSceneNode(20u)->worldMatrix[12] == Catch::Approx(3.0F).margin(1e-3F));
 }
