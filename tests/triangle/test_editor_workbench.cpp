@@ -1,11 +1,14 @@
 #include "AppPaths.h"
 #include "core/Diagnostics.h"
+#include "editor/AssetImporter.h"
+#include "editor/ContentBrowserPanel.h"
 #include "editor/EditorCommandHistory.h"
 #include "editor/EditorPreferences.h"
 #include "editor/EditorShell.h"
 #include "editor/EditorTypes.h"
 #include "editor/MaterialProperties.h"
 #include "editor/SceneGizmo.h"
+#include "editor/ThumbnailManager.h"
 #include "render/EnvironmentLighting.h"
 #include "runtime/RuntimeSession.h"
 #include "runtime/StaticSceneSession.h"
@@ -1006,7 +1009,12 @@ TEST_CASE(
             fi.instanceCount = session.activeInstanceCount();
             fi.cpuTimings = session.lastCpuTimings();
             fi.appFrameMs = 16.6;
-            fi.gpuTimings = session.latestGpuTimings();
+            // Use deterministic GPU timing numbers so Set vs Heap pixel parity does not flake on
+            // live GPU timestamp jitter in the top-left Profiler overlay.
+            fi.gpuTimings = ar::rhi::GpuFrameTimings{};
+            fi.gpuTimings.available = true;
+            fi.gpuTimings.frameNumber = 2u;
+            fi.gpuTimings.totalGpuMs = 1.25;
             fi.activeCamera = *session.activeCamera();
             fi.activeExposureEV = session.activeExposureEV();
             fi.activeLight = *session.activeDirectionalLight();
@@ -1683,5 +1691,159 @@ TEST_CASE(
         REQUIRE(reloadedSpawn.has_value());
         CHECK(reloadedSpawn->name == "SpawnedPillar");
         CHECK(reloadedSpawn->position[0] == Catch::Approx(1.5F));
+    }
+}
+
+TEST_CASE(
+    "Content Browser thumbnails, LRU eviction, invalidation, and Hierarchy asset labels",
+    "[editor-scene-picking-and-gizmo]") {
+    using ar::app::AssetEntryKind;
+    using ar::app::ThumbnailManager;
+    using ar::app::ThumbnailState;
+
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const fs::path showroomAssets = showroomDir / "assets";
+    const fs::path showroomScene = showroomDir / "scene.json";
+    REQUIRE(fs::is_directory(showroomAssets));
+
+    // 1. Real thumbnail pixel generation for Texture, HDR, and 3D glTF mesh.
+    {
+        auto texThumb = ar::app::generateAssetThumbnailPixels(
+            showroomAssets, "floor_grid.png", AssetEntryKind::Texture, 64u);
+        REQUIRE(texThumb.has_value());
+        CHECK(texThumb->width == 64u);
+        CHECK(texThumb->height == 64u);
+        CHECK(texThumb->srgb);
+        CHECK(texThumb->rgba.size() == 64u * 64u * 4u);
+
+        auto hdrThumb = ar::app::generateAssetThumbnailPixels(
+            showroomAssets, "studio_sky.hdr", AssetEntryKind::Hdr, 64u);
+        REQUIRE(hdrThumb.has_value());
+        CHECK(hdrThumb->rgba.size() == 64u * 64u * 4u);
+
+        auto meshThumb = ar::app::generateAssetThumbnailPixels(
+            showroomAssets, "pillar.gltf", AssetEntryKind::Mesh, 64u);
+        REQUIRE(meshThumb.has_value());
+        CHECK(meshThumb->rgba.size() == 64u * 64u * 4u);
+        // Verify the 3D rasterizer produced non-uniform shaded pixels (not a flat solid fill).
+        std::uint8_t minLuma = 255u;
+        std::uint8_t maxLuma = 0u;
+        for (std::size_t i = 0u; i < meshThumb->rgba.size(); i += 4u) {
+            const std::uint8_t luma = static_cast<std::uint8_t>(
+                (static_cast<std::uint32_t>(meshThumb->rgba[i]) +
+                 static_cast<std::uint32_t>(meshThumb->rgba[i + 1u]) +
+                 static_cast<std::uint32_t>(meshThumb->rgba[i + 2u])) /
+                3u);
+            minLuma = std::min(minLuma, luma);
+            maxLuma = std::max(maxLuma, luma);
+        }
+        CHECK(static_cast<int>(maxLuma) - static_cast<int>(minLuma) > 20);
+
+        auto missingThumb = ar::app::generateAssetThumbnailPixels(
+            showroomAssets, "missing_asset.gltf", AssetEntryKind::Mesh, 64u);
+        CHECK_FALSE(missingThumb.has_value());
+    }
+
+    // 2. Budgeted pump, (mtime, size) invalidation, LRU eviction, and safe shutdown retirement.
+    {
+        ThumbnailManager mgr(2u, 1u); // capacity 2, budget 1 per frame
+        std::uint32_t nextSlot = 2u;
+        std::vector<ar::rhi::OverlayTextureId> unregistered;
+        auto registerFn = [&](const ar::rhi::OverlayTextureDesc& desc)
+            -> std::expected<ar::rhi::OverlayTextureId, ar::core::Error> {
+            REQUIRE(desc.width == 128u);
+            REQUIRE(desc.height == 128u);
+            REQUIRE(desc.rgba.size() == 128u * 128u * 4u);
+            ar::rhi::OverlayTextureId id{};
+            id.index = nextSlot++;
+            id.generation = 1u;
+            return id;
+        };
+        auto unregisterFn =
+            [&](ar::rhi::OverlayTextureId id) -> std::expected<void, ar::core::Error> {
+            unregistered.push_back(id);
+            return {};
+        };
+
+        mgr.setAssetRoot(showroomAssets, unregisterFn);
+
+        const auto v1 = mgr.requestVisible("floor_grid.png", AssetEntryKind::Texture, 100, 10u);
+        const auto v2 = mgr.requestVisible("studio_sky.hdr", AssetEntryKind::Hdr, 200, 20u);
+        const auto v3 = mgr.requestVisible("pillar.gltf", AssetEntryKind::Mesh, 300, 30u);
+        CHECK(v1.state == ThumbnailState::Pending);
+        CHECK(v2.state == ThumbnailState::Pending);
+        CHECK(v3.state == ThumbnailState::Pending);
+
+        // Budget = 1: only 1 thumbnail uploaded per pump.
+        CHECK(mgr.pump(registerFn, unregisterFn) == 1u);
+        CHECK(mgr.stats().readyCount == 1u);
+        CHECK(mgr.pump(registerFn, unregisterFn) == 1u);
+        CHECK(mgr.stats().readyCount == 2u);
+        CHECK(unregistered.empty());
+
+        // 3rd thumbnail exceeds capacity 2 -> evicts LRU entry via unregisterFn.
+        CHECK(mgr.pump(registerFn, unregisterFn) == 1u);
+        CHECK(mgr.stats().readyCount == 2u);
+        CHECK(mgr.stats().evictedCount == 1u);
+        CHECK(unregistered.size() == 1u);
+
+        // Modifying mtime invalidates a ready entry and re-queues it.
+        const auto beforeMod = mgr.requestVisible("pillar.gltf", AssetEntryKind::Mesh, 300, 30u);
+        CHECK(beforeMod.state == ThumbnailState::Ready);
+        const auto afterMod = mgr.requestVisible("pillar.gltf", AssetEntryKind::Mesh, 999, 35u);
+        CHECK(afterMod.state == ThumbnailState::Pending);
+
+        // Shutdown retires all remaining GPU textures cleanly.
+        const std::size_t unregBeforeShutdown = unregistered.size();
+        mgr.shutdown(unregisterFn);
+        CHECK(unregistered.size() > unregBeforeShutdown);
+        CHECK(mgr.stats().readyCount == 0u);
+    }
+
+    // 3. Hierarchy SceneOutlineNode populates assetName from mesh asset stem.
+    {
+        ar::runtime::StaticSceneSession session(showroomAssets, true);
+        REQUIRE(session.open(showroomScene).has_value());
+        const auto& outline = session.sceneOutline();
+        bool foundPillarAssetName = false;
+        for (const auto& node : outline.nodes) {
+            if (node.assetName == "pillar") {
+                foundPillarAssetName = true;
+                break;
+            }
+        }
+        CHECK(foundPillarAssetName);
+    }
+
+    // 4. AssetImporter copies glTF with companion .bin/textures, textures, HDRs, and rejects bad
+    // extensions or path-traversal targets.
+    {
+        TempDir temp(testOutputRoot(), "asset-import");
+        const fs::path dstAssets = temp.path / "assets";
+        fs::create_directories(dstAssets);
+
+        const auto imported = ar::app::importAssetFiles(
+            {showroomAssets / "pillar.gltf",
+             showroomAssets / "floor_grid.png",
+             showroomAssets / "studio_sky.hdr"},
+            dstAssets,
+            "imported");
+        REQUIRE(imported.anyImported());
+        CHECK(imported.importedRelativePaths.size() == 3u);
+        CHECK(imported.copiedDependencyCount >= 1u); // unit_box.bin / white.png companion
+        CHECK(imported.errors.empty());
+        CHECK(fs::is_regular_file(dstAssets / "imported" / "pillar.gltf"));
+        CHECK(fs::is_regular_file(dstAssets / "imported" / "unit_box.bin"));
+        CHECK(fs::is_regular_file(dstAssets / "imported" / "floor_grid.png"));
+        CHECK(fs::is_regular_file(dstAssets / "imported" / "studio_sky.hdr"));
+
+        const auto badExt = ar::app::importAssetFiles({showroomScene}, dstAssets, "imported");
+        CHECK_FALSE(badExt.anyImported());
+        CHECK_FALSE(badExt.errors.empty());
+
+        const auto badTarget =
+            ar::app::importAssetFiles({showroomAssets / "white.png"}, dstAssets, "../escape");
+        CHECK_FALSE(badTarget.anyImported());
+        CHECK_FALSE(badTarget.errors.empty());
     }
 }

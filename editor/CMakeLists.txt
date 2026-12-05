@@ -87,6 +87,9 @@ add_executable(ar_engine
     EditorPreferences.cpp
     EditorCommandHistory.cpp
     SceneGizmo.cpp
+    AssetImporter.cpp
+    ThumbnailManager.cpp
+    ContentBrowserPanel.cpp
     EditorShell.cpp
 )
 find_package(Stb REQUIRED)
@@ -96,6 +99,9 @@ target_include_directories(ar_engine PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CU
 target_include_directories(ar_engine SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
 add_dependencies(ar_engine ar_engine_shaders ar_engine_content)
 target_link_libraries(ar_engine PRIVATE ar_engine_lib imgui::imgui nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_link_libraries(ar_engine PRIVATE comdlg32)
+endif()
 set_target_properties(ar_engine PROPERTIES
     FOLDER "App"
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"

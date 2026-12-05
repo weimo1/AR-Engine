@@ -11,6 +11,7 @@
 #include "editor/EditorCommandHistory.h"
 #include "editor/EditorTypes.h"
 #include "editor/SceneGizmo.h"
+#include "editor/ThumbnailManager.h"
 #include "platform/WindowInput.h"
 #include "render/StaticRenderInput.h"
 #include "rhi/FrameTimings.h"
@@ -112,6 +113,7 @@ struct EditorFrameActions {
     std::optional<EditorNodeVisibilityRequest> requestedNodeVisibility;
     bool visibilityEditFromHistory = false;
     std::optional<EditorSpawnMeshRequest> requestedSpawnMesh;
+    std::optional<std::filesystem::path> requestImportAssetsDir;
     bool requestResetCamera = false;
     std::optional<std::filesystem::path> requestSavePreset;
     std::optional<std::filesystem::path> requestLoadPreset;
@@ -180,6 +182,11 @@ public:
     [[nodiscard]] bool isSceneDirty() const noexcept;
     void setGizmoMode(GizmoMode mode) noexcept;
     [[nodiscard]] GizmoMode gizmoMode() const noexcept;
+    std::size_t pumpThumbnails(
+        const ThumbnailManager::RegisterFn& registerFn,
+        const ThumbnailManager::UnregisterFn& unregisterFn);
+    void shutdownThumbnails(const ThumbnailManager::UnregisterFn& unregisterFn);
+    void refreshContentBrowser(const std::filesystem::path& selectRelativePath = {});
 
 private:
     struct Impl;

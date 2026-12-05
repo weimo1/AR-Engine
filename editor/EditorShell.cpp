@@ -1,6 +1,7 @@
 #include "editor/EditorShell.h"
 
 #include "core/Profile.h"
+#include "editor/ContentBrowserPanel.h"
 #include "editor/EditorPreferences.h"
 
 #include <algorithm>
@@ -334,18 +335,10 @@ struct EditorShell::Impl {
     ConsoleBuffer console{};
     ConsoleFilter consoleFilter{};
     std::array<char, 128> consoleSearchBuf{};
-    std::array<char, 128> contentSearchBuf{};
-    int contentTypeFilter = 0; // 0=All, 1=Mesh, 2=HDR, 3=Texture
-    struct ContentAssetEntry {
-        enum class Kind { Mesh, Hdr, Texture };
-        Kind kind = Kind::Mesh;
-        std::filesystem::path relativePath;
-        std::string displayName;
-        std::string relativeUtf8;
-    };
-    std::filesystem::path cachedContentRoot;
-    std::vector<ContentAssetEntry> contentEntries;
-    bool contentScanned = false;
+    ContentBrowserPanel contentBrowser{};
+    ThumbnailManager thumbnails{};
+    std::filesystem::path lastAssetRoot;
+    bool pendingThumbnailInvalidate = false;
     std::array<char, 128> presetFilenameBuf{};
     std::array<char, 256> hdrPathBuf{};
     bool hdrPathInitialized = false;
@@ -424,8 +417,15 @@ struct EditorShell::Impl {
             } else {
                 cachedTree.roots.push_back(i);
             }
-            const std::string safeName = node.name.empty() ? ("Node " + std::to_string(node.id))
-                                                           : sanitizeDisplayUtf8(node.name, 96u);
+            std::string safeName;
+            if (!node.name.empty()) {
+                safeName = sanitizeDisplayUtf8(node.name, 96u);
+            } else if (!node.assetName.empty()) {
+                safeName = sanitizeDisplayUtf8(node.assetName, 80u) + " (#" +
+                           std::to_string(node.id) + ")";
+            } else {
+                safeName = "Node " + std::to_string(node.id);
+            }
             const char* kindBadge =
                 node.hasMesh ? (node.visible ? "[Mesh]" : "[Hidden]") : "[Group]";
             char labelBuf[256];
@@ -1106,58 +1106,6 @@ struct EditorShell::Impl {
         ImGui::End();
     }
 
-    void refreshContentEntries(const std::filesystem::path& assetRoot) {
-        contentEntries.clear();
-        cachedContentRoot = assetRoot;
-        contentScanned = true;
-        if (assetRoot.empty()) {
-            return;
-        }
-        std::error_code ec;
-        if (!std::filesystem::is_directory(assetRoot, ec)) {
-            return;
-        }
-        for (const auto& dirEntry : std::filesystem::recursive_directory_iterator(
-                 assetRoot, std::filesystem::directory_options::skip_permission_denied, ec)) {
-            if (ec || !dirEntry.is_regular_file(ec)) {
-                continue;
-            }
-            const auto extPath = dirEntry.path().extension();
-            std::string ext = pathToUtf8(extPath);
-            std::ranges::transform(ext, ext.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-            ContentAssetEntry::Kind kind{};
-            if (ext == ".gltf" || ext == ".glb") {
-                kind = ContentAssetEntry::Kind::Mesh;
-            } else if (ext == ".hdr") {
-                kind = ContentAssetEntry::Kind::Hdr;
-            } else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") {
-                kind = ContentAssetEntry::Kind::Texture;
-            } else {
-                continue;
-            }
-            std::error_code relErr;
-            const auto rel = std::filesystem::relative(dirEntry.path(), assetRoot, relErr);
-            if (relErr || rel.empty()) {
-                continue;
-            }
-            ContentAssetEntry item{};
-            item.kind = kind;
-            item.relativePath = rel;
-            item.displayName = sanitizeDisplayUtf8(pathToUtf8(rel.filename()), 64u);
-            const auto u8Rel = rel.generic_u8string();
-            item.relativeUtf8.assign(u8Rel.begin(), u8Rel.end());
-            contentEntries.push_back(std::move(item));
-        }
-        std::ranges::sort(contentEntries, [](const auto& a, const auto& b) {
-            if (a.kind != b.kind) {
-                return static_cast<int>(a.kind) < static_cast<int>(b.kind);
-            }
-            return a.relativeUtf8 < b.relativeUtf8;
-        });
-    }
-
     static std::array<float, 3> computeDefaultSpawnPosition(const render::StaticCamera& cam) {
         const auto ray = buildCameraRay(cam, 1280.F, 720.F, 0.5F, 0.5F);
         if (ray) {
@@ -1170,134 +1118,35 @@ struct EditorShell::Impl {
     }
 
     void drawContentBrowserPanel(const EditorFrameInput& input, EditorFrameActions& actions) {
-        if (!prefs.panels.contentBrowser) {
-            return;
+        lastAssetRoot = input.assetRoot;
+        ContentBrowserActions cbActions{};
+        contentBrowser.draw(
+            &prefs.panels.contentBrowser,
+            input.assetRoot,
+            input.activeCamera,
+            input.activeSkySettings,
+            thumbnails,
+            cbActions);
+        if (cbActions.refreshThumbnails) {
+            pendingThumbnailInvalidate = true;
         }
-        if (!contentScanned || cachedContentRoot != input.assetRoot) {
-            refreshContentEntries(input.assetRoot);
+        if (cbActions.requestImportAssets) {
+            actions.requestImportAssetsDir = cbActions.importTargetRelativeDir;
         }
-        if (ImGui::Begin("Content Browser", &prefs.panels.contentBrowser)) {
-            if (ImGui::SmallButton("Refresh")) {
-                refreshContentEntries(input.assetRoot);
-            }
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(160.F);
-            ImGui::InputTextWithHint(
-                "##content_search",
-                "Filter assets...",
-                contentSearchBuf.data(),
-                contentSearchBuf.size());
-            ImGui::SameLine();
-            const auto filterBtn = [&](const char* label, int idx) {
-                const bool active = (contentTypeFilter == idx);
-                if (active) {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24F, 0.48F, 0.78F, 0.90F));
-                }
-                if (ImGui::SmallButton(label)) {
-                    contentTypeFilter = idx;
-                }
-                if (active) {
-                    ImGui::PopStyleColor();
-                }
-            };
-            filterBtn("All", 0);
-            ImGui::SameLine();
-            filterBtn("Mesh", 1);
-            ImGui::SameLine();
-            filterBtn("HDR", 2);
-            ImGui::SameLine();
-            filterBtn("Tex", 3);
-            ImGui::SameLine();
-            ImGui::TextDisabled("(%zu items | drag Mesh into Scene View)", contentEntries.size());
-            ImGui::Separator();
-
-            std::string searchLower(contentSearchBuf.data());
-            std::ranges::transform(searchLower, searchLower.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-
-            const float cellWidth = 112.F;
-            const float availW = std::max(cellWidth, ImGui::GetContentRegionAvail().x);
-            const int cols = std::max(1, static_cast<int>(availW / (cellWidth + 8.F)));
-
-            if (ImGui::BeginTable("##content_grid", cols, ImGuiTableFlags_SizingFixedSame)) {
-                int itemIndex = 0;
-                for (const auto& entry : contentEntries) {
-                    if (contentTypeFilter == 1 && entry.kind != ContentAssetEntry::Kind::Mesh) {
-                        continue;
-                    }
-                    if (contentTypeFilter == 2 && entry.kind != ContentAssetEntry::Kind::Hdr) {
-                        continue;
-                    }
-                    if (contentTypeFilter == 3 && entry.kind != ContentAssetEntry::Kind::Texture) {
-                        continue;
-                    }
-                    if (!searchLower.empty()) {
-                        std::string hay = entry.relativeUtf8;
-                        std::ranges::transform(hay, hay.begin(), [](unsigned char c) {
-                            return static_cast<char>(std::tolower(c));
-                        });
-                        if (hay.find(searchLower) == std::string::npos) {
-                            continue;
-                        }
-                    }
-
-                    ImGui::TableNextColumn();
-                    ImGui::PushID(itemIndex++);
-                    const char* badge = "TEX";
-                    ImVec4 badgeCol(0.32F, 0.56F, 0.44F, 0.90F);
-                    if (entry.kind == ContentAssetEntry::Kind::Mesh) {
-                        badge = "MESH";
-                        badgeCol = ImVec4(0.24F, 0.46F, 0.74F, 0.90F);
-                    } else if (entry.kind == ContentAssetEntry::Kind::Hdr) {
-                        badge = "HDR";
-                        badgeCol = ImVec4(0.72F, 0.52F, 0.22F, 0.90F);
-                    }
-
-                    ImGui::PushStyleColor(ImGuiCol_Button, badgeCol);
-                    const std::string btnLabel =
-                        std::string(badge) + "\n" + entry.displayName + "##card";
-                    const bool clicked = ImGui::Button(btnLabel.c_str(), ImVec2(cellWidth, 46.F));
-                    ImGui::PopStyleColor();
-
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("%s", entry.relativeUtf8.c_str());
-                    }
-
-                    if (entry.kind == ContentAssetEntry::Kind::Mesh) {
-                        if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
-                            ImGui::SetDragDropPayload(
-                                "AR_ASSET_MESH",
-                                entry.relativeUtf8.c_str(),
-                                entry.relativeUtf8.size() + 1u);
-                            ImGui::Text("Spawn %s", entry.displayName.c_str());
-                            ImGui::EndDragDropSource();
-                        }
-                        if (clicked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                            EditorSpawnMeshRequest req{};
-                            req.assetRef = entry.relativePath;
-                            req.name = entry.relativePath.stem().string();
-                            req.localTransform.position =
-                                computeDefaultSpawnPosition(input.activeCamera);
-                            actions.requestedSpawnMesh = std::move(req);
-                        }
-                    } else if (
-                        entry.kind == ContentAssetEntry::Kind::Hdr && clicked &&
-                        ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                        runtime::EnvironmentRequest req{};
-                        req.kind = runtime::EnvironmentSourceKind::HdrFile;
-                        req.hdrPath = input.assetRoot / entry.relativePath;
-                        rhi::SkySettings nextSky = input.activeSkySettings;
-                        nextSky.renderSkybox = true;
-                        req.applySkySettings = nextSky;
-                        actions.requestedEnvironment = std::move(req);
-                    }
-                    ImGui::PopID();
-                }
-                ImGui::EndTable();
-            }
+        if (cbActions.statusMessage) {
+            statusOk = cbActions.statusOk;
+            statusMessage = *cbActions.statusMessage;
         }
-        ImGui::End();
+        if (cbActions.spawnMesh) {
+            EditorSpawnMeshRequest req{};
+            req.assetRef = std::move(cbActions.spawnMesh->assetRef);
+            req.name = std::move(cbActions.spawnMesh->name);
+            req.localTransform = cbActions.spawnMesh->localTransform;
+            actions.requestedSpawnMesh = std::move(req);
+        }
+        if (cbActions.loadEnvironment) {
+            actions.requestedEnvironment = std::move(cbActions.loadEnvironment);
+        }
     }
 
     void drawConsolePanel() {
@@ -1679,6 +1528,9 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                 const char* saveLabel = m_impl->history.isDirty() ? "Save Scene *" : "Save Scene";
                 if (ImGui::MenuItem(saveLabel, "Ctrl+S")) {
                     actions.requestSaveScene = true;
+                }
+                if (ImGui::MenuItem("Import Assets...")) {
+                    actions.requestImportAssetsDir = m_impl->contentBrowser.currentDirectory();
                 }
                 ImGui::Separator();
                 const std::filesystem::path presetPath =
@@ -2493,6 +2345,28 @@ void EditorShell::setGizmoMode(GizmoMode mode) noexcept {
 
 GizmoMode EditorShell::gizmoMode() const noexcept {
     return m_impl->gizmoMode;
+}
+
+std::size_t EditorShell::pumpThumbnails(
+    const ThumbnailManager::RegisterFn& registerFn,
+    const ThumbnailManager::UnregisterFn& unregisterFn) {
+    if (m_impl->pendingThumbnailInvalidate) {
+        m_impl->thumbnails.invalidateAll(unregisterFn);
+        m_impl->pendingThumbnailInvalidate = false;
+    }
+    m_impl->thumbnails.setAssetRoot(m_impl->lastAssetRoot, unregisterFn);
+    return m_impl->thumbnails.pump(registerFn, unregisterFn);
+}
+
+void EditorShell::shutdownThumbnails(const ThumbnailManager::UnregisterFn& unregisterFn) {
+    m_impl->thumbnails.shutdown(unregisterFn);
+}
+
+void EditorShell::refreshContentBrowser(const std::filesystem::path& selectRelativePath) {
+    m_impl->contentBrowser.refresh();
+    if (!selectRelativePath.empty()) {
+        m_impl->contentBrowser.selectAsset(selectRelativePath);
+    }
 }
 
 } // namespace ar::app

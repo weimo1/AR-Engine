@@ -13,6 +13,7 @@ struct SceneOutlineNode {
     std::uint64_t id = 0u;
     std::uint64_t parentId = 0u;
     std::string name;
+    std::string assetName;
     bool hasMesh = false;
     bool visible = true;
     bool castShadows = true;

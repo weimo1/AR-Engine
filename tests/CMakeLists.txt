@@ -604,10 +604,17 @@ add_executable(ar_app_tests
     "${PROJECT_SOURCE_DIR}/editor/EditorPreferences.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorCommandHistory.cpp"
     "${PROJECT_SOURCE_DIR}/editor/SceneGizmo.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/AssetImporter.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ThumbnailManager.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ContentBrowserPanel.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorShell.cpp"
 )
 target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/editor")
+target_include_directories(ar_app_tests SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
 target_link_libraries(ar_app_tests PRIVATE ar_engine_lib imgui::imgui nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
+if(WIN32)
+    target_link_libraries(ar_app_tests PRIVATE comdlg32)
+endif()
 add_dependencies(ar_app_tests ar_engine_shaders ar_engine_content)
 target_compile_definitions(ar_app_tests PRIVATE
     AR_SHOWROOM_SOURCE_DIR=u8"${PROJECT_SOURCE_DIR}/editor/content/showroom"

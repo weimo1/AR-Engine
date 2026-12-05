@@ -222,11 +222,17 @@ struct StaticSceneSession::State {
         const auto allNodes = active->scene.nodes();
         rebuilt.nodes.reserve(allNodes.size());
         for (const auto& node : allNodes) {
+            std::string assetStem;
+            if (node.mesh) {
+                const auto u8Stem = node.mesh->asset.stem().generic_u8string();
+                assetStem.assign(u8Stem.begin(), u8Stem.end());
+            }
             rebuilt.nodes.push_back(
                 SceneOutlineNode{
                     node.id,
                     node.parentId,
                     node.name,
+                    std::move(assetStem),
                     node.mesh.has_value(),
                     node.mesh ? node.mesh->visible : true,
                     node.mesh ? node.mesh->castShadows : false});

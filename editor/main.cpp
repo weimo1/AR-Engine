@@ -3,6 +3,7 @@
 #include "core/BuildInfo.h"
 #include "core/Diagnostics.h"
 #include "core/Profile.h"
+#include "editor/AssetImporter.h"
 #include "editor/EditorShell.h"
 #include "render/DirectionalShadow.h"
 #include "render/EnvironmentLighting.h"
@@ -647,6 +648,23 @@ int wmain(int argc, wchar_t** argv) {
                         editorShell->setStatus(true, "Spawned: " + spawned->name);
                     }
                 }
+                if (actions.requestImportAssetsDir && sceneFile && !sceneFile->empty()) {
+                    const std::filesystem::path assetRoot = sceneFile->parent_path() / "assets";
+                    const auto picked = ar::app::pickAssetFilesNative();
+                    if (!picked.empty()) {
+                        const auto imported = ar::app::importAssetFiles(
+                            picked, assetRoot, *actions.requestImportAssetsDir);
+                        if (imported.anyImported()) {
+                            editorShell->refreshContentBrowser(
+                                imported.importedRelativePaths.front());
+                        } else {
+                            editorShell->refreshContentBrowser();
+                        }
+                        editorShell->setStatus(
+                            imported.anyImported() && imported.errors.empty(),
+                            imported.summaryMessage());
+                    }
+                }
                 if (actions.requestSaveScene && !sceneFile->empty()) {
                     static_cast<void>(editorShell->commitActiveMaterialPreview());
                     static_cast<void>(editorShell->commitActiveTransformPreview());
@@ -805,12 +823,26 @@ int wmain(int argc, wchar_t** argv) {
                 }
             }
         }
+
+        // Pump thumbnail generation, refresh invalidation, and LRU eviction AFTER presentFrame so
+        // the frame's OverlayDrawList never references a texture id unregistered mid-frame.
+        if (editorShell) {
+            static_cast<void>(editorShell->pumpThumbnails(
+                [&](const ar::rhi::OverlayTextureDesc& desc) {
+                    return (*session)->registerOverlayTexture(desc);
+                },
+                [&](ar::rhi::OverlayTextureId id) {
+                    return (*session)->unregisterOverlayTexture(id);
+                }));
+        }
     }
 
     if (cursorMode != ar::platform::CursorMode::Normal) {
         (void)(*session)->setCursorMode(ar::platform::CursorMode::Normal);
     }
     if (editorShell) {
+        editorShell->shutdownThumbnails(
+            [&](ar::rhi::OverlayTextureId id) { return (*session)->unregisterOverlayTexture(id); });
         editorShell->saveStateNow();
     }
     const ar::core::EndResult result = (*session)->close();
