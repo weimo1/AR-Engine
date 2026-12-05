@@ -101,10 +101,21 @@ public:
         RgTexture output,
         rhi::ClearColorValue clear) const;
 
+    // Vulkan vkCmdDrawIndirect requires drawCount <= 1 without multiDrawIndirect, and
+    // drawCount <= maxDrawIndirectCount when enabled. Returns the legal per-call batch size.
+    [[nodiscard]] static constexpr std::uint32_t maxDrawsPerIndirectCall(
+        bool supportsMultiDrawIndirect, std::uint32_t maxDrawIndirectCount) noexcept {
+        if (!supportsMultiDrawIndirect || maxDrawIndirectCount <= 1u) {
+            return 1u;
+        }
+        return maxDrawIndirectCount;
+    }
+
 private:
     rhi::PipelineHandle m_cullPipeline{};
     rhi::PipelineHandle m_drawPipeline{};
     rhi::Format m_format = rhi::Format::Undefined;
+    std::uint32_t m_maxDrawsPerCall = 1u;
 };
 
 struct DisplayPassInputs {

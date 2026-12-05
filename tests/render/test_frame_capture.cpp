@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "render/FrameCapture.h"
+#include "render/RenderPasses.h"
 
 namespace {
 
@@ -61,6 +62,20 @@ TEST_CASE("CaptureTicket default state and onSubmitted contract", "[render-frame
     capture.onSubmitted(ticket, ar::rhi::SyncPoint{});
     CHECK_FALSE(ticket.submitted);
     CHECK_FALSE(ticket.syncPoint.has_value());
+}
+
+TEST_CASE(
+    "GpuDrivenDemoPass clamps per-call indirect draw count to device limits",
+    "[render-frame-capture]") {
+    using ar::render::GpuDrivenDemoPass;
+    // Without multiDrawIndirect, Vulkan mandates drawCount <= 1 regardless of maxDrawIndirectCount.
+    CHECK(GpuDrivenDemoPass::maxDrawsPerIndirectCall(false, 65536u) == 1u);
+    CHECK(GpuDrivenDemoPass::maxDrawsPerIndirectCall(false, 0u) == 1u);
+    // With multiDrawIndirect enabled, clamp <= 1 to 1 and preserve valid upper bounds.
+    CHECK(GpuDrivenDemoPass::maxDrawsPerIndirectCall(true, 0u) == 1u);
+    CHECK(GpuDrivenDemoPass::maxDrawsPerIndirectCall(true, 1u) == 1u);
+    CHECK(GpuDrivenDemoPass::maxDrawsPerIndirectCall(true, 16u) == 16u);
+    CHECK(GpuDrivenDemoPass::maxDrawsPerIndirectCall(true, 1024u) == 1024u);
 }
 
 } // namespace

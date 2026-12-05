@@ -5,7 +5,7 @@
 
 namespace ar::rhi::detail {
 
-// Process-wide facts shared by CapabilityQuerySession and legacy RhiSession:
+// Process-wide facts owned by CapabilityQuerySession:
 // a cleanup that retained resources leaves the loaded library and possibly the volk entry table
 // behind, so reusing them from a new session would silently work on a polluted process.
 struct ProcessState {

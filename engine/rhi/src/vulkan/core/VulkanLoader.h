@@ -11,7 +11,7 @@
 namespace ar::rhi::detail {
 
 // Per-Device instance-level Vulkan function table resolved explicitly from one loaded module,
-// avoiding process-global volk state collisions between multiple Device instances or RhiSession.
+// avoiding process-global volk state collisions between multiple Device instances.
 struct InstanceDispatch {
     PFN_vkGetInstanceProcAddr getInstanceProcAddr = nullptr;
     PFN_vkEnumerateInstanceVersion enumerateInstanceVersion = nullptr;

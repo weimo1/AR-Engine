@@ -57,6 +57,8 @@ GpuDrivenDemoPass::prepare(PassPrepareContext& ctx, rhi::Format format) {
     m_cullPipeline = *cullPipeline;
     m_drawPipeline = *drawPipeline;
     m_format = format;
+    m_maxDrawsPerCall = maxDrawsPerIndirectCall(
+        ctx.caps().supportsMultiDrawIndirect, ctx.caps().maxDrawIndirectCount);
     return {};
 }
 
@@ -157,6 +159,7 @@ std::expected<RgTexture, core::Error> GpuDrivenDemoPass::addToGraph(
     const rhi::PipelineHandle drawPipeline = m_drawPipeline;
     const rhi::Extent2D extent{target->width, target->height};
     const std::uint32_t capacity = inputs.capacity;
+    const std::uint32_t maxDrawsPerCall = (std::max)(1u, m_maxDrawsPerCall);
     static_cast<void>(graph.addRasterPass<DrawData>(
         "GpuDrivenDemoDraw",
         [&](RasterPassBuilder& b, DrawData& d) {
@@ -164,11 +167,15 @@ std::expected<RgTexture, core::Error> GpuDrivenDemoPass::addToGraph(
             d.commands = b.useIndirectBuffer(culledCommands);
             output = b.writeColor(0u, output, rhi::LoadOp::Clear, rhi::StoreOp::Store, clear);
         },
-        [drawPipeline, extent, capacity](RasterContext& ctx, const DrawData& d) {
+        [drawPipeline, extent, capacity, maxDrawsPerCall](RasterContext& ctx, const DrawData& d) {
             ctx.setViewport({0.F, 0.F, float(extent.width), float(extent.height), 0.F, 1.F});
             ctx.bindPipeline(drawPipeline);
             ctx.bindVertexBuffer(0u, d.vertices);
-            ctx.drawIndirect(d.commands, 0u, capacity, 16u);
+            for (std::uint32_t first = 0u; first < capacity;) {
+                const std::uint32_t batch = (std::min)(maxDrawsPerCall, capacity - first);
+                ctx.drawIndirect(d.commands, std::uint64_t{first} * 16u, batch, 16u);
+                first += batch;
+            }
         }));
     return output;
 }
