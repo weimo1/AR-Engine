@@ -213,7 +213,7 @@ target_compile_definitions(ar_runtime_tests PRIVATE
     AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
     AR_TRIANGLE_EXECUTABLE=u8"$<TARGET_FILE:ar_engine>"
 )
-add_dependencies(ar_runtime_tests ar_rhi_fixture ar_triangle_shaders ar_engine)
+add_dependencies(ar_runtime_tests ar_rhi_fixture ar_engine_shaders ar_engine)
 foreach(case IN LISTS AR_REQUIRED_RUNTIME_CASES)
     add_test(NAME ${case} COMMAND ar_runtime_tests "[${case}]")
     set_tests_properties(${case} PROPERTIES
@@ -239,7 +239,7 @@ set_tests_properties(platform-window-vulkan-extensions PROPERTIES LABELS gpu)
 find_package(Stb REQUIRED)
 add_executable(ar_sample_harness triangle/sample_harness.cpp)
 target_include_directories(ar_sample_harness SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
-add_dependencies(ar_sample_harness ar_triangle_shaders ar_engine_content)
+add_dependencies(ar_sample_harness ar_engine_shaders ar_engine_content)
 target_link_libraries(ar_sample_harness PRIVATE ar_engine_lib)
 target_compile_definitions(ar_sample_harness PRIVATE
     AR_SAMPLE_HARNESS_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
@@ -505,7 +505,7 @@ add_executable(ar_render_tests
 )
 target_link_libraries(ar_render_tests PRIVATE ar_engine_lib Catch2::Catch2WithMain)
 target_include_directories(ar_render_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/render/src")
-add_dependencies(ar_render_tests ar_triangle_shaders)
+add_dependencies(ar_render_tests ar_engine_shaders)
 target_compile_definitions(ar_render_tests PRIVATE
     AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
 )
@@ -584,7 +584,7 @@ add_test(NAME scene-hierarchy-and-migration COMMAND ar_assets_tests "[scene-hier
 set_tests_properties(scene-static-roundtrip scene-hierarchy-and-migration PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>")
 
-add_dependencies(ar_rhi_tests ar_triangle_shaders)
+add_dependencies(ar_rhi_tests ar_engine_shaders)
 target_compile_definitions(ar_rhi_tests PRIVATE
     AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
     AR_GPU_CULL_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/gpu_cull.comp.spv"
@@ -598,19 +598,19 @@ add_executable(ar_app_tests
     triangle/test_app_paths.cpp
     triangle/test_benchmark_run.cpp
     triangle/test_editor_workbench.cpp
-    "${PROJECT_SOURCE_DIR}/examples/triangle/AppPaths.cpp"
-    "${PROJECT_SOURCE_DIR}/examples/triangle/BenchmarkRun.cpp"
-    "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorTypes.cpp"
-    "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorPreferences.cpp"
-    "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorCommandHistory.cpp"
-    "${PROJECT_SOURCE_DIR}/examples/triangle/editor/SceneGizmo.cpp"
-    "${PROJECT_SOURCE_DIR}/examples/triangle/editor/EditorShell.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/AppPaths.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/BenchmarkRun.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/EditorTypes.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/EditorPreferences.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/EditorCommandHistory.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/SceneGizmo.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/EditorShell.cpp"
 )
-target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}/examples/triangle")
+target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/editor")
 target_link_libraries(ar_app_tests PRIVATE ar_engine_lib imgui::imgui nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
-add_dependencies(ar_app_tests ar_triangle_shaders ar_engine_content)
+add_dependencies(ar_app_tests ar_engine_shaders ar_engine_content)
 target_compile_definitions(ar_app_tests PRIVATE
-    AR_SHOWROOM_SOURCE_DIR=u8"${PROJECT_SOURCE_DIR}/examples/triangle/content/showroom"
+    AR_SHOWROOM_SOURCE_DIR=u8"${PROJECT_SOURCE_DIR}/editor/content/showroom"
     AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
     AR_PACKAGE_PRESETS_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/presets"
     AR_TRIANGLE_DEPLOYED_SHADER_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/shaders"
@@ -639,7 +639,7 @@ add_test(NAME sample-showroom-launch
         "$<TARGET_FILE:ar_engine>"
         "${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
         "$<CONFIG>"
-        "${PROJECT_SOURCE_DIR}/examples/triangle/content/showroom"
+        "${PROJECT_SOURCE_DIR}/editor/content/showroom"
 )
 set_tests_properties(sample-showroom-launch PROPERTIES
     LABELS "gpu" TIMEOUT 90

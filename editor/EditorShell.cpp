@@ -366,6 +366,7 @@ struct EditorShell::Impl {
     std::size_t cpuHistoryOffset = 0u;
     std::size_t gpuHistoryOffset = 0u;
     std::uint64_t lastGpuSampleFrame = 0u;
+    double smoothedFrameSeconds = 0.0;
 
     struct CachedHierarchyTree {
         std::uint64_t sceneGeneration = 0u;
@@ -521,20 +522,35 @@ struct EditorShell::Impl {
         ImGui::DockBuilderAddNode(dockspaceId, ImGuiDockNodeFlags_DockSpace);
         ImGui::DockBuilderSetNodeSize(dockspaceId, size);
 
-        ImGuiID dockCenter = dockspaceId;
-        ImGuiID dockLeft =
-            ImGui::DockBuilderSplitNode(dockCenter, ImGuiDir_Left, 0.20F, nullptr, &dockCenter);
+        // Flower-style large-viewport default (§7):
+        // Left ~74% width for Scene View (+ collapsible Console below), right ~26% for tools.
+        ImGuiID dockMain = dockspaceId;
         ImGuiID dockRight =
-            ImGui::DockBuilderSplitNode(dockCenter, ImGuiDir_Right, 0.27F, nullptr, &dockCenter);
+            ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.26F, nullptr, &dockMain);
         ImGuiID dockBottom =
-            ImGui::DockBuilderSplitNode(dockCenter, ImGuiDir_Down, 0.24F, nullptr, &dockCenter);
-        ImGuiID dockRightBottom =
-            ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Down, 0.42F, nullptr, &dockRight);
+            ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.20F, nullptr, &dockMain);
 
-        ImGui::DockBuilderDockWindow("Hierarchy", dockLeft);
-        ImGui::DockBuilderDockWindow("Scene View", dockCenter);
-        ImGui::DockBuilderDockWindow("Inspector", dockRight);
-        ImGui::DockBuilderDockWindow("Renderer Info", dockRightBottom);
+        if (size.x >= 1800.F) {
+            // Wide screen: inner column Hierarchy (top) + Inspector (bottom), outer column Renderer
+            // Info (opened on demand).
+            ImGuiID dockRightOuter =
+                ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Right, 0.45F, nullptr, &dockRight);
+            ImGuiID dockRightBottom =
+                ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Down, 0.62F, nullptr, &dockRight);
+            ImGui::DockBuilderDockWindow("Hierarchy", dockRight);
+            ImGui::DockBuilderDockWindow("Inspector", dockRightBottom);
+            ImGui::DockBuilderDockWindow("Renderer Info", dockRightOuter);
+        } else {
+            // Compact / laptop screen: single right column (Hierarchy top, Inspector + Renderer
+            // Info tabbed below) so 1280x720 retains >= 880 px viewport width.
+            ImGuiID dockRightBottom =
+                ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Down, 0.64F, nullptr, &dockRight);
+            ImGui::DockBuilderDockWindow("Hierarchy", dockRight);
+            ImGui::DockBuilderDockWindow("Inspector", dockRightBottom);
+            ImGui::DockBuilderDockWindow("Renderer Info", dockRightBottom);
+        }
+
+        ImGui::DockBuilderDockWindow("Scene View", dockMain);
         ImGui::DockBuilderDockWindow("Console", dockBottom);
         ImGui::DockBuilderFinish(dockspaceId);
     }
@@ -1227,6 +1243,13 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
         m_impl->console.merge(*input.diagnosticsSnapshot);
     }
 
+    if (std::isfinite(input.deltaSeconds) && input.deltaSeconds > 1e-5F &&
+        input.deltaSeconds < 2.0F) {
+        const double dt = static_cast<double>(input.deltaSeconds);
+        m_impl->smoothedFrameSeconds = (m_impl->smoothedFrameSeconds <= 0.0)
+                                           ? dt
+                                           : (m_impl->smoothedFrameSeconds * 0.90 + dt * 0.10);
+    }
     if (std::isfinite(input.appFrameMs) && input.appFrameMs >= 0.0) {
         m_impl->cpuHistory[m_impl->cpuHistoryOffset] = static_cast<float>(input.appFrameMs);
         m_impl->cpuHistoryOffset = (m_impl->cpuHistoryOffset + 1u) % kTimingHistoryLength;
@@ -1268,9 +1291,12 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
             } else if (event.key == platform::KeyCode::RightAlt) {
                 m_impl->modAltRight = event.pressed;
             }
-            const bool ctrlDown = m_impl->modCtrlLeft || m_impl->modCtrlRight;
-            const bool shiftDown = m_impl->modShiftLeft || m_impl->modShiftRight;
-            const bool altDown = m_impl->modAltLeft || m_impl->modAltRight;
+            const bool ctrlDown = m_impl->modCtrlLeft || m_impl->modCtrlRight ||
+                                  ((event.modifiers & platform::kKeyModCtrl) != 0u);
+            const bool shiftDown = m_impl->modShiftLeft || m_impl->modShiftRight ||
+                                   ((event.modifiers & platform::kKeyModShift) != 0u);
+            const bool altDown = m_impl->modAltLeft || m_impl->modAltRight ||
+                                 ((event.modifiers & platform::kKeyModAlt) != 0u);
             if (event.pressed && ctrlDown) {
                 if (event.key == platform::KeyCode::Z) {
                     if (shiftDown) {
@@ -1280,10 +1306,11 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     }
                 } else if (event.key == platform::KeyCode::Y) {
                     redoShortcutPressed = true;
-                } else if (event.key == platform::KeyCode::S) {
+                } else if (event.key == platform::KeyCode::S && !event.repeat) {
                     saveShortcutPressed = true;
                 }
-            } else if (event.pressed && !ctrlDown && !altDown && !currentlyRoaming) {
+            } else if (
+                event.pressed && !event.repeat && !ctrlDown && !altDown && !currentlyRoaming) {
                 if (event.key == platform::KeyCode::W) {
                     gizmoShortcutMode = GizmoMode::Translate;
                 } else if (event.key == platform::KeyCode::E) {
@@ -1292,9 +1319,9 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     gizmoShortcutMode = GizmoMode::Scale;
                 }
             }
-            io.AddKeyEvent(ImGuiMod_Ctrl, m_impl->modCtrlLeft || m_impl->modCtrlRight);
-            io.AddKeyEvent(ImGuiMod_Shift, m_impl->modShiftLeft || m_impl->modShiftRight);
-            io.AddKeyEvent(ImGuiMod_Alt, m_impl->modAltLeft || m_impl->modAltRight);
+            io.AddKeyEvent(ImGuiMod_Ctrl, ctrlDown);
+            io.AddKeyEvent(ImGuiMod_Shift, shiftDown);
+            io.AddKeyEvent(ImGuiMod_Alt, altDown);
             const ImGuiKey mapped = mapKeyCode(event.key);
             if (mapped != ImGuiKey_None) {
                 io.AddKeyEvent(mapped, event.pressed);
@@ -1432,6 +1459,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                 ImGui::MenuItem("Scene View", nullptr, &m_impl->prefs.panels.sceneView);
                 ImGui::MenuItem("Hierarchy", nullptr, &m_impl->prefs.panels.hierarchy);
                 ImGui::MenuItem("Inspector", nullptr, &m_impl->prefs.panels.inspector);
+                ImGui::MenuItem("Profiler Overlay", nullptr, &m_impl->prefs.panels.profilerOverlay);
                 ImGui::MenuItem("Renderer Info", nullptr, &m_impl->prefs.panels.rendererInfo);
                 ImGui::MenuItem("Console", nullptr, &m_impl->prefs.panels.console);
                 ImGui::Separator();
@@ -1502,9 +1530,12 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     ImGui::Image(ImTextureRef(texId), contentSize);
                     sceneViewHovered = ImGui::IsItemHovered();
 
-                    // Floating Gizmo mode toolbar at top-left of Scene View.
+                    // Floating Gizmo mode toolbar at top-right of Scene View (clear of top-left
+                    // Profiler overlay).
                     bool toolbarHovered = false;
-                    ImGui::SetCursorScreenPos(ImVec2(contentPos.x + 8.F, contentPos.y + 8.F));
+                    const float toolbarX =
+                        std::max(contentPos.x + 8.F, contentPos.x + contentSize.x - 220.F);
+                    ImGui::SetCursorScreenPos(ImVec2(toolbarX, contentPos.y + 8.F));
                     const auto drawModeBtn = [&](const char* label, GizmoMode mode) {
                         const bool active = (m_impl->gizmoMode == mode);
                         if (active) {
@@ -1525,6 +1556,181 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
                     drawModeBtn("Rotate (E)", GizmoMode::Rotate);
                     ImGui::SameLine(0.F, 4.F);
                     drawModeBtn("Scale (R)", GizmoMode::Scale);
+
+                    // Compact non-intrusive Profiler overlay at top-left of Scene View (§7).
+                    // Background & graph use ImDrawList so mouse picking/gizmo/roam pass through;
+                    // only explicit toggle/details buttons consume hits.
+                    if (m_impl->prefs.panels.profilerOverlay && contentSize.x >= 240.F &&
+                        contentSize.y >= 120.F) {
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        const bool expanded = m_impl->prefs.panels.profilerExpanded;
+                        const bool compactCard = contentSize.x < 520.F;
+                        const float cardW = expanded ? 276.F : (compactCard ? 228.F : 264.F);
+                        float cardH = compactCard ? 54.F : 46.F;
+
+                        struct NamedPassMs {
+                            const char* name;
+                            double ms;
+                        };
+                        std::vector<NamedPassMs> topPasses;
+                        if (expanded && input.gpuTimings.available) {
+                            const auto pushIf = [&](const char* name,
+                                                    const std::optional<double>& value) {
+                                if (value.has_value() && std::isfinite(*value)) {
+                                    topPasses.push_back(NamedPassMs{name, *value});
+                                }
+                            };
+                            pushIf("Shadow", input.gpuTimings.shadowMs);
+                            pushIf("Cull", input.gpuTimings.cullMs);
+                            pushIf("GBuffer", input.gpuTimings.geometryMs);
+                            pushIf("Lighting", input.gpuTimings.lightingMs);
+                            pushIf("Skybox", input.gpuTimings.skyboxMs);
+                            pushIf("Display", input.gpuTimings.displayMs);
+                            pushIf("Overlay", input.gpuTimings.overlayMs);
+                            std::ranges::sort(topPasses, [](const auto& a, const auto& b) {
+                                return a.ms > b.ms;
+                            });
+                            if (topPasses.size() > 3u) {
+                                topPasses.resize(3u);
+                            }
+                        }
+                        if (expanded) {
+                            cardH = 114.F + static_cast<float>(
+                                                std::max<std::size_t>(topPasses.size(), 1u)) *
+                                                16.F;
+                        }
+
+                        const ImVec2 cardMin(contentPos.x + 10.F, contentPos.y + 10.F);
+                        const ImVec2 cardMax(cardMin.x + cardW, cardMin.y + cardH);
+                        dl->AddRectFilled(cardMin, cardMax, IM_COL32(14, 17, 22, 188), 5.F);
+                        dl->AddRect(cardMin, cardMax, IM_COL32(72, 84, 102, 160), 5.F);
+
+                        const double fps =
+                            m_impl->smoothedFrameSeconds > 1e-5
+                                ? (1.0 / m_impl->smoothedFrameSeconds)
+                                : (input.deltaSeconds > 1e-5F
+                                       ? (1.0 / static_cast<double>(input.deltaSeconds))
+                                       : 0.0);
+                        char line1[128]{};
+                        std::snprintf(
+                            line1,
+                            sizeof(line1),
+                            "%.1f FPS | %ux%u",
+                            fps,
+                            input.viewport.width,
+                            input.viewport.height);
+                        char gpuBuf[48]{};
+                        if (input.gpuTimings.available && input.gpuTimings.totalGpuMs) {
+                            std::snprintf(
+                                gpuBuf, sizeof(gpuBuf), "%.2f ms", *input.gpuTimings.totalGpuMs);
+                        } else if (input.gpuTimings.available) {
+                            std::snprintf(gpuBuf, sizeof(gpuBuf), "waiting");
+                        } else {
+                            std::snprintf(gpuBuf, sizeof(gpuBuf), "n/a");
+                        }
+                        char line2[128]{};
+                        std::snprintf(
+                            line2, sizeof(line2), "CPU %.2f ms | GPU %s", input.appFrameMs, gpuBuf);
+
+                        dl->AddText(
+                            ImVec2(cardMin.x + 8.F, cardMin.y + 6.F),
+                            IM_COL32(235, 240, 248, 245),
+                            line1);
+                        dl->AddText(
+                            ImVec2(cardMin.x + 8.F, cardMin.y + 24.F),
+                            IM_COL32(182, 206, 232, 235),
+                            line2);
+
+                        // Explicit small button for expand/collapse only.
+                        ImGui::SetCursorScreenPos(ImVec2(cardMax.x - 26.F, cardMin.y + 5.F));
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18F, 0.22F, 0.29F, 0.85F));
+                        if (ImGui::SmallButton(expanded ? "-##prof" : "+##prof")) {
+                            m_impl->prefs.panels.profilerExpanded = !expanded;
+                        }
+                        toolbarHovered |= ImGui::IsItemHovered();
+                        ImGui::PopStyleColor();
+
+                        if (expanded) {
+                            char frameLine[96]{};
+                            if (input.gpuTimings.available && input.gpuTimings.totalGpuMs) {
+                                std::snprintf(
+                                    frameLine,
+                                    sizeof(frameLine),
+                                    "GPU Frame #%llu",
+                                    static_cast<unsigned long long>(input.gpuTimings.frameNumber));
+                            } else {
+                                std::snprintf(
+                                    frameLine, sizeof(frameLine), "GPU Frame: waiting...");
+                            }
+                            dl->AddText(
+                                ImVec2(cardMin.x + 8.F, cardMin.y + 44.F),
+                                IM_COL32(150, 168, 192, 220),
+                                frameLine);
+
+                            ImGui::SetCursorScreenPos(ImVec2(cardMax.x - 62.F, cardMin.y + 42.F));
+                            ImGui::PushStyleColor(
+                                ImGuiCol_Button, ImVec4(0.20F, 0.28F, 0.40F, 0.85F));
+                            if (ImGui::SmallButton("Details##prof")) {
+                                m_impl->prefs.panels.rendererInfo =
+                                    !m_impl->prefs.panels.rendererInfo;
+                            }
+                            toolbarHovered |= ImGui::IsItemHovered();
+                            ImGui::PopStyleColor();
+
+                            // Sparkline for recent GPU frame times (120-frame ring buffer).
+                            const ImVec2 graphMin(cardMin.x + 8.F, cardMin.y + 62.F);
+                            const ImVec2 graphMax(cardMax.x - 8.F, cardMin.y + 102.F);
+                            dl->AddRectFilled(graphMin, graphMax, IM_COL32(10, 12, 16, 175), 3.F);
+                            float maxMs = 16.67F;
+                            for (float v : m_impl->gpuHistory) {
+                                maxMs = std::max(maxMs, v);
+                            }
+                            const float graphW = graphMax.x - graphMin.x;
+                            const float graphH = graphMax.y - graphMin.y;
+                            ImVec2 prevPt{};
+                            bool hasPrev = false;
+                            for (std::size_t i = 0u; i < kTimingHistoryLength; ++i) {
+                                const std::size_t idx =
+                                    (m_impl->gpuHistoryOffset + i) % kTimingHistoryLength;
+                                const float val = m_impl->gpuHistory[idx];
+                                const float t = static_cast<float>(i) /
+                                                static_cast<float>(kTimingHistoryLength - 1u);
+                                const float normY = std::clamp(val / maxMs, 0.F, 1.F);
+                                const ImVec2 pt(
+                                    graphMin.x + t * graphW,
+                                    graphMax.y - normY * (graphH - 4.F) - 2.F);
+                                if (hasPrev) {
+                                    dl->AddLine(prevPt, pt, IM_COL32(95, 198, 245, 235), 1.4F);
+                                }
+                                prevPt = pt;
+                                hasPrev = true;
+                            }
+
+                            // Top 3 GPU passes by duration.
+                            float passY = cardMin.y + 108.F;
+                            if (topPasses.empty()) {
+                                dl->AddText(
+                                    ImVec2(cardMin.x + 8.F, passY),
+                                    IM_COL32(150, 160, 174, 210),
+                                    "Top Passes: waiting for GPU timestamps");
+                            } else {
+                                for (const auto& pass : topPasses) {
+                                    char passLine[128]{};
+                                    std::snprintf(
+                                        passLine,
+                                        sizeof(passLine),
+                                        "%.2f ms  %s",
+                                        pass.ms,
+                                        pass.name);
+                                    dl->AddText(
+                                        ImVec2(cardMin.x + 8.F, passY),
+                                        IM_COL32(212, 224, 240, 235),
+                                        passLine);
+                                    passY += 16.F;
+                                }
+                            }
+                        }
+                    }
 
                     // 3D Gizmo rendering & interaction + viewport Ray-OBB picking.
                     const ImVec2 mouse = ImGui::GetMousePos();
@@ -1769,10 +1975,24 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     if (decision.allowShortcuts && !decision.pureViewportMode && !actions.escapeConsumed) {
         if (saveShortcutPressed) {
             actions.requestSaveScene = true;
-        } else if (undoShortcutPressed && m_impl->history.canUndo()) {
-            actions.requestUndo = true;
-        } else if (redoShortcutPressed && m_impl->history.canRedo()) {
-            actions.requestRedo = true;
+        } else if (undoShortcutPressed) {
+            if (!m_impl->activeGizmoDrag &&
+                (!canDrawImGui || !ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+                static_cast<void>(m_impl->history.commitPreview());
+                static_cast<void>(m_impl->history.commitTransformPreview());
+            }
+            if (m_impl->history.canUndo()) {
+                actions.requestUndo = true;
+            }
+        } else if (redoShortcutPressed) {
+            if (!m_impl->activeGizmoDrag &&
+                (!canDrawImGui || !ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+                static_cast<void>(m_impl->history.commitPreview());
+                static_cast<void>(m_impl->history.commitTransformPreview());
+            }
+            if (m_impl->history.canRedo()) {
+                actions.requestRedo = true;
+            }
         } else if (gizmoShortcutMode && !m_impl->activeGizmoDrag) {
             m_impl->gizmoMode = *gizmoShortcutMode;
         }

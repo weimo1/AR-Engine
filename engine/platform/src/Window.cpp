@@ -169,8 +169,8 @@ struct Window::Impl {
     }
 
     static void
-    handleKey(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mods*/) noexcept {
-        if (action != GLFW_PRESS && action != GLFW_RELEASE) {
+    handleKey(GLFWwindow* window, int key, int /*scancode*/, int action, int mods) noexcept {
+        if (action != GLFW_PRESS && action != GLFW_RELEASE && action != GLFW_REPEAT) {
             return;
         }
         if (auto* impl = static_cast<Impl*>(glfwGetWindowUserPointer(window))) {
@@ -179,7 +179,17 @@ struct Window::Impl {
                 UiInputEvent event{};
                 event.kind = UiInputEvent::Kind::Key;
                 event.key = mapped;
-                event.pressed = (action == GLFW_PRESS);
+                event.pressed = (action != GLFW_RELEASE);
+                event.repeat = (action == GLFW_REPEAT);
+                if ((mods & GLFW_MOD_CONTROL) != 0) {
+                    event.modifiers |= kKeyModCtrl;
+                }
+                if ((mods & GLFW_MOD_SHIFT) != 0) {
+                    event.modifiers |= kKeyModShift;
+                }
+                if ((mods & GLFW_MOD_ALT) != 0) {
+                    event.modifiers |= kKeyModAlt;
+                }
                 impl->pushUiEvent(event);
             }
         }

@@ -39,7 +39,7 @@ INCLUDE_GLOBS = (
     "vcpkg-configuration.json",
     "cmake/**/*",
     "engine/**/*",
-    "examples/**/*",
+    "editor/**/*",
     "shaders/**/*",
     "tests/**/*",
     "scripts/compile_shader.py",

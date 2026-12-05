@@ -11,7 +11,7 @@
 | 现存痛点 | 实测代码位置 | 重构目标 |
 | --- | --- | --- |
 | **`RuntimeSession` 退化为上帝类** | [RuntimeSession.h](../../engine/runtime/include/runtime/RuntimeSession.h) 平铺 40+ 业务方法；`RuntimeSession.cpp` 达 ~1,440 行，把场景编辑、环境异步加载、输入分流、视口管理、帧提交与 UI 桥接全揉在一起 | 收缩 `RuntimeSession` 为极薄生命周期组合根，按状态归属拆分为三个独立协调器：**`SceneCoordinator`、`AssetCoordinator`、`FrameCoordinator`** |
-| **编辑器寄居示例目录且缺命令栈** | `examples/triangle/editor/` 混编在演示程序内；UI 直接调用零散 setter，尚未定型可撤销/可合并的编辑命令协议与 E3 拾取/E4 资产浏览器落点 | 升格为独立顶层 `editor/` 模块；建立基于稳定 `scene::NodeId` 的显式命令流、`UndoStack`（支持拖拽合并与事务分组）与只读版本快照订阅 |
+| **编辑器寄居示例目录且缺命令栈** | `editor/` 混编在演示程序内；UI 直接调用零散 setter，尚未定型可撤销/可合并的编辑命令协议与 E3 拾取/E4 资产浏览器落点 | 升格为独立顶层 `editor/` 模块；建立基于稳定 `scene::NodeId` 的显式命令流、`UndoStack`（支持拖拽合并与事务分组）与只读版本快照订阅 |
 | **跨模块边界残留旧 RHI 依赖** | `RuntimeSession.h` 直接包含 `rhi/Overlay.h`、`rhi/PresentationSpec.h`、`rhi/FrameTimings.h` 与旧 `rhi/RhiSession.h` | 清理一切旧 RHI 业务头依赖；UI 绘制值结构与多视图配置全部归口 `render`，`runtime` 只通过 `render` + `rhi::Device` 洁净接口编排 |
 
 ### 依赖边界与隔离契约（遵守 `00` 规范）
@@ -40,7 +40,7 @@ engine/runtime/
     ├── ObservationSettings.cpp     # 观测/机位/曝光预设读写（保留兼容）
     └── RuntimeSession.cpp          # 组合根：有序启动、失败回滚与逆序关闭
 
-editor/                             # 【Phase 6 迁离 examples/triangle/editor/ 升格顶层】
+editor/                             # 【Phase 6 迁离 editor/ 升格顶层】
 ├── CMakeLists.txt
 ├── app/
 │   ├── EditorApp.h/.cpp            # 应用主循环、ImGui 后端适配与 ImDrawData -> render::OverlayDrawList 翻译
@@ -239,7 +239,7 @@ public:
 | 切片 | 内容 | 清退旧代码 | 核心验收用例 |
 | --- | --- | --- | --- |
 | **P5c：拆解 `RuntimeSession` 为三大协调器** | 落地 `SceneCoordinator`（两阶段场景打开保旧）、`AssetCoordinator`（材质纹理替换闭合至权威持久化与撤销）、`FrameCoordinator`（`submit`/`present` 双裁决点与无死锁关闭） | **彻底删除** 1,440 行旧单体 `RuntimeSession.cpp` 残留逻辑与全部旧 `rhi/RhiSession.h` 业务转发 | `runtime-open-scene-fail-preserves-old-scene-and-undo`、`runtime-replace-texture-save-reopen-and-undo-in-flight`、`runtime-submit-ok-present-out-of-date-and-device-lost`、`runtime-deterministic-shutdown-full-inbox-no-deadlock` |
-| **P6a：独立顶层 `editor/` 与 `UndoStack`** | 将 `examples/triangle/editor/` 升格至顶层 `editor/`，落地 `EditorSelection`、`UndoStack`（拖拽合并 + `ScopedUndoTransaction`）与纯值 `OverlayDrawList`（逻辑 `OverlayTextureId`）桥接 | 清退 `examples/triangle/editor/` 临时目录，确保 `engine/` 零 ImGui 依赖、`editor/` 零 RHI 句柄 | `editor-undo-redo-merge-drag-and-save-reopen`、`editor-scene-switch-clears-undo-and-selection`、`editor-viewport-rapid-resize-stale-overlay-id-safe` |
+| **P6a：独立顶层 `editor/` 与 `UndoStack`** | 将 `editor/` 升格至顶层 `editor/`，落地 `EditorSelection`、`UndoStack`（拖拽合并 + `ScopedUndoTransaction`）与纯值 `OverlayDrawList`（逻辑 `OverlayTextureId`）桥接 | 清退 `editor/` 临时目录，确保 `engine/` 零 ImGui 依赖、`editor/` 零 RHI 句柄 | `editor-undo-redo-merge-drag-and-save-reopen`、`editor-scene-switch-clears-undo-and-selection`、`editor-viewport-rapid-resize-stale-overlay-id-safe` |
 | **P6b：E3 交互增强（拾取 + ImGuizmo）** | 接入双通道视口拾取（`core::Ray` + 带帧快照与三元组代数的 `rhi::ReadbackChannel` 异步 ID 拾取）与 ImGuizmo 变换控制 | — | `editor-ray-and-id-picking-parity`、`editor-pick-delete-a-reuse-slot-b-never-selects-b`、`editor-gizmo-transform-undo-redo` |
 | **P6c：E4 资产工作流（ContentBrowser + 缩略图）** | 落地 `ContentBrowserPanel`、多 `ViewDesc` 资产缩略图生成与拖拽实例化到场景 | — | `editor-content-browser-drag-instantiate-and-cancel` |
 

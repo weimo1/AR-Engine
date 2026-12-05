@@ -26,7 +26,7 @@ from build_checks import load_local_paths
 REPO = Path(__file__).resolve().parent.parent
 OUT = REPO / 'build'
 CONFIGS = {'debug': ['Debug'], 'release': ['RelWithDebInfo'], 'all': ['Debug', 'RelWithDebInfo']}
-SHADER_TARGET = 'ar_triangle_shaders'
+SHADER_TARGET = 'ar_engine_shaders'
 
 
 def run(argv: list[str], env: dict[str, str]) -> None:

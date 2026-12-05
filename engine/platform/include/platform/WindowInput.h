@@ -69,6 +69,10 @@ enum class MouseButton : std::uint8_t {
     Middle = 2,
 };
 
+inline constexpr std::uint8_t kKeyModCtrl = 1u << 0;
+inline constexpr std::uint8_t kKeyModShift = 1u << 1;
+inline constexpr std::uint8_t kKeyModAlt = 1u << 2;
+
 struct UiInputEvent {
     enum class Kind : std::uint8_t {
         Key,
@@ -83,6 +87,8 @@ struct UiInputEvent {
     KeyCode key = KeyCode::Unknown;
     MouseButton mouseButton = MouseButton::Left;
     bool pressed = false;
+    bool repeat = false;
+    std::uint8_t modifiers = 0u;
     std::uint32_t codepoint = 0u;
     double x = 0.0;
     double y = 0.0;

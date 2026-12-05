@@ -2,9 +2,11 @@
 
 修订 1，2026-11-26，architect 推荐设计。依赖 [E2a](E2a离屏视口与多纹理.md) 的视口和句柄；公共诊断与关闭见[架构接口与诊断](架构接口与诊断.md)。
 
+跨阶段的属性描述、编辑事务和交付顺序见[编辑器开发方案](编辑器开发方案.md)。
+
 ## 代码组织与设计模式
 
-建议仍编进 ar_engine，保持 main 作为组合入口。新增 examples/triangle/editor/，ImGui 依赖由应用 target 私有链接。已有 DebugPanel 的字体、输入和 draw-data 转换保留为可复用实现，按调用方拆文件。
+建议仍编进 ar_engine，保持 main 作为组合入口。新增 editor/，ImGui 依赖由应用 target 私有链接。已有 DebugPanel 的字体、输入和 draw-data 转换保留为可复用实现，按调用方拆文件。
 
 | 类型/文件（新增候选） | 职责与生命周期 |
 | --- | --- |

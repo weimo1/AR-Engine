@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-SOURCE_ROOTS = {"engine", "examples", "tests", "tools"}
+SOURCE_ROOTS = {"engine", "editor", "tests", "tools"}
 CPP_EXTENSIONS = {".h", ".hpp", ".cpp", ".cc", ".cxx"}
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
 HUNK = re.compile(r"^@@ .* \+(\d+)(?:,(\d+))? @@")

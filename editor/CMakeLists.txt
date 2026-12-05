@@ -1,22 +1,22 @@
 include(ArShaders)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
-set(triangle_runtime_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
-set(triangle_runtime_shader_dir "${triangle_runtime_dir}/shaders")
+set(editor_runtime_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+set(editor_runtime_shader_dir "${editor_runtime_dir}/shaders")
 
 ar_configure_shaders(
-    TARGET ar_triangle_shaders
+    TARGET ar_engine_shaders
     MANIFEST "${PROJECT_SOURCE_DIR}/shaders/shaders.json"
     SHADER_ROOT "${PROJECT_SOURCE_DIR}/shaders"
     BINDING_LIMITS "${PROJECT_SOURCE_DIR}/engine/rhi/src/vulkan/binding/SetBindingLimits.h"
     REFLECT_TARGET ar_shader_reflect
-    DEPLOY_DIR "${triangle_runtime_shader_dir}"
+    DEPLOY_DIR "${editor_runtime_shader_dir}"
     FOLDER "App"
 )
 
-set(triangle_showroom_source_dir "${PROJECT_SOURCE_DIR}/examples/triangle/content/showroom")
-set(triangle_showroom_deploy_dir "${triangle_runtime_dir}/content/showroom")
-set(triangle_showroom_text_files
+set(editor_showroom_source_dir "${PROJECT_SOURCE_DIR}/editor/content/showroom")
+set(editor_showroom_deploy_dir "${editor_runtime_dir}/content/showroom")
+set(editor_showroom_text_files
     LICENSE.txt
     scene.json
     assets/floor.gltf
@@ -33,68 +33,68 @@ set(triangle_showroom_text_files
     assets/roughness_4.gltf
     assets/wall.gltf
 )
-set(triangle_showroom_outputs)
-foreach(relative_file IN LISTS triangle_showroom_text_files)
-    set(source_file "${triangle_showroom_source_dir}/${relative_file}")
-    set(deployed_file "${triangle_showroom_deploy_dir}/${relative_file}")
+set(editor_showroom_outputs)
+foreach(relative_file IN LISTS editor_showroom_text_files)
+    set(source_file "${editor_showroom_source_dir}/${relative_file}")
+    set(deployed_file "${editor_showroom_deploy_dir}/${relative_file}")
     get_filename_component(deployed_parent "${deployed_file}" DIRECTORY)
     add_custom_command(OUTPUT "${deployed_file}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${deployed_parent}"
         COMMAND ${CMAKE_COMMAND} -E copy "${source_file}" "${deployed_file}"
         DEPENDS "${source_file}"
         VERBATIM)
-    list(APPEND triangle_showroom_outputs "${deployed_file}")
+    list(APPEND editor_showroom_outputs "${deployed_file}")
 endforeach()
-set(triangle_showroom_generator "${triangle_showroom_source_dir}/generate_assets.py")
-set(triangle_showroom_generated_assets
-    "${triangle_showroom_deploy_dir}/assets/unit_box.bin"
-    "${triangle_showroom_deploy_dir}/assets/unit_sphere.bin"
-    "${triangle_showroom_deploy_dir}/assets/white.png"
-    "${triangle_showroom_deploy_dir}/assets/floor_grid.png"
-    "${triangle_showroom_deploy_dir}/assets/studio_sky.hdr"
+set(editor_showroom_generator "${editor_showroom_source_dir}/generate_assets.py")
+set(editor_showroom_generated_assets
+    "${editor_showroom_deploy_dir}/assets/unit_box.bin"
+    "${editor_showroom_deploy_dir}/assets/unit_sphere.bin"
+    "${editor_showroom_deploy_dir}/assets/white.png"
+    "${editor_showroom_deploy_dir}/assets/floor_grid.png"
+    "${editor_showroom_deploy_dir}/assets/studio_sky.hdr"
 )
-add_custom_command(OUTPUT ${triangle_showroom_generated_assets}
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${triangle_showroom_deploy_dir}/assets"
-    COMMAND "${Python3_EXECUTABLE}" -B "${triangle_showroom_generator}"
-        --output-dir "${triangle_showroom_deploy_dir}/assets"
-    DEPENDS "${triangle_showroom_generator}"
+add_custom_command(OUTPUT ${editor_showroom_generated_assets}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${editor_showroom_deploy_dir}/assets"
+    COMMAND "${Python3_EXECUTABLE}" -B "${editor_showroom_generator}"
+        --output-dir "${editor_showroom_deploy_dir}/assets"
+    DEPENDS "${editor_showroom_generator}"
     VERBATIM)
-list(APPEND triangle_showroom_outputs ${triangle_showroom_generated_assets})
-set(ar_engine_package_source_dir "${PROJECT_SOURCE_DIR}/examples/triangle/content/package")
+list(APPEND editor_showroom_outputs ${editor_showroom_generated_assets})
+set(ar_engine_package_source_dir "${PROJECT_SOURCE_DIR}/editor/content/package")
 set(ar_engine_package_presets
     presets/showroom_default.json
     presets/showroom_closeup_metallic.json
 )
 foreach(relative_file IN LISTS ar_engine_package_presets)
     set(source_file "${ar_engine_package_source_dir}/${relative_file}")
-    set(deployed_file "${triangle_runtime_dir}/${relative_file}")
+    set(deployed_file "${editor_runtime_dir}/${relative_file}")
     get_filename_component(deployed_parent "${deployed_file}" DIRECTORY)
     add_custom_command(OUTPUT "${deployed_file}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${deployed_parent}"
         COMMAND ${CMAKE_COMMAND} -E copy "${source_file}" "${deployed_file}"
         DEPENDS "${source_file}"
         VERBATIM)
-    list(APPEND triangle_showroom_outputs "${deployed_file}")
+    list(APPEND editor_showroom_outputs "${deployed_file}")
 endforeach()
-add_custom_target(ar_engine_content DEPENDS ${triangle_showroom_outputs})
+add_custom_target(ar_engine_content DEPENDS ${editor_showroom_outputs})
 set_target_properties(ar_engine_content PROPERTIES FOLDER "App")
 
 add_executable(ar_engine
     main.cpp
     AppPaths.cpp
     BenchmarkRun.cpp
-    editor/EditorTypes.cpp
-    editor/EditorPreferences.cpp
-    editor/EditorCommandHistory.cpp
-    editor/SceneGizmo.cpp
-    editor/EditorShell.cpp
+    EditorTypes.cpp
+    EditorPreferences.cpp
+    EditorCommandHistory.cpp
+    SceneGizmo.cpp
+    EditorShell.cpp
 )
 find_package(Stb REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
-target_include_directories(ar_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(ar_engine PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(ar_engine SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
-add_dependencies(ar_engine ar_triangle_shaders ar_engine_content)
+add_dependencies(ar_engine ar_engine_shaders ar_engine_content)
 target_link_libraries(ar_engine PRIVATE ar_engine_lib imgui::imgui nlohmann_json::nlohmann_json)
 set_target_properties(ar_engine PROPERTIES
     FOLDER "App"

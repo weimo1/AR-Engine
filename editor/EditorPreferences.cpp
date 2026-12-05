@@ -181,7 +181,9 @@ EditorPreferencesLoadResult loadEditorPreferences(const fs::path& path) {
             !readPanelBool("hierarchy", prefs.panels.hierarchy) ||
             !readPanelBool("inspector", prefs.panels.inspector) ||
             !readPanelBool("renderer_info", prefs.panels.rendererInfo) ||
-            !readPanelBool("console", prefs.panels.console)) {
+            !readPanelBool("console", prefs.panels.console) ||
+            !readPanelBool("profiler_overlay", prefs.panels.profilerOverlay) ||
+            !readPanelBool("profiler_expanded", prefs.panels.profilerExpanded)) {
             result.warning = "invalid panel visibility flags; using factory defaults";
             return result;
         }
@@ -205,6 +207,8 @@ saveEditorPreferences(const fs::path& path, const EditorPreferences& preferences
              {"inspector", preferences.panels.inspector},
              {"renderer_info", preferences.panels.rendererInfo},
              {"console", preferences.panels.console},
+             {"profiler_overlay", preferences.panels.profilerOverlay},
+             {"profiler_expanded", preferences.panels.profilerExpanded},
          }},
     };
     return atomicWriteTextFile(path, root.dump(2) + "\n");

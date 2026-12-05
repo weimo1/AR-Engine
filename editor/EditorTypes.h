@@ -33,8 +33,10 @@ struct EditorPanelVisibility {
     bool sceneView = true;
     bool hierarchy = true;
     bool inspector = true;
-    bool rendererInfo = true;
+    bool rendererInfo = false;
     bool console = true;
+    bool profilerOverlay = true;
+    bool profilerExpanded = false;
 
     constexpr bool operator==(const EditorPanelVisibility&) const noexcept = default;
 };

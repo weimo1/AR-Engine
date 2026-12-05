@@ -113,7 +113,7 @@ add_subdirectory(engine/scene)
 add_subdirectory(engine/rhi)
 add_subdirectory(engine/render)
 add_subdirectory(engine/runtime)
-add_subdirectory(examples/triangle)
+add_subdirectory(editor)
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT ar_engine)
 
 if(AR_BUILD_TESTS)
