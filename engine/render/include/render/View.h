@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 
 #include "core/Bounds.h"
@@ -22,6 +23,35 @@ enum class DebugViewMode : std::uint32_t {
 
 inline constexpr std::uint32_t kDebugViewModeCount = 8u;
 
+enum class ToneMapMode : std::uint32_t {
+    ACES = 0u,
+    AgX = 1u,
+    Reinhard = 2u,
+    Neutral = 3u,
+};
+
+inline constexpr std::uint32_t kToneMapModeCount = 4u;
+
+struct PostProcessSettings {
+    bool bloomEnabled = false;
+    float bloomThreshold = 1.0F;
+    float bloomIntensity = 0.25F;
+    float bloomKnee = 0.5F;
+    std::uint32_t bloomMipCount = 5u;
+    bool fxaaEnabled = false;
+    ToneMapMode toneMapMode = ToneMapMode::ACES;
+
+    bool operator==(const PostProcessSettings&) const = default;
+};
+
+[[nodiscard]] inline bool isValidPostProcessSettings(const PostProcessSettings& s) noexcept {
+    return std::isfinite(s.bloomThreshold) && s.bloomThreshold >= 0.0F &&
+           std::isfinite(s.bloomIntensity) && s.bloomIntensity >= 0.0F &&
+           std::isfinite(s.bloomKnee) && s.bloomKnee >= 0.0F && s.bloomKnee <= 1.0F &&
+           s.bloomMipCount >= 1u && s.bloomMipCount <= 8u &&
+           static_cast<std::uint32_t>(s.toneMapMode) < kToneMapModeCount;
+}
+
 struct CameraData {
     glm::mat4 view{1.0F};
     glm::mat4 proj{1.0F};
@@ -42,6 +72,7 @@ struct RenderPipelineConfig {
     bool enableGpuCull = true;
     float exposureEV = 0.0F;
     DebugViewMode debugView = DebugViewMode::Final;
+    PostProcessSettings postProcess{};
 };
 
 struct RenderOutputTarget {

@@ -502,6 +502,26 @@
       "defines": {},
       "extra_flags": [],
       "product": false
+    },
+    {
+      "id": "render_bloom.frag",
+      "source": "render_bloom.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
+    },
+    {
+      "id": "render_fxaa.frag",
+      "source": "render_fxaa.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
     }
   ]
 }

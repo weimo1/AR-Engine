@@ -724,6 +724,34 @@ float RuntimeSession::activeExposureEV() const noexcept {
     return m_impl->frames.settings().exposureEV;
 }
 
+std::expected<void, core::Error>
+RuntimeSession::setPostProcess(const render::PostProcessSettings& settings) {
+    if (m_impl->closed || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render session"));
+    }
+    if (!m_impl->modern || !m_impl->config.query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "post-processing requires deferred lighting"));
+    }
+    if (!render::isValidPostProcessSettings(settings)) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "invalid post-processing settings"));
+    }
+    m_impl->frames.acceptPostProcess(settings);
+    return {};
+}
+
+render::PostProcessSettings RuntimeSession::activePostProcess() const noexcept {
+    return m_impl->frames.settings().postProcess;
+}
+
 std::expected<void, core::Error> RuntimeSession::setDebugView(rhi::DebugViewMode mode) {
     if (m_impl->closed || !m_impl->hasBackend()) {
         return std::unexpected(makeError(

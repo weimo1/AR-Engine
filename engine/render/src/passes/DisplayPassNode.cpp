@@ -79,8 +79,10 @@ RgTexture DisplayPass::addToGraph(
     RgTexture outputTarget) const {
     struct PassData {
         RgSampledTexture source{};
+        RgSampledTexture bloom{};
         RgSampledTexture depth{};
         bool hasSource = false;
+        bool hasBloom = false;
         bool hasDepth = false;
     };
 
@@ -89,6 +91,12 @@ RgTexture DisplayPass::addToGraph(
     const float exposureEV = view.config.exposureEV;
     const float nearPlane = view.camera.nearPlane;
     const float farPlane = view.camera.farPlane;
+    const std::uint32_t toneMapMode =
+        static_cast<std::uint32_t>(view.config.postProcess.toneMapMode);
+    const float bloomIntensity = (mode == DebugViewMode::Final &&
+                                  view.config.postProcess.bloomEnabled && inputs.bloom.valid())
+                                     ? view.config.postProcess.bloomIntensity
+                                     : 0.0F;
     const rhi::PipelineHandle pso = m_pipeline;
     const std::uint32_t samplerSlot = m_linearSamplerSlot;
 
@@ -104,6 +112,11 @@ RgTexture DisplayPass::addToGraph(
                 if (inputs.hdr.valid()) {
                     d.source = b.readTexture(inputs.hdr);
                     d.hasSource = true;
+                }
+                if (bloomIntensity > 0.0F && inputs.bloom.valid()) {
+                    d.bloom = b.readTexture(
+                        inputs.bloom, rhi::ImageAspect::Color, RgSubresourceRange::mip(0u));
+                    d.hasBloom = true;
                 }
                 break;
             case DebugViewMode::BaseColor:
@@ -163,8 +176,15 @@ RgTexture DisplayPass::addToGraph(
                 break;
             }
         },
-        [pso, samplerSlot, mode, encodeSrgb, exposureEV, nearPlane, farPlane](
-            RasterContext& ctx, const PassData& d) {
+        [pso,
+         samplerSlot,
+         mode,
+         encodeSrgb,
+         exposureEV,
+         nearPlane,
+         farPlane,
+         toneMapMode,
+         bloomIntensity](RasterContext& ctx, const PassData& d) {
             const rhi::Extent2D ext = ctx.renderExtent();
             gpu::RenderDisplayPushParams params{};
             params.sourceImageSlot =
@@ -179,6 +199,9 @@ RgTexture DisplayPass::addToGraph(
             params.cameraFar = farPlane;
             params.outputWidth = ext.width;
             params.outputHeight = ext.height;
+            params.bloomImageSlot = d.hasBloom ? ctx.sampledSlot(d.bloom) : 0u;
+            params.toneMapMode = toneMapMode;
+            params.bloomIntensity = bloomIntensity;
 
             ctx.bindPipeline(pso);
             ctx.pushConstants(params);

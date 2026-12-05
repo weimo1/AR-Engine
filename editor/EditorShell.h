@@ -61,6 +61,7 @@ struct EditorFrameInput {
     rhi::GpuFrameTimings gpuTimings{};
     render::StaticCamera activeCamera{};
     float activeExposureEV = 0.F;
+    render::PostProcessSettings activePostProcess{};
     render::DirectionalLight activeLight{};
     bool shadowsSupported = false;
     rhi::DebugViewMode activeViewMode = rhi::DebugViewMode::Final;
@@ -107,6 +108,7 @@ struct EditorFrameActions {
     bool sceneViewHovered = false;
     EditorSelection selection{};
     std::optional<float> requestedExposureEV;
+    std::optional<render::PostProcessSettings> requestedPostProcess;
     std::optional<render::DirectionalLight> requestedLight;
     std::optional<rhi::DebugViewMode> requestedViewMode;
     std::optional<rhi::SkySettings> requestedSkySettings;

@@ -1024,6 +1024,40 @@ struct EditorShell::Impl {
                 }
             }
 
+            if (ImGui::CollapsingHeader("Post-Processing", ImGuiTreeNodeFlags_DefaultOpen)) {
+                render::PostProcessSettings pp = input.activePostProcess;
+                bool ppChanged = false;
+                constexpr std::array<const char*, render::kToneMapModeCount> kToneMapLabels{
+                    "ACES Filmic", "AgX", "Reinhard", "Khronos PBR Neutral"};
+                int tmIdx = static_cast<int>(pp.toneMapMode);
+                if (ImGui::Combo(
+                        "Tone Mapping",
+                        &tmIdx,
+                        kToneMapLabels.data(),
+                        static_cast<int>(kToneMapLabels.size()))) {
+                    pp.toneMapMode = static_cast<render::ToneMapMode>(tmIdx);
+                    ppChanged = true;
+                }
+                ppChanged |= ImGui::Checkbox("Bloom (HDR Multi-Mip)", &pp.bloomEnabled);
+                if (pp.bloomEnabled) {
+                    ppChanged |= ImGui::SliderFloat(
+                        "Bloom Threshold", &pp.bloomThreshold, 0.0F, 5.0F, "%.2f");
+                    ppChanged |= ImGui::SliderFloat(
+                        "Bloom Intensity", &pp.bloomIntensity, 0.0F, 2.0F, "%.2f");
+                    ppChanged |=
+                        ImGui::SliderFloat("Bloom Knee", &pp.bloomKnee, 0.0F, 1.0F, "%.2f");
+                    int mips = static_cast<int>(pp.bloomMipCount);
+                    if (ImGui::SliderInt("Bloom Mips", &mips, 1, 7)) {
+                        pp.bloomMipCount = static_cast<std::uint32_t>(mips);
+                        ppChanged = true;
+                    }
+                }
+                ppChanged |= ImGui::Checkbox("FXAA (Edge Antialiasing)", &pp.fxaaEnabled);
+                if (ppChanged) {
+                    actions.requestedPostProcess = pp;
+                }
+            }
+
             ImGui::SeparatorText("Debug View (8 Channels)");
             constexpr std::array<const char*, rhi::kDebugViewModeCount> kViewLabels{
                 "Final (ACES HDR)",

@@ -1314,6 +1314,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             view.config.enableSkybox = enableSkybox;
             view.config.enableGpuCull = useGpuCull;
             view.config.exposureEV = params.exposureEV;
+            view.config.postProcess = params.postProcess;
             view.config.debugView = toRenderDebugView(params.debugView);
             view.config.enableOverlay = false;
 
@@ -1545,6 +1546,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         view.config.enableSkybox = enableSkybox;
         view.config.enableGpuCull = useGpuCull;
         view.config.exposureEV = params.exposureEV;
+        view.config.postProcess = params.postProcess;
         view.config.debugView = toRenderDebugView(params.debugView);
         view.config.enableOverlay = overlayInputs->has_value();
         if (overlayInputs->has_value()) {

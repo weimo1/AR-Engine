@@ -74,6 +74,7 @@ public:
 private:
     struct FormatOutputs {
         DisplayPass display;
+        FxaaPass fxaa;
         OverlayPass overlay;
         bool prepared = false;
     };
@@ -86,6 +87,7 @@ private:
     GBufferPass m_gbuffer;
     DeferredLightingPass m_lighting;
     SkyboxPass m_skybox;
+    BloomPass m_bloom;
     std::array<std::unique_ptr<FormatOutputs>, rhi::kFormatCount> m_outputs{};
     bool m_coreReady = false;
     bool m_indirect = false;

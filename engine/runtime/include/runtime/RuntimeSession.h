@@ -12,6 +12,7 @@
 #include "platform/Window.h"
 #include "platform/WindowInput.h"
 #include "render/StaticRenderInput.h"
+#include "render/View.h"
 #include "render/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
 #include "rhi/FrameOutput.h"
@@ -93,6 +94,9 @@ public:
     [[nodiscard]] bool shadowsAvailable() const noexcept;
     [[nodiscard]] std::expected<void, core::Error> setExposureEV(float exposureEV);
     [[nodiscard]] float activeExposureEV() const noexcept;
+    [[nodiscard]] std::expected<void, core::Error>
+    setPostProcess(const render::PostProcessSettings& settings);
+    [[nodiscard]] render::PostProcessSettings activePostProcess() const noexcept;
     [[nodiscard]] std::expected<void, core::Error> setDebugView(rhi::DebugViewMode mode);
     [[nodiscard]] rhi::DebugViewMode activeDebugView() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>

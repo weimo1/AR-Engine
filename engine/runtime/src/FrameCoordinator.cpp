@@ -114,6 +114,7 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
         params.camera = scenes.published().camera;
         params.lighting = scenes.published().lighting;
         params.exposureEV = m_settings.exposureEV;
+        params.postProcess = m_settings.postProcess;
         params.debugView = m_settings.debugView;
         params.outputMode = m_settings.outputMode;
         params.sky = assets.sky();

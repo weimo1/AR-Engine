@@ -84,6 +84,64 @@ vec3 filmAces(vec3 rec709) {
     return clamp(max(tone, vec3(0.0)) * ap1ToRec709, 0.0, 1.0);
 }
 
+vec3 toneMapAgX(vec3 color) {
+    // AgX inset -> sigmoid contrast -> outset (Troy Sobotka / Blender 4 approximation).
+    const mat3 agxInset = mat3(
+        vec3(0.84247906, 0.04232824, 0.04237565),
+        vec3(0.07843360, 0.87846864, 0.07843360),
+        vec3(0.07922375, 0.07916613, 0.87914297)
+    );
+    const mat3 agxOutset = mat3(
+        vec3( 1.19687900, -0.05289685, -0.05297163),
+        vec3(-0.09802088,  1.15190313, -0.09804345),
+        vec3(-0.09902974, -0.09896118,  1.15107367)
+    );
+    vec3 v = max(agxInset * max(color, vec3(0.0)), vec3(1e-10));
+    v = clamp((log2(v) + 12.47393) / (4.026069 + 12.47393), 0.0, 1.0);
+    vec3 v2 = v * v;
+    vec3 v4 = v2 * v2;
+    v = 15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232;
+    v = clamp(agxOutset * v, 0.0, 1.0);
+    return pow(v, vec3(2.2));
+}
+
+vec3 toneMapReinhard(vec3 color) {
+    vec3 c = max(color, vec3(0.0));
+    return c / (vec3(1.0) + c);
+}
+
+vec3 toneMapNeutral(vec3 color) {
+    // Khronos PBR Neutral tone mapper.
+    vec3 c = max(color, vec3(0.0));
+    const float startCompression = 0.8 - 0.04;
+    const float desaturation = 0.15;
+    float x = min(c.r, min(c.g, c.b));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    c -= offset;
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak < startCompression) {
+        return clamp(c, 0.0, 1.0);
+    }
+    const float d = 1.0 - startCompression;
+    float newPeak = 1.0 - d * d / (peak + d - startCompression);
+    c *= newPeak / peak;
+    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+    return clamp(mix(c, vec3(newPeak), g), 0.0, 1.0);
+}
+
+vec3 applyToneMap(vec3 linearHdr) {
+    if (pc.params.toneMapMode == 1u) {
+        return toneMapAgX(linearHdr);
+    }
+    if (pc.params.toneMapMode == 2u) {
+        return toneMapReinhard(linearHdr);
+    }
+    if (pc.params.toneMapMode == 3u) {
+        return toneMapNeutral(linearHdr);
+    }
+    return filmAces(linearHdr);
+}
+
 vec3 encodeOutput(vec3 linearRgb) {
     vec3 clamped = clamp(linearRgb, 0.0, 1.0);
     if (pc.params.encodeSrgb != 0u) {
@@ -101,10 +159,15 @@ void main() {
 
     if (pc.params.viewMode == 0u) {
         vec3 linearScene = arFetch2D(pc.params.sourceImageSlot, pixel, 0).rgb;
+        if (pc.params.bloomImageSlot != 0u && pc.params.bloomIntensity > 0.0) {
+            vec2 invSize = 1.0 / max(vec2(float(pc.params.outputWidth), float(pc.params.outputHeight)), vec2(1.0));
+            vec3 bloom = max(arSample2D(pc.params.bloomImageSlot, pc.params.samplerSlot, gl_FragCoord.xy * invSize).rgb, vec3(0.0));
+            linearScene += bloom * pc.params.bloomIntensity;
+        }
         if (all(equal(linearScene, vec3(0.0)))) {
             return;
         }
-        vec3 rgb = filmAces(linearScene * exp2(pc.params.exposureEV));
+        vec3 rgb = applyToneMap(linearScene * exp2(pc.params.exposureEV));
         displayColor.rgb = encodeOutput(rgb);
         return;
     }

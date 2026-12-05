@@ -10,6 +10,7 @@
 #include "core/Diagnostics.h"
 #include "core/Error.h"
 #include "render/StaticRenderInput.h"
+#include "render/View.h"
 #include "render/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
 #include "rhi/EnvironmentUpload.h"
@@ -31,6 +32,7 @@ struct FrameParams {
     std::optional<render::StaticCamera> camera{};
     rhi::DirectionalLightingState lighting{};
     float exposureEV = 0.F;
+    render::PostProcessSettings postProcess{};
     rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
     rhi::SceneOutputMode outputMode = rhi::SceneOutputMode::Direct;
     rhi::SkySettings sky{};

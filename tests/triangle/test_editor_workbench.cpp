@@ -10,6 +10,7 @@
 #include "editor/SceneGizmo.h"
 #include "editor/ThumbnailManager.h"
 #include "render/EnvironmentLighting.h"
+#include "render/RenderPasses.h"
 #include "runtime/RuntimeSession.h"
 #include "runtime/StaticSceneSession.h"
 
@@ -907,6 +908,7 @@ TEST_CASE(
         ar::rhi::FrameScreenshot directBaseline;
         ar::rhi::FrameScreenshot workbenchShot;
         ar::rhi::FrameScreenshot f11PureShot;
+        ar::rhi::FrameScreenshot postProcessShot;
         ar::rhi::ViewportRect sceneViewRect;
     };
 
@@ -1117,6 +1119,31 @@ TEST_CASE(
         CHECK(fs::is_regular_file(shellCfg.storageDirectory / "editor_prefs.json"));
         CHECK(fs::is_regular_file(shellCfg.storageDirectory / "editor_layout.ini"));
 
+        // 5. E1c Post-Processing: enable HDR multi-mip Bloom + FXAA + AgX tone mapping and verify
+        // visual delta vs baseline with zero validation errors.
+        ar::render::PostProcessSettings pp{};
+        pp.bloomEnabled = true;
+        pp.bloomThreshold = 0.6F;
+        pp.bloomIntensity = 0.35F;
+        pp.bloomKnee = 0.5F;
+        pp.bloomMipCount = 5u;
+        pp.fxaaEnabled = true;
+        pp.toneMapMode = ar::render::ToneMapMode::AgX;
+        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::Direct).has_value());
+        REQUIRE(session.setPostProcess(pp).has_value());
+        CHECK(session.activePostProcess() == pp);
+        REQUIRE(session.presentFrame(&out.postProcessShot, nullptr, true).has_value());
+        REQUIRE(out.postProcessShot.rgba.size() == out.directBaseline.rgba.size());
+        std::size_t ppChangedPixels = 0u;
+        for (std::size_t i = 0u; i < out.postProcessShot.rgba.size(); i += 4u) {
+            if (std::abs(
+                    static_cast<int>(out.postProcessShot.rgba[i]) -
+                    static_cast<int>(out.directBaseline.rgba[i])) > 4) {
+                ++ppChangedPixels;
+            }
+        }
+        CHECK(ppChangedPixels > 100u);
+
         const auto ended = session.close();
         CHECK(ended.resourcesReleased);
         CHECK(ended.diagnosticsComplete);
@@ -1168,6 +1195,24 @@ TEST_CASE(
         }
         CHECK(maxSceneDiff <= 2);
         CHECK(mismatchCount == 0u);
+
+        // Verify E1c Bloom + FXAA + AgX output parity between Set 1.3 and Heap 1.4.
+        REQUIRE(setResult.postProcessShot.rgba.size() == heapResult.postProcessShot.rgba.size());
+        int maxPpDiff = 0;
+        std::size_t ppMismatchCount = 0u;
+        for (std::size_t i = 0u; i < setResult.postProcessShot.rgba.size(); i += 4u) {
+            for (std::size_t c = 0u; c < 3u; ++c) {
+                const int diff = std::abs(
+                    static_cast<int>(setResult.postProcessShot.rgba[i + c]) -
+                    static_cast<int>(heapResult.postProcessShot.rgba[i + c]));
+                maxPpDiff = std::max(maxPpDiff, diff);
+                if (diff > 2) {
+                    ++ppMismatchCount;
+                }
+            }
+        }
+        CHECK(maxPpDiff <= 2);
+        CHECK(ppMismatchCount == 0u);
     }
 }
 
@@ -1933,5 +1978,28 @@ TEST_CASE(
         const auto delAct = shell.tick(makeKeyInput(ar::platform::KeyCode::Delete, 0u));
         REQUIRE(delAct.requestedDeleteNode.has_value());
         CHECK(*delAct.requestedDeleteNode == nodeB);
+    }
+
+    // 6. E1c PostProcessSettings validation and Bloom mip chain clamping (1x1, odd, large).
+    {
+        ar::render::PostProcessSettings defaults{};
+        CHECK(ar::render::isValidPostProcessSettings(defaults));
+        CHECK_FALSE(defaults.bloomEnabled);
+        CHECK_FALSE(defaults.fxaaEnabled);
+        CHECK(defaults.toneMapMode == ar::render::ToneMapMode::ACES);
+
+        auto bad = defaults;
+        bad.bloomThreshold = -0.1F;
+        CHECK_FALSE(ar::render::isValidPostProcessSettings(bad));
+        bad = defaults;
+        bad.bloomIntensity = std::numeric_limits<float>::quiet_NaN();
+        CHECK_FALSE(ar::render::isValidPostProcessSettings(bad));
+        bad = defaults;
+        bad.bloomMipCount = 0u;
+        CHECK_FALSE(ar::render::isValidPostProcessSettings(bad));
+
+        CHECK(ar::render::BloomPass::computeMipCount({1u, 1u}, 5u) == 1u);
+        CHECK(ar::render::BloomPass::computeMipCount({17u, 9u}, 5u) == 4u);
+        CHECK(ar::render::BloomPass::computeMipCount({1920u, 1080u}, 5u) == 5u);
     }
 }

@@ -429,6 +429,7 @@ int wmain(int argc, wchar_t** argv) {
                 editorInput.activeCamera =
                     (*session)->activeCamera().value_or(freeCamera->camera());
                 editorInput.activeExposureEV = (*session)->activeExposureEV();
+                editorInput.activePostProcess = (*session)->activePostProcess();
                 editorInput.activeLight = (*session)->activeDirectionalLight().value_or(
                     ar::render::defaultDirectionalLight());
                 editorInput.shadowsSupported = true;
@@ -461,6 +462,11 @@ int wmain(int argc, wchar_t** argv) {
 
                 if (actions.requestedExposureEV) {
                     if (auto ok = (*session)->setExposureEV(*actions.requestedExposureEV); !ok) {
+                        editorShell->setStatus(false, ok.error().message);
+                    }
+                }
+                if (actions.requestedPostProcess) {
+                    if (auto ok = (*session)->setPostProcess(*actions.requestedPostProcess); !ok) {
                         editorShell->setStatus(false, ok.error().message);
                     }
                 }

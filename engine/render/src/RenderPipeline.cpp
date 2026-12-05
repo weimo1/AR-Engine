@@ -34,8 +34,10 @@ std::expected<void, core::Error> RenderPipeline::prepareCore(PassPrepareContext&
           m_shadow.prepare(sharedCtx),
           m_gbuffer.prepare(sharedCtx),
           m_lighting.prepare(sharedCtx),
-          m_skybox.prepare(sharedCtx)}) {
+          m_skybox.prepare(sharedCtx),
+          m_bloom.prepare(sharedCtx)}) {
         if (!result) {
+            m_bloom.release(context.binding());
             m_skybox.release(context.binding());
             m_lighting.release(context.binding());
             m_gbuffer.release(context.binding());
@@ -71,8 +73,14 @@ RenderPipeline::prepare(PassPrepareContext& context, rhi::Format outputFormat) {
         out->display.release(context.binding());
         return std::unexpected(display.error());
     }
+    if (auto fxaa = out->fxaa.prepare(sharedCtx, outputFormat); !fxaa) {
+        out->fxaa.release(context.binding());
+        out->display.release(context.binding());
+        return std::unexpected(fxaa.error());
+    }
     if (auto overlay = out->overlay.prepare(sharedCtx, outputFormat); !overlay) {
         out->overlay.release(context.binding());
+        out->fxaa.release(context.binding());
         out->display.release(context.binding());
         return std::unexpected(overlay.error());
     }
@@ -91,10 +99,12 @@ void RenderPipeline::release(rhi::BindingSystem& binding) noexcept {
     for (auto& out : m_outputs) {
         if (out) {
             out->overlay.release(binding);
+            out->fxaa.release(binding);
             out->display.release(binding);
             out.reset();
         }
     }
+    m_bloom.release(binding);
     m_skybox.release(binding);
     m_lighting.release(binding);
     m_gbuffer.release(binding);
@@ -218,15 +228,40 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         result.hdr = *sky;
     }
 
+    RgTexture bloomTex{};
+    if (view.config.debugView == DebugViewMode::Final && view.config.postProcess.bloomEnabled &&
+        view.config.postProcess.bloomIntensity > 0.0F) {
+        auto bloom = m_bloom.addToGraph(graph, result.hdr, view.config.postProcess);
+        if (!bloom) {
+            return std::unexpected(bloom.error());
+        }
+        bloomTex = bloom->bloom;
+    }
+
     const DisplayPassInputs display{
         result.hdr,
+        bloomTex,
         gbuffer->baseColor,
         gbuffer->normal,
         gbuffer->material,
         gbuffer->depth,
         result.shadow,
         gbuffer->emissiveAo};
-    result.color = formatOut.display.addToGraph(graph, view, display, output);
+    if (view.config.debugView == DebugViewMode::Final && view.config.postProcess.fxaaEnabled) {
+        RgTextureDesc ldrDesc{};
+        ldrDesc.type = rhi::ImageType::Image2D;
+        ldrDesc.format = view.output.format;
+        ldrDesc.width = target->width;
+        ldrDesc.height = target->height;
+        ldrDesc.mipLevels = 1u;
+        ldrDesc.arrayLayers = 1u;
+        ldrDesc.samples = rhi::SampleCount::Count1;
+        const RgTexture displayLdr = graph.createTexture("PostProcess.DisplayLdr", ldrDesc);
+        const RgTexture ldrReady = formatOut.display.addToGraph(graph, view, display, displayLdr);
+        result.color = formatOut.fxaa.addToGraph(graph, ldrReady, output);
+    } else {
+        result.color = formatOut.display.addToGraph(graph, view, display, output);
+    }
     if (view.config.enableOverlay) {
         result.color = formatOut.overlay.addToGraph(
             graph, *inputs.overlay, result.color, false, view.output.isSrgbFormat);

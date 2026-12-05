@@ -32,9 +32,9 @@ AR_GPU_PUSH_STRUCT(ShadowCubePushParams) {
     ar_vec4 sampleDirAndPad;   // offset 32 (xyz = cubemap dir, w = unused)
 };
 
-// Production RenderGraph DisplayPass push parameters (48 bytes):
-// Supports HDR->FilmACES->sRGB plus all 8 DebugView modes while consuming only the active pass's
-// declared Bindless slots (enabling dead-pass culling of unused lighting/shadow branches).
+// Production RenderGraph DisplayPass push parameters (64 bytes):
+// Supports HDR->Bloom->ToneMap(ACES/AgX/Reinhard/Neutral)->sRGB plus all 8 DebugView modes while
+// consuming only the active pass's declared Bindless slots.
 AR_GPU_PUSH_STRUCT(RenderDisplayPushParams) {
     ar_uint sourceImageSlot;  // offset 0
     ar_uint depthImageSlot;   // offset 4
@@ -46,8 +46,12 @@ AR_GPU_PUSH_STRUCT(RenderDisplayPushParams) {
     ar_float cameraFar;       // offset 28
     ar_uint outputWidth;      // offset 32
     ar_uint outputHeight;     // offset 36
-    ar_uint pad0;             // offset 40
-    ar_uint pad1;             // offset 44
+    ar_uint bloomImageSlot;   // offset 40 (0 = disabled)
+    ar_uint toneMapMode;      // offset 44 (0=ACES, 1=AgX, 2=Reinhard, 3=Neutral)
+    ar_float bloomIntensity;  // offset 48
+    ar_uint pad0;             // offset 52
+    ar_uint pad1;             // offset 56
+    ar_uint pad2;             // offset 60
 };
 
 // Production RenderGraph OverlayPass push parameters (32 bytes):
@@ -78,11 +82,12 @@ AR_GPU_STATIC_ASSERT(offsetof(ShadowCubePushParams, refDepth) == 16u, "ShadowCub
 AR_GPU_STATIC_ASSERT(offsetof(ShadowCubePushParams, sampleDirAndPad) == 32u, "ShadowCubePushParams::sampleDirAndPad offset");
 
 AR_GPU_STATIC_ASSERT(std::is_trivially_copyable_v<RenderDisplayPushParams>, "RenderDisplayPushParams must be trivially copyable");
-AR_GPU_STATIC_ASSERT(sizeof(RenderDisplayPushParams) == 48u, "RenderDisplayPushParams size must be 48 bytes");
+AR_GPU_STATIC_ASSERT(sizeof(RenderDisplayPushParams) == 64u, "RenderDisplayPushParams size must be 64 bytes");
 AR_GPU_STATIC_ASSERT(sizeof(RenderDisplayPushParams) <= kMaxPushConstantsBytes, "RenderDisplayPushParams exceeds 128B budget");
 AR_GPU_STATIC_ASSERT(offsetof(RenderDisplayPushParams, sourceImageSlot) == 0u, "RenderDisplayPushParams::sourceImageSlot offset");
 AR_GPU_STATIC_ASSERT(offsetof(RenderDisplayPushParams, encodeSrgb) == 16u, "RenderDisplayPushParams::encodeSrgb offset");
 AR_GPU_STATIC_ASSERT(offsetof(RenderDisplayPushParams, outputWidth) == 32u, "RenderDisplayPushParams::outputWidth offset");
+AR_GPU_STATIC_ASSERT(offsetof(RenderDisplayPushParams, bloomIntensity) == 48u, "RenderDisplayPushParams::bloomIntensity offset");
 
 AR_GPU_STATIC_ASSERT(std::is_trivially_copyable_v<RenderOverlayPushParams>, "RenderOverlayPushParams must be trivially copyable");
 AR_GPU_STATIC_ASSERT(sizeof(RenderOverlayPushParams) == 32u, "RenderOverlayPushParams size must be 32 bytes");
@@ -188,6 +193,42 @@ AR_GPU_PUSH_STRUCT(RenderMipPushParams) {
 AR_GPU_STATIC_ASSERT(sizeof(RenderMipPushParams) == 16u, "RenderMipPushParams size");
 AR_GPU_STATIC_ASSERT(
     offsetof(RenderMipPushParams, destinationWidth) == 4u, "RenderMipPushParams width offset");
+#endif
+
+// Production HDR multi-mip Bloom push parameters (32 bytes):
+// mode 0 = prefilter+downsample (soft threshold), 1 = 13-tap downsample, 2 = 3x3 tent upsample.
+AR_GPU_PUSH_STRUCT(RenderBloomPushParams) {
+    ar_uint sourceSlot;
+    ar_uint samplerSlot;
+    ar_uint dstWidth;
+    ar_uint dstHeight;
+    ar_uint mode;
+    ar_float threshold;
+    ar_float knee;
+    ar_float filterRadius;
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(sizeof(RenderBloomPushParams) == 32u, "RenderBloomPushParams size");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderBloomPushParams, mode) == 16u, "RenderBloomPushParams mode offset");
+#endif
+
+// Production LDR FXAA 3.11 push parameters (32 bytes).
+AR_GPU_PUSH_STRUCT(RenderFxaaPushParams) {
+    ar_uint sourceSlot;
+    ar_uint samplerSlot;
+    ar_uint outputWidth;
+    ar_uint outputHeight;
+    ar_float contrastThreshold;
+    ar_float relativeThreshold;
+    ar_float subpixelQuality;
+    ar_uint pad0;
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(sizeof(RenderFxaaPushParams) == 32u, "RenderFxaaPushParams size");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderFxaaPushParams, contrastThreshold) == 16u,
+    "RenderFxaaPushParams contrast offset");
 #endif
 
 AR_SHARED_NAMESPACE_END

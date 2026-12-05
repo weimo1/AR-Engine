@@ -14,6 +14,7 @@ struct FrameBackend {
 };
 struct FrameSettings {
     float exposureEV = 0;
+    render::PostProcessSettings postProcess{};
     rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
     rhi::SceneOutputMode outputMode = rhi::SceneOutputMode::Direct;
 };
@@ -48,6 +49,9 @@ public:
     }
     void acceptExposure(float ev) noexcept {
         m_settings.exposureEV = ev;
+    }
+    void acceptPostProcess(const render::PostProcessSettings& settings) noexcept {
+        m_settings.postProcess = settings;
     }
     void acceptDebugView(rhi::DebugViewMode mode) noexcept {
         m_settings.debugView = mode;
