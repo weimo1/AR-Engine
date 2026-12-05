@@ -41,6 +41,7 @@ ALLOWED_SYSTEM_DLL_PREFIXES = (
     "imm32",
     "advapi32",
     "ole32",
+    "comdlg32",
     "msvcp140",
     "vcruntime140",
     "ucrtbase",
