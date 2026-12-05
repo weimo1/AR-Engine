@@ -1,0 +1,221 @@
+# T01–T60 已完成任务归档
+
+原队列在此编号区间实际有 59 项，未列 T42。下文保留当时目标、验收和结果，当前队列见 [项目总任务](../../../TASK.md)。
+
+- [x] T01 platform 模块与 GLFW 窗口：GLFW 3.4 已接入，隐藏窗口和 Vulkan 扩展查询通过，双配置各 51/51、零编译警告；`0de8052` 已补独立评审，无阻断项。
+  - 目标：vcpkg 加入 glfw3；新增 `engine/platform` 静态库（`ar_platform`），提供 Window：创建/销毁、事件轮询、关闭请求、帧缓冲尺寸、是否最小化、所需 instance 扩展列表。不含输入映射。
+  - 验收：CTest `platform-window-create`（创建隐藏窗口、轮询若干次、读取尺寸、销毁）；公开头检查通过；门禁全绿。
+- [x] T02 rhi 逻辑设备与 Validation：真实设备创建与释放、缺特性拒绝、选卡及 Validation 转发通过；双配置各 54/54、零编译警告，Debug 零 Validation 错误，独立评审无阻断项。
+  - 目标：在现有 instance 之上创建 surface 无关的逻辑 device：按 1.3 特性（dynamicRendering、synchronization2）选择物理设备，graphics 队列；Debug 配置启用 Validation 层和 debug messenger，消息转入 core 诊断。缺能力时返回明确错误，不强行运行。
+  - 验收：CTest `rhi-device-create`、`rhi-device-missing-feature`（fixture）；真实 GPU 用例加 CTest 标签 `gpu`；Validation 零错误；门禁全绿。
+- [x] T08 Vulkan 1.4 与 Descriptor Heap 设备验收：真机实际启用 Heap，限制和设备入口可用；保留 1.3 路径，双配置各 56/56、零编译告警，Debug 零 Validation 错误，独立复核通过。
+  - 目标：保留 Vulkan 1.3 路径。支持显式创建 Vulkan 1.4 设备，记录 Maintenance 5/6、Dynamic Rendering Local Read、Host Image Copy 的支持状态；显式启用 Descriptor Heap，核对对齐、大小、保留区和关键设备入口。
+  - 验收：`rhi-device-vulkan14-heap` 真机创建设备、启用扩展、读限制、关闭，Debug 零 Validation 错误；`rhi-device-enhanced-unavailable` fixture 验证缺 API 或扩展时明确拒绝。完整门禁与独立评审通过。Heap 写入、绑定与 Shader 读回在 P2 VMA 资源就绪后另验。
+- [x] T03 swapchain、帧循环与清屏示例：Vulkan 1.3 窗口路径以呈现 fence 回收两套帧上下文，真机清屏 60 帧；双配置各 57/57、零编译告警，Debug 同步检查零 Validation 错误，独立复审通过。
+  - 目标：surface、present 队列、swapchain；帧上下文（2 帧在途，fence/semaphore，不每帧 waitIdle）；新增可执行 `examples/triangle`（先只清屏），支持 `--frames N` 跑完退出。runtime 负责组合 platform + rhi。
+  - 验收：CTest `sample-clear-frames`（标签 `gpu`，跑 60 帧 exit 0，诊断里 Validation 错误数为 0）；门禁全绿。
+- [x] T04 Shader 构建与三角形：Vulkan 1.3 SPIR-V 编译验证通过，真机三角形呈现 60 帧，双配置各 59/59、零编译警告，Debug 零 Validation 错误，独立评审通过。
+  - 目标：CMake 用 glslc 把 `shaders/*.vert|frag` 编成 SPIR-V 并跑 spirv-val，产物进 `build/`；graphics pipeline（Dynamic Rendering）画一个顶点色三角形。
+  - 验收：CTest `shader-build`（产物存在且通过 spirv-val）、`sample-triangle-frames`（标签 `gpu`）；门禁全绿。
+- [x] T05 截图与像素验证：真机末帧 PNG 1280×720，中心和四角像素通过；双配置各 60/60、零编译警告，Debug 零 Validation 错误，独立评审通过。
+  - 目标：`--screenshot <path>` 在最后一帧回读 swapchain 图像写 PNG（stb_image_write）。
+  - 验收：CTest `sample-triangle-screenshot`（标签 `gpu`）：中心像素落在三角形内且非清屏色，四角为清屏色；门禁全绿。
+- [x] T06 resize、最小化与关闭：真机验证缩放重建、暂停恢复、截图尺寸及有序关闭，双配置各 61/61、零编译警告，Debug 零 Validation 错误，独立评审通过。
+  - 目标：swapchain 过期/尺寸变化时重建；最小化时暂停渲染不忙等；关闭时等待在途帧后按序释放。
+  - 验收：CTest `sample-resize`（标签 `gpu`，程序内改变窗口尺寸、最小化再恢复、继续出帧，Validation 零错误）；门禁全绿。
+- [x] T07 [人工] P1 里程碑验收：用户实跑示例，报告 `presented_frames=1141`，运行无异常。
+  - 用户运行 `examples/triangle` 看画面、拖动窗口；确认后在本页写出 P2a（Buffer/Image/VMA/上传）的任务。
+
+- [x] T09 VMA 与 Buffer：VMA 3.3.0 真机创建两种 Buffer，主机读写、范围与失效句柄、关闭回收通过；双配置各 62/62、零编译警告，Debug 零 Validation 错误，独立评审通过。
+  - 目标：按现有 vcpkg baseline 接入 VMA，由 RHI 持有设备级 allocator，提供类型化 Buffer 句柄及受控创建、释放。覆盖 host-visible 与 device-local 用途。
+  - 验收：`rhi-vma-buffer` 真机创建两种 Buffer，验证 host-visible 写读一致、过期句柄拒绝和按序关闭。GPU 标签，Debug 零 Validation 错误，完整门禁与独立评审通过。
+- [x] T10 Image 与 ImageView：真机验证 2D 图像、多个视图、错误销毁顺序及关闭回收；双配置各 63/63、零编译警告，Debug 零 Validation 错误，独立评审通过。
+  - 目标：用同一 allocator 创建最小 2D Image，按类型化句柄建立 view，并约束 Image 与 view 的释放顺序。
+  - 验收：`rhi-vma-image-view` 真机创建和释放，验证非法描述及存在 view 时禁止销毁 Image。GPU 标签，Debug 零 Validation 错误，完整门禁与独立评审通过。
+- [x] T11 Buffer 与 Image 上传：真机逐字节验证 Buffer、Image 和 Host-visible 直读；双配置各 64/64、零编译警告，Debug 同步 Validation 零错误，独立复审通过。
+  - 目标：使用图形队列上的 staging 传输，返回可轮询或等待的完成令牌。为最小调用方提供 Buffer 字节与 Image 像素的数值读回。
+  - 验收：`rhi-upload-readback` 在真机上传确定数据，经 GPU 复制后读回并逐字节比较，同时检查同步 Validation。GPU 标签，完整门禁与独立评审通过。
+- [x] T12 在途资源退役：真机验证在途释放、完成后槽位复用与会话关闭；双配置各 66/66、零编译警告，Debug 同步 Validation 零错误，独立评审通过。
+  - 目标：释放请求立即使 CPU 句柄失效。资源、staging 与槽位按最后一次相关提交完成回收。
+  - 验收：`rhi-resource-retirement` 受控测试验证完成前不回收，完成后旧句柄仍无效。GPU 用例 `rhi-upload-retirement` 验证在途上传释放及会话关闭。完整门禁与独立评审通过。
+- [x] T13 [人工] P2a 里程碑验收：用户实跑三角形样例，报告累计呈现 574 帧；核对 P2a 读回、退役和 P1 回归后，同意继续 P2b。
+  - 用户确认 P2a 的数值读回、资源退役和 P1 回归结果后，决定是否进入 P2b。
+
+
+- [x] T14 P2b 绑定设备与固定容量描述符表：8 个纹理槽、4 个 sampler 槽及默认资源真机验证通过，双配置各 68/68、零编译警告，DSH 独立评审通过。
+  - 目标：显式启用绑定能力，创建纹理和 sampler 表，初始化默认槽，拒绝超限。
+  - 验收：`rhi-set-binding-limits` 和 `rhi-set-binding-device`，完整门禁与独立评审通过。
+- [x] T15 材质索引采样与像素验证：真机四区像素和双 view 传输保护通过，双配置各 69/69、编译零警告，DSH 独立评审通过。
+  - 目标：在样例中用不同材质索引访问纹理和 sampler。
+  - 验收：`sample-set-binding-pixels` 真机读回，完整门禁与独立评审通过。
+- [x] T16 在途绑定与槽位退役：真机验证旧帧像素、槽位复用和传输恢复，诊断时序通过；双配置各 71/71、编译零警告，DSH 独立复审通过。
+  - 目标：立即拒绝旧句柄，最后使用完成后恢复默认映射并复用槽位。
+  - 验收：`rhi-set-binding-retirement` 和 `sample-set-binding-retirement`，完整门禁与独立评审通过。
+- [x] T17 [人工] P2b 里程碑验收：用户确认继续；绑定像素、退役及 P1/P2a 回归有本地双配置 71/71 和独立复审证据。
+  - 用户确认绑定样例的画面、数值读回、在途安全与 P1/P2a 回归结果。
+
+- [x] T18 固定测试场景与 CPU 视锥剔除参考：六平面与容量边界通过，32 字节对象布局经编译期验证，双配置各 72/72、零编译警告，DSH 独立复审通过。
+  - 目标：定义测试几何、包围球、固定视锥和 CPU 可见集合。
+  - 验收：`render-culling-reference` 覆盖内外、相交和容量边界。
+- [x] T19 Compute 剔除与有界命令生成：真机对照 CPU 可见集合、命令、计数与容量边界，双配置各 73/73、零编译警告，DSH 独立评审通过。
+  - 验收：`rhi-gpu-culling-reference` 真机对照 CPU 集合、计数与溢出。
+- [x] T20 间接绘制与像素验收：真机可见及零可见场景连续帧通过，双配置各 74/74、零编译警告，DSH 独立评审通过。
+  - 验收：`sample-gpu-driven-pixels` 覆盖可见几何、空集合和连续帧。
+- [x] T21 [人工] P3a 里程碑验收：展示真机画面及双配置结果后，用户同意继续开发。
+  - 用户确认 GPU 与 CPU 对照、实际画面及回归结果。
+
+### P3b 静态场景与资产
+
+技术方案见 [P3b](../../../openspec/changes/p3b-static-scene-assets/design.md)。
+
+- [x] T22 静态 glTF 和 PNG 资产加载：子目录外部 BIN/PNG、共享缓存和失败重试已验证；双配置各 75/75、零编译警告，DSH 委托评审 19/19 通过。
+  - 目标：用已选依赖生成可共享 CPU 数据，校验引用和数据范围。
+  - 验收：`assets-static-gltf` 核对几何、索引、像素、共享与坏输入恢复。
+- [x] T23 场景保存、重开与同步提取：双实例共享、保存重开、失败回滚及提取存活通过；双配置各 76/76、零编译警告，DSH 委托评审 14/14 通过。
+  - 目标：保存稳定对象标识、实例变换、相机及资产引用，通过 runtime 提取值数据。
+  - 验收：`scene-static-roundtrip` 核对实例独立、共享资产、提取有效期及失败回滚。
+- [x] T24 静态场景真机呈现：双实例纹理、保存重开和部分上传失败回滚重试通过；双配置各 77/77、零编译警告，DSH 委托评审 27/27 通过。
+  - 验收：`sample-static-scene-pixels` 验证双实例像素、保存重开一致性及 Debug Validation。
+- [x] T25 [人工] P3b 里程碑验收：用户查看真机画面及保存重开、回滚证据后确认继续。
+  - 用户确认实际画面、重开结果与回归证据。
+
+### P3c 材质与基础画面
+
+参见 [P3c 技术方案](../../../openspec/changes/p3c-materials-lighting/design.md)。
+
+- [x] T26 不透明 glTF 材质输入：默认值、显式因子、sRGB/线性通道与 P3b 兼容通过；双配置各 78/78，零编译警告，DSH 委托评审覆盖 17/17。
+  - 验收：`assets-opaque-material` 核对默认值、显式因子、贴图解释及 P3b 兼容。
+- [x] T27 GBuffer 与深度读回。真机验证 Reverse-Z 遮挡、材质与法线附件和视空间位置重建，双配置各 79/79、零编译警告，DSH 独立评审通过。
+  - 验收：`sample-gbuffer-probes` 核对基础颜色、法线、材质通道和近片遮挡。
+- [x] T28 延迟直接光与 HDR 转 SDR。真机验证 HDR 大于 1 且两档曝光读回相同，SDR 符合单次 sRGB 编码参考；双配置各 80/80、编译零警告，DSH 独立评审通过。
+  - 验收：`sample-hdr-lighting-probes` 对照光照、曝光和颜色编码参考。
+- [x] T29 环境光与子资源状态。真机验证常量能量、方向、粗糙度 mip 和失败回滚；双配置各 82/82、零编译警告，DSH 独立评审通过。
+  - 验收：`sample-ibl-probes` 核对立方体方向、Mip/layer 与环境取样。
+- [x] T30 [人工] P3c 里程碑验收。用户在收到同场景的直接光和环境光截图、材质探针与回归证据后回复“可以的继续”。双配置各 82/82，T29 独立评审通过。
+  - 用户确认展示画面、材质诊断视图及回归证据。
+
+### P4a 轻量 Render Graph
+
+参见 [P4a 技术方案](../../../openspec/changes/p4a-lightweight-render-graph/design.md)。
+
+- [x] T31 CPU 资源声明与计划。逐子资源同步、连续读取、丢弃覆盖和导入导出通过，双配置各 83/83，DSH 审查 14/14 通过。
+  - 验收：`render-graph-plan` 核对逐子资源状态、连续读取、丢弃覆盖、外部导入导出及无效声明。
+- [x] T32 Vulkan 单队列执行与 P3c 迁移。可选 Copy、提交后状态发布及帧槽隔离通过，原探针和 resize 双配置各 83/83，DSH 独立评审 15/15 通过。
+  - 验收：复跑 GBuffer、HDR/SDR、IBL 探针和 Graph resize，维持原容差并通过同步验证。
+- [x] T33 [人工] P4a 里程碑验收。用户确认展示结果。直接光和方向环境光截图与 P3c 的 SHA-256 分别一致，双配置各 83/83。
+  - 用户确认迁移前后展示结果与同步诊断证据。
+
+### 静态场景、Bindless 与 GPU 剔除整合
+
+参见 [整合设计](../../../openspec/changes/p4a-static-scene-gpu-driven/design.md)。
+
+- [x] T34 共享几何与实例、材质数据。双配置各 84/84，DSH 独立评审 17/17 通过。
+  - 验收：`render-static-scene-draw-data` 核对多网格范围、共享实例、材质引用与无效输入。
+- [x] T35 静态场景 Descriptor Set Bindless。双配置各 85/85，验证两材质、回滚和在途保护，DSH 独立评审 18/18 通过。
+  - 验收：核对材质槽位、颜色与数据贴图解释、脏槽位更新及在途保护。
+- [x] T36 GPU 剔除、Graph Buffer 同步与索引间接绘制。CPU/GPU 可见集合、GBuffer 与 PNG 一致，双配置各 86/86 零警告，DSH 独立评审 27/27 通过。
+  - 验收：`sample-static-scene-gpu-driven` 同场景对照 CPU 可见集合与像素，覆盖零可见和容量边界。
+
+### P5 Vulkan 1.4 Descriptor Heap 独立原型
+
+参见 [P5 第一批方案](../../../openspec/changes/p5-descriptor-heap/design.md)。保留 Vulkan 1.3 Descriptor Set 路径；先验证独立原型，通过后再进入第二批同场景 Set/Heap 对照。
+
+- [x] T37 Descriptor Heap 能力扩展、纯 CPU 布局规划与槽位生命周期。真机 RTX 4060（API 1.4.357）实际启用 Heap 并通过全字段规划，`rhi-descriptor-heap-layout` 与双配置 87/87 零告警通过，DSH 独立评审 15/15 PASS。
+  - 验收：`rhi-descriptor-heap-layout` 核对步长/对齐/保留区、溢出与超限拒绝、fixture 缺能力/缺 `vkCmdPushDataEXT` 拒绝及槽位退役复用。
+- [x] T38 Descriptor Heap 分配、写入、绑定与 Shader 数值读回。真机 RTX 4060（API 1.4.357）完成 VMA 对齐 Heap 分配、写入、绑定与 5 组采样数值读回（区分非零 linear 与默认 nearest），双配置 88/88 零告警、Sync Validation 零错误，DSH 独立评审 16/16 PASS。
+  - 验收：`rhi-descriptor-heap-readback`（标签 `gpu`）在真机验证对齐地址、默认槽、多纹理槽与 nearest/linear sampler 读回及 Debug Validation 零错误。
+- [x] T39 Descriptor Heap 在途槽位退役与底层图像保护。CPU 受控状态机与真机 RTX 4060（API 1.4.357）三阶段在途退役/底层图像保护/默认槽覆写/递增代数复用及有序关闭全过（106 assertions），双配置 89/89 零告警、Sync Validation 零错误，DSH 独立评审 11/11 PASS。
+  - 验收：`rhi-descriptor-heap-retirement` 验证旧句柄立即失效、在途完成前保护槽位与底层 Image、完成后覆写默认描述符并安全复用及有序关闭。
+- [x] T40 [人工] P5 第一批独立原型验收。用户核对 T37–T39 真机 RTX 4060（API 1.4.357）数值读回、在途退役保护与 Sync Validation 零错误证据后确认通过，双配置各 89/89。
+  - 用户确认真机数值读回、在途退役保护与 Validation 证据，决定进入 P5 第二批（同场景 Set/Heap 对照）。
+
+### 架构适度收口（每帧视图解耦与 render/rhi 边界归位）
+
+参见 [架构收口方案](../../../openspec/changes/render-rhi-boundary-cleanup/design.md)。在 P5 第二批与 P4b 之前完成边界收口，保持单 Vulkan 后端与既有像素容差不变。
+
+- [x] T41 每帧相机视图与静态场景解耦。新增 `rhi::FrameView`、`render::buildFrameView`、`RhiSession::setFrameView` 与 `RuntimeSession::setCamera`，间接路径双帧槽 128B UBO 每帧更新、不重传静态网格/贴图/SSBO（`staticSceneUploadCount == 1`）；`render-frame-view` 与 `sample-camera-view-update`（含直接/间接及 Debug Sync Validation）全过，双配置 91/91 零告警，DSH 独立评审 28/28 PASS。
+  - 验收：`render-frame-view`（CPU）与 `sample-camera-view-update`（标签 `gpu`）验证移动/旋转相机不重传静态网格、贴图与 SSBO（`staticSceneUploadCount == 1`），可见集合、Reverse-Z 深度、视图位置与复位像素正确，Debug Sync Validation 零错误。
+- [x] T42a 测试验证入口从 RhiSession 主头剥离。新增公开验证头 `rhi/RhiVerification.h` 承接 `verifyGpuCull`、`verifyDescriptorHeap`、`verifyDescriptorHeapRetirement` 及探针结果类型，主头仅保留私有友元转发；`header_rhi_verification` 独立编译探针与负向 concept 断言生效，双配置 91/91 零告警，DSH 独立评审 9/9 PASS。
+  - 验收：`verifyGpuCull`、`verifyDescriptorHeap`、`verifyDescriptorHeapRetirement` 及探针结果类型迁至 `rhi/RhiVerification.h`，`public-headers` 与全量用例通过。
+- [x] T42b 渲染管线规格与 RenderGraph Pass 编排归位 render。新增 `rhi/PresentationSpec.h` 与 `render/PresentationSpec.h/.cpp` 承接 GBuffer/HDR/Reverse-Z 格式与清屏值、Display push 打包、探针布局及半精度/深度解码，`Presentation.cpp`（1544→932 行）拆为 `Presentation.cpp`/`PresentationPasses.cpp`/`PresentationCapture.cpp`/`PresentationUtil.h` 并移除 RHI 硬编码与手工回退屏障；`render-presentation-spec`、`public-headers`（13/13）与全量真机渲染回归全过，双配置 92/92 零告警，DSH 独立评审 20/20 PASS。
+  - 验收：GBuffer/延迟光照/IBL 管线配置、探针解码与 Pass 声明由 `render` 驱动，`rhi` 收窄为设备、资源、绑定与执行原语，既有全部渲染回归维持原容差、零告警零 Validation 错误。
+- [x] T43 [人工] 架构收口里程碑验收。用户核对 T41–T42b 边界改动、双配置 92/92 零告警门禁与三轮 DSH 独立评审（28/28、9/9、20/20 PASS）证据后确认通过，决定进入 P5 第二批（同场景 Set/Heap 对照）。
+  - 用户确认模块边界、动态相机更新与全量回归证据后，进入 P5 第二批（同场景 Set/Heap 对照）与 P4b（方向光阴影与相机漫游）。
+
+### P5 第二批：同场景 Descriptor Set 与 Descriptor Heap 对照
+
+参见 [P5 第二批方案](../../../openspec/changes/p5-descriptor-heap-scene/design.md)。复用意既有 GLSL/SPIR-V 着色器，保持 1.3 Descriptor Set 基线不退化，在 1.4 `RequireProduct` 下全链路切换至 `VK_EXT_descriptor_heap` 并做同场景像素/探针/剔除等价对照。
+
+- [x] T44 HeapTable 扩展与直接 Bindless GBuffer Heap 路径：场景 Heap 扩至 269 图像/8 缓冲/4 采样器槽并接入直绘 Bindless GBuffer 与 `RequireProduct` 窗口失败映射，双配置各 94/94 零警告、RTX 4060 Set/Heap 探针与像素一致、Debug Sync Validation 零错误，DSH 独立评审 22/22 PASS。
+  - 验收：`rhi-descriptor-heap-scene-layout`（CPU，含布局、版本不足 vs. 1.4 缺 Heap 能力失败映射与窗口资源清理）与 `sample-static-scene-heap-gbuffer`（标签 `gpu`）验证 UBO/内部附件槽/多固定 Sampler 布局、`RequireProduct` 窗口呈现、同场景 Set vs. Heap GBuffer 探针与 PNG 一致、`setCamera` 零重传（`staticSceneUploadCount == 1`）及 Debug Sync Validation 零错误。
+- [x] T45 GPU-Driven 间接绘制与延迟光照/IBL/Display 全链路接入 Heap：无 DescriptorPool/Set/PipelineLayout 的 GPU-Driven 间接绘制与延迟光照/IBL/Display 全链路及外部槽安全更新协议已接入，双配置各 95/95 零警告、RTX 4060 非溢出对照/环境替换/Resize/溢出合法子集全部通过、Debug Sync Validation 零错误，DSH 独立评审 10/10 PASS。
+  - 验收：`sample-static-scene-heap-gpu-driven`（标签 `gpu`）验证同一场景下 1.3 Set 与 1.4 Heap 的非溢出可见集合/HDR/IBL 探针/SDR 输出一致、容量截断溢出各自满足合法子集与无越界、交换链 Resize 与运行期环境替换（`Constant`→回滚→`Directional`）无过期描述符、Debug Sync Validation 零错误。
+- [x] T46 `ar_triangle --descriptor-heap` 入口与端到端 Set/Heap 对照脚本：`ar_triangle` 接入 `--descriptor-heap` 与冲突参数拒绝，`sample-descriptor-heap-scene-parity` 端到端验证 Set/Heap 剔除、探针与整帧 PNG 完全一致及回滚不变、Debug Sync Validation 零错误，双配置各 96/96 零警告，DSH 独立评审 4/4 PASS。
+  - 验收：`sample-descriptor-heap-scene-parity`（标签 `gpu`）通过 `ar_triangle` 端到端对照 Set 与 `--descriptor-heap`（含 `--static-gpu-driven --hdr-lighting --ibl directional`）的可见性、探针与 PNG，且冲突/不支持组合显式拒绝、不静默回退。
+- [x] T47 [人工] P5 第二批（同场景 Set vs. Heap 对照）里程碑验收。受用户委托复跑三项真机用例，Set/Heap 及 Heap 环境回滚的 PNG 逐字节一致，可见 ID、探针和资源释放检查通过，Debug Sync Validation 零错误。T46 双配置各 96/96，零编译警告。
+  - 用户核对同场景 Set/Heap 画面、探针、剔除与 Resize/Validation 证据后，决定进入 P4b（方向光阴影与相机漫游）。
+
+### 前置加固：诊断截断与静态场景装载优化
+
+- [x] T48 错误摘要 UTF-8 码点截断、静态场景前置拓扑校验与 GPU-Driven 单次打包及资产去重：按 UTF-8 码点边界截断并计入省略号预算，抽离共享 `StaticMeshGeometry.h` 前置校验与几何级数扩容、间接路径复用 `packStaticSceneDrawData` 单次打包并传空逐 mesh 缓冲、单次 `open()` 去重资产引用；Debug 与 RelWithDebInfo 各 96/96 零警告通过，DSH 独立评审 9/9 PASS。
+  - 验收：`core-summary-truncated`（覆盖 511 ASCII + 中文与 508 ASCII + 中文边界零 U+FFFD）、`render-static-scene-draw-data`（覆盖不完整三角形/越界索引/短法线/非有限材质/退化网格拒绝与 64 小网格几何扩容）、`scene-static-roundtrip`（覆盖 128 实例资产去重与失败保留活动场景）及全量 96/96 双配置门禁通过。
+
+### 默认展示场景与启动（P4b 前置）
+
+参见 [默认展示场景方案](../../../openspec/changes/p4b-showroom-launch/design.md)。先落地自制材质展示室、EXE 相邻路径解析 `AppPaths` 与 VS F5 `--showroom` 入口，为后续 P4b 阴影/漫游与 P6–P7 面板/运行包提供统一验收场景。
+
+- [x] T49 应用路径解析 `AppPaths`、自制材质展示室资产与 CMake 增量部署：实现 `AppPaths` 与 `--showroom` 参数/冲突解析、纯文本自制展示室场景与 `generate_assets.py`（CMake 增量复制文本并生成 `.bin`/`.png` 与同步 `.spv` 到运行目录，配置 VS `--showroom`）；Debug 与 RelWithDebInfo 各 97/97 零警告通过，DSH 独立评审 29/29 PASS（注：`main.cpp` 接线与 F5 真实启动在 T50 兑现，当前 `ar_triangle --showroom` 仍返回退出码 2）。
+  - 验收：`app-paths-and-showroom-cli`（CPU）核对 EXE 相对路径、工作目录无关性、`--showroom` 参数冲突拒绝，以及 `StaticSceneSession` 加载展示室 `scene.json` 的实例 ID、共享网格与粗糙度/金属度递增序；`examples/triangle/CMakeLists.txt` 增量同步 `shaders/` 与 `content/showroom/` 并配置 `VS_DEBUGGER_COMMAND_ARGUMENTS "--showroom"`。
+- [x] T50 `ar_triangle --showroom` 启动接入与双路径出图验收：`main.cpp` 接入 `AppPaths` 与 `--showroom`、移除硬编码 `AR_TRIANGLE_SHADER_DIR`、补齐启动前资源路径校验与失败收尾，并新增真机 GPU 用例 `sample-showroom-launch`（独立工作目录 1.3 Set 与 1.4 `--descriptor-heap` 双路 PNG/探针等价、多材质校验、显式场景覆盖及冲突/缺失失败路径）；Debug 与 RelWithDebInfo 各 98/98 零警告通过，DSH 独立评审 6/6 PASS。
+  - 验收：`sample-showroom-launch`（标签 `gpu`）从独立工作目录运行 `ar_triangle --showroom`（1.3 Set 与 1.4 `--descriptor-heap`），核对两路 PNG/探针一致、多材质差异、显式场景覆盖与缺失资产/冲突开关失败，Debug Sync Validation 零错误。
+
+### P4b：方向光阴影与相机漫游
+
+参见 [P4b 技术方案](../../../openspec/changes/p4b-shadow-free-camera/design.md)。在展示室与小场景上建立单张场景包围盒正交 Shadow Map（独立于主相机可见性列表、Set/Heap 双路径等价）与自由相机漫游。
+
+- [x] T51 P4b 纯 CPU 契约与数学：`scene` 可选 `directional_light`（v1 兼容往返与校验）、`FrameView::viewToWorld` 4×4、`render::DirectionalShadow` 完整光相机与 `orthoRH_ZO` 公式及四象限优先级、`PresentationGraph` 阴影 Pass/Sync2 屏障、`platform::WindowInputTracker` 纯 CPU 状态机与 GLFW 窗口接线、`render::FreeCameraController` 零滚转收敛与往返；Debug 与 RelWithDebInfo 各 102/102 零警告通过，DSH 独立评审 33/33 PASS（注：RHI 阴影执行与相机接线分别在 T52/T53 落地，当前仅建立纯 CPU 契约且不改变既有基线行为）。
+  - 验收：`render-directional-shadow`、`render-free-camera`、`platform-input-state`（均为纯 CPU）与 `platform-window-input`（桌面窗口环境组）全过。
+- [x] T52 RHI 方向光阴影深度 Pass（Direct + 按 `maxDrawIndirectCount` 分批的独立全场景 Indirect）、`LightingFrame` 240B 双帧槽 UBO 延迟光照与 PCF 比较采样，同步打通 1.3 Set 与 1.4 Descriptor Heap（271 图像/10 缓冲/4 采样器槽）与 `setDirectionalLight`：实现独立全场景分批间接阴影命令、240B 双帧槽 UBO 与 3×3 PCF 比较采样、跨 Resize 持久阴影/UBO 资源、Set/Heap 零分叉映射、运行期 `setDirectionalLight`（零重传且未开阴影管线拒 `castShadows==true`）及球体掠射法线黑点回归修复；Debug 与 RelWithDebInfo 各 103/103 零警告通过，DSH 独立评审 `6fe7ddc6` PASS。
+  - 验收：更新 `rhi-descriptor-heap-scene-layout`（含分批逻辑），新增 `sample-directional-shadow-parity`（标签 `gpu`）核对 Direct/Indirect、Set/Heap、离屏投影、运行期换光、Resize 与 Debug Sync Validation 零错误。
+- [x] T53 `RuntimeSession` 输入/相机桥接、`ar_triangle` `--shadows` / `--shadow-resolution` / `--free-camera` 与展示室确定性漫游对照：`RuntimeSession` 暴露输入采样、隐藏窗口保护的 `setCursorMode` 与 `activeCamera`，`ar_triangle` 接通 `--shadows`/`--shadow-resolution`/`--free-camera` 并更新 VS F5 展示室启动参数，新增 `sample-free-camera-shadows`（展示室多步漫游、立柱移出主视锥落影保留、固定世界点受光、复位逐字节一致、Set/Heap 等价与 CLI 冲突检查）；Debug 与 RelWithDebInfo 各 104/104 零警告通过，DSH 独立评审 `40cbf446` PASS。
+  - 验收：`sample-free-camera-shadows`（标签 `gpu`）在展示室/确定性场景核对多步漫游位姿、固定世界点受光、离屏投影持续可见、`staticSceneUploadCount == 1`、Set/Heap 逐帧一致与非法开关拒绝，Debug Sync Validation 零错误。
+- [x] T54 [人工] P4b（展示室 + 方向光阴影 + 自由相机）里程碑验收：用户在本机 RTX 4060 可见窗口实跑展示室方向光阴影与自由漫游并确认“可以的”，配合 T51–T53 双配置 104/104 零警告及 DSH 独立评审全过，P4b 里程碑收口完成；后续按用户确认改为“开发期增量快测，里程碑统一双配置门禁 + DSH”。
+  - 用户在本地 RTX 4060 可见窗口下按 F5 进入展示室并分别以 1.3 Set 与 1.4 `--descriptor-heap` 实测实时方向光阴影与自由漫游，核对门禁与 DSH 评审证据后进入 P6–P7（ImGui 调试面板、四配置性能基准与独立运行包）。
+
+### P6：零参 `ar_engine`、6 通道调试视图、ImGui 面板与四配置性能基准
+
+参见 [P6 技术方案](../../../openspec/changes/p6-debug-ui-and-benchmark/design.md)。将主程序收口为零参数启动的 `ar_engine`（历史 P1–P5 模式开关拆至 `ar_sample_harness`），同步落地 6 通道调试视图、纯 ImGui Set/Heap 双路径 `OverlayDraw`、观察预设与 Set/Heap × CPU/GPU 剔除四配置基准体系。
+
+- [x] T55 P6 零参 `ar_engine`、6 通道调试视图、ImGui 面板、观察预设与四配置性能基准：主程序更名 `ar_engine` 零参启动并拆离 `ar_sample_harness`，接入 6 通道调试视图与 Set/Heap 双路径 `OverlayDraw`（Heap 外部槽 271、零传统描述符对象）、单一事件泵 UI 捕获隔离、`ObservationSettings` 原子预设往返、`vkCmdWriteTimestamp2` 非阻塞 GPU 计时、CPU AABB 剔除统一 `vkCmdDrawIndexedIndirectCount`、`PresentMode`（`Fifo/Mailbox/Immediate`）与 `--benchmark` JSON/CSV 导出；Debug 与 RelWithDebInfo 各 110/110（含 36 项 GPU + Sync Validation）零警告通过，RTX 4060 RelWithDebInfo 三档四配置实测 256/4096/16384 跨配置可见数完全一致（16,384 实例 CPU cull 0.421–0.542 ms vs GPU cull 0.202–0.205 ms，Set/Heap 总 GPU 耗时 4.73–4.99 ms 差异 <1%），DSH 独立评审 `2a6e2a2d` 77/77 PASS。
+  - 验收：`app-paths-and-showroom-cli`、`app-benchmark-run`、`platform-input-state`、`runtime-observation-settings`、`render-presentation-spec`、`render-graph-plan`、`render-static-scene-visibility`、`rhi-descriptor-heap-scene-layout` 及真机 `sample-showroom-launch`、`sample-free-camera-shadows`、`sample-debug-views-and-overlay`、`sample-four-config-benchmark-parity`、`sample-four-config-benchmark-export` 全绿，双配置 110/110 零警告、DSH 独立评审通过。
+- [x] T56 [人工] P6 里程碑验收：用户确认 P6 零参展示室、ImGui 调试面板与三档四配置基准实测表，批准推送 `7607dc9` 至远端（三项 GitHub Actions CI 全绿），确认进入 P7 独立运行包收口。
+  - 用户实操零参 F5 画面/面板交互并审阅 RTX 4060 三档四配置基准数据，决定进入 P7。
+
+### P7：独立运行包与毕业交付复现
+
+参见 [P7 技术方案](../../../openspec/changes/p7-standalone-package/design.md)。移除构建树输出路径硬编码，补齐 CMake `install(...)` 零第三方 DLL 绿色便携目录包与中文/空格/只读安装目录端到端验收。
+
+- [x] T57 P7 独立便携运行包与毕业交付复现：移除 `AR_ENGINE_OUTPUT_ROOT` 编译宏，`AppPaths` 落地 `--output` > `AR_ENGINE_OUTPUT_DIR` > 便携优先回退链（`<exeDir>/output` > `%LOCALAPPDATA%\AR Engine` > `%USERPROFILE%\AppData\Local\AR Engine` > `%TEMP%\AR Engine`）与写探针校验、Windows 控制台 UTF-8、预置预设只读回退及 `BenchmarkRun` `$USER_OUTPUT/` 展开与时间戳唯一 `runId`；新增 CMake `install(...)` 组装 38 文件/6.48 MB 零第三方 DLL 便携包（`ar_engine.exe` + 13 个产品 SPIR-V + 展示室/预设/基准/README）及真机 `sample-installed-package` 端到端验收；Debug 与 RelWithDebInfo 双配置各 111/111（含 37 项 `gpu`）零警告通过，DSH 独立评审 `e997caab` 24/24 PASS（含独立复跑 `check_installed_app.py` exit 0）。
+  - 验收：`app-paths-and-showroom-cli`、`app-benchmark-run` 与 `sample-installed-package`（`gpu`，中文+空格只读安装前缀、PE 导入表零第三方 DLL、Set/Heap PNG 一致、可重复基准导出与三类错误诊断）全绿，双配置 111/111 零警告、DSH 独立评审通过。
+
+### F0：第二阶段基础建设（Shader 工程、并发观测与层级场景）
+
+参见 [F0 技术方案](../../../openspec/changes/f0-engine-foundation/design.md)。在不破坏单 Vulkan 后端、1.3 Set / 1.4 Heap 双路径等价与独立运行包零第三方 DLL 约束的前提下，补齐 Shader 声明式构建与产物双身份、ADR-0007 依赖（Tracy / ImGui Docking / ImGuizmo）、`core::JobSystem` 与并发环形日志，以及层级 `ar_scene` 稳定 ID 与 v1→v2 迁移。
+
+- [x] T58 F0 第二阶段基础建设（F0-1 Shader 声明式构建 + F0-2 依赖/Tracy/线程池/环形日志 + F0-3 层级 `scene` 与实例级 `castShadows`）：新增 `shaders/shaders.json`（26 变体 / 13 产品）、`shaders/common/`、`scripts/compile_shader.py`（传递 `#include`、`logical_variant_id` vs `artifact_identity`、按 `$<CONFIG>` 隔离、事务式 `spirv-val` 后发布）与 `cmake/ArShaders.cmake` 并收口 T57 遗留三项 CLI/安装断言；`vcpkg.json` 接入 `tracy`/`imgui[docking-experimental]`/`imguizmo`，落地可选 `AR_ENABLE_TRACY`（OFF/ON 双验证 0 警告）、`core::JobSystem`（固定线程池/取消/有序关停/`workerCount==0` 同步模式）与线程安全 `DiagnosticSession` 内存环形缓冲；升级 `ar_scene` 为 EnTT 层级场景（保持不链接 `ar_assets`、`kMaxHierarchyDepth = 1024` 迭代求值、v1→v2 迁移与环/无效父拒绝），并端到端打通实例级 `MeshRenderer.castShadows`（Direct/Indirect × Set/Heap 全路径消费）；Debug 与 RelWithDebInfo 双配置全量门禁各 114/114（含 37 项 `gpu`）零警告通过，B1/B2/B3 修复后受影响双配置 7/7 及 `scene-hierarchy-and-migration` 连续 20/20 全绿，DSH 独立评审 `474963d8` PASS（独立复跑 Debug 20/20 通过）。
+  - 验收：`shader-build-pipeline`、`shader-build`、`core-job-system-and-log-ring`、`scene-hierarchy-and-migration`、`sample-directional-shadow-parity`、`sample-installed-package` 与全量双配置 114/114 零警告通过，DSH 独立评审 `PASS`。
+
+### E2：离屏视口与停靠式编辑器工作台
+
+参见 [E2 技术方案](../../../openspec/changes/e2-dockable-editor-shell/design.md)。先落地离屏 `ViewportResources`、64 逻辑/65 物理槽多纹理 `OverlayDraw`（Set/Heap 全等价、零重复 Gamma、在途安全退役），再落地单窗口 ImGui Docking 五大固定面板、`SceneOutline` 版本缓存、中文回退字体与 `F11` / `--pure-viewport` 纯画面模式。
+
+- [x] T59 E2 离屏视口与停靠式编辑器工作台（E2a + E2b）：拆分每代 `ViewportResources`（双帧槽深度/GBuffer/HDR/离屏 `ViewportColor` 与 Set 描述符池、`kMaxRetiredViewports = 2` 有界在途退役与 `Frame::boundViewport` 保活、场景管线动态 `Viewport`/`Scissor` 零重建），升级 `OverlayDraw` 与 `shaders/overlay.*` 至 64 逻辑 / 65 物理槽（Heap 271..335 槽、`kHeapTotalSceneImages = 336`、24B Push Constant 双位 sRGB 标志零重复 gamma、非法/过期 `OverlayTextureId` 在 acquire 前拒收不毒化会话），扩展 `PresentationGraph` 支持 `EditorViewport` 活跃与 `0×0` 折叠；在 `StaticSceneSession` / `RuntimeSession` 新增按 `(sceneGeneration, revision)` 缓存的 `sceneOutline()`、`findSceneNode()` 与无锁快照 `recentDiagnostics()`；在应用私有 `examples/triangle/editor/` 落地 `EditorShell`（单窗口 ImGui Docking、`msyh.ttc` 中文字体回退链、五大停靠面板、`EditorInputRouter` 右键漫游与首帧跳变抑制、原子写 `editor_prefs.json` / `editor_layout.ini`、`--pure-viewport` 与 `F11` 纯画面切换，移除旧 `DebugPanel`）；统一根 `build/` 双配置干净门禁 Debug 与 RelWithDebInfo 各 119/119（含 39 项 `gpu` + Sync Validation）零警告通过，DSH 独立评审 `1583633b` 一次 PASS（无阻断项，独立复跑 4 项代表用例全过）。
+  - 验收：`rhi-overlay-texture-registry`、`rhi-descriptor-heap-scene-layout`、`sample-offscreen-viewport-parity`（`gpu`）、`editor-input-routing`、`editor-layout-and-selection`、`sample-editor-workbench`（`gpu`）及既有展示室/安装包全量双配置 119/119 零警告通过，DSH 独立评审 `PASS`。
+
+### E1a：HDR 环境、确定性 IBL、Reverse-Z 天空盒、完整 PBR 材质与按效果 Pass 拆分
+
+参见 [E1a 技术方案](../../../openspec/changes/e1a-hdr-ibl-and-pbr-materials/design.md)。在 E2 冻结基线上收口三项架构复核改进，交付 Radiance `.hdr` 受控解码、确定性 CPU IBL 烘焙、48B 切线顶点与 128B 完整 PBR 材质、4 目标 GBuffer（`EmissiveAo` `RGBA16F`）、Reverse-Z 天空盒、异步环境加载与运行期材质编辑，并按《渲染 Pass 设计规范》完成全部既有与新增 Pass 的按效果目录拆分。
+
+- [x] T60 E1a HDR 环境、确定性 CPU IBL、Reverse-Z 天空盒、完整 PBR 材质、按效果 Pass 拆分与异步环境/材质编辑（E1a-0~E1a-3）：收口 E2 三项复核改进（`SceneOutline` 发布期预建并按 `outlineRevision` 窄化失效粒度、`EditorShell` Hierarchy 树缓存与 `buildFontAtlas` 上限修复、`Attachment` 下沉 `DeviceResources`）；新增 `EnvironmentAsset` 受控 `.hdr` 解码（原地校验与直读 `stb` 缓冲降采样、SHA-256 身份）、`TangentSpace` MikkTSpace 确定性切线拆点与完整 glTF PBR 提取（normal/emissive/occlusion/doubleSided/共享 `KHR_texture_transform`）、48B 顶点 / 128B 材质 / 256B `LightingFrameGpu` / 40B 探针及确定性可取消 CPU IBL 烘焙；升级 4 目标 GBuffer（`EmissiveAo`）、8 通道 Debug View、Set 256 槽 / Heap 339 槽、硬件 sRGB/UNORM 按用途视图、动态 `environmentSpecularMipCount`（1–8）Render Graph 契约、预乘 Alpha Reverse-Z `skybox.frag`（14 个产品 Shader，零 `DemoteToHelperInvocation` 依赖）与 `GpuFrameTimings::skyboxMs`，并按效果拆分 `engine/render/src/passes/*` 与 `engine/rhi/src/vulkan/passes/*`（含 RenderDoc 区域标签）；在 `RuntimeSession` 与 `EditorShell` 落地 `JobSystem` 异步环境请求/取消/回滚/关停汇合、内置 `studio_sky.hdr`、共享/单实例覆写材质编辑与 Sky/Material Inspector；统一根 `build/` 双配置干净门禁 Debug 与 RelWithDebInfo 各 122/122（含 40 项 `gpu` + Sync Validation）零警告通过，三项架构复核收口修复后受影响 8/8 双配置再通，DSH 独立评审终树 `f2d99d28` PASS（首轮 + 增量复核均独立复跑 4 项用例通过）。
+  - 验收：`assets-hdr-and-pbr-material`、`render-environment-bake`、`render-graph-plan`（含 3/6 层 mip 全覆盖）、`render-presentation-spec`、`rhi-descriptor-heap-scene-layout`、`runtime-observation-settings`、`editor-layout-and-selection`、`sample-skybox-and-pbr-parity`（`gpu`，Set/Heap + Sync Validation 含 6/3 层 mip、负缩放切线、双面法线、AO/Emissive/UV、天空盒、异步取消回滚与材质覆写）及既有展示室/安装包全量双配置 122/122 零警告通过，DSH 独立评审 `PASS`。
+

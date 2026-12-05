@@ -6,13 +6,15 @@
 
 ---
 
+开发者从 [RHI 封装与 Pass 开发接口](RHI封装与Pass开发接口.md) 进入，查看当前公开服务、具名资源声明建议及提交失败时的所有权。下文的基线审计保留原版本语境。
+
 ## 1. 现状审计与横向参考取舍
 
 ### 1.1 基线 `4daa1ce` 的 5 大结构病灶
 
 | 现存文件 | 实测问题 | 结构性危害 |
 | --- | --- | --- |
-| `RhiSession.h`（303 行）与 `RhiSession.cpp`（~2,832 行） | `QueryConfig` 塞满 `enableStaticScene`、`enableGBuffer`、`deferredLighting`、`staticIndirect`、`overlayShaders` 等业务开关；`RhiSession` 直接暴露 `replaceStaticScene`、`setDirectionalLighting`、`setExposureEV`、`setDebugView`、`replaceEnvironment`、`uploadOverlayFont` | RHI 沦为“全引擎上帝后端”，任何上层渲染特性变化都直接侵入 RHI 公开契约 |
+| `RhiSession.h`（303 行）与 `RhiSession.cpp`（~2,832 行，已于 T102 清退） | `QueryConfig` 塞满 `enableStaticScene`、`enableGBuffer`、`deferredLighting`、`staticIndirect`、`overlayShaders` 等业务开关；`RhiSession` 直接暴露 `replaceStaticScene`、`setDirectionalLighting`、`setExposureEV`、`setDebugView`、`replaceEnvironment`、`uploadOverlayFont` | RHI 沦为“全引擎上帝后端”，任何上层渲染特性变化都直接侵入 RHI 公开契约 |
 | [DescriptorHeapLayout.h](../../engine/rhi/src/vulkan/binding/DescriptorHeapLayout.h) | 硬编码 `kHeapSceneImageLimit`、`kHeapEnvironmentImageBase`、`kHeapShadowImageBase`、`kHeapOverlayFontImage`、`kHeapLightingBufferBase` 等业务槽位偏移 | 每新增一个 Pass（如 Bloom/GTAO/CSM），都必须手工修改 RHI 内部偏移算术，极易越界错位 |
 | `PresentationGraph.h` 与 `vulkan/passes/`（已于 P4c-2 清退） | RHI 定义了写死的 `PresentationImage` / `PresentationPass` 枚举并持有全部 6 个效果 Pass 的录制代码 | `ar_render` 失去执行权，RenderGraph 退化为静态枚举校验壳 |
 | [FrameTimings.h](../../engine/rhi/include/rhi/FrameTimings.h) | `GpuFrameTimings` 硬编码 `shadowMs`、`geometryMs`、`lightingMs`、`skyboxMs`、`displayMs`、`overlayMs` 字段 | RHI 强耦合具体渲染管线阶段，新增 Pass 无法自动接入 GPU 计时 |

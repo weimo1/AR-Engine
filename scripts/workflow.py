@@ -560,9 +560,6 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("check", "doctor", "commit-check", "install-hooks", "ci"):
         sub.add_parser(name)
-    prepare = sub.add_parser("review-prepare")
-    prepare.add_argument("--staged", action="store_true")
-    prepare.add_argument("--change")
     context_parser = sub.add_parser("context")
     context_parser.add_argument("change")
     derive_parser = sub.add_parser("derive")
@@ -579,10 +576,6 @@ def main() -> int:
         elif args.command == "derive":
             derive(change_dir(args.change))
             print(f"Derived specs: {args.change}")
-        elif args.command == "review-prepare":
-            import workflow_runtime
-            with workflow_runtime.operation_lock(ROOT):
-                prepare_review(scope="staged" if args.staged else "workspace", change=args.change)
         elif args.command == "review-check":
             review_check(args.packet.resolve(), args.report.resolve())
         else:
