@@ -1,6 +1,6 @@
 # 06 — `ar_runtime`（三大协调器）与独立 `editor`（工作台、命令与交互架构）
 
-版本：v1.0（严格遵循 [00-引擎抽象与封装规范](00-引擎抽象与封装规范.md)） · 更新：2026-11-28 · 上位总纲：[全引擎架构重塑总方案](全引擎架构重塑总方案.md) · 依赖基础：[01-core](01-core与内存并发.md)、[02-rhi](02-rhi六层架构.md)、[04-render](04-render与RenderGraph.md)、[05-scene与assets](05-scene与assets.md)
+版本：v1.0（严格遵循 [00-引擎抽象与封装规范](00-引擎抽象与封装规范.md)） · 更新：2026-11-28 · 上位总纲：[全引擎架构重塑总方案](../archive/2026-12-05/路线规划/全引擎架构重塑总方案.md) · 依赖基础：[01-core](01-core与内存并发.md)、[02-rhi](02-rhi六层架构.md)、[04-render](04-render与RenderGraph.md)、[05-scene与assets](05-scene与assets.md)
 
 本文是全引擎架构重塑的第 6 份（收官）分模块详细设计，覆盖跨模块组合层 [engine/runtime](../../engine/runtime/CMakeLists.txt)、窗口输入边界 [engine/platform](../../engine/platform/CMakeLists.txt) 与升格后的独立顶层编辑器模块 `editor/`。核心目标是：**拆解 1,440 行的 `RuntimeSession` 上帝类为薄门面 + 三大内聚协调器，建立单向命令流、基于稳定 ID 的 Undo/Redo 体系、无 ImGui 泄漏的 `OverlayPass` 桥接，以及完全确定性的帧边界发布与关闭收敛协议。**
 
@@ -76,7 +76,7 @@ editor/                             # 【Phase 6 迁离 editor/ 升格顶层】
 
 ### 3.2 `AssetCoordinator`：资产发布与“替换材质纹理”全链路闭环（含权威持久化与撤销）
 
-直接承接总纲 [跨模块发布边界](全引擎架构重塑总方案.md#跨模块发布边界)，明确**编辑范围（`SharedMaterial` vs `InstanceOverride`）、权威持久化提交点与 `UndoStack` 入栈时机**：
+直接承接总纲 [跨模块发布边界](../archive/2026-12-05/路线规划/全引擎架构重塑总方案.md#跨模块发布边界)，明确**编辑范围（`SharedMaterial` vs `InstanceOverride`）、权威持久化提交点与 `UndoStack` 入栈时机**：
 
 ```mermaid
 sequenceDiagram

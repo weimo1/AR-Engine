@@ -1,6 +1,6 @@
 # P2a 资源与上传
 
-按 [阶段路线](../../../docs/实施路线与阶段计划.md) 和 [VMA ADR](../../../docs/adr/0001-Vulkan内存分配采用VMA.md) 接入 Buffer、2D Image/ImageView、上传、完成查询及资源退役。Vulkan 1.3 为开发基线。Bindless、Descriptor Heap 写入和资产加载由后续阶段处理。
+按 [阶段路线](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md) 和 [VMA ADR](../../../docs/adr/0001-Vulkan内存分配采用VMA.md) 接入 Buffer、2D Image/ImageView、上传、完成查询及资源退役。Vulkan 1.3 为开发基线。Bindless、Descriptor Heap 写入和资产加载由后续阶段处理。
 
 <!-- AR:CONTRACT capability=engine-p2a-resources-upload -->
 ## Purpose

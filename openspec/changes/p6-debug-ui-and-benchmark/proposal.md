@@ -1,6 +1,6 @@
 # P6：主程序零参入口、6 通道调试视图、ImGui 面板与四配置性能基准
 
-依据 [实施路线与阶段计划](../../../docs/实施路线与阶段计划.md#毕业交付的五项技术方案)、[调试视图与观察设置](../../../docs/毕业交付/调试视图与观察设置.md)、[四配置性能基准](../../../docs/毕业交付/四配置性能基准.md) 与 [默认展示场景与启动](../../../docs/毕业交付/默认展示场景与启动.md)，本变更在不破坏单向依赖边界（`core ← rhi ← render`，`runtime` 组合）和 Vulkan 1.3 Set / 1.4 Descriptor Heap 等价契约的前提下，完成以下能力：
+依据 [实施路线与阶段计划](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md#毕业交付的五项技术方案)、[调试视图与观察设置](../../../docs/毕业交付/调试视图与观察设置.md)、[四配置性能基准](../../../docs/毕业交付/四配置性能基准.md) 与 [默认展示场景与启动](../../../docs/毕业交付/默认展示场景与启动.md)，本变更在不破坏单向依赖边界（`core ← rhi ← render`，`runtime` 组合）和 Vulkan 1.3 Set / 1.4 Descriptor Heap 等价契约的前提下，完成以下能力：
 
 1. **主程序零参启动与命名收口（`ar_engine`）**：将产品主程序更名为 `ar_engine` 并设为 VS 默认启动项目（清空启动参数），零参数直接进入完整展示室（GBuffer + Bindless + GPU-Driven + HDR + 定向 IBL + 2048 方向光阴影 + 自由相机漫游 + ImGui 面板）；历史 P1–P5 专项测试开关拆至 `TestSupport / ar_sample_harness`，保住既有全部回归。
 2. **6 通道调试视图与运行期观察设置**：支持 `Final`、`BaseColor`、`ViewNormal`、`MetallicRoughness`、`MainDepth`（Reverse-Z 按当前相机 `near/far` 线性化）、`ShadowDepth`（非比较采样器 1:1 居中预览，无阴影时不可用）；补齐运行期 `setExposureEV`、`setDebugView` 与具名 `ObservationSettings` 预设（版本、场景引用、相机、曝光、方向光与阴影开关、视图通道）原子读写与失败回滚。

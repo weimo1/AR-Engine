@@ -1,6 +1,6 @@
 # P2b Descriptor Set 资源绑定
 
-P2a 提供了上传和资源退役。本阶段按[实施路线](../../../docs/实施路线与阶段计划.md)实现 A 路径，在 Vulkan 1.3 开发基线上，用材质索引访问纹理和 sampler 数组。本阶段覆盖能力、默认资源、容量、索引和在途安全。Descriptor Heap、资产加载和通用材质系统留在既定后续阶段。
+P2a 提供了上传和资源退役。本阶段按[实施路线](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md)实现 A 路径，在 Vulkan 1.3 开发基线上，用材质索引访问纹理和 sampler 数组。本阶段覆盖能力、默认资源、容量、索引和在途安全。Descriptor Heap、资产加载和通用材质系统留在既定后续阶段。
 
 <!-- AR:CONTRACT capability=engine-p2b-set-bindless -->
 ## Purpose

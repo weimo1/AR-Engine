@@ -1,6 +1,6 @@
 # R3：全引擎架构重塑 Phase 3 — Shader 工程、单一真源 DTO 与值键 PSO 管线缓存
 
-依据 [全引擎架构重塑总方案](../../../docs/架构重塑/全引擎架构重塑总方案.md)、[03-shader与PSO管理](../../../docs/架构重塑/03-shader与PSO管理.md) 与 [渲染 Pass 设计规范](../../../docs/standards/渲染Pass设计规范.md)，本变更在 R2 冻结基线（`a772b85`）之上完成全引擎 Shader 编译反射管线、C++/GLSL 单一真源 DTO、完整 `ShaderLibrary` + `ShaderValidator`、规范化值键 `PipelineCache`、持久化 `DriverPipelineCache` 与开发期事务式热重载，并同步完成 R2 评估确认的 RHI 公开边界收口（格式能力查询、收回公开 `impl()`、子对象关闭契约与 `FrameDataSlice<T>`）。
+依据 [全引擎架构重塑总方案](../../../docs/archive/2026-12-05/路线规划/全引擎架构重塑总方案.md)、[03-shader与PSO管理](../../../docs/架构重塑/03-shader与PSO管理.md) 与 [渲染 Pass 设计规范](../../../docs/standards/渲染Pass设计规范.md)，本变更在 R2 冻结基线（`a772b85`）之上完成全引擎 Shader 编译反射管线、C++/GLSL 单一真源 DTO、完整 `ShaderLibrary` + `ShaderValidator`、规范化值键 `PipelineCache`、持久化 `DriverPipelineCache` 与开发期事务式热重载，并同步完成 R2 评估确认的 RHI 公开边界收口（格式能力查询、收回公开 `impl()`、子对象关闭契约与 `FrameDataSlice<T>`）。
 
 ## 范围与交付切片
 

@@ -23,6 +23,11 @@ StaticScene SHALL 持有场景修订、已确认修订及按组件合并的待�
 ### Requirement: 持久数据与模块边界
 
 变更批次 SHALL 不包含 EnTT、GPU 句柄或资产像素；NodeId、名称、父子及本地变换继续使用现有文件格式。批次消费状态 SHALL 不写入场景文件。T85 不宣称 Runtime 或 GPU 已按变更批次消费。
+
+#### Scenario: 公开头边界与场景文件格式隔离
+- **WHEN** 运行 public-headers 与 scene-hierarchy-and-migration 保存重开用例
+- **THEN** StaticScene 公开头不泄漏 EnTT/Vulkan/资产像素类型，保存后的 scene.json 仅保留稳定节点字段且不包含批次消费状态
+
 ### Requirement: Runtime 可重试增量提取
 
 Runtime SHALL 在打开成功后确认初始场景批次；编辑时仅根据待变化节点及明确受影响的材质节点构建新的渲染值，保留既有完整 StaticRenderInput 回调。下游拒绝时不替换活动输入、不确认批次，并按现有编辑接口回滚权威值；下次提取合并未确认变化。回调中重入打开或编辑 SHALL 拒绝，避免确认正在变化的版本。

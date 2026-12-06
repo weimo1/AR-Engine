@@ -1,6 +1,6 @@
 # P4b：方向光阴影与相机漫游
 
-依据 [实施路线与阶段计划](../../../docs/实施路线与阶段计划.md#毕业交付的五项技术方案)、[默认展示场景与启动](../../../docs/毕业交付/默认展示场景与启动.md)、[render 长期方案](../../../docs/modules/render/README.md#数据寿命与扩展边界)、[platform 长期方案](../../../docs/modules/platform/README.md) 与 [数学坐标与颜色规范](../../../docs/standards/数学坐标与颜色规范.md)，本变更在不破坏既有基线与单向依赖边界的前提下，完成世界空间方向光正交 Shadow Map（1.3 Set 与 1.4 Descriptor Heap 双路径等价）与自由相机漫游。
+依据 [实施路线与阶段计划](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md#毕业交付的五项技术方案)、[默认展示场景与启动](../../../docs/毕业交付/默认展示场景与启动.md)、[render 长期方案](../../../docs/modules/render/README.md#数据寿命与扩展边界)、[platform 长期方案](../../../docs/modules/platform/README.md) 与 [数学坐标与颜色规范](../../../docs/standards/数学坐标与颜色规范.md)，本变更在不破坏既有基线与单向依赖边界的前提下，完成世界空间方向光正交 Shadow Map（1.3 Set 与 1.4 Descriptor Heap 双路径等价）与自由相机漫游。
 
 非目标：不引入级联阴影（CSM）、点光/聚光阴影、ImGui 面板或 P6–P7 四配置基准框架。
 

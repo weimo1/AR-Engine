@@ -1,6 +1,6 @@
 # 05 — `ar_scene`（权威 ECS 场景）与 `ar_assets`（不可变资产与异步请求状态机）
 
-版本：v1.0（严格遵循修订后的 [00-引擎抽象与封装规范](00-引擎抽象与封装规范.md)） · 更新：2026-11-28 · 上位总纲：[全引擎架构重塑总方案](全引擎架构重塑总方案.md) · 依赖基础：[01-core](01-core与内存并发.md)、[04-render](04-render与RenderGraph.md)
+版本：v1.0（严格遵循修订后的 [00-引擎抽象与封装规范](00-引擎抽象与封装规范.md)） · 更新：2026-11-28 · 上位总纲：[全引擎架构重塑总方案](../archive/2026-12-05/路线规划/全引擎架构重塑总方案.md) · 依赖基础：[01-core](01-core与内存并发.md)、[04-render](04-render与RenderGraph.md)
 
 本文是全引擎架构重塑的第 5 份分模块详细设计，覆盖权威 CPU 场景模块（[engine/scene](../../engine/scene/CMakeLists.txt)）与不可变 CPU 资产模块（[engine/assets](../../engine/assets/CMakeLists.txt)）。
 

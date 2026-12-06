@@ -1,4 +1,4 @@
-<!-- Generated from proposal.md; source-sha256: 3ddba17b8ac9925aed52193b9397ab88ff1e7c8117038999616548afd5b72e61. Do not edit. -->
+<!-- Generated from proposal.md; source-sha256: 2b3a3963e3081381b83f446a548b37e208c8236cfd2b58b4c5651087fd048557. Do not edit. -->
 
 ## Purpose
 

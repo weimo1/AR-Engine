@@ -12,17 +12,17 @@
 
 C++23、Vulkan1.4、Windows/VS2026；CMake/MSBuild/CTest和vcpkg。Vulkan内存使用VMA，数学使用GLM，诊断使用spdlog，Shader采用GLSL→SPIR-V。全部已确认选型及范围见 [ADR](docs/adr/)。
 
-## 当前进度
+## 路线与当前任务
 
-P0 基础工程（core 诊断、rhi 能力查询、runtime 组合）已本地完成并有 49 个测试；尚无窗口和画面。当前进入 P1 首个画面，实时进度见 [项目总任务](TASK.md)。
+整体目标、阶段顺序和长期方向见 [开发路线](docs/开发路线.md)，当前任务与验证结果见 [TASK](TASK.md)。README 不重复维护进度。旧路线与确认记录见 [历史归档](docs/archive/README.md)。
 
 ## 代码组织
 
 | 位置 | 职责 |
 | --- | --- |
-| engine/core、rhi、runtime | P0基础能力、图形底层与模块组合 |
-| engine/platform、assets、scene、render | 后续窗口、资产、场景及渲染模块，随实际功能建立 |
-| editor、examples | 后续独立编辑器与渲染示例 |
+| engine/core、rhi、runtime | 基础原语、Vulkan 底层与运行会话协调 |
+| engine/platform、assets、scene、render | 窗口输入、资产版本、场景权威数据、Render Graph 与效果 Pass |
+| editor、examples | 编辑器应用、内容与保留的示例 |
 | tools/probe、tests、cmake | 诊断探针、引擎测试及构建配置 |
 | docs、openspec | 项目依据、规范和当前能力的方案/验收/任务 |
 | scripts、workflow、.agents | 已有AI工作流实现、策略和技能 |

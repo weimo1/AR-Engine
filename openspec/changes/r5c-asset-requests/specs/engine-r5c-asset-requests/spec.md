@@ -1,4 +1,4 @@
-<!-- Generated from proposal.md; source-sha256: 3a7daf90c309ebad1ed8a4d5d04281f8b2809220fb7cfe2a3bf14df3ba85497d. Do not edit. -->
+<!-- Generated from proposal.md; source-sha256: 30dc8963eb55d14d2d9246c5be09a2bce5d6157ca896f2478ef21460320e8e2a. Do not edit. -->
 
 ## Purpose
 
@@ -25,6 +25,11 @@ AssetRequests SHALL 按固定根、模式和规范路径共享未完成且未取
 ### Requirement: 路径与关闭
 
 请求 SHALL 复用同步加载器的根约束，拒绝越根及非 glTF 引用。服务仅 owner 线程使用，每作业私有解码器；JobSystem 必须后销毁。关闭 SHALL 取消并等待已接受工作而不依赖 pump，关闭后拒绝请求、旧句柄失效，外部 CPU 结果继续有效。
+
+#### Scenario: 越根拒绝与关闭排空
+- **WHEN** 运行 assets-static-gltf 中的越根路径与服务关闭用例
+- **THEN** 越根或非 glTF 请求返回结构化错误；close() 无需 pump 即可取消并等待在途作业完成，关闭后新请求被拒、旧句柄失效且已交付的外部 CPU 结果保持有效
+
 ### Requirement: 独立资产与版本发布
 
 AssetImporter SHALL 复用现有解码器产出独立几何、材质引用、纹理和环境数据；材质不内嵌像素，颜色用途随引用表达。AssetStore SHALL 在固定根内发布依赖闭包的不可变版本，expectedRevision 拒绝迟到候选，全部准备成功才替换当前版本，失败保旧且旧快照保持有效。

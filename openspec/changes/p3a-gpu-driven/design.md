@@ -2,7 +2,7 @@
 
 ## 状态与依据
 
-本页是待实现方案。P2b 已通过本地验证和独立复审。P3a 的范围及验收以 [proposal](proposal.md) 为准。采用 [模块设计模板](../../../docs/modules/模块设计模板.md) 的结构，沿用[实施路线](../../../docs/实施路线与阶段计划.md)、[数学规范](../../../docs/standards/数学坐标与颜色规范.md)和 [GLSL／SPIR-V ADR](../../../docs/adr/0002-Shader采用GLSL与SPIR-V.md)。
+本页是待实现方案。P2b 已通过本地验证和独立复审。P3a 的范围及验收以 [proposal](proposal.md) 为准。采用 [模块设计模板](../../../docs/modules/模块设计模板.md) 的结构，沿用[实施路线](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md)、[数学规范](../../../docs/standards/数学坐标与颜色规范.md)和 [GLSL／SPIR-V ADR](../../../docs/adr/0002-Shader采用GLSL与SPIR-V.md)。
 
 ## 职责与非目标
 

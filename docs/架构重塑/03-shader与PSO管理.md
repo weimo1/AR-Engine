@@ -1,6 +1,6 @@
 # 03 — Shader 工程、单一真源 DTO 与 PSO 管线缓存架构
 
-版本：v1.0（模块设计草案） · 更新：2026-11-28 · 上位总纲：[全引擎架构重塑总方案](全引擎架构重塑总方案.md) · 依赖基础：[01-core与内存并发](01-core与内存并发.md)、[02-rhi六层架构](02-rhi六层架构.md)
+版本：v1.0（模块设计草案） · 更新：2026-11-28 · 上位总纲：[全引擎架构重塑总方案](../archive/2026-12-05/路线规划/全引擎架构重塑总方案.md) · 依赖基础：[01-core与内存并发](01-core与内存并发.md)、[02-rhi六层架构](02-rhi六层架构.md)
 
 本文是全引擎架构重塑的第 3 份分模块详细设计，面向 Shader 编译管线（[shaders/](../../shaders/shaders.json)、[ArShaders.cmake](../../cmake/ArShaders.cmake)）与 RHI Layer 5（`ShaderLibrary`、`PipelineCache`、`DriverPipelineCache`）进行工程级收口。核心目标是：**消除 CPU/GLSL 双份结构漂移、彻底废除 `PipelineKind` 硬编码枚举与手工加载 `.spv` 字节、建立规范化值键 PSO 缓存与驱动级磁盘缓存，并为 1.3 Set / 1.4 Heap 双绑定及开发期无闪退热重载打通全链路。**
 

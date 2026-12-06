@@ -2,7 +2,7 @@
 
 ## 状态与依据
 
-沿用 [已确认的延迟 PBR 架构](../../../docs/总体架构与技术路线.md)、[数学与颜色规范](../../../docs/standards/数学坐标与颜色规范.md)和 [P3b 呈现方案](../p3b-static-scene-assets/design.md)。本批验收由[提案](proposal.md)维护。下面的类型名和附件格式是首版实现选择，尚未做设备验证。
+沿用 [已确认的延迟 PBR 架构](../../../docs/archive/2026-12-05/路线规划/总体架构与技术路线.md)、[数学与颜色规范](../../../docs/standards/数学坐标与颜色规范.md)和 [P3b 呈现方案](../p3b-static-scene-assets/design.md)。本批验收由[提案](proposal.md)维护。下面的类型名和附件格式是首版实现选择，尚未做设备验证。
 
 ## 职责与依赖
 

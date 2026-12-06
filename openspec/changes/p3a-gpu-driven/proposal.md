@@ -1,6 +1,6 @@
 # P3a 最小 GPU Driven
 
-按[实施路线](../../../docs/实施路线与阶段计划.md)实现固定测试场景的 Compute 剔除与 GPU 生成间接绘制。资产导入、遮挡剔除和性能目标留待后续阶段。
+按[实施路线](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md)实现固定测试场景的 Compute 剔除与 GPU 生成间接绘制。资产导入、遮挡剔除和性能目标留待后续阶段。
 
 <!-- AR:CONTRACT capability=engine-p3a-gpu-driven -->
 ## Purpose

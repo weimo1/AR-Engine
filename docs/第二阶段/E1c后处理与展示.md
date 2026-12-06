@@ -1,18 +1,23 @@
 # E1c 后处理与 FeatureTest 展示
 
-修订 1，2026-11-26，architect 推荐设计。依赖 [E1a](E1a环境与材质.md)、[E1b](E1b透明与多光源.md) 的线性 HDR 和材质，观测与退出沿用[公共架构](架构接口与诊断.md)。
+修订 2，2026-12-05，已按 R4 自治 Pass 与动态 `RenderGraph` 架构同步归属（不再扩建旧 `PresentationGraph` 或 RHI 私有效果资源）。依赖 [E1a](E1a环境与材质.md)、[E1b](E1b透明与多光源.md) 的线性 HDR 和材质，观测与退出沿用[公共架构](架构接口与诊断.md)。
+
+## 当前进度（截至 `322ff7f`）
+
+- **已完成**：`render::PostProcessSettings` / `ToneMapMode`（ACES / AgX / Reinhard / Khronos PBR Neutral）、自治 `BloomPass`（`engine/render/src/passes/BloomPass.cpp` + `shaders/render_bloom.frag`，13-tap Karis 降采样 + 3×3 Tent 加法上采样）、`FxaaPass`（`engine/render/src/passes/FxaaPass.cpp` + `shaders/render_fxaa.frag`，位于 `DisplayPass` 后、`OverlayPass` 前）、`RenderPipeline` 编排、`RuntimeSession::setPostProcess` 与编辑器 Render Settings 面板实时调参（Set 1.3 / Heap 1.4 逐像素等价）。
+- **尚未完成**：GTAO 屏幕空间环境光遮蔽、后处理设置随场景持久化、Bloom/FXAA 专项数值边界夹具与 `FeatureTest` 综合展示场景。
 
 ## 代码与公开设置
 
-| 候选位置 | 职责 |
-| --- | --- |
-| render/PostProcess.h/.cpp | 校验 PostProcessSettings，按输入 extent 和 features 生成 mip 数、Pass 次序、资源描述与调试输出 |
-| render/PresentationGraph.cpp | 拼合 GBuffer→AO→Lighting→Skybox→Transparent→Bloom→ToneMap→FXAA→Overlay 依赖；子资源读写显式规划 |
-| rhi/vulkan/PostProcessResources.h/.cpp | 按视口和帧槽创建 AO、Bloom、SDR 中间附件，管理候选、退役与格式能力 |
-| rhi 私有录制文件 | 依计划执行全屏/compute 操作，bindless 实际访问声明与描述符发布一致 |
-| shaders/postprocess/（候选） | bloom_down/up、gtao、ao_filter、fxaa 各有独立具名变体；共享深度/颜色函数在 common |
-| scene PostProcess 组件、runtime 设置入口 | 保存用户设置并应用一个版本，控制关闭时跳过实际 Pass |
-| editor/PostProcessPanel、content/feature_test | 显式控件与固定效果夹具，原 showroom 独立保留作为基线 |
+| 实际 / 候选位置 | 职责 | 状态 |
+| --- | --- | --- |
+| `engine/render/include/render/View.h` | `ToneMapMode`、`PostProcessSettings` 与参数校验（`isValidPostProcessSettings`） | 已落地（待补 GTAO 字段） |
+| `engine/render/src/passes/BloomPass.cpp`、`FxaaPass.cpp`、`DisplayPassNode.cpp` | 自治效果 Pass，直接经 `render::RenderGraph` 声明瞬态资源、子资源 per-mip 读写与窄录制上下文，零修改 `ar_rhi` | 已落地 |
+| `engine/render/src/passes/GtaoPass.cpp`（候选） | 空间 GTAO + 深度/法线保边滤波，输出 AO 供 `DeferredLightingPass` 间接光消费 | 尚未开始 |
+| `engine/render/src/RenderPipeline.cpp` | 拼合 `GBuffer → (GTAO) → Lighting → Skybox → (Transparent) → (Bloom) → Display/ToneMap → (FXAA) → Overlay` | Bloom/ToneMap/FXAA 已落地 |
+| `shaders/render_bloom.frag`、`render_fxaa.frag`、`render_display.frag`、`render_gtao.frag`（候选） | 独立具名产品 Shader，与 `shaders/shared/PushConstants.h` 共享 Push DTO，Set/Heap 复用同一 SPIR-V | Bloom/FXAA/Display 已落地 |
+| `engine/runtime`、`editor/EditorShell.cpp` | `RuntimeSession::setPostProcess`、Render Settings 实时控件及后续 `scene.json` 持久化 | 实时控制已落地，持久化待补 |
+| `editor/content/feature_test`（候选） | 综合效果展示夹具，原 `showroom` 独立保留作为回归基线 | 尚未开始 |
 
 ```cpp
 // 候选 render 设置 DTO，runtime 负责保存和发布

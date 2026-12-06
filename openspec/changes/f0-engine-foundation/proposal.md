@@ -1,6 +1,6 @@
 # F0：第二阶段基础建设（Shader 工程、并发观测底座与层级场景）
 
-依据 [第二阶段架构与开发计划](../../../docs/第二阶段架构与开发计划.md) 与 [ADR-0007](../../../docs/adr/0007-基础构建与第三方依赖选型.md)，本变更在 P7 冻结基线（`f66ffcc`）之上分三个独立可验收子切片打牢第二阶段基础设施，共用 F0 双配置门禁与 DSH 独立评审：
+依据 [第二阶段架构与开发计划](../../../docs/archive/2026-12-05/路线规划/第二阶段架构与开发计划.md) 与 [ADR-0007](../../../docs/adr/0007-基础构建与第三方依赖选型.md)，本变更在 P7 冻结基线（`f66ffcc`）之上分三个独立可验收子切片打牢第二阶段基础设施，共用 F0 双配置门禁与 DSH 独立评审：
 
 1. **F0-1 · Shader 声明式构建、产物身份与配置隔离（首刀）**：
    - 将着色器编译从 `examples/triangle/CMakeLists.txt` 抽离到 `cmake/ArShaders.cmake`、`shaders/shaders.json` 与 `scripts/compile_shader.py`，建立 `shaders/common/` 共享头文件目录。

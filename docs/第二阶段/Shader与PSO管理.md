@@ -1,6 +1,6 @@
 # Shader 与 PSO 管理设计
 
-修订 1，2026-11-26。用户已确认本轮 Shader 工程方向。PSO（Pipeline State Object）管理为本轮补充的 architect 推荐，接口和缓存策略在实施 change 中定稿。依据为[抽象演进调研](../Flower参考与代码抽象演进.md)、[第二阶段总纲](../第二阶段架构与开发计划.md)与当前 HEAD `4daa1ce` 的源码。
+修订 1，2026-11-26。用户已确认本轮 Shader 工程方向。PSO（Pipeline State Object）管理为本轮补充的 architect 推荐，接口和缓存策略在实施 change 中定稿。依据为[抽象演进调研](../Flower参考与代码抽象演进.md)、[第二阶段总纲](../archive/2026-12-05/路线规划/第二阶段架构与开发计划.md)与当前 HEAD `4daa1ce` 的源码。
 
 ## 1. 已确认 Shader 路线与实际实现
 

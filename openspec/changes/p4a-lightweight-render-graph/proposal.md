@@ -1,6 +1,6 @@
 # P4a 轻量 Render Graph
 
-依据[实施路线](../../../docs/实施路线与阶段计划.md)与 [P3c 验收路径](../p3c-materials-lighting/test-plan.md)。把几何、直接光、显示变换及诊断读回迁移到声明式资源访问，沿用 Vulkan Dynamic Rendering 和现有单图形队列。资源别名、多队列、自动并行录制、阴影和 GI 留待各自阶段。
+依据[实施路线](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md)与 [P3c 验收路径](../p3c-materials-lighting/test-plan.md)。把几何、直接光、显示变换及诊断读回迁移到声明式资源访问，沿用 Vulkan Dynamic Rendering 和现有单图形队列。资源别名、多队列、自动并行录制、阴影和 GI 留待各自阶段。
 
 <!-- AR:CONTRACT capability=engine-p4a-lightweight-render-graph -->
 ## Purpose

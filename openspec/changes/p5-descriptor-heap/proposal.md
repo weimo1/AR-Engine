@@ -1,6 +1,6 @@
 # P5 Vulkan 1.4 Descriptor Heap 独立原型
 
-依据[实施路线](../../../docs/实施路线与阶段计划.md)与 [RHI 长期方案](../../../docs/modules/rhi/README.md#vulkan-14-与-descriptor-heap)，保留既有 Vulkan 1.3 Descriptor Set 路径与 T08 设备能力启用代码。本批只建设 P5 第一批独立原型，在支持设备上验证 Heap 布局、写入、绑定、Shader 数值读回与在途槽位退役；同场景 Set/Heap 对照留待本批验收后的第二批，Mesh Shader、硬件光追与 Capture/Replay 不在本轮范围。
+依据[实施路线](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md)与 [RHI 长期方案](../../../docs/modules/rhi/README.md#vulkan-14-与-descriptor-heap)，保留既有 Vulkan 1.3 Descriptor Set 路径与 T08 设备能力启用代码。本批只建设 P5 第一批独立原型，在支持设备上验证 Heap 布局、写入、绑定、Shader 数值读回与在途槽位退役；同场景 Set/Heap 对照留待本批验收后的第二批，Mesh Shader、硬件光追与 Capture/Replay 不在本轮范围。
 
 <!-- AR:CONTRACT capability=engine-p5-descriptor-heap-prototype -->
 ## Purpose

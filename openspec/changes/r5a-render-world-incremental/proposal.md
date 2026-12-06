@@ -2,7 +2,7 @@
 
 ## 问题与范围
 
-按 [总方案](../../../docs/架构重塑/全引擎架构重塑总方案.md) Phase 5 和 [render 方案](../../../docs/架构重塑/04-render与RenderGraph.md) P5a，当前不可变 SceneResources 每次编辑重新发布整套实例。R5a 先建立稳定实例身份、CPU SoA 数据、分帧槽增量同步和真实产品接线，保留 R4 的效果、Graph、绑定及像素基线。
+按 [总方案](../../../docs/archive/2026-12-05/路线规划/全引擎架构重塑总方案.md) Phase 5 和 [render 方案](../../../docs/架构重塑/04-render与RenderGraph.md) P5a，当前不可变 SceneResources 每次编辑重新发布整套实例。R5a 先建立稳定实例身份、CPU SoA 数据、分帧槽增量同步和真实产品接线，保留 R4 的效果、Graph、绑定及像素基线。
 
 实施按 T80 CPU 实例契约、T81 GPU 帧槽实例缓冲、T82 网格与材质池、T83 RenderWorld 组合及产品接线、T84 人工验收依次推进。T80 只验证 CPU 状态，不宣称 GPU 上传或产品增量更新完成。
 

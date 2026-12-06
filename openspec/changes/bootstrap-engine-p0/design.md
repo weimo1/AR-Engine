@@ -4,7 +4,7 @@
 
 ## 1. 授权、依据与主责
 
-用户明确先不做独立Probe，并要求按整体计划逐段设计。本轮从[实施路线](../../../docs/实施路线与阶段计划.md)的P0a—P0c准备方案；保留三模块静态库、C++23preview及动态CRT，不恢复ArProbe，不扩展P1窗口/渲染。模块职责入口：[core](../../../docs/modules/core/README.md)、[rhi](../../../docs/modules/rhi/README.md)、[runtime](../../../docs/modules/runtime/README.md)。
+用户明确先不做独立Probe，并要求按整体计划逐段设计。本轮从[实施路线](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md)的P0a—P0c准备方案；保留三模块静态库、C++23preview及动态CRT，不恢复ArProbe，不扩展P1窗口/渲染。模块职责入口：[core](../../../docs/modules/core/README.md)、[rhi](../../../docs/modules/rhi/README.md)、[runtime](../../../docs/modules/runtime/README.md)。
 
 原D1—D3确认来源见proposal。本轮改变的是消费者和验证层级，不能把原CLI确认转成新C++函数签名批准。R1/全项目异常/Jobs仍未定，已有规范只按确认范围使用。架构角色负责本方案，后续实现者按准确任务编号实现，不在此直接编码。
 

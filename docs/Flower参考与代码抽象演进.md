@@ -4,7 +4,7 @@
 
 用户已确认“GLSL 构建期编译 + 共享 GPU DTO + 最终 SPIR-V 反射核验 + 按 ShaderId 加载”的工程方向，先做 MaterialGpu 纵切，再扩大生成元数据。PSO 管理是本轮补充建议，确认范围和设计见[Shader 与 PSO 管理](第二阶段/Shader与PSO管理.md)。其余跨模块重构保留候选状态。
 
-本文补充[第二阶段总纲](第二阶段架构与开发计划.md)与[六份详细设计](第二阶段/架构接口与诊断.md)。已确认约束继续采用[ADR-0002](adr/0002-Shader采用GLSL与SPIR-V.md)、[ADR-0007](adr/0007-基础构建与第三方依赖选型.md)、[代码架构规范](standards/代码架构规范.md)。阶段进度维护于 TASK.md，实施行为与验收进入相应 OpenSpec proposal。
+本文补充[第二阶段总纲](archive/2026-12-05/路线规划/第二阶段架构与开发计划.md)与[六份详细设计](第二阶段/架构接口与诊断.md)。已确认约束继续采用[ADR-0002](adr/0002-Shader采用GLSL与SPIR-V.md)、[ADR-0007](adr/0007-基础构建与第三方依赖选型.md)、[代码架构规范](standards/代码架构规范.md)。阶段进度维护于 TASK.md，实施行为与验收进入相应 OpenSpec proposal。
 
 ## 1. 推荐方向
 

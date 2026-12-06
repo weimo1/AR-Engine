@@ -6,7 +6,7 @@
 
 目录为engine/core/include/core与engine/core/src，公开头不增加ar层。P0只提供错误值、诊断会话、事件和运行摘要；不依赖Vulkan，不做业务能力判定、Jobs、反射、CPU分配器、全局服务查找或事件总线。
 
-依据：[总体架构](../../总体架构与技术路线.md)实际确认范围、[日志ADR](../../adr/0004-诊断日志采用spdlog.md)、[生命周期规范](../../standards/C++类型接口与资源生命周期规范.md)及[错误与日志规范](../../standards/错误异常断言与日志规范.md)已确认部分。当前变更为[P0 proposal](../../../openspec/changes/bootstrap-engine-p0/proposal.md)和[P0 design](../../../openspec/changes/bootstrap-engine-p0/design.md)；行为、字段与数值预算以proposal为唯一编辑源，本页只解释模块设计，不重复完整契约。
+依据：[总体架构](../../archive/2026-12-05/路线规划/总体架构与技术路线.md)实际确认范围、[日志ADR](../../adr/0004-诊断日志采用spdlog.md)、[生命周期规范](../../standards/C++类型接口与资源生命周期规范.md)及[错误与日志规范](../../standards/错误异常断言与日志规范.md)已确认部分。当前变更为[P0 proposal](../../../openspec/changes/bootstrap-engine-p0/proposal.md)和[P0 design](../../../openspec/changes/bootstrap-engine-p0/design.md)；行为、字段与数值预算以proposal为唯一编辑源，本页只解释模块设计，不重复完整契约。
 
 ## 2. 职责、调用方与构建依赖
 

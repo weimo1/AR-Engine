@@ -1,6 +1,6 @@
 # P7：独立运行包与毕业交付复现
 
-依据 [独立运行包与复现](../../../docs/毕业交付/独立运行包与复现.md) 与 [实施路线与阶段计划](../../../docs/实施路线与阶段计划.md#毕业交付的五项技术方案)，本变更将 `ar_engine` 收口为可脱离源码树与构建树独立运行的 Windows x64 绿色便携包，支持双击启动展示室、从只读程序目录安全写入用户数据目录、保存/重载观察预设及复现四配置性能基准：
+依据 [独立运行包与复现](../../../docs/毕业交付/独立运行包与复现.md) 与 [实施路线与阶段计划](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md#毕业交付的五项技术方案)，本变更将 `ar_engine` 收口为可脱离源码树与构建树独立运行的 Windows x64 绿色便携包，支持双击启动展示室、从只读程序目录安全写入用户数据目录、保存/重载观察预设及复现四配置性能基准：
 
 1. **移除构建树硬编码，建立便携输出与只读预设路径**：移除 `AR_ENGINE_OUTPUT_ROOT` 编译宏；`AppPaths` 新增 `presets`（EXE 相邻只读预置预设目录）、`defaultOutputDirectoryFor()`（优先顺序：`--output` > `AR_ENGINE_OUTPUT_DIR` > 可写同目录 `<exeDir>/output` > `%LOCALAPPDATA%\AR Engine` > `%USERPROFILE%\AppData\Local\AR Engine` > `%TEMP%\AR Engine`，在 Windows 控制台启用 UTF-8 输出避免中文路径乱码）与 `verifyWritableDirectory()`（不可写时向 stderr 报出具体路径并非零退出）；`DebugPanel` 保存预设写可写输出目录，加载预设优先读用户目录并回退包内预置预设；`BenchmarkRun` 支持 `$USER_OUTPUT/` 输出前缀与唯一诊断 `runId`，允许在只读安装目录内重复执行基准。
 2. **CMake 标准 `install(...)` 组包规则与交付随包资产**：在 `examples/triangle/CMakeLists.txt` 增加 `install(...)` 规则，经 `cmake --install <build> --config RelWithDebInfo --prefix <dir>` 输出完整独立运行目录：`ar_engine.exe`（零第三方 DLL 依赖）、13 个产品 SPIR-V 着色器、`content/showroom/`（含 `LICENSE.txt`）、`presets/`（默认与特写观察预设）、`benchmark/`（Set/Heap 便携基准规格）与 `README.txt`（前置要求、操作与论文复现指南）。

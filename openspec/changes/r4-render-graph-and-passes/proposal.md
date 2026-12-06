@@ -1,6 +1,6 @@
 # R4：全引擎架构重塑 Phase 4 — 动态 `RenderGraph`、窄上下文与自治效果 Pass 迁移
 
-依据 [全引擎架构重塑总方案](../../../docs/架构重塑/全引擎架构重塑总方案.md)、[04-render与RenderGraph](../../../docs/架构重塑/04-render与RenderGraph.md) 与 [渲染 Pass 设计规范](../../../docs/standards/渲染Pass设计规范.md)，本变更在 R3 冻结基线（`e6f0552`）之上构建运行在 `core::FrameLinearArena` 上的新一代动态 `RenderGraph`，确立“两层强类型句柄/访问令牌 + 三类窄录制上下文 + `PassPrepareContext` + 瞬态用途自动反推 + 视图 Bindless 槽缓存 + 事务提交回滚”的 Pass 编程范式，并按纵切绞杀者路线把全部渲染效果 Pass 迁回 `engine/render/src/passes/`（统一消费 R3 分离 Bindless 契约，默认优先 Vulkan 1.4 `VK_EXT_descriptor_heap`、`Set 1.3` 保留于 RHI 底层自动回退），最终彻底清退 `engine/rhi/src/vulkan/passes/` 与旧 `PresentationGraph`。
+依据 [全引擎架构重塑总方案](../../../docs/archive/2026-12-05/路线规划/全引擎架构重塑总方案.md)、[04-render与RenderGraph](../../../docs/架构重塑/04-render与RenderGraph.md) 与 [渲染 Pass 设计规范](../../../docs/standards/渲染Pass设计规范.md)，本变更在 R3 冻结基线（`e6f0552`）之上构建运行在 `core::FrameLinearArena` 上的新一代动态 `RenderGraph`，确立“两层强类型句柄/访问令牌 + 三类窄录制上下文 + `PassPrepareContext` + 瞬态用途自动反推 + 视图 Bindless 槽缓存 + 事务提交回滚”的 Pass 编程范式，并按纵切绞杀者路线把全部渲染效果 Pass 迁回 `engine/render/src/passes/`（统一消费 R3 分离 Bindless 契约，默认优先 Vulkan 1.4 `VK_EXT_descriptor_heap`、`Set 1.3` 保留于 RHI 底层自动回退），最终彻底清退 `engine/rhi/src/vulkan/passes/` 与旧 `PresentationGraph`。
 
 ## 范围与交付切片
 

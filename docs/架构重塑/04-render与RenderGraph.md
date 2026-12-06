@@ -1,6 +1,6 @@
 # 04 — `ar_render` 模块重构：并行 `RenderWorld`、动态 `RenderGraph` 与自治效果 Pass
 
-版本：v1.0（严格遵循 [00-引擎抽象与封装规范](00-引擎抽象与封装规范.md)） · 更新：2026-11-28 · 上位总纲：[全引擎架构重塑总方案](全引擎架构重塑总方案.md) · 依赖基础：[01-core](01-core与内存并发.md)、[02-rhi](02-rhi六层架构.md)、[03-shader与PSO](03-shader与PSO管理.md)
+版本：v1.0（严格遵循 [00-引擎抽象与封装规范](00-引擎抽象与封装规范.md)） · 更新：2026-11-28 · 上位总纲：[全引擎架构重塑总方案](../archive/2026-12-05/路线规划/全引擎架构重塑总方案.md) · 依赖基础：[01-core](01-core与内存并发.md)、[02-rhi](02-rhi六层架构.md)、[03-shader与PSO](03-shader与PSO管理.md)
 
 本文是全引擎架构重塑的第 4 份分模块详细设计，面向 [engine/render](../../engine/render/CMakeLists.txt) 进行彻底重塑。核心目标是：**把渲染业务全部从 `ar_rhi` 回收至 `ar_render`，落地 `Extract -> Prepare -> Execute` 三段式数据流、零堆分配动态 `RenderGraph`、分帧槽增量同步的 `RenderWorld`，以及声明与录制完全内聚的自治效果 Pass 体系——实现“已有硬件原语覆盖的效果零修改 `ar_rhi`”。**
 

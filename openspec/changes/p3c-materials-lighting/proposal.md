@@ -1,6 +1,6 @@
 # P3c 材质与基础画面
 
-从 P3b 静态场景推进到可诊断的延迟材质和光照，沿用[阶段路线](../../../docs/实施路线与阶段计划.md)、[渲染模块边界](../../../docs/modules/render/README.md)和[颜色规范](../../../docs/standards/数学坐标与颜色规范.md)。首批为不透明的 metal/roughness 材质。方向光阴影、透明、通用 Render Graph 和 HDR 显示输出留待对应阶段。
+从 P3b 静态场景推进到可诊断的延迟材质和光照，沿用[阶段路线](../../../docs/archive/2026-12-05/路线规划/实施路线与阶段计划.md)、[渲染模块边界](../../../docs/modules/render/README.md)和[颜色规范](../../../docs/standards/数学坐标与颜色规范.md)。首批为不透明的 metal/roughness 材质。方向光阴影、透明、通用 Render Graph 和 HDR 显示输出留待对应阶段。
 
 <!-- AR:CONTRACT capability=engine-p3c-materials-lighting -->
 ## Purpose
