@@ -463,8 +463,9 @@ AssetImportResult importAssetFiles(
                 continue;
             }
 
-            // Non-isolated flat import: check all conflicts (main + deps) before copying anything.
-            std::filesystem::path targetGltf = dstDir / src.filename();
+            // Non-isolated flat import: check all conflicts (main + deps) upfront, stage every
+            // file before publishing any, and roll back all published files if any step fails.
+            const std::filesystem::path targetGltf = dstDir / src.filename();
             bool hasConflict = std::filesystem::exists(targetGltf, ec);
             for (const auto& [depSrc, relUri] : plan.deps) {
                 (void)depSrc;
@@ -477,44 +478,127 @@ AssetImportResult importAssetFiles(
                 out.skippedFiles.push_back(pathToUtf8(src.filename()));
                 continue;
             }
-            // Stage into temp files and publish.
-            const auto stageMain = makeSiblingTempPath(dstDir, ".ar_imp_file_");
-            std::filesystem::copy_file(
-                src, stageMain, std::filesystem::copy_options::overwrite_existing, ec);
-            if (ec) {
-                out.errors.push_back(
-                    "failed to stage " + pathToUtf8(src.filename()) + ": " + ec.message());
-                continue;
-            }
-            std::string pubErr;
-            if (!publishStagedFile(
-                    stageMain,
-                    targetGltf,
-                    options.conflictPolicy == ImportConflictPolicy::Overwrite,
-                    pubErr)) {
-                std::error_code rmErr;
-                std::filesystem::remove(stageMain, rmErr);
-                out.errors.push_back(std::move(pubErr));
-                continue;
-            }
-            for (const auto& [depSrc, relUri] : plan.deps) {
-                const auto depTarget = dstDir / relUri;
-                std::filesystem::create_directories(depTarget.parent_path(), ec);
-                const auto stageDep = makeSiblingTempPath(depTarget.parent_path(), ".ar_imp_dep_");
-                std::filesystem::copy_file(
-                    depSrc, stageDep, std::filesystem::copy_options::overwrite_existing, ec);
-                if (!ec && publishStagedFile(
-                               stageDep,
-                               depTarget,
-                               options.conflictPolicy == ImportConflictPolicy::Overwrite,
-                               pubErr)) {
-                    ++out.copiedDependencyCount;
-                } else {
+
+            struct FlatStagedFile {
+                std::filesystem::path stagedPath;
+                std::filesystem::path targetPath;
+                std::filesystem::path backupPath;
+                bool published = false;
+            };
+            std::vector<FlatStagedFile> batch;
+            batch.reserve(1u + plan.deps.size());
+
+            auto cleanupAllStaged = [&]() {
+                for (const auto& f : batch) {
                     std::error_code rmErr;
-                    std::filesystem::remove(stageDep, rmErr);
-                    out.errors.push_back(pubErr.empty() ? ec.message() : pubErr);
+                    if (!f.stagedPath.empty()) {
+                        std::filesystem::remove(f.stagedPath, rmErr);
+                    }
+                }
+            };
+            auto rollbackPublished = [&]() {
+                for (auto it = batch.rbegin(); it != batch.rend(); ++it) {
+                    if (!it->published) {
+                        continue;
+                    }
+                    std::error_code rbErr;
+                    std::filesystem::remove(it->targetPath, rbErr);
+                    if (!it->backupPath.empty()) {
+                        std::filesystem::rename(it->backupPath, it->targetPath, rbErr);
+                    }
+                    it->published = false;
+                }
+                cleanupAllStaged();
+            };
+
+            // Phase 1: stage main .gltf and all companion files completely before touching targets.
+            bool stageOk = true;
+            auto stageOne = [&](const std::filesystem::path& srcFile,
+                                const std::filesystem::path& dstFile,
+                                const char* prefix) {
+                std::error_code stErr;
+                std::filesystem::create_directories(dstFile.parent_path(), stErr);
+                if (stErr) {
+                    out.errors.push_back("failed to create dir: " + stErr.message());
+                    stageOk = false;
+                    return;
+                }
+                const auto tmp = makeSiblingTempPath(dstFile.parent_path(), prefix);
+                std::filesystem::copy_file(
+                    srcFile, tmp, std::filesystem::copy_options::overwrite_existing, stErr);
+                if (stErr) {
+                    std::error_code rmErr;
+                    std::filesystem::remove(tmp, rmErr);
+                    out.errors.push_back(
+                        "failed to stage " + pathToUtf8(srcFile.filename()) + ": " +
+                        stErr.message());
+                    stageOk = false;
+                    return;
+                }
+                batch.push_back(FlatStagedFile{tmp, dstFile, {}, false});
+            };
+
+            stageOne(src, targetGltf, ".ar_imp_flat_");
+            for (const auto& [depSrc, relUri] : plan.deps) {
+                if (!stageOk) {
+                    break;
+                }
+                stageOne(depSrc, dstDir / relUri, ".ar_imp_flatdep_");
+            }
+            if (!stageOk) {
+                cleanupAllStaged();
+                continue;
+            }
+
+            // Phase 2: publish all staged files atomically with full rollback on any failure.
+            const bool allowOverwrite = (options.conflictPolicy == ImportConflictPolicy::Overwrite);
+            bool publishOk = true;
+            for (auto& f : batch) {
+                std::error_code pubEc;
+                if (std::filesystem::exists(f.targetPath, pubEc)) {
+                    if (!allowOverwrite) {
+                        out.errors.push_back(
+                            "destination already exists: " + pathToUtf8(f.targetPath.filename()));
+                        publishOk = false;
+                        break;
+                    }
+                    f.backupPath =
+                        makeSiblingTempPath(f.targetPath.parent_path(), ".ar_imp_flatbak_");
+                    std::filesystem::rename(f.targetPath, f.backupPath, pubEc);
+                    if (pubEc) {
+                        f.backupPath.clear();
+                        out.errors.push_back("failed to backup existing file: " + pubEc.message());
+                        publishOk = false;
+                        break;
+                    }
+                }
+                std::filesystem::rename(f.stagedPath, f.targetPath, pubEc);
+                if (pubEc) {
+                    if (!f.backupPath.empty()) {
+                        std::error_code restoreErr;
+                        std::filesystem::rename(f.backupPath, f.targetPath, restoreErr);
+                        f.backupPath.clear();
+                    }
+                    out.errors.push_back("failed to publish staged file: " + pubEc.message());
+                    publishOk = false;
+                    break;
+                }
+                f.stagedPath.clear();
+                f.published = true;
+            }
+
+            if (!publishOk) {
+                rollbackPublished();
+                continue;
+            }
+            // Commit succeeded: remove backup copies.
+            for (const auto& f : batch) {
+                if (!f.backupPath.empty()) {
+                    std::error_code rmErr;
+                    std::filesystem::remove(f.backupPath, rmErr);
                 }
             }
+            out.copiedDependencyCount += plan.deps.size();
             std::error_code relErr;
             const auto rel = std::filesystem::relative(targetGltf, assetRoot, relErr);
             if (!relErr && !rel.empty()) {

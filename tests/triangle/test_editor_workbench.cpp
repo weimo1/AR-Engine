@@ -1864,18 +1864,30 @@ TEST_CASE(
         CHECK(thrashMgr.stats().evictedCount == 0u);
         thrashMgr.shutdown(unregisterFn);
 
-        // 2c. Background async worker generates thumbnails off the main thread & joins cleanly.
+        // 2c. Background async worker generates thumbnails off the main thread, re-queues stale
+        // in-flight modifications cleanly (T103), and joins safely on shutdown.
         ThumbnailManager asyncMgr(8u, 4u, true);
         asyncMgr.setAssetRoot(showroomAssets, unregisterFn);
         static_cast<void>(
-            asyncMgr.requestVisible("floor_grid.png", AssetEntryKind::Texture, 100, 10u));
-        static_cast<void>(asyncMgr.requestVisible("pillar.gltf", AssetEntryKind::Mesh, 300, 30u));
+            asyncMgr.requestVisible("floor_grid.png", AssetEntryKind::Texture, 100, 10u, 1001ull));
+        static_cast<void>(
+            asyncMgr.requestVisible("pillar.gltf", AssetEntryKind::Mesh, 300, 30u, 2001ull));
         // First pump dispatches jobs to worker thread.
         static_cast<void>(asyncMgr.pump(registerFn, unregisterFn));
         asyncMgr.waitForBackgroundJobs();
-        // Second pump drains completed pixels and registers GPU textures.
-        CHECK(asyncMgr.pump(registerFn, unregisterFn) == 2u);
+        // T103 interleaved modification: asset changes while old job result is still undrained.
+        const auto midChange =
+            asyncMgr.requestVisible("pillar.gltf", AssetEntryKind::Mesh, 301, 31u, 2002ull);
+        CHECK(midChange.state == ThumbnailState::Pending);
+        // Drain: floor_grid.png uploads (1), stale pillar.gltf result is discarded and re-queued.
+        CHECK(asyncMgr.pump(registerFn, unregisterFn) == 1u);
+        asyncMgr.waitForBackgroundJobs();
+        // Next drain uploads the fresh pillar.gltf thumbnail -> Ready (never stuck in Pending).
+        CHECK(asyncMgr.pump(registerFn, unregisterFn) == 1u);
         CHECK(asyncMgr.stats().readyCount == 2u);
+        const auto afterFresh =
+            asyncMgr.requestVisible("pillar.gltf", AssetEntryKind::Mesh, 301, 31u, 2002ull);
+        CHECK(afterFresh.state == ThumbnailState::Ready);
         asyncMgr.shutdown(unregisterFn);
 
         // 2d. glTF dependency fingerprint changes when an external companion (.bin) is modified
@@ -1975,6 +1987,35 @@ TEST_CASE(
             ar::app::importAssetFiles({showroomAssets / "white.png"}, dstAssets, "../escape");
         CHECK(badTarget.outcome() == ar::app::AssetImportOutcome::Failed);
         CHECK_FALSE(badTarget.errors.empty());
+
+        // T104: Non-isolated flat glTF import stages all files before publishing, respects conflict
+        // policies, leaves zero temp/backup files, and rejects incomplete glTF atomically.
+        ar::app::AssetImportOptions flatOpts{};
+        flatOpts.isolateGltfDirectory = false;
+        flatOpts.conflictPolicy = ar::app::ImportConflictPolicy::Skip;
+        const auto flatFirst = ar::app::importAssetFiles(
+            {showroomAssets / "pillar.gltf"}, dstAssets, "flat", flatOpts);
+        REQUIRE(flatFirst.outcome() == ar::app::AssetImportOutcome::Succeeded);
+        CHECK(fs::is_regular_file(dstAssets / "flat" / "pillar.gltf"));
+        CHECK(fs::is_regular_file(dstAssets / "flat" / "unit_box.bin"));
+
+        const auto flatSkip = ar::app::importAssetFiles(
+            {showroomAssets / "pillar.gltf"}, dstAssets, "flat", flatOpts);
+        CHECK(flatSkip.outcome() == ar::app::AssetImportOutcome::Failed);
+        CHECK(flatSkip.skippedFiles.size() == 1u);
+
+        flatOpts.conflictPolicy = ar::app::ImportConflictPolicy::Overwrite;
+        const auto flatOverwrite = ar::app::importAssetFiles(
+            {showroomAssets / "pillar.gltf"}, dstAssets, "flat", flatOpts);
+        REQUIRE(flatOverwrite.outcome() == ar::app::AssetImportOutcome::Succeeded);
+        for (const auto& e : fs::directory_iterator(dstAssets / "flat")) {
+            const auto name = e.path().filename().string();
+            CHECK(name.rfind(".ar_imp_", 0u) != 0u);
+        }
+
+        const auto flatBroken = ar::app::importAssetFiles({brokenSrc}, dstAssets, "flat", flatOpts);
+        CHECK(flatBroken.outcome() == ar::app::AssetImportOutcome::Failed);
+        CHECK_FALSE(fs::exists(dstAssets / "flat" / "broken_model.gltf"));
     }
 
     // 5. Node rename, duplicate, remove (subtree), reparent (cycle guard), directional light save

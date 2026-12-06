@@ -813,6 +813,12 @@ std::size_t ThumbnailManager::pump(const RegisterFn& registerFn, const Unregiste
         }
         it->second.inFlight = false;
         if (it->second.contentFingerprint != res.contentFingerprint) {
+            // Re-queue latest fingerprint so assets modified while a prior job was in flight never
+            // stall permanently in Pending.
+            if (it->second.state == ThumbnailState::Pending &&
+                std::ranges::find(m_pendingQueue, res.key) == m_pendingQueue.end()) {
+                m_pendingQueue.push_back(res.key);
+            }
             continue;
         }
         if (commitPixels(it->second, res.key, std::move(res.pixels))) {
