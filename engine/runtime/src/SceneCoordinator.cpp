@@ -101,7 +101,8 @@ SceneCoordinator::editGeometry(const SceneGeometryEdit& edit, const Prepare& pre
             } else if constexpr (std::is_same_v<T, SetNodeTransform>) {
                 return m_session->setNodeTransform(command.id, command.value, bridge);
             } else {
-                return m_session->setNodeParent(command.id, command.parent, command.mode, bridge);
+                return m_session->setNodeParent(
+                    command.id, command.parent, command.mode, bridge, command.localTransform);
             }
         },
         edit);
@@ -154,7 +155,8 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnMeshNode(
     std::string name,
     const scene::Transform& localTransform,
     std::uint64_t parentId,
-    const Prepare& prepare) {
+    const Prepare& prepare,
+    SceneSubtreeSnapshot* undoSnapshot) {
     if (!m_session) {
         return std::unexpected(
             core::Error{
@@ -178,7 +180,8 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnMeshNode(
             }
             publication = std::move(*ready);
             return {};
-        });
+        },
+        undoSnapshot);
     if (!result) {
         return std::unexpected(
             renderError ? std::move(*renderError)
@@ -211,8 +214,8 @@ SceneCoordinator::renameNode(std::uint64_t id, std::string name) {
     }
     return *result;
 }
-std::expected<SceneNodeDetails, core::Error>
-SceneCoordinator::duplicateNode(std::uint64_t id, const Prepare& prepare) {
+std::expected<SceneNodeDetails, core::Error> SceneCoordinator::duplicateNode(
+    std::uint64_t id, const Prepare& prepare, SceneSubtreeSnapshot* undoSnapshot) {
     if (!m_session) {
         return std::unexpected(
             core::Error{
@@ -223,7 +226,8 @@ SceneCoordinator::duplicateNode(std::uint64_t id, const Prepare& prepare) {
     std::optional<ScenePublication> publication;
     std::optional<core::Error> renderError;
     auto result = m_session->duplicateNode(
-        id, [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
+        id,
+        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
             auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
             if (!ready) {
                 renderError = ready.error();
@@ -232,7 +236,8 @@ SceneCoordinator::duplicateNode(std::uint64_t id, const Prepare& prepare) {
             }
             publication = std::move(*ready);
             return {};
-        });
+        },
+        undoSnapshot);
     if (!result) {
         return std::unexpected(
             renderError ? std::move(*renderError)

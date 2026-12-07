@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/PresentationTypes.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -10,7 +11,6 @@
 
 #include "editor/ThumbnailManager.h"
 #include "render/StaticRenderInput.h"
-#include "rhi/PresentationSpec.h"
 #include "runtime/EnvironmentTypes.h"
 #include "scene/StaticScene.h"
 
@@ -55,7 +55,7 @@ public:
         bool* open,
         const std::filesystem::path& assetRoot,
         const render::StaticCamera& activeCamera,
-        const rhi::SkySettings& activeSkySettings,
+        const runtime::SkySettings& activeSkySettings,
         ThumbnailManager& thumbnails,
         ContentBrowserActions& outActions);
 

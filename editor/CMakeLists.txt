@@ -60,6 +60,7 @@ add_custom_command(OUTPUT ${editor_showroom_generated_assets}
     DEPENDS "${editor_showroom_generator}"
     VERBATIM)
 list(APPEND editor_showroom_outputs ${editor_showroom_generated_assets})
+
 set(ar_engine_package_source_dir "${PROJECT_SOURCE_DIR}/editor/content/package")
 set(ar_engine_package_presets
     presets/showroom_default.json
@@ -81,24 +82,40 @@ set_target_properties(ar_engine_content PROPERTIES FOLDER "App")
 
 add_executable(ar_engine
     main.cpp
+    app/EditorApp.cpp
+    app/EditorActions.cpp
+    app/EditorWorkspace.cpp
     AppPaths.cpp
     BenchmarkRun.cpp
     EditorTypes.cpp
     EditorPreferences.cpp
-    EditorCommandHistory.cpp
+    core/CommandService.cpp
+    core/commands/MaterialCommands.cpp
+    core/commands/TransformCommands.cpp
+    core/commands/SceneNodeCommands.cpp
     SceneGizmo.cpp
     AssetImporter.cpp
     ThumbnailManager.cpp
     ContentBrowserPanel.cpp
     EditorShell.cpp
+    ui/ImGuiBridge.cpp
+    ui/EditorWorkbench.cpp
+    ui/panels/SceneViewPanel.cpp
+    ui/panels/HierarchyPanel.cpp
+    ui/panels/InspectorPanel.cpp
+    ui/panels/RenderSettingsPanel.cpp
+    ui/panels/RendererInfoPanel.cpp
+    ui/panels/ContentBrowserPanelAdapter.cpp
+    ui/panels/ConsolePanel.cpp
 )
 find_package(Stb REQUIRED)
 find_package(imgui CONFIG REQUIRED)
+find_package(imguizmo CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 target_include_directories(ar_engine PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(ar_engine SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
 add_dependencies(ar_engine ar_engine_shaders ar_engine_content)
-target_link_libraries(ar_engine PRIVATE ar_engine_lib imgui::imgui nlohmann_json::nlohmann_json)
+target_link_libraries(ar_engine PRIVATE ar_engine_lib imgui::imgui imguizmo::imguizmo nlohmann_json::nlohmann_json)
 if(WIN32)
     target_link_libraries(ar_engine PRIVATE comdlg32)
 endif()

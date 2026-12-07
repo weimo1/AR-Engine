@@ -74,7 +74,8 @@ public:
         std::uint64_t id,
         std::uint64_t newParentId,
         scene::ReparentMode mode = scene::ReparentMode::KeepLocal,
-        const PrepareRender& prepareRender = {});
+        const PrepareRender& prepareRender = {},
+        std::optional<scene::Transform> localTransform = std::nullopt);
     [[nodiscard]] std::expected<void, StaticSceneError> setNodeVisibility(
         std::uint64_t id, bool visible, bool castShadows, const PrepareRender& prepareRender = {});
     [[nodiscard]] std::expected<MaterialSnapshot, StaticSceneError>
@@ -84,11 +85,14 @@ public:
         std::string name,
         const scene::Transform& localTransform,
         std::uint64_t parentId = scene::kNoParent,
-        const PrepareRender& prepareRender = {});
+        const PrepareRender& prepareRender = {},
+        SceneSubtreeSnapshot* undoSnapshot = nullptr);
     [[nodiscard]] std::expected<SceneNodeDetails, StaticSceneError>
     renameNode(std::uint64_t id, std::string name);
-    [[nodiscard]] std::expected<SceneNodeDetails, StaticSceneError>
-    duplicateNode(std::uint64_t id, const PrepareRender& prepareRender = {});
+    [[nodiscard]] std::expected<SceneNodeDetails, StaticSceneError> duplicateNode(
+        std::uint64_t id,
+        const PrepareRender& prepareRender = {},
+        SceneSubtreeSnapshot* undoSnapshot = nullptr);
     [[nodiscard]] std::expected<void, StaticSceneError>
     removeNode(std::uint64_t id, const PrepareRender& prepareRender = {});
     [[nodiscard]] std::optional<SceneSubtreeSnapshot>

@@ -1,3 +1,4 @@
+#include "runtime/PresentationTypes.h"
 #include "editor/ThumbnailManager.h"
 
 #include <algorithm>
@@ -64,7 +65,7 @@ readFileBytes(const std::filesystem::path& path, std::size_t maxBytes) {
     return bytes;
 }
 
-std::expected<rhi::OverlayTextureDesc, std::string>
+std::expected<runtime::OverlayTextureDesc, std::string>
 generateTextureThumb(const std::filesystem::path& fullPath, std::uint32_t sizePx) {
     auto bytes = readFileBytes(fullPath, 64u * 1024u * 1024u);
     if (!bytes) {
@@ -82,7 +83,7 @@ generateTextureThumb(const std::filesystem::path& fullPath, std::uint32_t sizePx
         return std::unexpected("failed to decode texture image");
     }
 
-    rhi::OverlayTextureDesc out{};
+    runtime::OverlayTextureDesc out{};
     out.width = sizePx;
     out.height = sizePx;
     out.srgb = true;
@@ -158,7 +159,7 @@ generateTextureThumb(const std::filesystem::path& fullPath, std::uint32_t sizePx
     return out;
 }
 
-std::expected<rhi::OverlayTextureDesc, std::string>
+std::expected<runtime::OverlayTextureDesc, std::string>
 generateHdrThumb(const std::filesystem::path& fullPath, std::uint32_t sizePx) {
     auto bytes = readFileBytes(fullPath, 128u * 1024u * 1024u);
     if (!bytes) {
@@ -176,7 +177,7 @@ generateHdrThumb(const std::filesystem::path& fullPath, std::uint32_t sizePx) {
         return std::unexpected("failed to decode HDR environment image");
     }
 
-    rhi::OverlayTextureDesc out{};
+    runtime::OverlayTextureDesc out{};
     out.width = sizePx;
     out.height = sizePx;
     out.srgb = true;
@@ -206,7 +207,7 @@ generateHdrThumb(const std::filesystem::path& fullPath, std::uint32_t sizePx) {
     return out;
 }
 
-std::expected<rhi::OverlayTextureDesc, std::string> generateMeshThumb(
+std::expected<runtime::OverlayTextureDesc, std::string> generateMeshThumb(
     const std::filesystem::path& assetRoot,
     const std::filesystem::path& relativePath,
     std::uint32_t sizePx) {
@@ -235,7 +236,7 @@ std::expected<rhi::OverlayTextureDesc, std::string> generateMeshThumb(
         kFovY, 1.F, std::max(0.01F, dist - radius * 2.5F), dist + radius * 3.F);
     const glm::mat4 vp = proj * view;
 
-    rhi::OverlayTextureDesc out{};
+    runtime::OverlayTextureDesc out{};
     out.width = sizePx;
     out.height = sizePx;
     out.srgb = true;
@@ -500,7 +501,7 @@ std::uint64_t computeAssetContentFingerprint(
     return hash == 0ull ? 1ull : hash;
 }
 
-std::expected<rhi::OverlayTextureDesc, std::string> generateAssetThumbnailPixels(
+std::expected<runtime::OverlayTextureDesc, std::string> generateAssetThumbnailPixels(
     const std::filesystem::path& assetRoot,
     const std::filesystem::path& relativePath,
     AssetEntryKind kind,
@@ -735,9 +736,10 @@ std::size_t ThumbnailManager::pump(const RegisterFn& registerFn, const Unregiste
         return 0u;
     }
 
-    auto commitPixels = [&](Entry& entry,
-                            const std::string& key,
-                            std::expected<rhi::OverlayTextureDesc, std::string>&& pixels) -> bool {
+    auto commitPixels =
+        [&](Entry& entry,
+            const std::string& key,
+            std::expected<runtime::OverlayTextureDesc, std::string>&& pixels) -> bool {
         if (!pixels) {
             entry.state = ThumbnailState::Failed;
             entry.errorMessage = pixels.error();

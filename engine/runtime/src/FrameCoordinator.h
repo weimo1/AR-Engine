@@ -36,6 +36,11 @@ public:
         const rhi::OverlayDrawList*,
         bool pollEvents);
     std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
+    void cancelCloseRequest() noexcept {
+        if (m_window) {
+            m_window->cancelCloseRequest();
+        }
+    }
     std::expected<void, core::Error> setUiCapture(bool, bool);
     std::expected<platform::InputState, core::Error> sampleCameraInput();
     std::expected<platform::InputState, core::Error> sampleWindowInput();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/PresentationTypes.h"
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -10,9 +11,6 @@
 
 #include "AppPaths.h"
 #include "render/StaticRenderInput.h"
-#include "rhi/FrameOutput.h"
-#include "rhi/FrameTimings.h"
-#include "rhi/StaticSceneDraw.h"
 
 namespace ar::app {
 
@@ -26,8 +24,8 @@ struct BenchmarkConfig {
     std::filesystem::path scene;
     std::filesystem::path assetRoot;
     bool descriptorHeap = false;
-    rhi::StaticCullMode cullMode = rhi::StaticCullMode::GpuCompute;
-    rhi::PresentMode presentMode = rhi::PresentMode::Immediate;
+    runtime::StaticCullMode cullMode = runtime::StaticCullMode::GpuCompute;
+    runtime::PresentMode presentMode = runtime::PresentMode::Immediate;
     std::uint32_t width = 1280u;
     std::uint32_t height = 720u;
     bool shadows = true;
@@ -54,7 +52,7 @@ struct BenchmarkMetricStats {
 struct BenchmarkCpuSample {
     std::uint32_t repeatIndex = 0u;
     std::uint32_t sampleIndex = 0u;
-    rhi::CpuFrameTimings timings{};
+    runtime::CpuFrameTimings timings{};
 };
 
 struct BenchmarkFrameRecord {
@@ -85,7 +83,7 @@ struct BenchmarkSummaryMetadata {
     std::string buildConfiguration;
     std::string buildIdentity;
     std::uint32_t instanceCount = 0u;
-    rhi::PresentMode activePresentMode = rhi::PresentMode::Fifo;
+    runtime::PresentMode activePresentMode = runtime::PresentMode::Fifo;
 };
 
 [[nodiscard]] std::expected<BenchmarkConfig, std::string>
@@ -101,8 +99,8 @@ computeMetricStats(std::span<const double> validSamples, std::size_t missingCoun
 
 [[nodiscard]] std::vector<BenchmarkFrameRecord> joinBenchmarkSamples(
     std::span<const BenchmarkCpuSample> cpuSamples,
-    std::span<const rhi::GpuFrameTimings> gpuSamples,
-    rhi::StaticCullMode cullMode);
+    std::span<const runtime::GpuFrameTimings> gpuSamples,
+    runtime::StaticCullMode cullMode);
 
 [[nodiscard]] std::expected<void, std::string> writeBenchmarkOutputs(
     const BenchmarkConfig& config,

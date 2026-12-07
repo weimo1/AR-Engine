@@ -661,3 +661,42 @@ TEST_CASE(
     CHECK_FALSE(session.input()->draws.empty());
     CHECK(session.sceneGeneration() == 1);
 }
+
+TEST_CASE(
+    "Reparent and explicit local transform are one scene publication",
+    "[scene-hierarchy-and-migration]") {
+    using namespace ar;
+    const std::filesystem::path showroom(AR_SHOWROOM_DEPLOYED_DIR);
+    runtime::StaticSceneSession session(showroom / "assets", true);
+    REQUIRE(session.open(showroom / "scene.json"));
+    const auto before = session.findSceneNode(101);
+    REQUIRE(before);
+    const auto oldInput = session.input();
+    const auto revision = session.revision();
+    scene::Transform target{before->position, before->rotation, before->scale};
+    target.position = {1, 2, 3};
+    int publications = 0;
+    const auto reject =
+        [&](const render::StaticRenderInput&) -> std::expected<void, runtime::StaticSceneError> {
+        ++publications;
+        return std::unexpected(
+            runtime::StaticSceneError{
+                runtime::StaticSceneStage::Asset, {}, "injected candidate rejection"});
+    };
+    CHECK_FALSE(session.setNodeParent(101, 3, scene::ReparentMode::KeepLocal, reject, target));
+    CHECK(publications == 1);
+    CHECK(session.revision() == revision);
+    CHECK(session.input() == oldInput);
+    CHECK(session.findSceneNode(101)->parentId == before->parentId);
+    CHECK(session.findSceneNode(101)->position == before->position);
+    const auto accept =
+        [&](const render::StaticRenderInput&) -> std::expected<void, runtime::StaticSceneError> {
+        ++publications;
+        return {};
+    };
+    publications = 0;
+    REQUIRE(session.setNodeParent(101, 3, scene::ReparentMode::KeepLocal, accept, target));
+    CHECK(publications == 1);
+    CHECK(session.findSceneNode(101)->parentId == 3);
+    CHECK(session.findSceneNode(101)->position == target.position);
+}

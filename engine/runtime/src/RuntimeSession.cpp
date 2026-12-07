@@ -583,6 +583,12 @@ std::optional<render::StaticCamera> RuntimeSession::activeCamera() const noexcep
     return m_impl->scenes.published().camera;
 }
 
+void RuntimeSession::cancelCloseRequest() noexcept {
+    if (m_impl && !m_impl->closed) {
+        m_impl->frames.cancelCloseRequest();
+    }
+}
+
 std::expected<FrameInputSnapshot, core::Error> RuntimeSession::pollFrameInput() {
     if (m_impl->closed) {
         return std::unexpected(makeError(
@@ -1116,7 +1122,8 @@ std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnMeshNode(
     const std::filesystem::path& assetRef,
     std::string name,
     const scene::Transform& localTransform,
-    std::uint64_t parentId) {
+    std::uint64_t parentId,
+    SceneSubtreeSnapshot* undoSnapshot) {
     if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1124,7 +1131,7 @@ std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnMeshNode(
             "no active static scene session"));
     }
     return m_impl->scenes.spawnMeshNode(
-        assetRef, std::move(name), localTransform, parentId, m_impl->scenePrepare());
+        assetRef, std::move(name), localTransform, parentId, m_impl->scenePrepare(), undoSnapshot);
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::renameNode(std::uint64_t id, std::string name) {
@@ -1136,14 +1143,15 @@ RuntimeSession::renameNode(std::uint64_t id, std::string name) {
     }
     return m_impl->scenes.renameNode(id, std::move(name));
 }
-std::expected<SceneNodeDetails, core::Error> RuntimeSession::duplicateNode(std::uint64_t id) {
+std::expected<SceneNodeDetails, core::Error>
+RuntimeSession::duplicateNode(std::uint64_t id, SceneSubtreeSnapshot* undoSnapshot) {
     if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active static scene session"));
     }
-    return m_impl->scenes.duplicateNode(id, m_impl->scenePrepare());
+    return m_impl->scenes.duplicateNode(id, m_impl->scenePrepare(), undoSnapshot);
 }
 std::expected<void, core::Error> RuntimeSession::removeNode(std::uint64_t id) {
     if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
@@ -1171,8 +1179,11 @@ RuntimeSession::restoreSubtreeSnapshot(const SceneSubtreeSnapshot& snapshot) {
     }
     return m_impl->scenes.restoreSubtreeSnapshot(snapshot, m_impl->scenePrepare());
 }
-std::expected<void, core::Error>
-RuntimeSession::setNodeParent(std::uint64_t id, std::uint64_t parent, scene::ReparentMode mode) {
+std::expected<void, core::Error> RuntimeSession::setNodeParent(
+    std::uint64_t id,
+    std::uint64_t parent,
+    scene::ReparentMode mode,
+    std::optional<scene::Transform> localTransform) {
     if (m_impl->closed || !m_impl->hasBackend()) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1180,7 +1191,7 @@ RuntimeSession::setNodeParent(std::uint64_t id, std::uint64_t parent, scene::Rep
             "no active static scene session"));
     }
     return m_impl->scenes.editGeometry(
-        detail::SetNodeParent{id, parent, mode}, m_impl->scenePrepare());
+        detail::SetNodeParent{id, parent, mode, localTransform}, m_impl->scenePrepare());
 }
 
 core::LogRingSnapshot RuntimeSession::recentDiagnostics(

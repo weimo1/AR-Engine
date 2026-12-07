@@ -1,3 +1,4 @@
+#include "runtime/PresentationTypes.h"
 #include "BenchmarkRun.h"
 
 #ifdef _WIN32
@@ -40,20 +41,20 @@ std::string pathToUtf8(const fs::path& path) {
     return std::string(text.begin(), text.end());
 }
 
-std::string_view presentModeName(rhi::PresentMode mode) noexcept {
+std::string_view presentModeName(runtime::PresentMode mode) noexcept {
     switch (mode) {
-    case rhi::PresentMode::Fifo:
+    case runtime::PresentMode::Fifo:
         return "fifo";
-    case rhi::PresentMode::Mailbox:
+    case runtime::PresentMode::Mailbox:
         return "mailbox";
-    case rhi::PresentMode::Immediate:
+    case runtime::PresentMode::Immediate:
         return "immediate";
     }
     return "fifo";
 }
 
-std::string_view cullModeName(rhi::StaticCullMode mode) noexcept {
-    return mode == rhi::StaticCullMode::CpuFrustum ? "cpu" : "gpu";
+std::string_view cullModeName(runtime::StaticCullMode mode) noexcept {
+    return mode == runtime::StaticCullMode::CpuFrustum ? "cpu" : "gpu";
 }
 
 std::string formatVulkanApi(std::uint32_t version) {
@@ -250,20 +251,20 @@ loadBenchmarkConfig(const fs::path& specPath, const AppPaths& paths) {
 
         const std::string cull = doc.value("cull", std::string("gpu"));
         if (cull == "cpu") {
-            cfg.cullMode = rhi::StaticCullMode::CpuFrustum;
+            cfg.cullMode = runtime::StaticCullMode::CpuFrustum;
         } else if (cull == "gpu") {
-            cfg.cullMode = rhi::StaticCullMode::GpuCompute;
+            cfg.cullMode = runtime::StaticCullMode::GpuCompute;
         } else {
             return std::unexpected("benchmark spec 'cull' must be 'cpu' or 'gpu'");
         }
 
         const std::string present = doc.value("present_mode", std::string("immediate"));
         if (present == "fifo") {
-            cfg.presentMode = rhi::PresentMode::Fifo;
+            cfg.presentMode = runtime::PresentMode::Fifo;
         } else if (present == "mailbox") {
-            cfg.presentMode = rhi::PresentMode::Mailbox;
+            cfg.presentMode = runtime::PresentMode::Mailbox;
         } else if (present == "immediate") {
-            cfg.presentMode = rhi::PresentMode::Immediate;
+            cfg.presentMode = runtime::PresentMode::Immediate;
         } else {
             return std::unexpected(
                 "benchmark spec 'present_mode' must be 'fifo', 'mailbox', or 'immediate'");
@@ -380,9 +381,9 @@ computeMetricStats(std::span<const double> validSamples, std::size_t missingCoun
 
 std::vector<BenchmarkFrameRecord> joinBenchmarkSamples(
     std::span<const BenchmarkCpuSample> cpuSamples,
-    std::span<const rhi::GpuFrameTimings> gpuSamples,
-    rhi::StaticCullMode cullMode) {
-    std::unordered_map<std::uint64_t, const rhi::GpuFrameTimings*> gpuByFrame;
+    std::span<const runtime::GpuFrameTimings> gpuSamples,
+    runtime::StaticCullMode cullMode) {
+    std::unordered_map<std::uint64_t, const runtime::GpuFrameTimings*> gpuByFrame;
     gpuByFrame.reserve(gpuSamples.size());
     for (const auto& gpu : gpuSamples) {
         if (gpu.frameNumber != 0u) {
@@ -401,7 +402,7 @@ std::vector<BenchmarkFrameRecord> joinBenchmarkSamples(
         rec.cpuRecordSubmitMs = cpu.timings.recordSubmitMs;
         rec.cpuTotalMs = cpu.timings.totalCpuMs;
 
-        if (cullMode == rhi::StaticCullMode::CpuFrustum) {
+        if (cullMode == runtime::StaticCullMode::CpuFrustum) {
             rec.visibleCount = cpu.timings.visibleCount;
             rec.drawCount = cpu.timings.drawCount;
             rec.overflowed = cpu.timings.overflowed;
@@ -421,7 +422,7 @@ std::vector<BenchmarkFrameRecord> joinBenchmarkSamples(
             rec.gpuLightingMs = gpu.lightingMs;
             rec.gpuDisplayMs = gpu.displayMs;
             rec.gpuTotalMs = gpu.totalGpuMs;
-            if (cullMode == rhi::StaticCullMode::GpuCompute) {
+            if (cullMode == runtime::StaticCullMode::GpuCompute) {
                 rec.visibleCount = gpu.visibleCount;
                 rec.drawCount = gpu.drawCount;
                 rec.overflowed = gpu.overflowed;
@@ -632,7 +633,7 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
     {
         runtime::RuntimeConfig probe;
         probe.mode = runtime::QueryMode::Inspect;
-        probe.query.requestedApi = rhi::makeApiVersion(1, 3);
+        probe.query.requestedApi = runtime::makeApiVersion(1, 3);
         probe.diagnostics.outputRoot = diagRoot;
         probe.diagnostics.runId = "probe-" + std::to_string(runStamp);
         auto probed = runtime::RuntimeSession::start(probe);
@@ -643,9 +644,9 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
         const auto& rep = (*probed)->report();
         meta.deviceName = rep.deviceName;
         meta.deviceApi = rep.deviceApi ? formatVulkanApi(*rep.deviceApi) : std::string("unknown");
-        const bool heapSupported = rep.loaderApi >= rhi::kApiVersion1_4 &&
-                                   rep.deviceApi >= rhi::kApiVersion1_4 &&
-                                   rep.descriptorHeap == rhi::DescriptorHeapStatus::Supported;
+        const bool heapSupported = rep.loaderApi >= runtime::kApiVersion1_4 &&
+                                   rep.deviceApi >= runtime::kApiVersion1_4 &&
+                                   rep.descriptorHeap == runtime::DescriptorHeapStatus::Supported;
         static_cast<void>((*probed)->close());
         if (config.descriptorHeap && !heapSupported) {
             meta.status = "skipped_unsupported";
@@ -662,7 +663,8 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
     runtime::RuntimeConfig rt;
     rt.mode = config.descriptorHeap ? runtime::QueryMode::RequireProduct
                                     : runtime::QueryMode::Development;
-    rt.query.requestedApi = config.descriptorHeap ? rhi::kApiVersion1_4 : rhi::makeApiVersion(1, 3);
+    rt.query.requestedApi =
+        config.descriptorHeap ? runtime::kApiVersion1_4 : runtime::makeApiVersion(1, 3);
     rt.query.createGraphicsDevice = true;
     rt.query.enableDescriptorHeap = config.descriptorHeap;
     rt.query.enableSetBinding = !config.descriptorHeap;
@@ -728,7 +730,7 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
     meta.activePresentMode = (*session)->activePresentMode();
 
     std::vector<BenchmarkCpuSample> cpuSamples;
-    std::vector<rhi::GpuFrameTimings> gpuSamples;
+    std::vector<runtime::GpuFrameTimings> gpuSamples;
     cpuSamples.reserve(static_cast<std::size_t>(config.repeats) * config.sampleFrames);
     gpuSamples.reserve(static_cast<std::size_t>(config.repeats) * config.sampleFrames);
 

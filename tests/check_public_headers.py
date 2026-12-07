@@ -50,6 +50,8 @@ EXPECTED_STEMS = (
     "header_rhi_query",
     "header_runtime_config",
     "header_runtime_session",
+    "header_runtime_frame_types",
+    "header_runtime_presentation_types",
     "header_render_graph_types",
     "header_render_pass_context",
     "header_render_graph",

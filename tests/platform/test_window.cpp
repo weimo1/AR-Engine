@@ -38,6 +38,12 @@ TEST_CASE("a hidden window reports its state and can be recreated", "[platform-w
     CHECK_FALSE(window.shouldClose());
     window.requestClose();
     CHECK(window.shouldClose());
+    window.cancelCloseRequest();
+    CHECK_FALSE(window.shouldClose());
+    window.pollEvents();
+    CHECK_FALSE(window.shouldClose());
+    window.requestClose();
+    CHECK(window.shouldClose());
 
     opened->reset();
     REQUIRE(Window::open(config).has_value());

@@ -376,6 +376,8 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_runtime_environment_types.cpp
     public_headers/header_runtime_observation_settings.cpp
     public_headers/header_runtime_session.cpp
+    public_headers/header_runtime_frame_types.cpp
+    public_headers/header_runtime_presentation_types.cpp
     public_headers/header_render_graph_types.cpp
     public_headers/header_render_pass_context.cpp
     public_headers/header_render_graph.cpp
@@ -594,24 +596,39 @@ target_compile_definitions(ar_rhi_tests PRIVATE
     AR_OFFSCREEN_QUAD_FRAG_SHADER=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/rhi_offscreen_quad.frag.spv")
 
 find_package(imgui CONFIG REQUIRED)
+find_package(imguizmo CONFIG REQUIRED)
 add_executable(ar_app_tests
     triangle/test_app_paths.cpp
     triangle/test_benchmark_run.cpp
     triangle/test_editor_workbench.cpp
+    triangle/test_editor_command_service.cpp
     "${PROJECT_SOURCE_DIR}/editor/AppPaths.cpp"
     "${PROJECT_SOURCE_DIR}/editor/BenchmarkRun.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorTypes.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorPreferences.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/EditorCommandHistory.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/core/CommandService.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/core/commands/MaterialCommands.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/core/commands/TransformCommands.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/core/commands/SceneNodeCommands.cpp"
     "${PROJECT_SOURCE_DIR}/editor/SceneGizmo.cpp"
     "${PROJECT_SOURCE_DIR}/editor/AssetImporter.cpp"
     "${PROJECT_SOURCE_DIR}/editor/ThumbnailManager.cpp"
     "${PROJECT_SOURCE_DIR}/editor/ContentBrowserPanel.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorShell.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/app/EditorWorkspace.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ui/ImGuiBridge.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ui/EditorWorkbench.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ui/panels/SceneViewPanel.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ui/panels/HierarchyPanel.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ui/panels/InspectorPanel.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ui/panels/RenderSettingsPanel.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ui/panels/RendererInfoPanel.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ui/panels/ContentBrowserPanelAdapter.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/ui/panels/ConsolePanel.cpp"
 )
 target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/editor")
 target_include_directories(ar_app_tests SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
-target_link_libraries(ar_app_tests PRIVATE ar_engine_lib imgui::imgui nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
+target_link_libraries(ar_app_tests PRIVATE ar_engine_lib imgui::imgui imguizmo::imguizmo nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
 if(WIN32)
     target_link_libraries(ar_app_tests PRIVATE comdlg32)
 endif()

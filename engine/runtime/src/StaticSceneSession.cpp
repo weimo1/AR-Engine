@@ -830,7 +830,8 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
     std::uint64_t id,
     std::uint64_t newParentId,
     scene::ReparentMode mode,
-    const PrepareRender& prepareRender) {
+    const PrepareRender& prepareRender,
+    std::optional<scene::Transform> localTransform) {
     if (m_state->publishing) {
         return std::unexpected(m_state->busyError());
     }
@@ -846,6 +847,16 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
     }
     if (auto updated = m_state->active->scene.setParent(id, newParentId, mode); !updated) {
         return std::unexpected(sceneError(std::move(updated.error())));
+    }
+    if (localTransform) {
+        if (auto updated = m_state->active->scene.setLocalTransform(id, *localTransform);
+            !updated) {
+            static_cast<void>(m_state->active->scene.setParent(
+                id, previous->parentId, scene::ReparentMode::KeepLocal));
+            static_cast<void>(
+                m_state->active->scene.setLocalTransform(id, previous->localTransform));
+            return std::unexpected(sceneError(std::move(updated.error())));
+        }
     }
     auto extracted = m_state->extractChanges();
     if (!extracted) {
@@ -1104,7 +1115,8 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnMeshN
     std::string name,
     const scene::Transform& localTransform,
     std::uint64_t parentId,
-    const PrepareRender& prepareRender) {
+    const PrepareRender& prepareRender,
+    SceneSubtreeSnapshot* undoSnapshot) {
     if (m_state->publishing) {
         return std::unexpected(m_state->busyError());
     }
@@ -1181,10 +1193,30 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnMeshN
         rollback();
         return std::unexpected(std::move(extracted.error()));
     }
+    std::optional<SceneSubtreeSnapshot> preparedUndo;
+    if (undoSnapshot) {
+        try {
+            preparedUndo = captureSubtreeSnapshot(newId);
+        } catch (...) {
+            rollback();
+            throw;
+        }
+        if (!preparedUndo) {
+            rollback();
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Validate,
+                    active.source,
+                    "cannot prepare undo snapshot before scene publication"});
+        }
+    }
     auto accepted = m_state->accept(std::move(*extracted), prepareRender);
     if (!accepted) {
         rollback();
         return std::unexpected(std::move(accepted.error()));
+    }
+    if (undoSnapshot) {
+        *undoSnapshot = std::move(*preparedUndo);
     }
     ++m_state->revision;
     ++m_state->outlineRevision;
@@ -1214,8 +1246,8 @@ StaticSceneSession::renameNode(std::uint64_t id, std::string name) {
     return *findSceneNode(id);
 }
 
-std::expected<SceneNodeDetails, StaticSceneError>
-StaticSceneSession::duplicateNode(std::uint64_t id, const PrepareRender& prepareRender) {
+std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::duplicateNode(
+    std::uint64_t id, const PrepareRender& prepareRender, SceneSubtreeSnapshot* undoSnapshot) {
     if (m_state->publishing) {
         return std::unexpected(m_state->busyError());
     }
@@ -1299,10 +1331,30 @@ StaticSceneSession::duplicateNode(std::uint64_t id, const PrepareRender& prepare
         rollback();
         return std::unexpected(std::move(extracted.error()));
     }
+    std::optional<SceneSubtreeSnapshot> preparedUndo;
+    if (undoSnapshot) {
+        try {
+            preparedUndo = captureSubtreeSnapshot(newId);
+        } catch (...) {
+            rollback();
+            throw;
+        }
+        if (!preparedUndo) {
+            rollback();
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Validate,
+                    active.source,
+                    "cannot prepare undo snapshot before scene publication"});
+        }
+    }
     auto accepted = m_state->accept(std::move(*extracted), prepareRender);
     if (!accepted) {
         rollback();
         return std::unexpected(std::move(accepted.error()));
+    }
+    if (undoSnapshot) {
+        *undoSnapshot = std::move(*preparedUndo);
     }
     ++m_state->revision;
     ++m_state->outlineRevision;

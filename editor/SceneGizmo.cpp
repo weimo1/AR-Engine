@@ -1,4 +1,9 @@
+#include "runtime/PresentationTypes.h"
 #include "editor/SceneGizmo.h"
+#include "core/Math.h"
+
+#include <imgui.h>
+#include <ImGuizmo.h>
 
 #include <algorithm>
 #include <cmath>
@@ -40,86 +45,6 @@ std::array<float, 4> fromQuat(const glm::quat& q) noexcept {
     }
     const glm::quat n = q / len;
     return {n.x, n.y, n.z, n.w};
-}
-
-glm::quat extractRotationFromMatrix(const glm::mat4& m) noexcept {
-    glm::mat3 basis(m);
-    for (int col = 0; col < 3; ++col) {
-        const float len = glm::length(basis[col]);
-        if (std::isfinite(len) && len > 1e-6F) {
-            basis[col] /= len;
-        } else {
-            basis[col] =
-                glm::vec3(col == 0 ? 1.F : 0.F, col == 1 ? 1.F : 0.F, col == 2 ? 1.F : 0.F);
-        }
-    }
-    if (glm::determinant(basis) < 0.F) {
-        basis[0] = -basis[0];
-    }
-    return glm::normalize(glm::quat_cast(basis));
-}
-
-// Closest parameter t along axis line (axisOrigin + axisDir * t) to ray (rayOrigin + rayDir * s).
-std::optional<float> closestAxisParamToRay(
-    const glm::vec3& axisOrigin,
-    const glm::vec3& axisDir,
-    const glm::vec3& rayOrigin,
-    const glm::vec3& rayDir) noexcept {
-    const glm::vec3 w0 = axisOrigin - rayOrigin;
-    const float b = glm::dot(axisDir, rayDir);
-    const float d = glm::dot(axisDir, w0);
-    const float e = glm::dot(rayDir, w0);
-    const float denom = 1.F - b * b;
-    if (!std::isfinite(denom) || std::abs(denom) <= 1e-5F) {
-        return std::nullopt;
-    }
-    const float t = (b * e - d) / denom;
-    return std::isfinite(t) ? std::optional<float>(t) : std::nullopt;
-}
-
-std::optional<glm::vec3> intersectRayPlane(
-    const glm::vec3& rayOrigin,
-    const glm::vec3& rayDir,
-    const glm::vec3& planePoint,
-    const glm::vec3& planeNormal) noexcept {
-    const float denom = glm::dot(rayDir, planeNormal);
-    if (!std::isfinite(denom) || std::abs(denom) <= 1e-5F) {
-        return std::nullopt;
-    }
-    const float t = glm::dot(planePoint - rayOrigin, planeNormal) / denom;
-    if (!std::isfinite(t) || t < 0.F) {
-        return std::nullopt;
-    }
-    return rayOrigin + rayDir * t;
-}
-
-float pointToSegmentDistancePx(ScreenPoint p, ScreenPoint a, ScreenPoint b) noexcept {
-    const float abx = b.x - a.x;
-    const float aby = b.y - a.y;
-    const float apx = p.x - a.x;
-    const float apy = p.y - a.y;
-    const float lenSq = abx * abx + aby * aby;
-    if (lenSq <= 1e-6F) {
-        return std::hypot(apx, apy);
-    }
-    const float t = std::clamp((apx * abx + apy * aby) / lenSq, 0.F, 1.F);
-    const float cx = a.x + abx * t;
-    const float cy = a.y + aby * t;
-    return std::hypot(p.x - cx, p.y - cy);
-}
-
-glm::vec3 unitAxisVec(GizmoAxis axis) noexcept {
-    switch (axis) {
-    case GizmoAxis::X:
-        return glm::vec3(1.F, 0.F, 0.F);
-    case GizmoAxis::Y:
-        return glm::vec3(0.F, 1.F, 0.F);
-    case GizmoAxis::Z:
-        return glm::vec3(0.F, 0.F, 1.F);
-    case GizmoAxis::None:
-        break;
-    }
-    return glm::vec3(1.F, 0.F, 0.F);
 }
 
 } // namespace
@@ -172,7 +97,7 @@ std::optional<Ray3> buildCameraRay(
 std::optional<ScreenPoint> projectWorldToViewport(
     const std::array<float, 16>& viewProj,
     const std::array<float, 3>& worldPos,
-    const rhi::ViewportRect& rect) noexcept {
+    const runtime::ViewportRect& rect) noexcept {
     if (!(rect.width > 0.F) || !(rect.height > 0.F)) {
         return std::nullopt;
     }
@@ -187,234 +112,79 @@ std::optional<ScreenPoint> projectWorldToViewport(
     return ScreenPoint{rect.x + u * rect.width, rect.y + v * rect.height};
 }
 
-float computeGizmoAxisLength(
-    const std::array<float, 3>& cameraPos,
-    const std::array<float, 3>& worldOrigin,
-    float verticalFovRadians) noexcept {
-    const float dist = glm::length(toVec3(worldOrigin) - toVec3(cameraPos));
-    const float halfTan = std::tan(std::clamp(verticalFovRadians, 0.1F, 2.8F) * 0.5F);
-    return std::clamp(dist * halfTan * 0.24F, 0.15F, 25.F);
+GizmoCameraMatrices
+buildGizmoCameraMatrices(const render::StaticCamera& camera, float width, float height) noexcept {
+    GizmoCameraMatrices out{};
+    const glm::mat4 view = glm::mat4_cast(glm::conjugate(toQuat(camera.orientation))) *
+                           glm::translate(glm::mat4(1.F), -toVec3(camera.position));
+    const glm::mat4 projection = glm::perspectiveRH_NO(
+        camera.verticalFovRadians, width / height, camera.nearPlane, camera.farPlane);
+    std::copy_n(glm::value_ptr(view), 16u, out.view.begin());
+    std::copy_n(glm::value_ptr(projection), 16u, out.projection.begin());
+    return out;
 }
 
-std::array<float, 3> gizmoAxisDirectionWorld(
-    GizmoMode mode, GizmoAxis axis, const std::array<float, 16>& worldMatrix) noexcept {
-    const glm::vec3 base = unitAxisVec(axis);
-    if (mode == GizmoMode::Scale) {
-        const glm::mat4 world = glm::make_mat4(worldMatrix.data());
-        const glm::vec3 localDir = glm::vec3(world * glm::vec4(base, 0.F));
-        const float len = glm::length(localDir);
-        if (std::isfinite(len) && len > 1e-6F) {
-            return fromVec3(localDir / len);
-        }
-    }
-    return fromVec3(base);
-}
-
-std::vector<ScreenPoint> sampleRotateRingScreenPoints(
-    const std::array<float, 16>& viewProj,
-    const std::array<float, 3>& worldOrigin,
-    GizmoAxis axis,
-    float radius,
-    const rhi::ViewportRect& rect,
-    int segments) {
-    std::vector<ScreenPoint> points;
-    if (axis == GizmoAxis::None || segments < 8 || !(radius > 0.F)) {
-        return points;
-    }
-    const glm::vec3 n = unitAxisVec(axis);
-    const glm::vec3 u =
-        (axis == GizmoAxis::Y) ? glm::vec3(1.F, 0.F, 0.F) : glm::vec3(0.F, 1.F, 0.F);
-    const glm::vec3 tangentA = glm::normalize(glm::cross(n, u));
-    const glm::vec3 tangentB = glm::normalize(glm::cross(n, tangentA));
-    const glm::vec3 origin = toVec3(worldOrigin);
-
-    points.reserve(static_cast<std::size_t>(segments) + 1u);
-    for (int i = 0; i <= segments; ++i) {
-        const float angle = (2.F * kPi * static_cast<float>(i)) / static_cast<float>(segments);
-        const glm::vec3 p =
-            origin + (tangentA * std::cos(angle) + tangentB * std::sin(angle)) * radius;
-        if (const auto projected = projectWorldToViewport(viewProj, fromVec3(p), rect)) {
-            points.push_back(*projected);
-        }
-    }
-    return points;
-}
-
-GizmoAxis hitTestGizmo(
+GizmoInteraction drawSceneGizmo(
+    const GizmoCameraMatrices& camera,
     GizmoMode mode,
-    const std::array<float, 16>& viewProj,
-    const std::array<float, 16>& worldMatrix,
-    float axisLength,
-    const rhi::ViewportRect& rect,
-    ScreenPoint mousePos,
-    float hitThresholdPx) {
-    const glm::mat4 world = glm::make_mat4(worldMatrix.data());
-    const std::array<float, 3> origin{world[3][0], world[3][1], world[3][2]};
-    const auto originPx = projectWorldToViewport(viewProj, origin, rect);
-    if (!originPx) {
-        return GizmoAxis::None;
-    }
-
-    GizmoAxis bestAxis = GizmoAxis::None;
-    float bestDist = hitThresholdPx;
-    constexpr std::array<GizmoAxis, 3> kAxes{GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z};
-
-    if (mode == GizmoMode::Rotate) {
-        for (GizmoAxis axis : kAxes) {
-            const auto pts =
-                sampleRotateRingScreenPoints(viewProj, origin, axis, axisLength, rect, 48);
-            for (std::size_t i = 1u; i < pts.size(); ++i) {
-                const float dist = pointToSegmentDistancePx(mousePos, pts[i - 1u], pts[i]);
-                if (dist < bestDist) {
-                    bestDist = dist;
-                    bestAxis = axis;
-                }
-            }
-        }
-        return bestAxis;
-    }
-
-    for (GizmoAxis axis : kAxes) {
-        const glm::vec3 dir = toVec3(gizmoAxisDirectionWorld(mode, axis, worldMatrix));
-        const glm::vec3 tipWorld = toVec3(origin) + dir * axisLength;
-        const auto tipPx = projectWorldToViewport(viewProj, fromVec3(tipWorld), rect);
-        if (!tipPx) {
-            continue;
-        }
-        const float dist = pointToSegmentDistancePx(mousePos, *originPx, *tipPx);
-        if (dist < bestDist) {
-            bestDist = dist;
-            bestAxis = axis;
-        }
-    }
-    return bestAxis;
+    const runtime::ViewportRect& rect,
+    std::array<float, 16>& world,
+    bool enabled) {
+    const ImGuizmo::OPERATION operation =
+        mode == GizmoMode::Translate
+            ? ImGuizmo::TRANSLATE
+            : (mode == GizmoMode::Rotate ? ImGuizmo::ROTATE : ImGuizmo::SCALE);
+    ImGuizmo::SetOrthographic(false);
+    ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
+    ImGuizmo::SetRect(rect.x, rect.y, rect.width, rect.height);
+    ImGuizmo::Enable(enabled);
+    const bool changed = ImGuizmo::Manipulate(
+        camera.view.data(),
+        camera.projection.data(),
+        operation,
+        mode == GizmoMode::Scale ? ImGuizmo::LOCAL : ImGuizmo::WORLD,
+        world.data());
+    return {changed, ImGuizmo::IsUsing(), ImGuizmo::IsOver()};
 }
 
-std::optional<GizmoDragState> beginGizmoDrag(
+std::optional<scene::Transform> localTransformFromGizmo(
     GizmoMode mode,
-    GizmoAxis axis,
-    std::uint64_t sceneGeneration,
-    std::uint64_t objectId,
-    const scene::Transform& startLocal,
-    const std::array<float, 16>& parentWorldMatrix,
-    const std::array<float, 16>& startWorldMatrix,
-    float axisLength,
-    const Ray3& startRay) noexcept {
-    if (axis == GizmoAxis::None || objectId == 0u || sceneGeneration == 0u) {
+    const scene::Transform& initialLocal,
+    const std::array<float, 16>& parentWorld,
+    const std::array<float, 16>& manipulatedWorld) noexcept {
+    const glm::mat4 parent = glm::make_mat4(parentWorld.data());
+    const glm::mat4 world = glm::make_mat4(manipulatedWorld.data());
+    if (!core::isFinite(parent) || !core::isFinite(world)) {
         return std::nullopt;
     }
-    const glm::mat4 world = glm::make_mat4(startWorldMatrix.data());
-    const glm::vec3 origin(world[3]);
-    const glm::vec3 axisDir = toVec3(gizmoAxisDirectionWorld(mode, axis, startWorldMatrix));
-    const glm::vec3 rayO = toVec3(startRay.origin);
-    const glm::vec3 rayD = glm::normalize(toVec3(startRay.direction));
-
-    GizmoDragState state{};
-    state.mode = mode;
-    state.axis = axis;
-    state.sceneGeneration = sceneGeneration;
-    state.objectId = objectId;
-    state.startLocalTransform = startLocal;
-    state.parentWorldMatrix = parentWorldMatrix;
-    state.startWorldMatrix = startWorldMatrix;
-    state.worldOrigin = fromVec3(origin);
-    state.axisDirWorld = fromVec3(axisDir);
-    state.axisLength = std::max(axisLength, 0.1F);
-
-    if (mode == GizmoMode::Rotate) {
-        const auto hit = intersectRayPlane(rayO, rayD, origin, axisDir);
-        if (!hit) {
-            return std::nullopt;
-        }
-        const glm::vec3 radial = *hit - origin;
-        const float rLen = glm::length(radial);
-        if (!std::isfinite(rLen) || rLen <= 1e-5F) {
-            return std::nullopt;
-        }
-        state.startRotateRadial = fromVec3(radial / rLen);
-        state.hasStartRotateRadial = true;
-    } else {
-        const auto t = closestAxisParamToRay(origin, axisDir, rayO, rayD);
-        if (!t) {
-            return std::nullopt;
-        }
-        state.startAxisParam = *t;
+    const float determinant = glm::determinant(parent);
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8F) {
+        return std::nullopt;
     }
-    return state;
-}
-
-std::optional<scene::Transform>
-evaluateGizmoDrag(const GizmoDragState& drag, const Ray3& currentRay) noexcept {
-    const glm::vec3 origin = toVec3(drag.worldOrigin);
-    const glm::vec3 axisDir = toVec3(drag.axisDirWorld);
-    const glm::vec3 rayO = toVec3(currentRay.origin);
-    const glm::vec3 rayD = glm::normalize(toVec3(currentRay.direction));
-    const glm::mat4 parentWorld = glm::make_mat4(drag.parentWorldMatrix.data());
-
-    scene::Transform result = drag.startLocalTransform;
-    switch (drag.mode) {
-    case GizmoMode::Translate: {
-        const auto tNow = closestAxisParamToRay(origin, axisDir, rayO, rayD);
-        if (!tNow) {
-            return std::nullopt;
-        }
-        const float det = glm::determinant(parentWorld);
-        if (!std::isfinite(det) || std::abs(det) <= 1e-12F) {
-            return std::nullopt;
-        }
-        const float delta = *tNow - drag.startAxisParam;
-        const glm::vec3 newWorldPos = origin + axisDir * delta;
-        const glm::vec3 newLocalPos =
-            glm::vec3(glm::inverse(parentWorld) * glm::vec4(newWorldPos, 1.F));
-        if (!std::isfinite(newLocalPos.x) || !std::isfinite(newLocalPos.y) ||
-            !std::isfinite(newLocalPos.z)) {
-            return std::nullopt;
-        }
-        result.position = fromVec3(newLocalPos);
-        return result;
+    const glm::mat4 local = glm::inverse(parent) * world;
+    scene::Transform result = initialLocal;
+    if (mode == GizmoMode::Translate) {
+        result.position = fromVec3(glm::vec3(local[3]));
+        return core::isFinite(local) ? std::optional(result) : std::nullopt;
     }
-    case GizmoMode::Rotate: {
-        if (!drag.hasStartRotateRadial) {
-            return std::nullopt;
-        }
-        const auto hit = intersectRayPlane(rayO, rayD, origin, axisDir);
-        if (!hit) {
-            return std::nullopt;
-        }
-        const glm::vec3 radial = *hit - origin;
-        const float rLen = glm::length(radial);
-        if (!std::isfinite(rLen) || rLen <= 1e-5F) {
-            return std::nullopt;
-        }
-        const glm::vec3 curRadial = radial / rLen;
-        const glm::vec3 startRadial = toVec3(drag.startRotateRadial);
-        const float sinA = glm::dot(glm::cross(startRadial, curRadial), axisDir);
-        const float cosA = std::clamp(glm::dot(startRadial, curRadial), -1.F, 1.F);
-        const float deltaAngle = std::atan2(sinA, cosA);
-
-        const glm::quat parentRot = extractRotationFromMatrix(parentWorld);
-        const glm::quat startLocalRot = toQuat(drag.startLocalTransform.rotation);
-        const glm::quat startWorldRot = glm::normalize(parentRot * startLocalRot);
-        const glm::quat deltaWorldRot = glm::angleAxis(deltaAngle, axisDir);
-        const glm::quat newWorldRot = glm::normalize(deltaWorldRot * startWorldRot);
-        const glm::quat newLocalRot = glm::normalize(glm::conjugate(parentRot) * newWorldRot);
-        result.rotation = fromQuat(newLocalRot);
-        return result;
+    glm::vec3 position, scale;
+    glm::quat rotation;
+    if (!core::decomposeTrs(local, position, rotation, scale)) {
+        return std::nullopt;
     }
-    case GizmoMode::Scale: {
-        const auto tNow = closestAxisParamToRay(origin, axisDir, rayO, rayD);
-        if (!tNow) {
-            return std::nullopt;
+    const glm::mat4 reconstructed = core::composeTrs(position, rotation, scale);
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            if (std::abs(local[c][r] - reconstructed[c][r]) >
+                1e-4F * std::max(1.F, std::abs(local[c][r]))) {
+                return std::nullopt;
+            }
         }
-        const float delta = *tNow - drag.startAxisParam;
-        const float factor = std::clamp(1.F + delta / drag.axisLength, 0.05F, 100.F);
-        const std::size_t idx =
-            drag.axis == GizmoAxis::X ? 0u : (drag.axis == GizmoAxis::Y ? 1u : 2u);
-        result.scale[idx] = std::clamp(drag.startLocalTransform.scale[idx] * factor, 0.01F, 1000.F);
-        return result;
     }
-    }
-    return std::nullopt;
+    result.position = fromVec3(position);
+    result.rotation = fromQuat(rotation);
+    result.scale = fromVec3(scale);
+    return result;
 }
 
 std::array<float, 3> quaternionToEulerDegrees(const std::array<float, 4>& xyzw) noexcept {

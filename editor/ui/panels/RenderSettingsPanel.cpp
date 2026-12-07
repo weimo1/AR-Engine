@@ -1,0 +1,294 @@
+#include "runtime/PresentationTypes.h"
+#include "editor/ui/panels/RenderSettingsPanel.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <numbers>
+#include <string>
+#include <utility>
+
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4100 4127 4244 4324 4458 4505)
+#endif
+#include <imgui.h>
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
+namespace ar::app {
+namespace {
+
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kDegToRad = kPi / 180.F;
+constexpr float kRadToDeg = 180.F / kPi;
+
+std::string pathToUtf8(const std::filesystem::path& path) {
+    const auto text = path.u8string();
+    return std::string(text.begin(), text.end());
+}
+
+void directionToAngles(
+    const std::array<float, 3>& dir, float& azimuthDeg, float& elevationDeg) noexcept {
+    const float sx = -dir[0];
+    const float sy = -dir[1];
+    const float sz = -dir[2];
+    const float len = std::sqrt(sx * sx + sy * sy + sz * sz);
+    if (len <= 1e-6F) {
+        azimuthDeg = 35.F;
+        elevationDeg = 55.F;
+        return;
+    }
+    const float nx = sx / len;
+    const float ny = std::clamp(sy / len, -1.F, 1.F);
+    const float nz = sz / len;
+    elevationDeg = std::asin(ny) * kRadToDeg;
+    azimuthDeg = std::atan2(nx, nz) * kRadToDeg;
+}
+
+std::array<float, 3> anglesToDirection(float azimuthDeg, float elevationDeg) noexcept {
+    const float az = azimuthDeg * kDegToRad;
+    const float el = std::clamp(elevationDeg, 5.F, 89.F) * kDegToRad;
+    const float cosEl = std::cos(el);
+    const float sx = std::sin(az) * cosEl;
+    const float sy = std::sin(el);
+    const float sz = std::cos(az) * cosEl;
+    return {-sx, -sy, -sz};
+}
+
+} // namespace
+
+void RenderSettingsPanel::onDraw(
+    EditorPanelContext& ctx, const EditorFrameInput& input, EditorFrameActions& actions) {
+    if (!ctx.prefs.panels.renderSettings) {
+        return;
+    }
+    if (ImGui::Begin("Render Settings", &ctx.prefs.panels.renderSettings)) {
+        ImGui::SeparatorText("Sky & Environment");
+        {
+            if (!m_hdrPathInitialized && !input.defaultHdrPath.empty()) {
+                const std::string defUtf8 = pathToUtf8(input.defaultHdrPath);
+                std::snprintf(m_hdrPathBuf.data(), m_hdrPathBuf.size(), "%s", defUtf8.c_str());
+                m_hdrPathInitialized = true;
+            }
+            const auto& env = input.environmentStatus;
+            const char* stateLabel = "Idle";
+            switch (env.state) {
+            case runtime::EnvironmentLoadState::Idle:
+                stateLabel = "Idle";
+                break;
+            case runtime::EnvironmentLoadState::Loading:
+                stateLabel = "Loading...";
+                break;
+            case runtime::EnvironmentLoadState::Applied:
+                stateLabel = "Applied";
+                break;
+            case runtime::EnvironmentLoadState::Cancelled:
+                stateLabel = "Cancelled";
+                break;
+            case runtime::EnvironmentLoadState::Failed:
+                stateLabel = "Failed";
+                break;
+            }
+            ImGui::Text(
+                "Env: %s (%s)",
+                stateLabel,
+                env.sourceLabel.empty() ? "default" : env.sourceLabel.c_str());
+            if (env.sourceWidth > 0u && env.sourceHeight > 0u) {
+                ImGui::TextDisabled(
+                    "HDR %ux%u%s | D:%.1fms B:%.1fms P:%.1fms",
+                    env.sourceWidth,
+                    env.sourceHeight,
+                    env.downscaled ? " [Downscaled]" : "",
+                    env.lastDecodeMs,
+                    env.lastBakeMs,
+                    env.lastPublishMs);
+            } else if (env.lastBakeMs > 0.0 || env.lastPublishMs > 0.0) {
+                ImGui::TextDisabled(
+                    "Bake:%.1fms Publish:%.1fms", env.lastBakeMs, env.lastPublishMs);
+            }
+            if (env.state == runtime::EnvironmentLoadState::Failed && !env.errorMessage.empty()) {
+                const std::string safeErr = sanitizeDisplayUtf8(env.errorMessage, 160u);
+                ImGui::TextColored(
+                    ImVec4(0.96F, 0.42F, 0.42F, 1.F),
+                    "Env Error [%s]: %s",
+                    env.errorStage.c_str(),
+                    safeErr.c_str());
+            }
+
+            runtime::SkySettings sky = input.activeSkySettings;
+            bool skyChanged = false;
+            skyChanged |= ImGui::Checkbox("Render Skybox", &sky.renderSkybox);
+            skyChanged |= ImGui::SliderFloat("Sky Intensity", &sky.intensity, 0.F, 8.F, "%.2f");
+            float skyDeg = sky.rotationRadians * kRadToDeg;
+            if (ImGui::SliderFloat("Sky Rotation", &skyDeg, -180.F, 180.F, "%.1f deg")) {
+                sky.rotationRadians = skyDeg * kDegToRad;
+                skyChanged = true;
+            }
+            if (skyChanged) {
+                actions.requestedSkySettings = sky;
+            }
+
+            ImGui::InputText("HDR Path", m_hdrPathBuf.data(), m_hdrPathBuf.size());
+            if (ImGui::Button("Load HDR")) {
+                runtime::EnvironmentRequest req{};
+                req.kind = runtime::EnvironmentSourceKind::HdrFile;
+                req.hdrPath = std::filesystem::path(m_hdrPathBuf.data());
+#ifdef NDEBUG
+                req.bakeSettings.skyboxExtent = 1024u;
+                req.bakeSettings.maxBakeBytes = 128u * 1024u * 1024u;
+#else
+                req.bakeSettings.skyboxExtent = 512u;
+#endif
+                runtime::SkySettings nextSky = sky;
+                nextSky.renderSkybox = true;
+                req.applySkySettings = nextSky;
+                actions.requestedEnvironment = std::move(req);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Neutral Sky")) {
+                runtime::EnvironmentRequest req{};
+                req.kind = runtime::EnvironmentSourceKind::Preset;
+                req.preset = render::EnvironmentPreset::Constant;
+                runtime::SkySettings nextSky = sky;
+                nextSky.renderSkybox = true;
+                req.applySkySettings = nextSky;
+                actions.requestedEnvironment = std::move(req);
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Post-Processing", ImGuiTreeNodeFlags_DefaultOpen)) {
+            render::PostProcessSettings pp = input.activePostProcess;
+            bool ppChanged = false;
+            constexpr std::array<const char*, render::kToneMapModeCount> kToneMapLabels{
+                "ACES Filmic", "AgX", "Reinhard", "Khronos PBR Neutral"};
+            int tmIdx = static_cast<int>(pp.toneMapMode);
+            if (ImGui::Combo(
+                    "Tone Mapping",
+                    &tmIdx,
+                    kToneMapLabels.data(),
+                    static_cast<int>(kToneMapLabels.size()))) {
+                pp.toneMapMode = static_cast<render::ToneMapMode>(tmIdx);
+                ppChanged = true;
+            }
+            ppChanged |= ImGui::Checkbox("Bloom (HDR Multi-Mip)", &pp.bloomEnabled);
+            if (pp.bloomEnabled) {
+                ppChanged |=
+                    ImGui::SliderFloat("Bloom Threshold", &pp.bloomThreshold, 0.0F, 5.0F, "%.2f");
+                ppChanged |=
+                    ImGui::SliderFloat("Bloom Intensity", &pp.bloomIntensity, 0.0F, 2.0F, "%.2f");
+                ppChanged |= ImGui::SliderFloat("Bloom Knee", &pp.bloomKnee, 0.0F, 1.0F, "%.2f");
+                int mips = static_cast<int>(pp.bloomMipCount);
+                if (ImGui::SliderInt("Bloom Mips", &mips, 1, 7)) {
+                    pp.bloomMipCount = static_cast<std::uint32_t>(mips);
+                    ppChanged = true;
+                }
+            }
+            ppChanged |= ImGui::Checkbox("FXAA (Edge Antialiasing)", &pp.fxaaEnabled);
+            if (ppChanged) {
+                actions.requestedPostProcess = pp;
+            }
+        }
+
+        ImGui::SeparatorText("Debug View (8 Channels)");
+        constexpr std::array<const char*, runtime::kDebugViewModeCount> kViewLabels{
+            "Final (ACES HDR)",
+            "BaseColor (Albedo)",
+            "View Normal",
+            "Metallic / Roughness",
+            "Main Depth (Reverse-Z)",
+            "Shadow Depth (1:1)",
+            "Emissive (ACES HDR)",
+            "Ambient Occlusion",
+        };
+        const bool shadowViewAvailable = input.shadowsSupported && input.activeLight.castShadows;
+        const int currentMode = static_cast<int>(input.activeViewMode);
+        for (int i = 0; i < static_cast<int>(kViewLabels.size()); ++i) {
+            const bool isShadowView = (i == static_cast<int>(runtime::DebugViewMode::ShadowDepth));
+            const bool disabled = isShadowView && !shadowViewAvailable;
+            if (disabled) {
+                ImGui::BeginDisabled();
+            }
+            const char* label =
+                disabled ? "Shadow Depth (Unavailable: Shadows Off)" : kViewLabels[i];
+            if (ImGui::RadioButton(label, currentMode == i)) {
+                actions.requestedViewMode = static_cast<runtime::DebugViewMode>(i);
+            }
+            if (disabled) {
+                ImGui::EndDisabled();
+            }
+        }
+
+        ImGui::SeparatorText("Exposure & Directional Light");
+        float exposure = input.activeExposureEV;
+        if (ImGui::SliderFloat("Exposure (EV)", &exposure, -4.0F, 4.0F, "%.2f")) {
+            actions.requestedExposureEV = exposure;
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("0")) {
+            actions.requestedExposureEV = 0.F;
+        }
+
+        render::DirectionalLight light = input.activeLight;
+        bool lightChanged = false;
+        if (input.shadowsSupported) {
+            if (ImGui::Checkbox("Cast Directional Shadows", &light.castShadows)) {
+                lightChanged = true;
+            }
+        } else {
+            ImGui::TextDisabled("Directional Shadows: Disabled at startup");
+        }
+        if (ImGui::SliderFloat("Intensity", &light.intensity, 0.0F, 12.0F, "%.2f")) {
+            lightChanged = true;
+        }
+        float azimuth = 0.F;
+        float elevation = 0.F;
+        directionToAngles(light.direction, azimuth, elevation);
+        bool anglesChanged = false;
+        anglesChanged |= ImGui::SliderFloat("Light Azimuth", &azimuth, -180.F, 180.F, "%.1f deg");
+        anglesChanged |= ImGui::SliderFloat("Light Elevation", &elevation, 8.F, 88.F, "%.1f deg");
+        if (anglesChanged) {
+            light.direction = anglesToDirection(azimuth, elevation);
+            lightChanged = true;
+        }
+        if (ImGui::ColorEdit3("Light Color", light.color.data())) {
+            lightChanged = true;
+        }
+        if (lightChanged) {
+            actions.requestedLight = light;
+        }
+
+        ImGui::SeparatorText("Camera & Preset");
+        ImGui::Text(
+            "Camera: (%.2f, %.2f, %.2f)",
+            input.activeCamera.position[0],
+            input.activeCamera.position[1],
+            input.activeCamera.position[2]);
+        if (ImGui::Button("Reset Camera")) {
+            actions.requestResetCamera = true;
+        }
+        ImGui::TextDisabled("RMB in Scene View: Roam | WASD/QE | F11: Pure Viewport");
+
+        ImGui::InputText("Preset File", ctx.presetFilenameBuf.data(), ctx.presetFilenameBuf.size());
+        const std::filesystem::path presetPath =
+            input.presetDirectory / std::filesystem::path(ctx.presetFilenameBuf.data());
+        if (ImGui::Button("Save Preset")) {
+            actions.requestSavePreset = presetPath;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Load Preset")) {
+            actions.requestLoadPreset = presetPath;
+        }
+        if (!ctx.statusMessage.empty()) {
+            const ImVec4 color =
+                ctx.statusOk ? ImVec4(0.45F, 0.92F, 0.55F, 1.F) : ImVec4(0.96F, 0.42F, 0.42F, 1.F);
+            ImGui::TextColored(color, "%s", ctx.statusMessage.c_str());
+        }
+    }
+    ImGui::End();
+}
+
+} // namespace ar::app

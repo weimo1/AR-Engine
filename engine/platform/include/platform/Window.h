@@ -41,6 +41,8 @@ public:
     void setCursorMode(CursorMode mode) noexcept;
     [[nodiscard]] CursorMode cursorMode() const noexcept;
     void requestClose() noexcept;
+    // Owner-thread editor may defer an OS close request until save/discard is decided.
+    void cancelCloseRequest() noexcept;
     [[nodiscard]] bool shouldClose() const noexcept;
     [[nodiscard]] FramebufferSize windowSize() const noexcept;
     [[nodiscard]] FramebufferSize framebufferSize() const noexcept;

@@ -1,0 +1,203 @@
+#include "runtime/PresentationTypes.h"
+#include "editor/app/EditorApp.h"
+#include "editor/EditorShell.h"
+#include "editor/AssetImporter.h"
+#include "editor/core/commands/SceneNodeCommands.h"
+#include "runtime/ObservationSettings.h"
+
+namespace {
+std::string pathToUtf8(const std::filesystem::path& path) {
+    const auto text = path.u8string();
+    return {text.begin(), text.end()};
+}
+} // namespace
+std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
+    runtime::RuntimeSession& session,
+    EditorShell& shell,
+    render::FreeCameraController& camera,
+    const EditorFrameActions& actions,
+    const DocumentService& document,
+    const std::filesystem::path& assetRoot,
+    const std::filesystem::path& bundledPresets,
+    const std::string& sceneRef,
+    const std::optional<render::StaticCamera>& initialSceneCamera) {
+    const auto& sceneFile = document.path();
+    ar::app::RuntimeCommandBackend cmdBackend(session);
+    if (actions.requestExit) {
+        return true;
+    }
+    if (auto cap = session.setUiCapture(actions.wantCaptureKeyboard, actions.wantCaptureMouse);
+        !cap) {
+        return std::unexpected(cap.error());
+    }
+    if (actions.modeChanged) {
+        const auto nextMode = actions.pureViewportMode
+                                  ? ar::runtime::SceneOutputMode::Direct
+                                  : ar::runtime::SceneOutputMode::EditorViewport;
+        if (auto ok = session.setSceneOutputMode(nextMode); !ok) {
+            shell.setStatus(false, ok.error().message);
+        }
+    }
+
+    if (actions.requestedExposureEV) {
+        if (auto ok = session.setExposureEV(*actions.requestedExposureEV); !ok) {
+            shell.setStatus(false, ok.error().message);
+        }
+    }
+    if (actions.requestedPostProcess) {
+        if (auto ok = session.setPostProcess(*actions.requestedPostProcess); !ok) {
+            shell.setStatus(false, ok.error().message);
+        }
+    }
+    if (actions.requestedLight) {
+        if (auto ok = session.setDirectionalLight(*actions.requestedLight); !ok) {
+            shell.setStatus(false, ok.error().message);
+        } else {
+            shell.markSceneDirty();
+        }
+    }
+    if (actions.requestedViewMode) {
+        if (auto ok = session.setDebugView(*actions.requestedViewMode); !ok) {
+            shell.setStatus(false, ok.error().message);
+        }
+    }
+    if (actions.requestedSkySettings) {
+        if (auto ok = session.setSkySettings(*actions.requestedSkySettings); !ok) {
+            shell.setStatus(false, ok.error().message);
+        }
+    }
+    if (actions.requestedEnvironment) {
+        if (auto req = session.requestEnvironment(*actions.requestedEnvironment); !req) {
+            shell.setStatus(false, req.error().message);
+        } else {
+            shell.setStatus(true, "Baking environment...");
+        }
+    }
+    if (actions.requestedPickRay) {
+        const auto pickedId = session.pickNodeByRay(
+            actions.requestedPickRay->origin, actions.requestedPickRay->direction);
+        if (pickedId) {
+            shell.setSelection(
+                ar::app::EditorSelection{session.sceneOutline().sceneGeneration, *pickedId});
+        } else {
+            shell.setSelection(ar::app::EditorSelection{});
+        }
+    }
+    ar::app::enqueueSceneNodeActions(
+        shell.commands(), session.sceneOutline().sceneGeneration, actions);
+    // One mutation point after all panels consumed their immutable frame snapshots.
+    const bool commandFailureThisFrame = shell.flushCommands(cmdBackend).anyFailed;
+
+    if (actions.requestedFocusNode) {
+        if (const auto targetNode = session.findSceneNode(*actions.requestedFocusNode)) {
+            ar::render::StaticCamera cam = session.activeCamera().value_or(camera.camera());
+            const auto& q = cam.orientation; // (x, y, z, w)
+            // Rotate local -Z forward vector by quaternion q.
+            const float fx = -2.F * (q[0] * q[2] + q[3] * q[1]);
+            const float fy = -2.F * (q[1] * q[2] - q[3] * q[0]);
+            const float fz = -(1.F - 2.F * (q[0] * q[0] + q[1] * q[1]));
+            constexpr float kFocusDistance = 3.2F;
+            cam.position = {
+                targetNode->worldMatrix[12] - fx * kFocusDistance,
+                targetNode->worldMatrix[13] - fy * kFocusDistance,
+                targetNode->worldMatrix[14] - fz * kFocusDistance};
+            static_cast<void>(camera.reset(cam));
+            static_cast<void>(session.setCamera(cam));
+            shell.setStatus(true, "Focused #" + std::to_string(targetNode->id));
+        }
+    }
+    if (actions.requestImportAssetsDir && !sceneFile.empty()) {
+        // Import into the configured root, which need not be adjacent to the scene.
+        const auto picked = ar::app::pickAssetFilesNative();
+        if (!picked.empty()) {
+            const auto imported =
+                ar::app::importAssetFiles(picked, assetRoot, *actions.requestImportAssetsDir);
+            if (imported.anyImported()) {
+                shell.refreshContentBrowser(imported.importedRelativePaths.front());
+            } else {
+                shell.refreshContentBrowser();
+            }
+            const auto outcome = imported.outcome();
+            const std::string summary = imported.summaryMessage();
+            if (outcome != ar::app::AssetImportOutcome::Succeeded) {
+                ar::core::Event ev{};
+                ev.level = (outcome == ar::app::AssetImportOutcome::Partial)
+                               ? ar::core::LogLevel::Warning
+                               : ar::core::LogLevel::Error;
+                ev.module = "editor.assets";
+                ev.eventId = (outcome == ar::app::AssetImportOutcome::Partial)
+                                 ? "asset.import.partial"
+                                 : "asset.import.failed";
+                ev.message = summary;
+                if (!imported.errors.empty()) {
+                    ev.message += " (" + imported.errors.front() + ")";
+                }
+                static_cast<void>(session.emitDiagnostic(ev));
+            }
+            shell.setStatus(outcome == ar::app::AssetImportOutcome::Succeeded, summary);
+        }
+    }
+    if (actions.requestSaveScene || actions.requestSaveAndExit) {
+        auto selection = shell.selection();
+        CommandEnv env{cmdBackend, selection, {}};
+        auto saved = document.save(
+            shell.commands(),
+            env,
+            [&](const std::filesystem::path& path) { return session.saveStaticScene(path); },
+            commandFailureThisFrame);
+        shell.setSelection(selection);
+        if (!saved) {
+            shell.notifySceneSaved(false, saved.error().message);
+        } else {
+            shell.notifySceneSaved(true, "Saved scene: " + pathToUtf8(sceneFile.filename()));
+            if (actions.requestSaveAndExit) {
+                return true;
+            }
+        }
+    }
+    if (actions.requestResetCamera && initialSceneCamera) {
+        if (auto reset = camera.reset(*initialSceneCamera); !reset) {
+            shell.setStatus(false, reset.error().message);
+        } else if (auto ok = session.setCamera(camera.camera()); !ok) {
+            shell.setStatus(false, ok.error().message);
+        } else {
+            shell.setStatus(true, "Camera reset");
+        }
+    }
+    if (actions.requestSavePreset) {
+        std::error_code dirErr;
+        std::filesystem::create_directories(actions.requestSavePreset->parent_path(), dirErr);
+        auto captured = session.captureObservationSettings("interactive", sceneRef);
+        if (!captured) {
+            shell.setStatus(false, captured.error().message);
+        } else if (auto saved =
+                       ar::runtime::saveObservationSettings(*actions.requestSavePreset, *captured);
+                   !saved) {
+            shell.setStatus(false, saved.error().message);
+        } else {
+            shell.setStatus(true, "Saved: " + pathToUtf8(actions.requestSavePreset->filename()));
+        }
+    }
+    if (actions.requestLoadPreset) {
+        std::filesystem::path loadTarget = *actions.requestLoadPreset;
+        std::error_code probeErr;
+        if (!std::filesystem::is_regular_file(loadTarget, probeErr)) {
+            const std::filesystem::path bundled = bundledPresets / loadTarget.filename();
+            probeErr.clear();
+            if (std::filesystem::is_regular_file(bundled, probeErr)) {
+                loadTarget = bundled;
+            }
+        }
+        auto loaded = ar::runtime::loadObservationSettings(loadTarget, sceneRef);
+        if (!loaded) {
+            shell.setStatus(false, loaded.error().message);
+        } else if (auto applied = session.applyObservationSettings(*loaded); !applied) {
+            shell.setStatus(false, applied.error().message);
+        } else {
+            static_cast<void>(camera.reset(loaded->camera));
+            shell.setStatus(true, "Loaded: " + pathToUtf8(loadTarget.filename()));
+        }
+    }
+
+    return false;
+}

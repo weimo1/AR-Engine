@@ -1,3 +1,4 @@
+#include "runtime/PresentationTypes.h"
 #include "editor/ContentBrowserPanel.h"
 
 #include <algorithm>
@@ -256,7 +257,7 @@ void ContentBrowserPanel::draw(
     bool* open,
     const std::filesystem::path& assetRoot,
     const render::StaticCamera& activeCamera,
-    const rhi::SkySettings& activeSkySettings,
+    const runtime::SkySettings& activeSkySettings,
     ThumbnailManager& thumbnails,
     ContentBrowserActions& outActions) {
     if (open != nullptr && !(*open)) {
@@ -506,7 +507,13 @@ void ContentBrowserPanel::draw(
                                 runtime::EnvironmentRequest req{};
                                 req.kind = runtime::EnvironmentSourceKind::HdrFile;
                                 req.hdrPath = m_assetRoot / item->relativePath;
-                                rhi::SkySettings nextSky = activeSkySettings;
+#ifdef NDEBUG
+                                req.bakeSettings.skyboxExtent = 1024u;
+                                req.bakeSettings.maxBakeBytes = 128u * 1024u * 1024u;
+#else
+                                req.bakeSettings.skyboxExtent = 512u;
+#endif
+                                runtime::SkySettings nextSky = activeSkySettings;
                                 nextSky.renderSkybox = true;
                                 req.applySkySettings = nextSky;
                                 outActions.loadEnvironment = std::move(req);
@@ -626,7 +633,7 @@ void ContentBrowserPanel::draw(
                     const ImVec2 imgMax(imgMin.x + thumbSize, imgMin.y + thumbSize);
                     if (thumb.state == ThumbnailState::Ready && thumb.texture.valid()) {
                         const auto texId =
-                            static_cast<ImTextureID>(rhi::packOverlayTextureId(thumb.texture));
+                            static_cast<ImTextureID>(runtime::packOverlayTextureId(thumb.texture));
                         dl->AddImage(ImTextureRef(texId), imgMin, imgMax);
                     } else {
                         dl->AddRectFilled(imgMin, imgMax, IM_COL32(18, 21, 27, 235), 3.F);
@@ -712,7 +719,13 @@ void ContentBrowserPanel::draw(
                         runtime::EnvironmentRequest req{};
                         req.kind = runtime::EnvironmentSourceKind::HdrFile;
                         req.hdrPath = m_assetRoot / item->relativePath;
-                        rhi::SkySettings nextSky = activeSkySettings;
+#ifdef NDEBUG
+                        req.bakeSettings.skyboxExtent = 1024u;
+                        req.bakeSettings.maxBakeBytes = 128u * 1024u * 1024u;
+#else
+                        req.bakeSettings.skyboxExtent = 512u;
+#endif
+                        runtime::SkySettings nextSky = activeSkySettings;
                         nextSky.renderSkybox = true;
                         req.applySkySettings = nextSky;
                         outActions.loadEnvironment = std::move(req);

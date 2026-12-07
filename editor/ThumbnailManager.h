@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/PresentationTypes.h"
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +14,6 @@
 #include <vector>
 
 #include "core/Error.h"
-#include "rhi/Overlay.h"
 
 namespace ar::app {
 
@@ -33,7 +33,7 @@ enum class ThumbnailState : std::uint8_t {
 
 struct ThumbnailView {
     ThumbnailState state = ThumbnailState::Unloaded;
-    rhi::OverlayTextureId texture{};
+    runtime::OverlayTextureId texture{};
     std::string errorMessage;
 };
 
@@ -57,7 +57,7 @@ struct ThumbnailStats {
 
 // Generates a 128x128 sRGB RGBA8 thumbnail for PNG/JPG textures, HDR panoramas, or glTF meshes.
 // Pure CPU so it can run on a background worker thread and be unit-tested without a GPU.
-[[nodiscard]] std::expected<rhi::OverlayTextureDesc, std::string> generateAssetThumbnailPixels(
+[[nodiscard]] std::expected<runtime::OverlayTextureDesc, std::string> generateAssetThumbnailPixels(
     const std::filesystem::path& assetRoot,
     const std::filesystem::path& relativePath,
     AssetEntryKind kind,
@@ -68,9 +68,9 @@ struct ThumbnailStats {
 // unregisterOverlayTexture.
 class ThumbnailManager {
 public:
-    using RegisterFn = std::function<std::expected<rhi::OverlayTextureId, core::Error>(
-        const rhi::OverlayTextureDesc&)>;
-    using UnregisterFn = std::function<std::expected<void, core::Error>(rhi::OverlayTextureId)>;
+    using RegisterFn = std::function<std::expected<runtime::OverlayTextureId, core::Error>(
+        const runtime::OverlayTextureDesc&)>;
+    using UnregisterFn = std::function<std::expected<void, core::Error>(runtime::OverlayTextureId)>;
 
     static constexpr std::size_t kDefaultMaxCached = 48u;
     static constexpr std::size_t kDefaultPerFrameBudget = 2u;
@@ -117,7 +117,7 @@ private:
         std::uint64_t fileSize = 0u;
         std::uint64_t contentFingerprint = 0u;
         ThumbnailState state = ThumbnailState::Unloaded;
-        rhi::OverlayTextureId texture{};
+        runtime::OverlayTextureId texture{};
         std::string errorMessage;
         std::uint64_t lastUsedFrame = 0u;
         bool inFlight = false;
@@ -136,7 +136,7 @@ private:
         std::uint64_t generation = 0u;
         std::string key;
         std::uint64_t contentFingerprint = 0u;
-        std::expected<rhi::OverlayTextureDesc, std::string> pixels;
+        std::expected<runtime::OverlayTextureDesc, std::string> pixels;
     };
 
     void workerLoop();

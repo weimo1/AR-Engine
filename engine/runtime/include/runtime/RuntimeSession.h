@@ -21,24 +21,14 @@
 #include "rhi/PresentationSpec.h"
 #include "rhi/Query.h"
 #include "runtime/EnvironmentTypes.h"
+#include "runtime/FrameTypes.h"
+#include "runtime/PresentationTypes.h"
 #include "runtime/ObservationSettings.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/SceneOutline.h"
 #include "scene/StaticScene.h"
 
 namespace ar::runtime {
-
-enum class FrameStatus { Presented, Paused, Closed };
-
-struct FrameInputSnapshot {
-    platform::FramebufferSize windowSize{};
-    platform::FramebufferSize framebufferSize{};
-    std::vector<platform::UiInputEvent> uiEvents;
-    bool focused = true;
-    bool visible = true;
-    bool minimized = false;
-    bool closeRequested = false;
-};
 
 // Owned result of a failed start. The caller learns what was established, what was rolled back and
 // which diagnostic run ended, without guessing which module exists.
@@ -123,6 +113,8 @@ public:
     [[nodiscard]] std::uint32_t activeInstanceCount() const noexcept;
 
     [[nodiscard]] std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
+    // Defer OS close while the editor resolves save/discard/cancel. Does not close resources.
+    void cancelCloseRequest() noexcept;
     [[nodiscard]] std::expected<void, core::Error>
     setUiCapture(bool captureKeyboard, bool captureMouse);
     [[nodiscard]] std::expected<platform::InputState, core::Error> sampleCameraInput();
@@ -153,10 +145,12 @@ public:
         const std::filesystem::path& assetRef,
         std::string name,
         const scene::Transform& localTransform,
-        std::uint64_t parentId = scene::kNoParent);
+        std::uint64_t parentId = scene::kNoParent,
+        SceneSubtreeSnapshot* undoSnapshot = nullptr);
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
     renameNode(std::uint64_t id, std::string name);
-    [[nodiscard]] std::expected<SceneNodeDetails, core::Error> duplicateNode(std::uint64_t id);
+    [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
+    duplicateNode(std::uint64_t id, SceneSubtreeSnapshot* undoSnapshot = nullptr);
     [[nodiscard]] std::expected<void, core::Error> removeNode(std::uint64_t id);
     [[nodiscard]] std::optional<SceneSubtreeSnapshot>
     captureSubtreeSnapshot(std::uint64_t rootId) const;
@@ -165,7 +159,8 @@ public:
     [[nodiscard]] std::expected<void, core::Error> setNodeParent(
         std::uint64_t id,
         std::uint64_t parent,
-        scene::ReparentMode mode = scene::ReparentMode::KeepLocal);
+        scene::ReparentMode mode = scene::ReparentMode::KeepLocal,
+        std::optional<scene::Transform> localTransform = std::nullopt);
 
     [[nodiscard]] core::LogRingSnapshot recentDiagnostics(
         std::optional<core::LogLevel> minLevel = std::nullopt, std::size_t maxEntries = 0u) const;

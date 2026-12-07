@@ -387,6 +387,10 @@ void Window::requestClose() noexcept {
     glfwSetWindowShouldClose(m_impl->handle, GLFW_TRUE);
 }
 
+void Window::cancelCloseRequest() noexcept {
+    glfwSetWindowShouldClose(m_impl->handle, GLFW_FALSE);
+}
+
 bool Window::shouldClose() const noexcept {
     return glfwWindowShouldClose(m_impl->handle) == GLFW_TRUE;
 }

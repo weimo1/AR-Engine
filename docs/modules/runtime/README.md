@@ -142,3 +142,13 @@ T93 请求拒绝与状态归属：requestEnvironment 的校验或 begin 拒绝�
 
 
 Runtime 连续收口后，SceneCoordinator 已持有发布快照并迁移编辑/材质/保存/查询，临时 session() 借用已移除；AssetCoordinator 持有环境请求和版本状态，并短借用场景协调器完成共享池前的关闭；FrameCoordinator 持有 Window、输入、显示设置及帧错误，执行窗口恢复、暂停/重试、截图解码。组合根保留启动/关闭与同步后端适配，协调器不保存 Runtime 指针。新增组件的完整所有权及旧 RHI 查询/测试保留原因见 [R5d 设计](../../../openspec/changes/r5d-runtime-coordinators/design.md)。本轮 Runtime 统一 DSH 已覆盖 18/18 文件并 PASS（范围 7523fb1..d0e2cfa，树 a6e569d3）；双配置最终各 180/180，干净编译证据为 clcmd-*.log。T97 人工验收尚未完成，未据此宣布旧 RHI 全清零或性能改善。
+
+
+### 编辑器关闭与重挂事务（2026-12-06）
+
+`RuntimeSession::cancelCloseRequest()` 在 owner 线程清除尚未接受的原生窗口关闭标志，供编辑器执行保存/丢弃/取消裁决。它不关闭设备、撤销 GPU 提交或销毁窗口；非编辑器调用方仍可直接接受 `FrameStatus::Closed`。
+
+`setNodeParent` 可携带拥有式可选 `localTransform`。提供时覆盖 mode 推算的局部 TRS，父关系与局部变换在同一场景候选内校验，经一次 Prepare/发布；任何失败均恢复旧父关系和局部变换，旧 input、公开 revision 和 GPU 发布保持原样。编辑命令执行与 Undo 使用这条原子路径，不组合两次公开可失败写入。
+
+
+Runtime 呈现纯值入口为 `runtime/PresentationTypes.h`，它精确复用既有 RHI 值契约，不复制 DTO、不隔离 ABI；窗口帧输入独立在 `runtime/FrameTypes.h`。`spawnMeshNode` / `duplicateNode` 可借用 `undoSnapshot` 输出指针：仅同步调用期间借用，在候选发布前构造恢复快照、成功后移动交付；失败时不改调用方原快照。

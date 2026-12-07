@@ -26,6 +26,7 @@ struct SetNodeParent {
     std::uint64_t id;
     std::uint64_t parent;
     scene::ReparentMode mode;
+    std::optional<scene::Transform> localTransform;
 };
 using SceneGeometryEdit = std::variant<SetNodeVisibility, SetNodeTransform, SetNodeParent>;
 // Owner-thread scene state. Callbacks are synchronous borrows; no backend/parent pointer is stored.
@@ -50,10 +51,11 @@ public:
         std::string name,
         const scene::Transform& localTransform,
         std::uint64_t parentId,
-        const Prepare& prepare);
+        const Prepare& prepare,
+        SceneSubtreeSnapshot* undoSnapshot = nullptr);
     std::expected<SceneNodeDetails, core::Error> renameNode(std::uint64_t id, std::string name);
-    std::expected<SceneNodeDetails, core::Error>
-    duplicateNode(std::uint64_t id, const Prepare& prepare);
+    std::expected<SceneNodeDetails, core::Error> duplicateNode(
+        std::uint64_t id, const Prepare& prepare, SceneSubtreeSnapshot* undoSnapshot = nullptr);
     std::expected<void, core::Error> removeNode(std::uint64_t id, const Prepare& prepare);
     [[nodiscard]] std::optional<SceneSubtreeSnapshot>
     captureSubtreeSnapshot(std::uint64_t rootId) const;

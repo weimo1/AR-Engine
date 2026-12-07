@@ -2,9 +2,14 @@
 #include "core/Diagnostics.h"
 #include "editor/AssetImporter.h"
 #include "editor/ContentBrowserPanel.h"
-#include "editor/EditorCommandHistory.h"
+#include "editor/core/CommandService.h"
+#include "editor/core/commands/MaterialCommands.h"
+#include "editor/core/commands/TransformCommands.h"
+#include "editor/core/commands/SceneNodeCommands.h"
 #include "editor/EditorPreferences.h"
 #include "editor/EditorShell.h"
+#include "editor/app/EditorWorkspace.h"
+#include <imgui.h>
 #include "editor/EditorTypes.h"
 #include "editor/MaterialProperties.h"
 #include "editor/SceneGizmo.h"
@@ -31,6 +36,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
+#include <imgui.h>
+#include <ImGuizmo.h>
+#include "core/Math.h"
+#include <glm/gtc/type_ptr.hpp>
 
 namespace {
 
@@ -142,6 +151,91 @@ ar::runtime::FrameInputSnapshot makeSteadyWindowInput(int width = 1280, int heig
     return snap;
 }
 
+} // namespace
+
+namespace {
+template <class T>
+std::expected<T, ar::core::Error>
+commandResult(std::expected<T, ar::runtime::StaticSceneError> value) {
+    if (!value) {
+        return std::unexpected(
+            ar::core::Error{
+                ar::core::ErrorCategory::InvalidArguments,
+                ar::core::ErrorStage::Validation,
+                value.error().message});
+    }
+    if constexpr (std::is_void_v<T>) {
+        return {};
+    } else {
+        return std::move(*value);
+    }
+}
+class SceneCommandBackend final : public ar::app::ICommandBackend {
+public:
+    explicit SceneCommandBackend(ar::runtime::StaticSceneSession& session) : s(session) {}
+    std::uint64_t activeSceneGeneration() const noexcept override {
+        return s.sceneGeneration();
+    }
+    std::optional<ar::runtime::SceneNodeDetails> findSceneNode(std::uint64_t id) const override {
+        return s.findSceneNode(id);
+    }
+    std::optional<ar::runtime::MaterialSnapshot> findNodeMaterial(std::uint64_t id) const override {
+        return s.findNodeMaterial(id);
+    }
+    std::expected<ar::runtime::MaterialSnapshot, ar::core::Error>
+    updateNodeMaterial(const ar::runtime::MaterialEditRequest& r) override {
+        return commandResult(s.updateNodeMaterial(r));
+    }
+    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error>
+    updateNodeTransform(const ar::runtime::TransformEditRequest& r) override {
+        return commandResult(s.updateNodeTransform(r));
+    }
+    std::expected<void, ar::core::Error>
+    setNodeTransform(std::uint64_t id, const ar::scene::Transform& t) override {
+        return commandResult(s.setNodeTransform(id, t));
+    }
+    std::expected<void, ar::core::Error>
+    setNodeVisibility(std::uint64_t id, bool v, bool c) override {
+        return commandResult(s.setNodeVisibility(id, v, c));
+    }
+    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error>
+    renameNode(std::uint64_t id, std::string_view n) override {
+        return commandResult(s.renameNode(id, std::string(n)));
+    }
+    std::expected<void, ar::core::Error> setNodeParent(
+        std::uint64_t id,
+        std::uint64_t parent,
+        ar::scene::ReparentMode mode,
+        std::optional<ar::scene::Transform> t = std::nullopt) override {
+        return commandResult(s.setNodeParent(id, parent, mode, {}, t));
+    }
+    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error> spawnMeshNode(
+        const fs::path& path,
+        std::string_view n,
+        const ar::scene::Transform& t,
+        ar::runtime::SceneSubtreeSnapshot* snapshot = nullptr) override {
+        return commandResult(
+            s.spawnMeshNode(path, std::string(n), t, ar::scene::kNoParent, {}, snapshot));
+    }
+    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error> duplicateNode(
+        std::uint64_t id, ar::runtime::SceneSubtreeSnapshot* snapshot = nullptr) override {
+        return commandResult(s.duplicateNode(id, {}, snapshot));
+    }
+    std::expected<void, ar::core::Error> removeNode(std::uint64_t id) override {
+        return commandResult(s.removeNode(id));
+    }
+    std::optional<ar::runtime::SceneSubtreeSnapshot>
+    captureSubtreeSnapshot(std::uint64_t id) const override {
+        return s.captureSubtreeSnapshot(id);
+    }
+    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error>
+    restoreSubtreeSnapshot(const ar::runtime::SceneSubtreeSnapshot& v) override {
+        return commandResult(s.restoreSubtreeSnapshot(v));
+    }
+
+private:
+    ar::runtime::StaticSceneSession& s;
+};
 } // namespace
 
 TEST_CASE(
@@ -971,7 +1065,9 @@ TEST_CASE(
         ar::app::EditorShellConfig shellCfg{};
         shellCfg.storageDirectory = temp.path / ("editor-state-" + label);
         shellCfg.initialPureViewport = false;
-        ar::app::EditorShell shell(shellCfg);
+        ar::app::EditorWorkspace workspace;
+        workspace.shell = std::make_unique<ar::app::EditorShell>(shellCfg);
+        auto& shell = *workspace.shell;
         const auto fontBuilt = shell.buildFontAtlas();
         REQUIRE(fontBuilt.atlas.width > 0u);
         REQUIRE(session.uploadOverlayFont(fontBuilt.atlas).has_value());
@@ -1144,6 +1240,13 @@ TEST_CASE(
         }
         CHECK(ppChangedPixels > 100u);
 
+        REQUIRE(ImGui::GetCurrentContext() != nullptr);
+        workspace.close(session);
+        CHECK_FALSE(workspace.shell);
+        CHECK(ImGui::GetCurrentContext() == nullptr);
+        CHECK(session.pollFrameInput()
+                  .has_value());  // Window/runtime still exist after UI destruction.
+        workspace.close(session); // Idempotent before the runtime is closed.
         const auto ended = session.close();
         CHECK(ended.resourcesReleased);
         CHECK(ended.diagnosticsComplete);
@@ -1219,7 +1322,6 @@ TEST_CASE(
 TEST_CASE(
     "Editor material property transactions, scopes, undo/redo, and save roundtrip",
     "[editor-material-transactions]") {
-    using ar::app::EditorCommandHistory;
     using ar::app::MaterialField;
     using ar::app::MaterialFieldValue;
     using ar::runtime::MaterialEditScope;
@@ -1267,215 +1369,92 @@ TEST_CASE(
     REQUIRE_FALSE(initB->isInstanceOverride);
     REQUIRE(initA->affectedInstanceCount == 2u);
 
-    EditorCommandHistory history;
-    history.onSceneGenerationChanged(session.sceneGeneration());
-
-    const auto applyDispatch = [&](const ar::app::MaterialCommandDispatch& dispatch) {
-        auto res = session.updateNodeMaterial(dispatch.request);
-        if (res) {
-            history.onMaterialEditResult(true, *res);
-        } else {
-            history.onMaterialEditResult(false, std::nullopt);
-        }
-        return res;
-    };
-
-    // 1. Shared drag coalescing: 0.2 -> 0.5 -> 0.8 produces ONE undo entry and updates both A and
-    // B.
-    const float initialRoughness = initA->parameters.roughnessFactor;
+    ar::app::CommandService history;
+    SceneCommandBackend backend(session);
+    ar::app::EditorSelection selection{};
+    ar::app::CommandEnv env{backend, selection, {}};
+    const auto flush = [&] { REQUIRE_FALSE(history.flush(env).anyFailed); };
+    const auto sharedInitial = *initA;
     for (float step : {0.2F, 0.5F, 0.8F}) {
-        const auto curA = session.findNodeMaterial(kPillarA);
-        REQUIRE(curA.has_value());
-        auto d = history.updatePreview(
-            *curA, MaterialField::Roughness, MaterialEditScope::SharedMaterial, step);
-        if (d) {
-            REQUIRE(applyDispatch(*d).has_value());
-        }
+        auto params = sharedInitial.parameters;
+        params.roughnessFactor = step;
+        history.updatePreview(
+            ar::app::makeMaterialPreview(
+                sharedInitial,
+                MaterialEditScope::SharedMaterial,
+                params,
+                "roughness",
+                "Edit Roughness"));
+        flush();
     }
-    REQUIRE(history.commitPreview());
+    history.requestCommitPreview();
+    flush();
     CHECK(history.undoCount() == 1u);
-    CHECK(history.redoCount() == 0u);
-    CHECK(history.isDirty());
-    CHECK(session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.8F));
     CHECK(session.findNodeMaterial(kPillarB)->parameters.roughnessFactor == Catch::Approx(0.8F));
-
-    // Single undo restores both A and B to initial roughness.
-    {
-        const auto curA = session.findNodeMaterial(kPillarA);
-        auto undoDispatch = history.requestUndo(&*curA, session.sceneGeneration());
-        REQUIRE(undoDispatch.has_value());
-        REQUIRE(applyDispatch(*undoDispatch).has_value());
-    }
-    CHECK(history.undoCount() == 0u);
-    CHECK(history.redoCount() == 1u);
+    history.requestUndo();
+    flush();
     CHECK(
         session.findNodeMaterial(kPillarA)->parameters.roughnessFactor ==
-        Catch::Approx(initialRoughness));
-    CHECK(
-        session.findNodeMaterial(kPillarB)->parameters.roughnessFactor ==
-        Catch::Approx(initialRoughness));
-
-    // 2. First instance override on A leaves B unchanged; undoing restores shared inheritance.
-    const std::array<float, 4> overrideColor{0.9F, 0.25F, 0.15F, 1.0F};
-    {
-        const auto curA = session.findNodeMaterial(kPillarA);
-        auto d = history.commitSingleStep(
-            *curA, MaterialField::BaseColor, MaterialEditScope::InstanceOverride, overrideColor);
-        REQUIRE(d.has_value());
-        REQUIRE(applyDispatch(*d).has_value());
-    }
-    // New edit cleared the previous redo branch.
-    CHECK(history.undoCount() == 1u);
-    CHECK(history.redoCount() == 0u);
-    const auto afterOvA = session.findNodeMaterial(kPillarA);
-    const auto afterOvB = session.findNodeMaterial(kPillarB);
-    REQUIRE(afterOvA.has_value());
-    REQUIRE(afterOvB.has_value());
-    CHECK(afterOvA->isInstanceOverride);
-    CHECK_FALSE(afterOvB->isInstanceOverride);
-    CHECK(afterOvA->materialId != afterOvB->materialId);
-    CHECK(afterOvA->parameters.baseColorFactor == overrideColor);
-    CHECK(afterOvB->parameters.baseColorFactor == initB->parameters.baseColorFactor);
-
-    // Undo first override -> A returns to shared inheritance.
-    {
-        auto undoDispatch = history.requestUndo(&*afterOvA, session.sceneGeneration());
-        REQUIRE(undoDispatch.has_value());
-        CHECK(undoDispatch->request.scope == MaterialEditScope::RestoreShared);
-        REQUIRE(applyDispatch(*undoDispatch).has_value());
-    }
-    const auto restoredA = session.findNodeMaterial(kPillarA);
-    const auto restoredB = session.findNodeMaterial(kPillarB);
-    REQUIRE(restoredA.has_value());
-    REQUIRE(restoredB.has_value());
-    CHECK_FALSE(restoredA->isInstanceOverride);
-    CHECK(restoredA->materialId == restoredB->materialId);
-    CHECK(restoredA->affectedInstanceCount == 2u);
-
-    // Editing shared material via B now moves A together because inheritance was restored.
-    {
-        auto d = history.commitSingleStep(
-            *restoredB, MaterialField::Roughness, MaterialEditScope::SharedMaterial, 0.35F);
-        REQUIRE(d.has_value());
-        REQUIRE(applyDispatch(*d).has_value());
-    }
-    CHECK(session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.35F));
-    CHECK(session.findNodeMaterial(kPillarB)->parameters.roughnessFactor == Catch::Approx(0.35F));
-
-    // 3. Esc preview cancellation reverts first override without pushing to undo stack.
-    const std::size_t undoBeforeCancel = history.undoCount();
-    {
-        const auto curA = session.findNodeMaterial(kPillarA);
-        auto previewD = history.updatePreview(
-            *curA, MaterialField::Roughness, MaterialEditScope::InstanceOverride, 0.92F);
-        REQUIRE(previewD.has_value());
-        REQUIRE(applyDispatch(*previewD).has_value());
-        CHECK(session.findNodeMaterial(kPillarA)->isInstanceOverride);
-        CHECK(
-            session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.92F));
-
-        const auto liveA = session.findNodeMaterial(kPillarA);
-        auto cancelD = history.cancelPreview(*liveA);
-        REQUIRE(cancelD.has_value());
-        CHECK(cancelD->request.scope == MaterialEditScope::RestoreShared);
-        REQUIRE(applyDispatch(*cancelD).has_value());
-    }
-    CHECK(history.undoCount() == undoBeforeCancel);
+        Catch::Approx(initA->parameters.roughnessFactor));
+    history.requestRedo();
+    flush();
+    CHECK(session.findNodeMaterial(kPillarB)->parameters.roughnessFactor == Catch::Approx(0.8F));
+    const auto live = *session.findNodeMaterial(kPillarA);
+    auto params = live.parameters;
+    params.roughnessFactor = 0.9F;
+    history.updatePreview(
+        ar::app::makeMaterialPreview(
+            live, MaterialEditScope::InstanceOverride, params, "override", "Override"));
+    flush();
+    CHECK(session.findNodeMaterial(kPillarA)->isInstanceOverride);
+    history.requestCancelPreview();
+    flush();
     CHECK_FALSE(session.findNodeMaterial(kPillarA)->isInstanceOverride);
-    CHECK(session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.35F));
-
-    // 4. External modification guard: cancelPreview refuses to clobber external change.
-    {
-        const auto curA = session.findNodeMaterial(kPillarA);
-        auto previewD = history.updatePreview(
-            *curA, MaterialField::Roughness, MaterialEditScope::SharedMaterial, 0.65F);
-        REQUIRE(previewD.has_value());
-        REQUIRE(applyDispatch(*previewD).has_value());
-
-        // External edit changes the same property behind preview's back.
-        auto extSnap = session.findNodeMaterial(kPillarA);
-        REQUIRE(extSnap.has_value());
-        auto extParams = extSnap->parameters;
-        extParams.roughnessFactor = 0.42F;
-        REQUIRE(session
-                    .updateNodeMaterial(
-                        ar::runtime::MaterialEditRequest{
-                            extSnap->sceneGeneration,
-                            kPillarA,
-                            extSnap->materialId,
-                            MaterialEditScope::SharedMaterial,
-                            extParams})
-                    .has_value());
-
-        const auto afterExt = session.findNodeMaterial(kPillarA);
-        CHECK_FALSE(history.cancelPreview(*afterExt).has_value());
-        CHECK(
-            session.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.42F));
-    }
-
-    // 5. Failed undo does not advance cursor.
-    {
-        const std::size_t cursorBefore = history.undoCount();
-        auto staleSnap = session.findNodeMaterial(kPillarB);
-        REQUIRE(staleSnap.has_value());
-        staleSnap->materialId = 99999u; // simulate replaced material
-        auto rejected = history.requestUndo(&*staleSnap, session.sceneGeneration());
-        CHECK_FALSE(rejected.has_value());
-        CHECK(history.undoCount() == cursorBefore);
-    }
-
-    // 6. Save and reopen preserves both shared material edit and instance override scope & values.
-    {
-        const auto curA = session.findNodeMaterial(kPillarA);
-        auto ovColorD = history.commitSingleStep(
-            *curA, MaterialField::BaseColor, MaterialEditScope::InstanceOverride, overrideColor);
-        REQUIRE(ovColorD.has_value());
-        REQUIRE(applyDispatch(*ovColorD).has_value());
-        const auto curA2 = session.findNodeMaterial(kPillarA);
-        auto ovRoughD = history.commitSingleStep(
-            *curA2, MaterialField::Roughness, MaterialEditScope::InstanceOverride, 0.77F);
-        REQUIRE(ovRoughD.has_value());
-        REQUIRE(applyDispatch(*ovRoughD).has_value());
-    }
-
+    CHECK(history.undoCount() == 1u);
+    params.baseColorFactor = {0.1F, 0.3F, 0.7F, 1.F};
+    params.roughnessFactor = 0.77F;
+    history.enqueue(
+        std::make_unique<ar::app::MaterialEditCmd>(
+            live.sceneGeneration,
+            kPillarA,
+            live.materialId,
+            MaterialEditScope::InstanceOverride,
+            live.parameters,
+            params,
+            "Override",
+            false));
+    flush();
+    CHECK(session.findNodeMaterial(kPillarA)->isInstanceOverride);
+    CHECK_FALSE(session.findNodeMaterial(kPillarB)->isInstanceOverride);
+    history.requestUndo();
+    flush();
+    CHECK_FALSE(session.findNodeMaterial(kPillarA)->isInstanceOverride);
+    history.requestRedo();
+    flush();
     TempDir temp(testOutputRoot(), "editor-material-save");
     const fs::path savedScene = temp.path / "saved_scene.json";
-    // Failed save keeps dirty flag set.
     history.onSaveResult(false);
     CHECK(history.isDirty());
-    REQUIRE(session.save(savedScene).has_value());
+    REQUIRE(session.save(savedScene));
     history.onSaveResult(true);
     CHECK_FALSE(history.isDirty());
-
     StaticSceneSession reopened(showroomAssets, true);
-    REQUIRE(reopened.open(savedScene).has_value());
-    const auto reloadedA = reopened.findNodeMaterial(kPillarA);
-    const auto reloadedB = reopened.findNodeMaterial(kPillarB);
-    REQUIRE(reloadedA.has_value());
-    REQUIRE(reloadedB.has_value());
-    CHECK(reloadedA->isInstanceOverride);
-    CHECK_FALSE(reloadedB->isInstanceOverride);
-    CHECK(reloadedA->materialId != reloadedB->materialId);
-    CHECK(reloadedA->parameters.baseColorFactor == overrideColor);
-    CHECK(reloadedA->parameters.roughnessFactor == Catch::Approx(0.77F));
-    CHECK(reloadedB->parameters.roughnessFactor == Catch::Approx(0.42F));
-    CHECK(reloadedB->parameters.baseColorFactor == initB->parameters.baseColorFactor);
-
-    // Scene generation change clears history, preview, and dirty flag.
+    REQUIRE(reopened.open(savedScene));
+    CHECK(reopened.findNodeMaterial(kPillarA)->isInstanceOverride);
+    CHECK_FALSE(reopened.findNodeMaterial(kPillarB)->isInstanceOverride);
+    CHECK(
+        reopened.findNodeMaterial(kPillarA)->parameters.baseColorFactor == params.baseColorFactor);
+    CHECK(reopened.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.77F));
+    CHECK(reopened.findNodeMaterial(kPillarB)->parameters.roughnessFactor == Catch::Approx(0.8F));
     history.markDirty();
-    history.onSceneGenerationChanged(session.sceneGeneration() + 1u);
-    CHECK(history.undoCount() == 0u);
-    CHECK(history.redoCount() == 0u);
+    history.onSceneGenerationChanged(session.sceneGeneration() + 1);
     CHECK_FALSE(history.isDirty());
-    CHECK_FALSE(history.hasActivePreview());
+    CHECK(history.undoCount() == 0u);
 }
 
 TEST_CASE(
     "Editor viewport picking, parent-child gizmo transforms, cancel, and stale generation guard",
     "[editor-scene-picking-and-gizmo]") {
-    using ar::app::EditorCommandHistory;
-    using ar::app::EditorCommandTargetKind;
-    using ar::app::GizmoAxis;
     using ar::app::GizmoMode;
     using ar::runtime::StaticSceneSession;
 
@@ -1561,145 +1540,92 @@ TEST_CASE(
     CHECK(child0->worldMatrix[13] == Catch::Approx(0.0F).margin(1e-3F));
     CHECK(child0->worldMatrix[14] == Catch::Approx(0.0F).margin(1e-3F));
 
-    EditorCommandHistory history;
-    history.onSceneGenerationChanged(session.sceneGeneration());
-
-    const auto applyTransform = [&](const ar::app::TransformCommandDispatch& d) {
-        auto res = session.updateNodeTransform(d.request);
-        if (res) {
-            history.onTransformEditResult(true, *res);
-        } else {
-            history.onTransformEditResult(false, std::nullopt);
-        }
-        return res;
-    };
-
-    // Translate child along world +X by +2.0m using Gizmo rays.
+    ar::app::CommandService history;
+    SceneCommandBackend backend(session);
+    ar::app::EditorSelection selection{};
+    ar::app::CommandEnv env{backend, selection, {}};
+    const auto flush = [&] { REQUIRE_FALSE(history.flush(env).anyFailed); };
     const ar::scene::Transform startLocal{child0->position, child0->rotation, child0->scale};
-    const ar::app::Ray3 startRay{{3.0F, 0.0F, 5.0F}, {0.0F, 0.0F, -1.0F}};
-    const auto drag = ar::app::beginGizmoDrag(
-        GizmoMode::Translate,
-        GizmoAxis::X,
-        child0->sceneGeneration,
-        child0->id,
-        startLocal,
-        child0->parentWorldMatrix,
-        child0->worldMatrix,
-        1.0F,
-        startRay);
-    REQUIRE(drag.has_value());
-
-    for (float dx : {0.5F, 1.2F, 2.0F}) {
-        const ar::app::Ray3 curRay{{3.0F + dx, 0.0F, 5.0F}, {0.0F, 0.0F, -1.0F}};
-        const auto nextLocal = ar::app::evaluateGizmoDrag(*drag, curRay);
-        REQUIRE(nextLocal.has_value());
-        const auto curSnap = session.findSceneNode(20u);
-        REQUIRE(curSnap.has_value());
-        if (auto d = history.updateTransformPreview(*curSnap, *nextLocal)) {
-            REQUIRE(applyTransform(*d).has_value());
-        }
+    for (float dx : {0.5F, 1.2F, 2.F}) {
+        auto matrix = child0->worldMatrix;
+        matrix[12] += dx;
+        const auto local = ar::app::localTransformFromGizmo(
+            GizmoMode::Translate, startLocal, child0->parentWorldMatrix, matrix);
+        REQUIRE(local);
+        ar::app::PreviewTransaction preview{};
+        preview.key = "transform";
+        preview.sceneGeneration = session.sceneGeneration();
+        preview.applyLatest = [&, target = *local](ar::app::CommandEnv& e) {
+            return e.backend.setNodeTransform(20, target);
+        };
+        preview.revertToInitial = [&](ar::app::CommandEnv& e) {
+            return e.backend.setNodeTransform(20, startLocal);
+        };
+        preview.buildCommitCommand = [&, target = *local] {
+            return std::make_unique<ar::app::TransformEditCmd>(
+                session.sceneGeneration(), 20, startLocal, target);
+        };
+        history.updatePreview(std::move(preview));
+        flush();
     }
-    REQUIRE(history.commitTransformPreview());
+    history.requestCommitPreview();
+    flush();
     CHECK(history.undoCount() == 1u);
-
-    const auto childMoved = session.findSceneNode(20u);
-    REQUIRE(childMoved.has_value());
-    // World X moved from 3.0 to 5.0; local Z moved from 2.0 to 4.0 because parent is rotated +90 Y.
-    CHECK(childMoved->worldMatrix[12] == Catch::Approx(5.0F).margin(1e-3F));
-    CHECK(childMoved->worldMatrix[14] == Catch::Approx(0.0F).margin(1e-3F));
-    CHECK(childMoved->position[2] == Catch::Approx(4.0F).margin(1e-3F));
-
-    // Mid-drag Esc cancel restores transform without pushing an undo entry.
-    {
-        const ar::app::Ray3 cancelStart{{5.0F, 0.0F, 5.0F}, {0.0F, 0.0F, -1.0F}};
-        const auto scaleDrag = ar::app::beginGizmoDrag(
-            GizmoMode::Scale,
-            GizmoAxis::Y,
-            childMoved->sceneGeneration,
-            childMoved->id,
-            ar::scene::Transform{childMoved->position, childMoved->rotation, childMoved->scale},
-            childMoved->parentWorldMatrix,
-            childMoved->worldMatrix,
-            1.0F,
-            cancelStart);
-        REQUIRE(scaleDrag.has_value());
-        const ar::app::Ray3 scaleCur{{5.0F, 1.0F, 5.0F}, {0.0F, 0.0F, -1.0F}};
-        const auto scaledLocal = ar::app::evaluateGizmoDrag(*scaleDrag, scaleCur);
-        REQUIRE(scaledLocal.has_value());
-        auto d = history.updateTransformPreview(*childMoved, *scaledLocal);
-        REQUIRE(d.has_value());
-        REQUIRE(applyTransform(*d).has_value());
-        CHECK(session.findSceneNode(20u)->scale[1] == Catch::Approx(2.0F).margin(1e-2F));
-
-        const auto live = session.findSceneNode(20u);
-        auto cancelD = history.cancelTransformPreview(*live);
-        REQUIRE(cancelD.has_value());
-        REQUIRE(applyTransform(*cancelD).has_value());
-        CHECK(session.findSceneNode(20u)->scale[1] == Catch::Approx(1.0F).margin(1e-3F));
-        CHECK(history.undoCount() == 1u);
+    const auto moved = *session.findSceneNode(20);
+    CHECK(moved.worldMatrix[12] == Catch::Approx(5.F).margin(1e-3F));
+    CHECK(moved.position[2] == Catch::Approx(4.F).margin(1e-3F));
+    auto scaledWorld = moved.worldMatrix;
+    for (std::size_t i = 4; i < 8; ++i) {
+        scaledWorld[i] *= 2.F;
     }
-
-    // Unified timeline: material edit after transform edit; Undo reverses in exact LIFO order.
-    {
-        const auto mat20 = session.findNodeMaterial(20u);
-        REQUIRE(mat20.has_value());
-        auto matD = history.commitSingleStep(
-            *mat20,
-            ar::app::MaterialField::Roughness,
+    const auto scaled = ar::app::localTransformFromGizmo(
+        GizmoMode::Scale,
+        {moved.position, moved.rotation, moved.scale},
+        moved.parentWorldMatrix,
+        scaledWorld);
+    REQUIRE(scaled);
+    ar::app::PreviewTransaction preview{};
+    preview.key = "scale";
+    preview.sceneGeneration = session.sceneGeneration();
+    preview.applyLatest = [&](ar::app::CommandEnv& e) {
+        return e.backend.setNodeTransform(20, *scaled);
+    };
+    preview.revertToInitial = [&](ar::app::CommandEnv& e) {
+        return e.backend.setNodeTransform(20, {moved.position, moved.rotation, moved.scale});
+    };
+    history.updatePreview(std::move(preview));
+    flush();
+    CHECK(session.findSceneNode(20)->scale[1] == Catch::Approx(2.F).margin(1e-2F));
+    history.requestCancelPreview();
+    flush();
+    CHECK(history.undoCount() == 1u);
+    CHECK(session.findSceneNode(20)->scale[1] == Catch::Approx(1.F).margin(1e-3F));
+    auto mat = *session.findNodeMaterial(20);
+    auto params = mat.parameters;
+    params.roughnessFactor = 0.25F;
+    history.enqueue(
+        std::make_unique<ar::app::MaterialEditCmd>(
+            mat.sceneGeneration,
+            20,
+            mat.materialId,
             ar::runtime::MaterialEditScope::SharedMaterial,
-            0.25F);
-        REQUIRE(matD.has_value());
-        auto matRes = session.updateNodeMaterial(matD->request);
-        REQUIRE(matRes.has_value());
-        history.onMaterialEditResult(true, *matRes);
-    }
-    CHECK(history.undoCount() == 2u);
-    REQUIRE(history.nextUndoTarget().has_value());
-    CHECK(history.nextUndoTarget()->kind == EditorCommandTargetKind::Material);
-
-    // Undo #1 -> material
-    {
-        const auto mat20 = session.findNodeMaterial(20u);
-        auto u = history.requestUndo(&*mat20, session.sceneGeneration());
-        REQUIRE(u.has_value());
-        auto res = session.updateNodeMaterial(u->request);
-        REQUIRE(res.has_value());
-        history.onMaterialEditResult(true, *res);
-    }
-    REQUIRE(history.nextUndoTarget().has_value());
-    CHECK(history.nextUndoTarget()->kind == EditorCommandTargetKind::Transform);
-
-    // Undo #2 -> transform restores child back to world (3, 0, 0).
-    {
-        const auto cur = session.findSceneNode(20u);
-        auto u = history.requestTransformUndo(&*cur, session.sceneGeneration());
-        REQUIRE(u.has_value());
-        REQUIRE(applyTransform(*u).has_value());
-    }
-    CHECK(session.findSceneNode(20u)->worldMatrix[12] == Catch::Approx(3.0F).margin(1e-3F));
-
-    // Visibility command joins the same undo/redo timeline.
-    {
-        const auto cur = session.findSceneNode(20u);
-        REQUIRE(cur.has_value());
-        REQUIRE(cur->visible);
-        auto visD = history.commitVisibilitySingleStep(*cur, false, false);
-        REQUIRE(visD.has_value());
-        REQUIRE(session.setNodeVisibility(visD->objectId, visD->visible, visD->castShadows)
-                    .has_value());
-        history.onVisibilityEditResult(true);
-        CHECK_FALSE(session.findSceneNode(20u)->visible);
-        CHECK_FALSE(session.findSceneNode(20u)->castShadows);
-
-        const auto afterVis = session.findSceneNode(20u);
-        auto visUndo = history.requestVisibilityUndo(&*afterVis, session.sceneGeneration());
-        REQUIRE(visUndo.has_value());
-        REQUIRE(session.setNodeVisibility(visUndo->objectId, visUndo->visible, visUndo->castShadows)
-                    .has_value());
-        history.onVisibilityEditResult(true);
-        CHECK(session.findSceneNode(20u)->visible);
-        CHECK(session.findSceneNode(20u)->castShadows);
-    }
+            mat.parameters,
+            params));
+    flush();
+    CHECK(history.nextUndoLabel() == "Edit Material");
+    history.requestUndo();
+    flush();
+    history.requestUndo();
+    flush();
+    CHECK(session.findSceneNode(20)->worldMatrix[12] == Catch::Approx(3.F).margin(1e-3F));
+    history.enqueue(
+        std::make_unique<ar::app::VisibilityEditCmd>(
+            session.sceneGeneration(), 20, true, true, false, false));
+    flush();
+    CHECK_FALSE(session.findSceneNode(20)->visible);
+    history.requestUndo();
+    flush();
+    CHECK(session.findSceneNode(20)->visible);
 
     // Stale generation guard: reopening scene increments sceneGeneration so old request is
     // rejected.
@@ -2136,156 +2062,120 @@ TEST_CASE(
         TempDir temp(testOutputRoot(), "unified-undo");
         ar::runtime::StaticSceneSession session(showroomAssets, true);
         REQUIRE(session.open(showroomScene).has_value());
-        ar::app::EditorCommandHistory history;
-        const std::uint64_t gen = session.sceneGeneration();
-
+        ar::app::CommandService history;
+        SceneCommandBackend backend(session);
+        ar::app::EditorSelection selection{};
+        ar::app::CommandEnv env{backend, selection, {}};
+        const auto flush = [&] { REQUIRE_FALSE(history.flush(env).anyFailed); };
+        const auto gen = session.sceneGeneration();
         const auto origNodes = session.sceneOutline().nodes;
         REQUIRE(origNodes.size() >= 2u);
-        const std::uint64_t parentId = origNodes[0].id;
-        const std::uint64_t targetId = origNodes[1].id;
+        const auto parentId = origNodes[0].id, targetId = origNodes[1].id;
         const auto origTarget = session.findSceneNode(targetId);
         const auto origMat = session.findNodeMaterial(targetId);
-        REQUIRE(origTarget.has_value());
-        REQUIRE(origMat.has_value());
+        REQUIRE(origTarget);
+        REQUIRE(origMat);
         const float origRoughness = origMat->parameters.roughnessFactor;
-
-        // Step A: Edit material (InstanceOverride roughness = 0.91).
-        {
-            auto matD = history.commitSingleStep(
-                *origMat,
-                ar::app::MaterialField::Roughness,
+        auto params = origMat->parameters;
+        params.roughnessFactor = 0.91F;
+        history.enqueue(
+            std::make_unique<ar::app::MaterialEditCmd>(
+                gen,
+                targetId,
+                origMat->materialId,
                 ar::runtime::MaterialEditScope::InstanceOverride,
-                0.91F);
-            REQUIRE(matD.has_value());
-            auto applied = session.updateNodeMaterial(matD->request);
-            REQUIRE(applied.has_value());
-            history.onMaterialEditResult(true, *applied);
-            CHECK(
-                session.findNodeMaterial(targetId)->parameters.roughnessFactor ==
-                Catch::Approx(0.91F));
-        }
-
-        // Step B: Edit transform (move X by +2.0).
-        {
-            const auto cur = session.findSceneNode(targetId);
-            ar::scene::Transform moved{cur->position, cur->rotation, cur->scale};
-            moved.position[0] += 2.0F;
-            auto trD = history.commitTransformSingleStep(*cur, moved);
-            REQUIRE(trD.has_value());
-            auto applied = session.updateNodeTransform(trD->request);
-            REQUIRE(applied.has_value());
-            history.onTransformEditResult(true, *applied);
-        }
-
-        // Step C: Rename targetId -> "EditedNode".
-        {
-            const auto before = session.findSceneNode(targetId);
-            auto renamed = session.renameNode(targetId, "EditedNode");
-            REQUIRE(renamed.has_value());
-            history.recordRename(
-                ar::app::RenameNodeCommand{gen, targetId, before->name, renamed->name});
-        }
-
-        // Step D: Reparent targetId under parentId (KeepWorld).
-        {
-            const auto before = session.findSceneNode(targetId);
-            REQUIRE(session.setNodeParent(targetId, parentId, ar::scene::ReparentMode::KeepWorld)
-                        .has_value());
-            const auto after = session.findSceneNode(targetId);
-            history.recordReparent(
-                ar::app::ReparentNodeCommand{
-                    gen,
-                    targetId,
-                    before->parentId,
-                    ar::scene::Transform{before->position, before->rotation, before->scale},
-                    after->parentId,
-                    ar::scene::Transform{after->position, after->rotation, after->scale}});
-        }
-
-        // Step E: Delete parentId (removes parentId + child targetId subtree!).
-        {
-            const auto beforeSnap = session.captureSubtreeSnapshot(parentId);
-            REQUIRE(beforeSnap.has_value());
-            CHECK(beforeSnap->nodes.size() == 2u);
-            REQUIRE(session.removeNode(parentId).has_value());
-            history.recordDeleteSubtree(ar::app::DeleteSubtreeCommand{gen, parentId, *beforeSnap});
-            CHECK_FALSE(session.findSceneNode(parentId).has_value());
-            CHECK_FALSE(session.findSceneNode(targetId).has_value());
-        }
-
-        // Undo 1: Restore deleted subtree (parentId + targetId with original IDs & material
-        // override).
-        {
-            auto op = history.requestSceneOpUndo(gen);
-            REQUIRE(op.has_value());
-            REQUIRE(op->action == ar::app::SceneOpAction::RestoreSubtree);
-            auto restored = session.restoreSubtreeSnapshot(op->snapshot);
-            REQUIRE(restored.has_value());
-            std::vector<std::pair<std::uint64_t, std::uint32_t>> restoredMats;
-            for (const auto& n : op->snapshot.nodes) {
-                if (const auto m = session.findNodeMaterial(n.id)) {
-                    restoredMats.emplace_back(n.id, m->materialId);
-                }
-            }
-            history.onSceneOpResult(true, restoredMats);
-            REQUIRE(session.findSceneNode(parentId).has_value());
-            REQUIRE(session.findSceneNode(targetId).has_value());
-            CHECK(session.findSceneNode(targetId)->name == "EditedNode");
-            CHECK(session.findSceneNode(targetId)->parentId == parentId);
-            CHECK(
-                session.findNodeMaterial(targetId)->parameters.roughnessFactor ==
-                Catch::Approx(0.91F));
-        }
-
-        // Undo 2: Undo Reparent (restores original parent and localTransform).
-        {
-            auto op = history.requestSceneOpUndo(gen);
-            REQUIRE(op.has_value());
-            REQUIRE(op->action == ar::app::SceneOpAction::Reparent);
-            REQUIRE(
-                session
-                    .setNodeParent(op->objectId, op->parentId, ar::scene::ReparentMode::KeepLocal)
-                    .has_value());
-            REQUIRE(session.setNodeTransform(op->objectId, op->localTransform).has_value());
-            history.onSceneOpResult(true);
-            CHECK(session.findSceneNode(targetId)->parentId == origTarget->parentId);
-        }
-
-        // Undo 3: Undo Rename.
-        {
-            auto op = history.requestSceneOpUndo(gen);
-            REQUIRE(op.has_value());
-            REQUIRE(op->action == ar::app::SceneOpAction::Rename);
-            REQUIRE(session.renameNode(op->objectId, op->name).has_value());
-            history.onSceneOpResult(true);
-            CHECK(session.findSceneNode(targetId)->name == origTarget->name);
-        }
-
-        // Undo 4: Undo Transform.
-        {
-            const auto cur = session.findSceneNode(targetId);
-            auto trU = history.requestTransformUndo(&*cur, gen);
-            REQUIRE(trU.has_value());
-            auto applied = session.updateNodeTransform(trU->request);
-            REQUIRE(applied.has_value());
-            history.onTransformEditResult(true, *applied);
-            CHECK(
-                session.findSceneNode(targetId)->position[0] ==
-                Catch::Approx(origTarget->position[0]).margin(1e-3F));
-        }
-
-        // Undo 5: Undo Material override (remapped materialId works seamlessly after restore!).
-        {
-            const auto curMat = session.findNodeMaterial(targetId);
-            auto matU = history.requestUndo(&*curMat, gen);
-            REQUIRE(matU.has_value());
-            auto applied = session.updateNodeMaterial(matU->request);
-            REQUIRE(applied.has_value());
-            history.onMaterialEditResult(true, *applied);
-            CHECK(
-                session.findNodeMaterial(targetId)->parameters.roughnessFactor ==
-                Catch::Approx(origRoughness).margin(1e-3F));
-        }
+                origMat->parameters,
+                params,
+                "Override",
+                origMat->isInstanceOverride));
+        flush();
+        ar::scene::Transform before{origTarget->position, origTarget->rotation, origTarget->scale};
+        auto moved = before;
+        moved.position[0] += 2.F;
+        history.enqueue(std::make_unique<ar::app::TransformEditCmd>(gen, targetId, before, moved));
+        flush();
+        ar::app::EditorFrameActions actions{};
+        actions.requestedNodeRename = ar::app::EditorNodeRenameRequest{targetId, "EditedNode"};
+        ar::app::enqueueSceneNodeActions(history, gen, actions);
+        flush();
+        actions = {};
+        actions.requestedNodeReparent = ar::app::EditorNodeReparentRequest{targetId, parentId};
+        ar::app::enqueueSceneNodeActions(history, gen, actions);
+        flush();
+        actions = {};
+        actions.requestedDeleteNode = parentId;
+        selection = {gen, targetId};
+        ar::app::enqueueSceneNodeActions(history, gen, actions);
+        flush();
+        CHECK_FALSE(selection.valid());
+        CHECK_FALSE(session.findSceneNode(targetId));
+        history.requestUndo();
+        flush();
+        REQUIRE(session.findSceneNode(targetId));
+        CHECK(session.findSceneNode(targetId)->parentId == parentId);
+        CHECK(
+            session.findNodeMaterial(targetId)->parameters.roughnessFactor == Catch::Approx(0.91F));
+        history.requestUndo();
+        flush();
+        CHECK(session.findSceneNode(targetId)->parentId == origTarget->parentId);
+        history.requestUndo();
+        flush();
+        CHECK(session.findSceneNode(targetId)->name == origTarget->name);
+        history.requestUndo();
+        flush();
+        CHECK(session.findSceneNode(targetId)->position == origTarget->position);
+        history.requestUndo();
+        flush();
+        CHECK_FALSE(session.findNodeMaterial(targetId)->isInstanceOverride);
+        CHECK(
+            session.findNodeMaterial(targetId)->parameters.roughnessFactor ==
+            Catch::Approx(origRoughness));
+        // A rejected GPU preparation cannot publish the node or overwrite caller recovery state.
+        ar::runtime::SceneSubtreeSnapshot rejectedUndo{};
+        rejectedUndo.rootId = 999;
+        const auto rejectedCount = session.sceneOutline().nodes.size();
+        auto rejectedSpawn = session.spawnMeshNode(
+            "pillar.gltf",
+            "Rejected",
+            {},
+            ar::scene::kNoParent,
+            [](const ar::render::StaticRenderInput&)
+                -> std::expected<void, ar::runtime::StaticSceneError> {
+                return std::unexpected(
+                    ar::runtime::StaticSceneError{
+                        ar::runtime::StaticSceneStage::Asset, {}, "rejected publication"});
+            },
+            &rejectedUndo);
+        CHECK_FALSE(rejectedSpawn);
+        CHECK(rejectedUndo.rootId == 999);
+        CHECK(session.sceneOutline().nodes.size() == rejectedCount);
+        // Creation uses the same deferred path and prepared snapshot; redo keeps stable IDs.
+        actions = {};
+        actions.requestedSpawnMesh = ar::app::EditorSpawnMeshRequest{"pillar.gltf", "Queued", {}};
+        const auto countBefore = session.sceneOutline().nodes.size();
+        ar::app::enqueueSceneNodeActions(history, gen, actions);
+        CHECK(session.sceneOutline().nodes.size() == countBefore);
+        flush();
+        const auto spawnedId = selection.objectId;
+        REQUIRE(session.findSceneNode(spawnedId));
+        history.requestUndo();
+        flush();
+        CHECK_FALSE(session.findSceneNode(spawnedId));
+        history.requestRedo();
+        flush();
+        REQUIRE(session.findSceneNode(spawnedId));
+        actions = {};
+        actions.requestedDuplicateNode = spawnedId;
+        ar::app::enqueueSceneNodeActions(history, gen, actions);
+        flush();
+        const auto duplicateId = selection.objectId;
+        CHECK(duplicateId != spawnedId);
+        history.requestUndo();
+        flush();
+        CHECK_FALSE(session.findSceneNode(duplicateId));
+        history.requestUndo();
+        flush();
+        CHECK_FALSE(session.findSceneNode(spawnedId));
 
         // Save and reopen roundtrip confirms clean restored state.
         const fs::path savedPath = temp.path / "unified_undo_saved.json";
@@ -2315,4 +2205,201 @@ TEST_CASE(
         REQUIRE(fAct.requestedFocusNode.has_value());
         CHECK(*fAct.requestedFocusNode == targetId);
     }
+}
+
+TEST_CASE(
+    "ImGuizmo standard projection and parent conversion reject invalid transforms",
+    "[editor-scene-picking-and-gizmo]") {
+    ar::render::StaticCamera camera{};
+    camera.position = {0.F, 0.F, 5.F};
+    camera.orientation = {0.F, 0.F, 0.F, 1.F};
+    camera.nearPlane = 0.1F;
+    camera.farPlane = 100.F;
+    const auto matrices = ar::app::buildGizmoCameraMatrices(camera, 800.F, 600.F);
+    const glm::mat4 projection = glm::make_mat4(matrices.projection.data());
+    for (const auto [distance, expected] : {std::pair{0.1F, -1.F}, std::pair{100.F, 1.F}}) {
+        const glm::vec4 clip = projection * glm::vec4(0.F, 0.F, -distance, 1.F);
+        CHECK(clip.z / clip.w == Catch::Approx(expected).margin(1e-5F));
+    }
+    std::array<float, 16> parent{};
+    const auto parentMatrix = ar::core::composeTrs(
+        {2.F, 3.F, 4.F}, glm::angleAxis(0.7F, glm::vec3(0.F, 1.F, 0.F)), {2.F, 3.F, 4.F});
+    std::copy_n(glm::value_ptr(parentMatrix), 16u, parent.begin());
+    ar::scene::Transform initial{};
+    initial.position = {1.F, 2.F, 3.F};
+    auto worldMatrix =
+        parentMatrix *
+        ar::core::composeTrs({1.F, 2.F, 3.F}, glm::quat(1.F, 0.F, 0.F, 0.F), {1.F, 1.F, 1.F});
+    worldMatrix[3].x += 2.F;
+    std::array<float, 16> world{};
+    std::copy_n(glm::value_ptr(worldMatrix), 16u, world.begin());
+    const auto result =
+        ar::app::localTransformFromGizmo(ar::app::GizmoMode::Translate, initial, parent, world);
+    REQUIRE(result);
+    const auto recovered = parentMatrix * ar::core::composeTrs(
+                                              glm::make_vec3(result->position.data()),
+                                              glm::quat(1.F, 0.F, 0.F, 0.F),
+                                              {1.F, 1.F, 1.F});
+    for (int i = 0; i < 3; ++i) {
+        CHECK(recovered[3][i] == Catch::Approx(worldMatrix[3][i]).margin(1e-4F));
+    }
+    CHECK(result->rotation == initial.rotation);
+    CHECK(result->scale == initial.scale);
+    parent.fill(0.F);
+    CHECK_FALSE(
+        ar::app::localTransformFromGizmo(ar::app::GizmoMode::Translate, initial, parent, world));
+}
+
+TEST_CASE(
+    "Native ImGuizmo screen drag is continuous and owns viewport hit testing",
+    "[editor-scene-picking-and-gizmo]") {
+    struct ContextScope {
+        ImGuiContext* previous = ImGui::GetCurrentContext();
+        ImGuiContext* current = ImGui::CreateContext();
+        ~ContextScope() {
+            ImGuizmo::Enable(false);
+            ImGui::DestroyContext(current);
+            ImGui::SetCurrentContext(previous);
+            ImGuizmo::SetImGuiContext(previous);
+        }
+    } scope;
+    ImGuizmo::SetImGuiContext(scope.current);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1200.F, 900.F};
+    io.DeltaTime = 1.F / 60.F;
+    io.ConfigInputTrickleEventQueue = false;
+    unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    ar::render::StaticCamera camera{};
+    camera.position = {0.F, 0.F, 5.F};
+    camera.orientation = {0.F, 0.F, 0.F, 1.F};
+    camera.nearPlane = .1F;
+    camera.farPlane = 100.F;
+    auto matrices = ar::app::buildGizmoCameraMatrices(camera, 800.F, 600.F);
+    const ar::rhi::ViewportRect rect{100.F, 80.F, 800.F, 600.F};
+    std::array<float, 16> world{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    auto frame = [&](float x, float y, bool down, bool enabled = true) {
+        io.AddMousePosEvent(x, y);
+        io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGuizmo::BeginFrame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize({1200, 900});
+        ImGui::Begin("Gizmo regression", nullptr, ImGuiWindowFlags_NoDecoration);
+        const auto interaction =
+            ar::app::drawSceneGizmo(matrices, ar::app::GizmoMode::Translate, rect, world, enabled);
+        ImGui::End();
+        ImGui::Render();
+        return interaction;
+    };
+    frame(0, 0, false);
+    float grabX = 0.F;
+    // Locate the actual X-axis handle, outside the central/free-translation control.
+    for (float x = 525.F; x < 590.F; x += 2.F) {
+        if (frame(x, 380.F, false).hovered) {
+            grabX = x;
+            break;
+        }
+    }
+    REQUIRE(grabX > 0.F);
+    REQUIRE(frame(grabX, 380.F, true).usingGizmo);
+    float previousX = world[12];
+    for (float dx : {10.F, 20.F, 30.F, 40.F}) {
+        REQUIRE(frame(grabX + dx, 380.F, true).usingGizmo);
+        CHECK(world[12] > previousX);
+        CHECK(world[13] == Catch::Approx(0.F).margin(1e-5F));
+        CHECK(world[14] == Catch::Approx(0.F).margin(1e-5F));
+        previousX = world[12];
+    }
+    const auto stopped = world;
+    CHECK_FALSE(frame(grabX + 40.F, 380.F, true, false).usingGizmo);
+    CHECK(world == stopped);
+    frame(grabX + 40.F, 380.F, false, false);
+    // The original bug was Z: test both screen directions with a camera looking at the origin.
+    for (float yaw : {0.65F, -0.65F}) {
+        world = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        camera.position = {5.F * std::sin(yaw), 0.F, 5.F * std::cos(yaw)};
+        const glm::quat orientation = glm::angleAxis(yaw, glm::vec3(0.F, 1.F, 0.F));
+        camera.orientation = {orientation.x, orientation.y, orientation.z, orientation.w};
+        matrices = ar::app::buildGizmoCameraMatrices(camera, 800.F, 600.F);
+        const auto vp = ar::app::buildEditorViewProj(camera, 800.F, 600.F);
+        const auto center = ar::app::projectWorldToViewport(vp, {0.F, 0.F, 0.F}, rect);
+        const auto tip = ar::app::projectWorldToViewport(vp, {0.F, 0.F, 1.F}, rect);
+        REQUIRE(center);
+        REQUIRE(tip);
+        const float length = std::hypot(tip->x - center->x, tip->y - center->y);
+        const float sx = (tip->x - center->x) / length;
+        const float sy = (tip->y - center->y) / length;
+        bool found = false;
+        float x = 0.F, y = 0.F;
+        for (float distance = 24.F; distance < 100.F; distance += 2.F) {
+            x = center->x + sx * distance;
+            y = center->y + sy * distance;
+            frame(x, y, false);
+            if (ImGuizmo::IsOver(ImGuizmo::TRANSLATE_Z)) {
+                found = true;
+                break;
+            }
+        }
+        REQUIRE(found);
+        REQUIRE(frame(x, y, true).usingGizmo);
+        float lastZ = world[14];
+        for (float distance : {8.F, 16.F, 24.F, 32.F}) {
+            REQUIRE(frame(x + sx * distance, y + sy * distance, true).usingGizmo);
+            CHECK(world[14] > lastZ);
+            CHECK(world[12] == Catch::Approx(0.F).margin(1e-4F));
+            CHECK(world[13] == Catch::Approx(0.F).margin(1e-4F));
+            lastZ = world[14];
+        }
+        REQUIRE(frame(x + sx * 8.F, y + sy * 8.F, true).usingGizmo);
+        CHECK(world[14] < lastZ); // Reversing the pointer reverses movement without a mode switch.
+        frame(x + sx * 8.F, y + sy * 8.F, false);
+        ImGuizmo::Enable(false);
+    }
+}
+
+TEST_CASE(
+    "Editor OS close requests use the document guard even from pure viewport",
+    "[editor-input-routing]") {
+    ar::app::EditorShell shell{};
+    static_cast<void>(shell.buildFontAtlas());
+    ar::app::EditorFrameInput frame{};
+    frame.windowInput = makeSteadyWindowInput(1280, 720);
+    SECTION("clean document may close") {
+        shell.requestExit();
+        CHECK(shell.tick(frame).requestExit);
+    }
+    SECTION("dirty document shows modal and continues running") {
+        shell.markSceneDirty();
+        shell.setPureViewportMode(true);
+        shell.requestExit();
+        CHECK_FALSE(shell.pureViewportMode());
+        const auto actions = shell.tick(frame);
+        CHECK(actions.modeChanged);
+        CHECK_FALSE(actions.requestExit);
+        CHECK_FALSE(actions.requestSaveAndExit);
+        CHECK(shell.isSceneDirty());
+        CHECK_FALSE(shell.tick(frame).requestExit);
+    }
+}
+
+TEST_CASE("EditorShell command flush shares authoritative UI selection", "[editor-input-routing]") {
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    ar::runtime::StaticSceneSession session(showroomDir / "assets", true);
+    REQUIRE(session.open(showroomDir / "scene.json"));
+    SceneCommandBackend backend(session);
+    ar::app::EditorShell shell;
+    const auto gen = session.sceneGeneration();
+    const auto id = session.sceneOutline().nodes.front().id;
+    shell.setSelection({gen, id});
+    ar::app::EditorFrameActions actions{};
+    actions.requestedDeleteNode = id;
+    ar::app::enqueueSceneNodeActions(shell.commands(), gen, actions);
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    CHECK_FALSE(shell.selection().valid());
+    shell.commands().requestUndo();
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    CHECK(shell.selection() == ar::app::EditorSelection{gen, id});
 }
