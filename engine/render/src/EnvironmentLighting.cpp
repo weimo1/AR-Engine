@@ -266,9 +266,9 @@ const std::vector<std::array<float, 2>>& cachedDefaultBrdfLut() {
 }
 
 std::expected<void, core::Error> validateBakeSettings(const EnvironmentBakeSettings& s) {
-    if (!isPowerOfTwoU32(s.skyboxExtent) || s.skyboxExtent < 16u || s.skyboxExtent > 512u) {
+    if (!isPowerOfTwoU32(s.skyboxExtent) || s.skyboxExtent < 16u || s.skyboxExtent > 1024u) {
         return std::unexpected(
-            invalidBakeError("skyboxExtent must be a power of two in [16, 512]"));
+            invalidBakeError("skyboxExtent must be a power of two in [16, 1024]"));
     }
     if (!isPowerOfTwoU32(s.diffuseExtent) || s.diffuseExtent < 8u || s.diffuseExtent > 128u) {
         return std::unexpected(

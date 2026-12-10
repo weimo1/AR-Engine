@@ -1,22 +1,67 @@
 #pragma once
+#include "core/Error.h"
 #include "editor/AppPaths.h"
 #include "editor/core/DocumentService.h"
 #include "editor/core/EditorFrameTypes.h"
-#include "core/Error.h"
 #include "render/FreeCameraController.h"
 
+#include <chrono>
+#include <expected>
+#include <filesystem>
+#include <optional>
+#include <string>
+
 namespace ar::runtime {
+enum class FrameStatus;
+struct FrameScreenshot;
 class RuntimeSession;
-}
+} // namespace ar::runtime
 
 namespace ar::app {
 class EditorShell;
+struct EditorWorkspace;
+
+enum class StepDisposition {
+    Continue,
+    ExitRequested,
+};
+
+struct StepOutcome {
+    StepDisposition disposition = StepDisposition::Continue;
+    std::optional<runtime::FrameStatus> presentStatus{};
+};
+
 // Owns the ordered application lifecycle; UI and scene mutation remain separate stages.
 class EditorApp {
 public:
     int run(const LaunchOptions& options, const AppPaths& paths, bool hasExplicitSceneArg);
 
 private:
+    struct FrameLoopConfig {
+        const LaunchOptions& options;
+        const AppPaths& paths;
+        const DocumentService& document;
+        const std::filesystem::path& assetDir;
+        const std::filesystem::path& presetDir;
+        const std::string& sceneRef;
+        bool interactive = false;
+        bool hasShowcaseSky = false;
+    };
+
+    struct FrameLoopState {
+        std::chrono::steady_clock::time_point lastFrameTime = std::chrono::steady_clock::now();
+        double lastCpuFrameMs = 0.0;
+        unsigned long long tickCount = 0u;
+        unsigned long long presentedFrames = 0u;
+    };
+
+    [[nodiscard]] std::expected<StepOutcome, core::Error> tickFrame(
+        runtime::RuntimeSession& session,
+        EditorWorkspace& workspace,
+        const FrameLoopConfig& config,
+        FrameLoopState& state,
+        runtime::FrameScreenshot& screenshot);
+
     std::expected<bool, core::Error> processActions(
         runtime::RuntimeSession& session,
         EditorShell& shell,

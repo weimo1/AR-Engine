@@ -179,23 +179,226 @@ sceneReferenceFor(const std::filesystem::path& sceneFile, const std::filesystem:
     return std::string(filename.begin(), filename.end());
 }
 
+ar::app::EditorFrameInput buildEditorFrameInput(
+    ar::runtime::RuntimeSession& session,
+    const ar::app::EditorShell& shell,
+    const ar::render::FreeCameraController& freeCamera,
+    const ar::runtime::FrameInputSnapshot& frameInput,
+    float deltaSeconds,
+    double lastCpuFrameMs,
+    const std::string& sceneRef,
+    bool descriptorHeap,
+    bool hasShowcaseSky,
+    const std::filesystem::path& presetDir,
+    const std::filesystem::path& assetDir) {
+    ar::app::EditorFrameInput editorInput{};
+    editorInput.deltaSeconds = deltaSeconds;
+    editorInput.windowInput = frameInput;
+    editorInput.viewport = session.viewportSnapshot();
+    editorInput.outline = &session.sceneOutline();
+    const auto currentSel = shell.selection();
+    if (currentSel.valid() && currentSel.sceneGeneration == editorInput.outline->sceneGeneration) {
+        editorInput.selectedNodeDetails = session.findSceneNode(currentSel.objectId);
+        editorInput.selectedMaterial = session.findNodeMaterial(currentSel.objectId);
+    }
+    editorInput.diagnosticsSnapshot = session.recentDiagnostics();
+    editorInput.sceneRef = sceneRef;
+    editorInput.bindingPath =
+        descriptorHeap ? "Vulkan 1.4 Descriptor Heap" : "Vulkan 1.3 Descriptor Set";
+    editorInput.deviceName = session.report().deviceName;
+    editorInput.instanceCount = session.activeInstanceCount();
+    editorInput.cpuTimings = session.lastCpuTimings();
+    editorInput.appFrameMs = lastCpuFrameMs;
+    editorInput.gpuTimings = session.latestGpuTimings();
+    editorInput.activeCamera = session.activeCamera().value_or(freeCamera.camera());
+    editorInput.activeExposureEV = session.activeExposureEV();
+    editorInput.activePostProcess = session.activePostProcess();
+    editorInput.activeLight =
+        session.activeDirectionalLight().value_or(ar::render::defaultDirectionalLight());
+    editorInput.shadowsSupported = true;
+    editorInput.activeViewMode = session.activeDebugView();
+    editorInput.activeSkySettings = session.activeSkySettings();
+    editorInput.environmentStatus = session.environmentStatus();
+    editorInput.defaultHdrPath = hasShowcaseSky
+                                     ? std::filesystem::path("assets/sky_lake_mountains.hdr")
+                                     : std::filesystem::path("assets/studio_sky.hdr");
+    editorInput.presetDirectory = presetDir;
+    editorInput.assetRoot = assetDir;
+    return editorInput;
+}
+
 } // namespace
+
+std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFrame(
+    runtime::RuntimeSession& session,
+    EditorWorkspace& workspace,
+    const FrameLoopConfig& config,
+    FrameLoopState& state,
+    runtime::FrameScreenshot& screenshot) {
+    // 1. BeginFrame: sample frame timing, decide capture target, and poll window input once.
+    ++state.tickCount;
+    const auto frameStart = std::chrono::steady_clock::now();
+    const float deltaSeconds =
+        std::chrono::duration<float>(frameStart - state.lastFrameTime).count();
+    state.lastFrameTime = frameStart;
+
+    const bool capture = (config.options.screenshot || config.options.gbufferProbes) &&
+                         config.options.frames &&
+                         (state.presentedFrames + 1u == *config.options.frames);
+    std::optional<ar::runtime::OverlayDrawList> overlayDraw;
+    std::optional<ar::runtime::ViewportRequest> nextViewportRequest;
+    bool polledThisFrame = false;
+
+    auto& freeCamera = workspace.camera;
+    auto& editorShell = workspace.shell;
+    auto& cursorMode = workspace.cursorMode;
+
+    if (config.interactive && freeCamera && editorShell) {
+        const auto frameInput = session.pollFrameInput();
+        if (!frameInput) {
+            return std::unexpected(frameInput.error());
+        }
+        polledThisFrame = true;
+        if (frameInput->closeRequested) {
+            session.cancelCloseRequest();
+            editorShell->requestExit();
+        }
+        if (!frameInput->minimized && frameInput->framebufferSize.width > 0 &&
+            frameInput->framebufferSize.height > 0) {
+            // 2. BuildUi: construct narrow read-only snapshot and produce frame actions & overlay.
+            const EditorFrameInput editorInput = buildEditorFrameInput(
+                session,
+                *editorShell,
+                *freeCamera,
+                *frameInput,
+                deltaSeconds,
+                state.lastCpuFrameMs,
+                config.sceneRef,
+                config.options.descriptorHeap,
+                config.hasShowcaseSky,
+                config.presetDir,
+                config.assetDir);
+            auto actions = editorShell->tick(editorInput);
+
+            // 3. ApplyEdits: execute queued commands and document/panel actions before present.
+            const auto actionResult = processActions(
+                session,
+                *editorShell,
+                *freeCamera,
+                actions,
+                config.document,
+                config.assetDir,
+                config.paths.presets,
+                config.sceneRef,
+                workspace.initialCamera);
+            if (!actionResult) {
+                return std::unexpected(actionResult.error());
+            }
+            if (*actionResult) {
+                return StepOutcome{StepDisposition::ExitRequested, std::nullopt};
+            }
+
+            // 4. UpdateView: sample camera input, handle Escape/cursor mode, and advance camera.
+            const auto input = session.sampleCameraInput();
+            if (!input) {
+                return std::unexpected(input.error());
+            }
+            if (input->escapePressed && !actions.escapeConsumed) {
+                return StepOutcome{StepDisposition::ExitRequested, std::nullopt};
+            }
+            if (actions.desiredCursorMode != cursorMode) {
+                if (auto changed = session.setCursorMode(actions.desiredCursorMode); !changed) {
+                    return std::unexpected(changed.error());
+                }
+                cursorMode = actions.desiredCursorMode;
+            }
+            const ar::render::FreeCameraInput cameraInput{
+                input->moveForward,
+                input->moveBackward,
+                input->moveLeft,
+                input->moveRight,
+                input->moveUp,
+                input->moveDown,
+                input->sprint,
+                actions.cameraRoamActive,
+                actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaX),
+                actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaY),
+                static_cast<float>(input->scrollDeltaY)};
+            const auto nextCamera = freeCamera->update(cameraInput, deltaSeconds);
+            if (auto updated = session.setCamera(nextCamera); !updated) {
+                return std::unexpected(updated.error());
+            }
+
+            if (!actions.pureViewportMode) {
+                nextViewportRequest = actions.requestedViewport;
+            }
+            if (!capture && !actions.pureViewportMode && !actions.drawList.commands.empty()) {
+                overlayDraw.emplace(std::move(actions.drawList));
+            }
+        }
+    }
+
+    // 5. RenderAndPresent: submit frame with optional capture target and UI overlay.
+    ar::runtime::FrameStatus frameStatus = ar::runtime::FrameStatus::Paused;
+    {
+        AR_PROFILE_SCOPE_N("ar_engine::presentFrame");
+        const auto frame = session.presentFrame(
+            capture ? &screenshot : nullptr,
+            overlayDraw ? &*overlayDraw : nullptr,
+            !polledThisFrame);
+        if (!frame) {
+            return std::unexpected(frame.error());
+        }
+        frameStatus = *frame;
+        if (frameStatus == ar::runtime::FrameStatus::Closed) {
+            if (editorShell) {
+                session.cancelCloseRequest();
+                editorShell->requestExit();
+                return StepOutcome{StepDisposition::Continue, frameStatus};
+            }
+            return StepOutcome{StepDisposition::ExitRequested, frameStatus};
+        }
+        if (frameStatus == ar::runtime::FrameStatus::Presented) {
+            ++state.presentedFrames;
+            const auto frameEnd = std::chrono::steady_clock::now();
+            state.lastCpuFrameMs =
+                std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+            AR_PROFILE_FRAME();
+        }
+    }
+
+    // 6. Post-present maintenance: executed for both Presented and Paused; skipped on Closed/Error.
+    workspace.afterPresent(session, nextViewportRequest);
+    return StepOutcome{StepDisposition::Continue, frameStatus};
+}
 
 int ar::app::EditorApp::run(
     const LaunchOptions& launchOptions, const AppPaths& appPaths, bool hasExplicitSceneArg) {
-    static_cast<void>(hasExplicitSceneArg);
     const auto* options = &launchOptions;
     const auto* paths = &appPaths;
     const ar::app::StartupDisplayMode startupMode = ar::app::resolveStartupDisplayMode(*options);
     const bool interactive = (startupMode != ar::app::StartupDisplayMode::DirectAutomated);
 
-    const auto sceneFile = ar::app::requireReadableFile(options->scene, "scene file");
+    std::filesystem::path resolvedScenePath = options->scene;
+    std::filesystem::path resolvedAssetRoot = options->assetRoot;
+    if (interactive && !hasExplicitSceneArg) {
+        const std::filesystem::path showcaseScene = paths->content / "showcase" / "scene.json";
+        const std::filesystem::path showcaseAssets = paths->content / "showcase" / "assets";
+        std::error_code scErr;
+        if (std::filesystem::is_regular_file(showcaseScene, scErr) && !scErr &&
+            std::filesystem::is_directory(showcaseAssets, scErr) && !scErr) {
+            resolvedScenePath = showcaseScene;
+            resolvedAssetRoot = showcaseAssets;
+        }
+    }
+
+    const auto sceneFile = ar::app::requireReadableFile(resolvedScenePath, "scene file");
     if (!sceneFile) {
         std::fprintf(stderr, "%s\n", sceneFile.error().c_str());
         return 1;
     }
     const ar::app::DocumentService document(*sceneFile);
-    const auto assetDir = ar::app::requireReadableDirectory(options->assetRoot, "asset root");
+    const auto assetDir = ar::app::requireReadableDirectory(resolvedAssetRoot, "asset root");
     if (!assetDir) {
         std::fprintf(stderr, "%s\n", assetDir.error().c_str());
         return 1;
@@ -251,15 +454,61 @@ int ar::app::EditorApp::run(
         closeAndReport(**session);
         return 1;
     }
+    const std::filesystem::path showcaseSkyHdr = *assetDir / "sky_lake_mountains.hdr";
+    std::error_code skyProbeErr;
+    const bool hasShowcaseSky = interactive &&
+                                std::filesystem::is_regular_file(showcaseSkyHdr, skyProbeErr) &&
+                                !skyProbeErr;
     {
-        const auto packed = ar::render::packEnvironmentLighting(
-            ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
+        // Use neutral Constant ambient while the real HDR skybox loads in interactive mode
+        // (avoiding the rainbow RGB debug cube), while keeping Directional for automated showroom
+        // tests.
+        const auto initialPreset = hasShowcaseSky ? ar::render::EnvironmentPreset::Constant
+                                                  : ar::render::EnvironmentPreset::Directional;
+        const auto packed =
+            ar::render::packEnvironmentLighting(ar::render::bakeEnvironmentLighting(initialPreset));
         if (auto loaded = (*session)->replaceEnvironment(
                 {packed.diffuse, packed.specular, packed.brdf}, false);
             !loaded) {
             printError(loaded.error());
             closeAndReport(**session);
             return 1;
+        }
+    }
+
+    // For interactive Showcase startup, automatically load the LearnOpenGL-style skybox HDR and
+    // enable crisp default Bloom + FXAA so the first frame looks complete out of the box.
+    if (hasShowcaseSky) {
+        ar::runtime::EnvironmentRequest envReq{};
+        envReq.kind = ar::runtime::EnvironmentSourceKind::HdrFile;
+        envReq.hdrPath = showcaseSkyHdr;
+#ifdef NDEBUG
+        envReq.bakeSettings.skyboxExtent = 1024u;
+        envReq.bakeSettings.maxBakeBytes = 128u * 1024u * 1024u;
+#else
+        envReq.bakeSettings.skyboxExtent = 512u;
+#endif
+        ar::runtime::SkySettings skySettings{};
+        skySettings.renderSkybox = true;
+        skySettings.intensity = 1.15F;
+        skySettings.rotationRadians = 0.0F;
+        envReq.applySkySettings = skySettings;
+        if (auto req = (*session)->requestEnvironment(envReq); !req) {
+            std::fprintf(
+                stderr, "showcase environment request failed: %s\n", req.error().message.c_str());
+        }
+
+        ar::render::PostProcessSettings defaultPp{};
+        defaultPp.bloomEnabled = true;
+        defaultPp.bloomThreshold = 1.25F;
+        defaultPp.bloomIntensity = 0.22F;
+        defaultPp.bloomKnee = 0.5F;
+        defaultPp.bloomMipCount = 5u;
+        defaultPp.fxaaEnabled = true;
+        defaultPp.toneMapMode = ar::render::ToneMapMode::ACES;
+        if (auto ppOk = (*session)->setPostProcess(defaultPp); !ppOk) {
+            std::fprintf(
+                stderr, "showcase post-process setup failed: %s\n", ppOk.error().message.c_str());
         }
     }
 
@@ -290,185 +539,38 @@ int ar::app::EditorApp::run(
         closeAndReport(**session);
         return 1;
     }
-    const auto closeApp = [&] {
-        workspace->close(**session);
-        assert(!workspace->shell);
-        closeAndReport(**session);
-    };
-    auto& freeCamera = workspace->camera;
-    auto& initialSceneCamera = workspace->initialCamera;
-    auto& editorShell = workspace->shell;
-    auto& cursorMode = workspace->cursorMode;
-    auto lastFrameTime = std::chrono::steady_clock::now();
-    double lastCpuFrameMs = 0;
-
-    unsigned long long presented = 0;
+    const FrameLoopConfig loopConfig{
+        *options, *paths, document, *assetDir, presetDir, sceneRef, interactive, hasShowcaseSky};
+    FrameLoopState loopState{};
     ar::runtime::FrameScreenshot screenshot;
-    while (!options->frames || presented < *options->frames) {
-        const auto frameStart = std::chrono::steady_clock::now();
-        const float deltaSeconds = std::chrono::duration<float>(frameStart - lastFrameTime).count();
-        lastFrameTime = frameStart;
-
-        const bool capture = (options->screenshot || options->gbufferProbes) && options->frames &&
-                             presented + 1 == *options->frames;
-        std::optional<ar::runtime::OverlayDrawList> overlayDraw;
-        std::optional<ar::runtime::ViewportRequest> nextViewportRequest;
-        bool polledThisFrame = false;
-
-        if (interactive && freeCamera && editorShell) {
-            const auto frameInput = (*session)->pollFrameInput();
-            if (!frameInput) {
-                printError(frameInput.error());
-                closeApp();
-                return 1;
-            }
-            polledThisFrame = true;
-            if (frameInput->closeRequested) {
-                (*session)->cancelCloseRequest();
-                editorShell->requestExit();
-            }
-            if (!frameInput->minimized && frameInput->framebufferSize.width > 0 &&
-                frameInput->framebufferSize.height > 0) {
-                ar::app::EditorFrameInput editorInput{};
-                editorInput.deltaSeconds = deltaSeconds;
-                editorInput.windowInput = *frameInput;
-                editorInput.viewport = (*session)->viewportSnapshot();
-                editorInput.outline = &(*session)->sceneOutline();
-                const auto currentSel = editorShell->selection();
-                if (currentSel.valid() &&
-                    currentSel.sceneGeneration == editorInput.outline->sceneGeneration) {
-                    editorInput.selectedNodeDetails =
-                        (*session)->findSceneNode(currentSel.objectId);
-                    editorInput.selectedMaterial =
-                        (*session)->findNodeMaterial(currentSel.objectId);
-                }
-                editorInput.diagnosticsSnapshot = (*session)->recentDiagnostics();
-                editorInput.sceneRef = sceneRef;
-                editorInput.bindingPath = options->descriptorHeap ? "Vulkan 1.4 Descriptor Heap"
-                                                                  : "Vulkan 1.3 Descriptor Set";
-                editorInput.deviceName = (*session)->report().deviceName;
-                editorInput.instanceCount = (*session)->activeInstanceCount();
-                editorInput.cpuTimings = (*session)->lastCpuTimings();
-                editorInput.appFrameMs = lastCpuFrameMs;
-                editorInput.gpuTimings = (*session)->latestGpuTimings();
-                editorInput.activeCamera =
-                    (*session)->activeCamera().value_or(freeCamera->camera());
-                editorInput.activeExposureEV = (*session)->activeExposureEV();
-                editorInput.activePostProcess = (*session)->activePostProcess();
-                editorInput.activeLight = (*session)->activeDirectionalLight().value_or(
-                    ar::render::defaultDirectionalLight());
-                editorInput.shadowsSupported = true;
-                editorInput.activeViewMode = (*session)->activeDebugView();
-                editorInput.activeSkySettings = (*session)->activeSkySettings();
-                editorInput.environmentStatus = (*session)->environmentStatus();
-                editorInput.defaultHdrPath = std::filesystem::path("assets/studio_sky.hdr");
-                editorInput.presetDirectory = presetDir;
-                editorInput.assetRoot = *assetDir;
-
-                auto actions = editorShell->tick(editorInput);
-                const auto actionResult = processActions(
-                    **session,
-                    *editorShell,
-                    *freeCamera,
-                    actions,
-                    document,
-                    *assetDir,
-                    paths->presets,
-                    sceneRef,
-                    initialSceneCamera);
-                if (!actionResult) {
-                    printError(actionResult.error());
-                    closeApp();
-                    return 1;
-                }
-                if (*actionResult) {
-                    break;
-                }
-
-                const auto input = (*session)->sampleCameraInput();
-                if (!input) {
-                    printError(input.error());
-                    closeApp();
-                    return 1;
-                }
-                if (input->escapePressed && !actions.escapeConsumed) {
-                    break;
-                }
-                if (actions.desiredCursorMode != cursorMode) {
-                    if (auto changed = (*session)->setCursorMode(actions.desiredCursorMode);
-                        !changed) {
-                        printError(changed.error());
-                        closeApp();
-                        return 1;
-                    }
-                    cursorMode = actions.desiredCursorMode;
-                }
-                const ar::render::FreeCameraInput cameraInput{
-                    input->moveForward,
-                    input->moveBackward,
-                    input->moveLeft,
-                    input->moveRight,
-                    input->moveUp,
-                    input->moveDown,
-                    input->sprint,
-                    actions.cameraRoamActive,
-                    actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaX),
-                    actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaY),
-                    static_cast<float>(input->scrollDeltaY)};
-                const auto nextCamera = freeCamera->update(cameraInput, deltaSeconds);
-                if (auto updated = (*session)->setCamera(nextCamera); !updated) {
-                    printError(updated.error());
-                    closeApp();
-                    return 1;
-                }
-
-                if (!actions.pureViewportMode) {
-                    nextViewportRequest = actions.requestedViewport;
-                }
-                if (!capture && !actions.pureViewportMode && !actions.drawList.commands.empty()) {
-                    overlayDraw.emplace(std::move(actions.drawList));
-                }
-            }
+    std::optional<ar::core::Error> fatalError;
+    while (!options->frames || loopState.presentedFrames < *options->frames) {
+        const auto step = tickFrame(**session, *workspace, loopConfig, loopState, screenshot);
+        if (!step) {
+            fatalError = step.error();
+            break;
         }
-
-        {
-            AR_PROFILE_SCOPE_N("ar_engine::presentFrame");
-            const auto frame = (*session)->presentFrame(
-                capture ? &screenshot : nullptr,
-                overlayDraw ? &*overlayDraw : nullptr,
-                !polledThisFrame);
-            if (!frame) {
-                printError(frame.error());
-                break;
-            }
-            if (*frame == ar::runtime::FrameStatus::Closed) {
-                if (editorShell) {
-                    (*session)->cancelCloseRequest();
-                    editorShell->requestExit();
-                    continue;
-                }
-                break;
-            }
-            if (*frame == ar::runtime::FrameStatus::Presented) {
-                ++presented;
-                const auto frameEnd = std::chrono::steady_clock::now();
-                lastCpuFrameMs =
-                    std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
-                AR_PROFILE_FRAME();
-            }
+        if (step->disposition == StepDisposition::ExitRequested) {
+            break;
         }
-
-        workspace->afterPresent(**session, nextViewportRequest);
     }
+
+    // Deterministic teardown order: close EditorWorkspace (cancel previews, save prefs/layout,
+    // unregister thumbnails, destroy ImGuiContext, restore cursor) before RuntimeSession::close().
     workspace->close(**session);
     assert(!workspace->shell);
     const ar::core::EndResult result = (*session)->close();
-    std::printf("presented_frames=%llu\n", presented);
+    if (fatalError) {
+        printError(*fatalError);
+        reportEndErrors(result);
+        return 1;
+    }
+    std::printf("presented_frames=%llu\n", loopState.presentedFrames);
     reportEndErrors(result);
     if (result.result != ar::core::ResultKind::Success) {
         return 1;
     }
-    if (options->frames && presented != *options->frames) {
+    if (options->frames && loopState.presentedFrames != *options->frames) {
         std::fputs("window closed before the requested frame count\n", stderr);
         return 1;
     }

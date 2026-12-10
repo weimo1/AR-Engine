@@ -17,7 +17,10 @@ std::expected<ar::app::EditorWorkspace, ar::core::Error> ar::app::EditorWorkspac
                 core::ErrorStage::Validation,
                 "free camera requires an active scene camera"});
     }
-    auto controller = ar::render::FreeCameraController::create(*state.initialCamera);
+    ar::render::FreeCameraSettings camSettings{};
+    camSettings.moveSpeed = 7.5F;
+    camSettings.sprintMultiplier = 2.8F;
+    auto controller = ar::render::FreeCameraController::create(*state.initialCamera, camSettings);
     if (!controller) {
         return std::unexpected(controller.error());
     }

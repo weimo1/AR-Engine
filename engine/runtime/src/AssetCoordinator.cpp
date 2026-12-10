@@ -138,7 +138,8 @@ AssetCoordinator::requestEnvironment(const EnvironmentRequest& request) {
                 "validate",
                 "sky settings intensity must be in [0, 64] and rotation must be finite");
         }
-        if (sky.renderSkybox && m_config->query.deferredLighting->skyboxFragment.empty()) {
+        if (sky.renderSkybox && m_config->query.deferredLighting->skyboxFragment.empty() &&
+            m_config->shaderDirectory.empty()) {
             return std::unexpected(makeError(
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Capability,
