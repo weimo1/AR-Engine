@@ -1946,6 +1946,56 @@ render::WorldUploadStats RuntimeRenderer::lastWorldUpdateStats() const noexcept 
     return m_impl->lastWorldUpdate;
 }
 
+std::expected<ShaderReloadSummary, core::Error> RuntimeRenderer::reloadChangedShaders() {
+    if (m_impl->closed || !m_impl->device) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Validation,
+            "RuntimeRenderer is closed"));
+    }
+    ShaderReloadSummary summary{};
+    const auto sources = m_impl->device->shaders().loadedSources();
+    summary.checkedCount = sources.size();
+    for (const auto& src : sources) {
+        const rhi::ShaderMeta* activeMeta = m_impl->device->shaders().findMeta(src.handle);
+        if (!src.metaPath.empty()) {
+            const auto diskMeta = rhi::ShaderLibrary::parseMetaFile(src.metaPath);
+            if (diskMeta && activeMeta != nullptr && activeMeta->contentHash64 != 0u &&
+                diskMeta->contentHash64 == activeMeta->contentHash64) {
+                continue;
+            }
+        }
+        auto reloaded =
+            m_impl->device->reloadShaderFromFiles(src.handle, src.spvPath, src.metaPath);
+        if (!reloaded) {
+            const std::string errText = src.debugId + ": " + reloaded.error().message;
+            summary.errors.push_back(errText);
+            if (m_impl->diagnostics) {
+                core::Event evt{};
+                evt.level = core::LogLevel::Error;
+                evt.module = "runtime";
+                evt.eventId = "runtime.shader.reload.failed";
+                evt.message = errText;
+                static_cast<void>(m_impl->diagnostics->emit(evt));
+            }
+            continue;
+        }
+        ++summary.reloadedCount;
+        summary.rebuiltPipelines += reloaded->rebuiltPipelineCount;
+        summary.reloadedIds.push_back(src.debugId);
+        if (m_impl->diagnostics) {
+            core::Event evt{};
+            evt.level = core::LogLevel::Info;
+            evt.module = "runtime";
+            evt.eventId = "runtime.shader.reloaded";
+            evt.message = src.debugId + " (rebuilt " +
+                          std::to_string(reloaded->rebuiltPipelineCount) + " PSOs)";
+            static_cast<void>(m_impl->diagnostics->emit(evt));
+        }
+    }
+    return summary;
+}
+
 rhi::CloseResult RuntimeRenderer::close() {
     if (m_impl->closed) {
         return m_impl->cachedClose;

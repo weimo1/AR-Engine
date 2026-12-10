@@ -111,6 +111,7 @@ struct EditorFrameActions {
     bool requestUndo = false;
     bool requestRedo = false;
     bool requestSaveScene = false;
+    bool requestReloadShaders = false;
     bool escapeConsumed = false;
     std::optional<EditorSpawnMeshRequest> requestedSpawnMesh;
     std::optional<EditorNodeRenameRequest> requestedNodeRename;

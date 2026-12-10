@@ -32,6 +32,7 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/DeferredLightingPassNode.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/BloomPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/DisplayPassNode.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/EffectPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/FxaaPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/MipChainPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/GBufferPassNode.cpp"

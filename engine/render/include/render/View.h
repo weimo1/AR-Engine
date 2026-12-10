@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -32,6 +33,15 @@ enum class ToneMapMode : std::uint32_t {
 
 inline constexpr std::uint32_t kToneMapModeCount = 4u;
 
+// Generic 8-float experiment block for rapid shader prototyping (GTAO/HZB/custom effects)
+// without plumbing new fields through Runtime/Editor layers for every experiment.
+struct ShaderLabParams {
+    bool enabled = false;
+    std::array<float, 8> values{0.5F, 1.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+
+    bool operator==(const ShaderLabParams&) const = default;
+};
+
 struct PostProcessSettings {
     bool bloomEnabled = false;
     float bloomThreshold = 1.0F;
@@ -40,11 +50,17 @@ struct PostProcessSettings {
     std::uint32_t bloomMipCount = 5u;
     bool fxaaEnabled = false;
     ToneMapMode toneMapMode = ToneMapMode::ACES;
+    ShaderLabParams shaderLab{};
 
     bool operator==(const PostProcessSettings&) const = default;
 };
 
 [[nodiscard]] inline bool isValidPostProcessSettings(const PostProcessSettings& s) noexcept {
+    for (float v : s.shaderLab.values) {
+        if (!std::isfinite(v)) {
+            return false;
+        }
+    }
     return std::isfinite(s.bloomThreshold) && s.bloomThreshold >= 0.0F &&
            std::isfinite(s.bloomIntensity) && s.bloomIntensity >= 0.0F &&
            std::isfinite(s.bloomKnee) && s.bloomKnee >= 0.0F && s.bloomKnee <= 1.0F &&

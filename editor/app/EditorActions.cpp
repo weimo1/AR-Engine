@@ -5,10 +5,63 @@
 #include "editor/core/commands/SceneNodeCommands.h"
 #include "runtime/ObservationSettings.h"
 
+#include <cstdio>
+
 namespace {
 std::string pathToUtf8(const std::filesystem::path& path) {
     const auto text = path.u8string();
     return {text.begin(), text.end()};
+}
+
+struct DevShaderBuildResult {
+    bool attempted = false;
+    bool succeeded = true;
+    std::string errorSummary;
+};
+
+DevShaderBuildResult tryBuildDevShaders() {
+    DevShaderBuildResult out{};
+#if defined(_WIN32) && defined(AR_DEV_SHADER_BUILD_SCRIPT)
+    const std::filesystem::path scriptPath(AR_DEV_SHADER_BUILD_SCRIPT);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(scriptPath, ec) || ec) {
+        return out;
+    }
+    out.attempted = true;
+    // Windows cmd.exe strips outer quotes when a quoted path contains spaces, so wrap with "".
+    const std::string cmd = "\"\"" + pathToUtf8(scriptPath) + "\"\" 2>&1";
+    FILE* pipe = _popen(cmd.c_str(), "r");
+    if (pipe == nullptr) {
+        out.succeeded = false;
+        out.errorSummary = "failed to launch dev shader compiler";
+        return out;
+    }
+    std::string output;
+    char buf[512]{};
+    while (std::fgets(buf, static_cast<int>(sizeof(buf)), pipe) != nullptr) {
+        output.append(buf);
+    }
+    const int exitCode = _pclose(pipe);
+    if (exitCode != 0) {
+        out.succeeded = false;
+        std::size_t pos = output.find("error");
+        if (pos == std::string::npos) {
+            pos = output.find("failed");
+        }
+        if (pos != std::string::npos) {
+            const std::size_t lineStart = output.rfind('\n', pos);
+            const std::size_t start = (lineStart == std::string::npos) ? 0u : (lineStart + 1u);
+            const std::size_t lineEnd = output.find('\n', pos);
+            out.errorSummary =
+                output.substr(start, lineEnd == std::string::npos ? 200u : (lineEnd - start));
+        } else if (!output.empty()) {
+            out.errorSummary = output.substr(0u, 200u);
+        } else {
+            out.errorSummary = "shader build exited with code " + std::to_string(exitCode);
+        }
+    }
+#endif
+    return out;
 }
 } // namespace
 std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
@@ -59,6 +112,33 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
     if (actions.requestedViewMode) {
         if (auto ok = session.setDebugView(*actions.requestedViewMode); !ok) {
             shell.setStatus(false, ok.error().message);
+        }
+    }
+    if (actions.requestReloadShaders) {
+        const DevShaderBuildResult buildRes = tryBuildDevShaders();
+        if (buildRes.attempted && !buildRes.succeeded) {
+            ar::core::Event errEv{};
+            errEv.level = ar::core::LogLevel::Error;
+            errEv.module = "editor.shaders";
+            errEv.eventId = "shader.build.failed";
+            errEv.message = buildRes.errorSummary;
+            static_cast<void>(session.emitDiagnostic(errEv));
+            shell.setStatus(false, "Shader compile failed: " + buildRes.errorSummary);
+        } else if (auto res = session.reloadChangedShaders(); !res) {
+            shell.setStatus(false, res.error().message);
+        } else if (!res->errors.empty()) {
+            shell.setStatus(
+                false,
+                "Shader reload failed (" + std::to_string(res->errors.size()) +
+                    "): " + res->errors.front());
+        } else if (res->reloadedCount == 0u) {
+            shell.setStatus(
+                true, "Shaders up to date (" + std::to_string(res->checkedCount) + " checked)");
+        } else {
+            shell.setStatus(
+                true,
+                "Reloaded " + std::to_string(res->reloadedCount) + " shader(s), " +
+                    std::to_string(res->rebuiltPipelines) + " PSO(s): " + res->reloadedIds.front());
         }
     }
     if (actions.requestedSkySettings) {

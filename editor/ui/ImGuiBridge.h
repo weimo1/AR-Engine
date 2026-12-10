@@ -16,6 +16,7 @@ namespace ar::app {
 
 struct ImGuiInputSummary {
     bool f11Pressed = false;
+    bool reloadShadersShortcutPressed = false;
     bool escapePressed = false;
     bool undoShortcutPressed = false;
     bool redoShortcutPressed = false;

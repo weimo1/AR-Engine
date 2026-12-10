@@ -1282,6 +1282,16 @@ rhi::SkySettings RuntimeSession::activeSkySettings() const noexcept {
     return m_impl->assets.sky();
 }
 
+std::expected<ShaderReloadSummary, core::Error> RuntimeSession::reloadChangedShaders() {
+    if (m_impl->closed || !m_impl->modern) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "shader hot reload requires an active render session"));
+    }
+    return m_impl->modern->reloadChangedShaders();
+}
+
 std::expected<void, core::Error>
 RuntimeSession::saveStaticScene(const std::filesystem::path& destination) const {
     if (m_impl->closed || !m_impl->scenes.hasSession()) {

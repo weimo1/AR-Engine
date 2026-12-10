@@ -188,6 +188,20 @@ void RenderSettingsPanel::onDraw(
                 }
             }
             ppChanged |= ImGui::Checkbox("FXAA (Edge Antialiasing)", &pp.fxaaEnabled);
+            if (ImGui::TreeNode("Shader Lab (Experiment Params)")) {
+                ppChanged |= ImGui::Checkbox("Enable Shader Lab", &pp.shaderLab.enabled);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Reset##slab")) {
+                    pp.shaderLab.values = {0.5F, 1.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+                    ppChanged = true;
+                }
+                for (std::size_t i = 0u; i < pp.shaderLab.values.size(); ++i) {
+                    char label[16]{};
+                    std::snprintf(label, sizeof(label), "P%zu", i);
+                    ppChanged |= ImGui::DragFloat(label, &pp.shaderLab.values[i], 0.02F);
+                }
+                ImGui::TreePop();
+            }
             if (ppChanged) {
                 actions.requestedPostProcess = pp;
             }

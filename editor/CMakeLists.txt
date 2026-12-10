@@ -14,6 +14,10 @@ ar_configure_shaders(
     FOLDER "App"
 )
 
+file(GENERATE OUTPUT "${editor_runtime_dir}/dev_shader_build.cmd"
+    CONTENT "@echo off\r\n\"${Python3_EXECUTABLE}\" -B \"${PROJECT_SOURCE_DIR}/scripts/compile_shader.py\" --manifest \"${PROJECT_SOURCE_DIR}/shaders/shaders.json\" --shader-root \"${PROJECT_SOURCE_DIR}/shaders\" --output-dir \"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>\" --config \"$<CONFIG>\" --glslc \"${AR_GLSLC}\" --spirv-val \"${AR_SPIRV_VAL}\" --binding-limits \"${PROJECT_SOURCE_DIR}/engine/rhi/src/vulkan/binding/SetBindingLimits.h\" --reflector \"$<TARGET_FILE:ar_shader_reflect>\" --deploy-dir \"${editor_runtime_shader_dir}\"\r\n"
+)
+
 set(editor_showroom_source_dir "${PROJECT_SOURCE_DIR}/editor/content/showroom")
 set(editor_showroom_deploy_dir "${editor_runtime_dir}/content/showroom")
 set(editor_showroom_text_files
@@ -61,6 +65,56 @@ add_custom_command(OUTPUT ${editor_showroom_generated_assets}
     VERBATIM)
 list(APPEND editor_showroom_outputs ${editor_showroom_generated_assets})
 
+set(editor_showcase_source_dir "${PROJECT_SOURCE_DIR}/editor/content/showcase")
+set(editor_showcase_deploy_dir "${editor_runtime_dir}/content/showcase")
+set(editor_showcase_text_files
+    LICENSE.txt
+    scene.json
+    assets/sky_lake_mountains.hdr
+)
+foreach(relative_file IN LISTS editor_showcase_text_files)
+    set(source_file "${editor_showcase_source_dir}/${relative_file}")
+    set(deployed_file "${editor_showcase_deploy_dir}/${relative_file}")
+    get_filename_component(deployed_parent "${deployed_file}" DIRECTORY)
+    add_custom_command(OUTPUT "${deployed_file}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${deployed_parent}"
+        COMMAND ${CMAKE_COMMAND} -E copy "${source_file}" "${deployed_file}"
+        DEPENDS "${source_file}"
+        VERBATIM)
+    list(APPEND editor_showroom_outputs "${deployed_file}")
+endforeach()
+set(editor_showcase_generator "${editor_showcase_source_dir}/generate_assets.py")
+set(editor_showcase_generated_assets
+    "${editor_showcase_deploy_dir}/assets/sky_golden_sunset.hdr"
+    "${editor_showcase_deploy_dir}/assets/white.png"
+    "${editor_showcase_deploy_dir}/assets/marble_albedo.png"
+    "${editor_showcase_deploy_dir}/assets/marble_normal.png"
+    "${editor_showcase_deploy_dir}/assets/stone_albedo.png"
+    "${editor_showcase_deploy_dir}/assets/stone_normal.png"
+    "${editor_showcase_deploy_dir}/assets/wood_albedo.png"
+    "${editor_showcase_deploy_dir}/assets/wood_normal.png"
+    "${editor_showcase_deploy_dir}/assets/hero_torus_knot.gltf"
+    "${editor_showcase_deploy_dir}/assets/marble_floor.gltf"
+    "${editor_showcase_deploy_dir}/assets/pedestal.gltf"
+    "${editor_showcase_deploy_dir}/assets/stone_column.gltf"
+    "${editor_showcase_deploy_dir}/assets/stone_beam.gltf"
+    "${editor_showcase_deploy_dir}/assets/wood_crate.gltf"
+    "${editor_showcase_deploy_dir}/assets/crystal_cyan.gltf"
+    "${editor_showcase_deploy_dir}/assets/crystal_amber.gltf"
+    "${editor_showcase_deploy_dir}/assets/mat_chrome.gltf"
+    "${editor_showcase_deploy_dir}/assets/mat_copper.gltf"
+    "${editor_showcase_deploy_dir}/assets/mat_gold.gltf"
+    "${editor_showcase_deploy_dir}/assets/mat_ceramic_red.gltf"
+    "${editor_showcase_deploy_dir}/assets/mat_jade.gltf"
+    "${editor_showcase_deploy_dir}/assets/mat_obsidian.gltf"
+)
+add_custom_command(OUTPUT ${editor_showcase_generated_assets}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${editor_showcase_deploy_dir}/assets"
+    COMMAND "${Python3_EXECUTABLE}" -B "${editor_showcase_generator}"
+        --output-dir "${editor_showcase_deploy_dir}/assets"
+    DEPENDS "${editor_showcase_generator}"
+    VERBATIM)
+list(APPEND editor_showroom_outputs ${editor_showcase_generated_assets})
 set(ar_engine_package_source_dir "${PROJECT_SOURCE_DIR}/editor/content/package")
 set(ar_engine_package_presets
     presets/showroom_default.json
@@ -114,6 +168,9 @@ find_package(imguizmo CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 target_include_directories(ar_engine PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(ar_engine SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
+target_compile_definitions(ar_engine PRIVATE
+    AR_DEV_SHADER_BUILD_SCRIPT=u8"${editor_runtime_dir}/dev_shader_build.cmd"
+)
 add_dependencies(ar_engine ar_engine_shaders ar_engine_content)
 target_link_libraries(ar_engine PRIVATE ar_engine_lib imgui::imgui imguizmo::imguizmo nlohmann_json::nlohmann_json)
 if(WIN32)
@@ -130,6 +187,7 @@ set_target_properties(ar_engine PROPERTIES
 install(TARGETS ar_engine RUNTIME DESTINATION ".")
 install(FILES ${AR_PRODUCT_SHADER_FILES} DESTINATION "shaders")
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/content/showroom/" DESTINATION "content/showroom")
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/content/showcase/" DESTINATION "content/showcase")
 install(DIRECTORY "${ar_engine_package_source_dir}/presets/" DESTINATION "presets")
 install(DIRECTORY "${ar_engine_package_source_dir}/benchmark/" DESTINATION "benchmark")
 install(FILES "${ar_engine_package_source_dir}/README.txt" DESTINATION ".")

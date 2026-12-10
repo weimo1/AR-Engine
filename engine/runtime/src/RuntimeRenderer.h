@@ -20,6 +20,7 @@
 #include "rhi/PresentationSpec.h"
 #include "rhi/Query.h"
 #include "rhi/StaticSceneDraw.h"
+#include "runtime/FrameTypes.h"
 #include "runtime/RuntimeConfig.h"
 
 namespace ar::runtime::detail {
@@ -79,6 +80,7 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error>
     replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback = false);
+    [[nodiscard]] std::expected<ShaderReloadSummary, core::Error> reloadChangedShaders();
 
     [[nodiscard]] rhi::PresentMode activePresentMode() const noexcept;
     [[nodiscard]] rhi::CpuFrameTimings lastCpuTimings() const noexcept;

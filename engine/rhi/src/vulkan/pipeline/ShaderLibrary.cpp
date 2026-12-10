@@ -589,6 +589,28 @@ const ShaderMeta* ShaderLibrary::findMeta(ShaderHandle handle) const noexcept {
     return e != nullptr ? &e->meta : nullptr;
 }
 
+std::vector<LoadedShaderSource> ShaderLibrary::loadedSources() const {
+    m_impl->ownerThread.assertOwnerThread();
+    std::vector<LoadedShaderSource> out;
+    out.reserve(m_impl->loadedById.size());
+    for (const auto& [idValue, handle] : m_impl->loadedById) {
+        if (m_impl->pool.tryGet(handle) == nullptr) {
+            continue;
+        }
+        const auto manIt = m_impl->manifestById.find(idValue);
+        if (manIt == m_impl->manifestById.end() || manIt->second.spvPath.empty()) {
+            continue;
+        }
+        LoadedShaderSource src{};
+        src.handle = handle;
+        src.debugId = manIt->second.debugId;
+        src.spvPath = manIt->second.spvPath;
+        src.metaPath = manIt->second.metaPath;
+        out.push_back(std::move(src));
+    }
+    return out;
+}
+
 void ShaderLibrary::destroy(ShaderHandle handle) {
     m_impl->ownerThread.assertOwnerThread();
     Impl::Entry* e = m_impl->pool.tryGet(handle);

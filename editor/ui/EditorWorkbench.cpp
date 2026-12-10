@@ -180,6 +180,10 @@ void EditorWorkbench::drawDockHostAndMenuBar(
                     actions.requestedViewMode = mode;
                 }
             }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Reload Shaders", "F5")) {
+                actions.requestReloadShaders = true;
+            }
             ImGui::EndMenu();
         }
         if (!ctx.prefs.panels.console) {

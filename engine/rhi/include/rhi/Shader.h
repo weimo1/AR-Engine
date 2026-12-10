@@ -74,6 +74,13 @@ struct ShaderMeta {
     std::vector<std::uint32_t> specConstantIds;
 };
 
+struct LoadedShaderSource {
+    ShaderHandle handle{};
+    std::string debugId;
+    std::filesystem::path spvPath;
+    std::filesystem::path metaPath;
+};
+
 // Device-owned SPIR-V shader module registry supporting manifest-driven lazy loading, build-time
 // .armeta reflection parsing, and transactional reload coordination with PipelineCache.
 // Threading: device owner thread only.
@@ -110,6 +117,8 @@ public:
     createFromFile(const std::filesystem::path& spvPath, const ShaderMeta& meta);
 
     [[nodiscard]] const ShaderMeta* findMeta(ShaderHandle handle) const noexcept;
+
+    [[nodiscard]] std::vector<LoadedShaderSource> loadedSources() const;
 
     void destroy(ShaderHandle handle);
 

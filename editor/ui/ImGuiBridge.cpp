@@ -444,6 +444,9 @@ ImGuiInputSummary ImGuiBridge::feedWindowEvents(
             if (event.key == platform::KeyCode::F11 && event.pressed) {
                 summary.f11Pressed = true;
             }
+            if (event.key == platform::KeyCode::F5 && event.pressed && !event.repeat) {
+                summary.reloadShadersShortcutPressed = true;
+            }
             if (event.key == platform::KeyCode::Escape && event.pressed) {
                 summary.escapePressed = true;
             }

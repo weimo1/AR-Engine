@@ -328,7 +328,9 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     }
 
     if (decision.allowShortcuts && !decision.pureViewportMode && !actions.escapeConsumed) {
-        if (inputSummary.saveShortcutPressed) {
+        if (inputSummary.reloadShadersShortcutPressed) {
+            actions.requestReloadShaders = true;
+        } else if (inputSummary.saveShortcutPressed) {
             actions.requestSaveScene = true;
         } else if (inputSummary.undoShortcutPressed) {
             if (!m_impl->activeGizmoDrag && (!canDrawImGui || !m_impl->imgui.isLeftMouseDown())) {

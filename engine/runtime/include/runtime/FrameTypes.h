@@ -17,4 +17,12 @@ struct FrameInputSnapshot {
     bool closeRequested = false;
 };
 
+struct ShaderReloadSummary {
+    std::size_t checkedCount = 0u;
+    std::size_t reloadedCount = 0u;
+    std::size_t rebuiltPipelines = 0u;
+    std::vector<std::string> reloadedIds;
+    std::vector<std::string> errors;
+};
+
 } // namespace ar::runtime

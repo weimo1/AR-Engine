@@ -178,6 +178,10 @@ public:
     [[nodiscard]] std::expected<void, core::Error> setSkySettings(const rhi::SkySettings& settings);
     [[nodiscard]] rhi::SkySettings activeSkySettings() const noexcept;
 
+    // Checks loaded manifest shaders against on-disk .armeta/.spv and transactionally reloads
+    // modified shaders via RHI PipelineCache rebuilds; failed reloads retain previous pipelines.
+    [[nodiscard]] std::expected<ShaderReloadSummary, core::Error> reloadChangedShaders();
+
     // First call cancels & joins background workers, closes rhi, then finishes the diagnostic run.
     // Repeated calls return the cached result without cleaning again or writing a second summary.
     core::EndResult close();
