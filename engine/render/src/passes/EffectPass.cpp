@@ -29,6 +29,7 @@ FullscreenEffectPass::prepare(PassPrepareContext& ctx, std::optional<rhi::Format
     FullscreenPipelineDesc desc{};
     desc.fragmentShader = fragmentShader();
     desc.colorFormat = fmt;
+    desc.blend = blendState();
     desc.debugName = psoDebugName;
     auto pso = prepareFullscreenPipeline(ctx, desc);
     if (!pso) {

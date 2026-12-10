@@ -117,4 +117,25 @@ SkyboxPass::addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const {
         });
     return output;
 }
+
+std::expected<RgTexture, core::Error> SkyboxPass::addToGraph(
+    RenderGraph& graph,
+    FrameBlackboard& bb,
+    RgTexture environment,
+    float intensity,
+    float rotationRadians) const {
+    auto sky = addToGraph(
+        graph,
+        SkyboxInputs{
+            bb.post.hdrSceneColor,
+            bb.gbuffer.sceneDepth,
+            environment,
+            bb.frameCameraUbo,
+            intensity,
+            rotationRadians});
+    if (sky) {
+        bb.post.hdrSceneColor = *sky;
+    }
+    return sky;
+}
 } // namespace ar::render

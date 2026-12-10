@@ -7,57 +7,16 @@
 #include "PushConstants.h"
 namespace ar::render {
 namespace {
-// Effect-private mapping: validation, graph reads and shader slots share one definition.
-struct LightingGBufferBinding {
-    RgTexture GBufferOutputs::* texture;
-    rhi::Format format;
-    rhi::ImageAspect aspect;
-    std::uint32_t gpu::RenderLightingPushParams::* slot;
-};
-constexpr std::array kLightingGBufferBindings{
-    LightingGBufferBinding{
-        &GBufferOutputs::baseColor,
-        rhi::Format::Rgba8Unorm,
-        rhi::ImageAspect::Color,
-        &gpu::RenderLightingPushParams::baseSlot},
-    LightingGBufferBinding{
-        &GBufferOutputs::normal,
-        rhi::Format::Rgba16Float,
-        rhi::ImageAspect::Color,
-        &gpu::RenderLightingPushParams::normalSlot},
-    LightingGBufferBinding{
-        &GBufferOutputs::material,
-        rhi::Format::Rg8Unorm,
-        rhi::ImageAspect::Color,
-        &gpu::RenderLightingPushParams::materialSlot},
-    LightingGBufferBinding{
-        &GBufferOutputs::emissiveAo,
-        rhi::Format::Rgba16Float,
-        rhi::ImageAspect::Color,
-        &gpu::RenderLightingPushParams::emissiveSlot},
-    LightingGBufferBinding{
-        &GBufferOutputs::depth,
-        rhi::Format::D32Sfloat,
-        rhi::ImageAspect::Depth,
-        &gpu::RenderLightingPushParams::depthSlot}};
 
-struct LightingGBufferReads {
-    std::array<RgSampledTexture, kLightingGBufferBindings.size()> textures;
+bool isValidGBufferTexture(
+    const RenderGraph& graph, RgTexture tex, rhi::Extent2D extent, rhi::Format expectedFormat) {
+    const auto desc = graph.textureDesc(tex);
+    return desc && desc->width == extent.width && desc->height == extent.height &&
+           desc->type == rhi::ImageType::Image2D && desc->format == expectedFormat &&
+           desc->arrayLayers == 1u && desc->mipLevels == 1u &&
+           desc->samples == rhi::SampleCount::Count1;
+}
 
-    static LightingGBufferReads declare(RasterPassBuilder& builder, const GBufferOutputs& inputs) {
-        LightingGBufferReads reads{};
-        for (std::size_t i = 0; i < kLightingGBufferBindings.size(); ++i) {
-            const auto& binding = kLightingGBufferBindings[i];
-            reads.textures[i] = builder.readTexture(inputs.*binding.texture, binding.aspect);
-        }
-        return reads;
-    }
-    void resolveInto(RasterContext& context, gpu::RenderLightingPushParams& push) const {
-        for (std::size_t i = 0; i < kLightingGBufferBindings.size(); ++i) {
-            push.*kLightingGBufferBindings[i].slot = context.sampledSlot(textures[i]);
-        }
-    }
-};
 } // namespace
 std::expected<void, core::Error> DeferredLightingPass::prepare(
     PassPrepareContext& ctx, std::optional<std::array<std::uint32_t, 2>> sharedSamplerSlots) {
@@ -169,13 +128,13 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
         inputs.pcfRadiusTexels < 0) {
         return invalid("DeferredLightingPass invalid frame/light extent or PCF parameters");
     }
-    for (const auto& binding : kLightingGBufferBindings) {
-        auto d = graph.textureDesc(inputs.gbuffer.*binding.texture);
-        if (!d || d->width != extent.width || d->height != extent.height ||
-            d->type != rhi::ImageType::Image2D || d->format != binding.format ||
-            d->arrayLayers != 1 || d->mipLevels != 1 || d->samples != rhi::SampleCount::Count1) {
-            return invalid("DeferredLightingPass GBuffer formats or extents differ");
-        }
+    if (!isValidGBufferTexture(graph, inputs.gbuffer.baseColor, extent, rhi::Format::Rgba8Unorm) ||
+        !isValidGBufferTexture(graph, inputs.gbuffer.normal, extent, rhi::Format::Rgba16Float) ||
+        !isValidGBufferTexture(graph, inputs.gbuffer.material, extent, rhi::Format::Rg8Unorm) ||
+        !isValidGBufferTexture(
+            graph, inputs.gbuffer.emissiveAo, extent, rhi::Format::Rgba16Float) ||
+        !isValidGBufferTexture(graph, inputs.gbuffer.depth, extent, rhi::Format::D32Sfloat)) {
+        return invalid("DeferredLightingPass GBuffer formats or extents differ");
     }
     if (inputs.shadow) {
         auto d = graph.textureDesc(*inputs.shadow);
@@ -207,26 +166,38 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     desc.height = extent.height;
     auto target = graph.createTexture("LightingHDR", desc);
     RgTexture output{};
-    struct Data {
-        LightingGBufferReads gbuffer;
-        RgBufferRead frame, light;
-        RgSampledTexture shadow, irradiance, specular, brdf;
+    struct PassData {
+        TextureInput baseColor{};
+        TextureInput viewNormal{};
+        TextureInput metallicRoughness{};
+        TextureInput emissiveAo{};
+        TextureInput sceneDepth{};
+        BufferInput frameCamera{};
+        BufferInput light{};
+        TextureInput shadowDepth{};
+        TextureInput irradiance{};
+        TextureInput specular{};
+        TextureInput brdfLut{};
     };
     const auto pipeline = m_pipeline;
     const auto samplers = m_samplerSlots;
-    graph.addRasterPass<Data>(
+    graph.addRasterPass<PassData>(
         "DeferredLighting",
-        [&](RasterPassBuilder& b, Data& d) {
-            d.gbuffer = LightingGBufferReads::declare(b, inputs.gbuffer);
-            d.frame = b.readBuffer(inputs.frame, rhi::ShaderStage::Fragment);
+        [&](RasterPassBuilder& b, PassData& d) {
+            d.baseColor = b.readTexture(inputs.gbuffer.baseColor);
+            d.viewNormal = b.readTexture(inputs.gbuffer.normal);
+            d.metallicRoughness = b.readTexture(inputs.gbuffer.material);
+            d.emissiveAo = b.readTexture(inputs.gbuffer.emissiveAo);
+            d.sceneDepth = b.readTexture(inputs.gbuffer.depth, rhi::ImageAspect::Depth);
+            d.frameCamera = b.readBuffer(inputs.frame, rhi::ShaderStage::Fragment);
             d.light = b.readBuffer(inputs.light, rhi::ShaderStage::Fragment);
             if (inputs.shadow) {
-                d.shadow = b.readTexture(*inputs.shadow, rhi::ImageAspect::Depth);
+                d.shadowDepth = b.readTexture(*inputs.shadow, rhi::ImageAspect::Depth);
             }
             if (inputs.environment) {
                 d.irradiance = b.readTexture(inputs.environment->irradiance);
                 d.specular = b.readTexture(inputs.environment->specular);
-                d.brdf = b.readTexture(inputs.environment->brdf);
+                d.brdfLut = b.readTexture(inputs.environment->brdf);
             }
             output = b.writeColor(
                 0,
@@ -235,24 +206,28 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
                 rhi::StoreOp::Store,
                 rhi::ClearColorValue{{0, 0, 0, 1}});
         },
-        [pipeline, samplers, inputs](RasterContext& context, const Data& d) {
+        [pipeline, samplers, inputs](RasterContext& context, const PassData& d) {
             gpu::RenderLightingPushParams push{};
-            d.gbuffer.resolveInto(context, push);
-            push.frameSlot = context.bufferSlot(d.frame);
+            push.baseSlot = context.sampledSlot(d.baseColor);
+            push.normalSlot = context.sampledSlot(d.viewNormal);
+            push.materialSlot = context.sampledSlot(d.metallicRoughness);
+            push.emissiveSlot = context.sampledSlot(d.emissiveAo);
+            push.depthSlot = context.sampledSlot(d.sceneDepth);
+            push.frameSlot = context.bufferSlot(d.frameCamera);
             push.lightSlot = context.bufferSlot(d.light);
             push.linearSampler = samplers[0];
             push.shadowSampler = samplers[1];
             push.depthBias = inputs.receiverDepthBias;
             push.pcfRadius = inputs.pcfRadiusTexels;
             if (inputs.shadow) {
-                push.flags |= 1;
-                push.shadowSlot = context.sampledSlot(d.shadow);
+                push.flags |= 1u;
+                push.shadowSlot = context.sampledSlot(d.shadowDepth);
             }
             if (inputs.environment) {
-                push.flags |= 2;
+                push.flags |= 2u;
                 push.irradianceSlot = context.sampledSlot(d.irradiance);
                 push.specularSlot = context.sampledSlot(d.specular);
-                push.brdfSlot = context.sampledSlot(d.brdf);
+                push.brdfSlot = context.sampledSlot(d.brdfLut);
                 push.environmentRotation = inputs.environment->rotationRadians;
             }
             context.bindPipeline(pipeline);
@@ -260,5 +235,33 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
             context.draw(3);
         });
     return output;
+}
+
+std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
+    RenderGraph& graph,
+    FrameBlackboard& bb,
+    rhi::Extent2D extent,
+    std::optional<LightingEnvironmentInputs> environment,
+    float receiverDepthBias,
+    float pcfRadiusTexels) const {
+    DeferredLightingInputs inputs{};
+    inputs.gbuffer.baseColor = bb.gbuffer.baseColor;
+    inputs.gbuffer.normal = bb.gbuffer.viewNormal;
+    inputs.gbuffer.material = bb.gbuffer.metallicRoughness;
+    inputs.gbuffer.emissiveAo = bb.gbuffer.emissiveAo;
+    inputs.gbuffer.depth = bb.gbuffer.sceneDepth;
+    inputs.frame = bb.frameCameraUbo;
+    inputs.light = bb.lightUbo;
+    if (bb.shadow.directionalDepth.valid()) {
+        inputs.shadow = bb.shadow.directionalDepth;
+    }
+    inputs.environment = environment;
+    inputs.receiverDepthBias = receiverDepthBias;
+    inputs.pcfRadiusTexels = pcfRadiusTexels;
+    auto hdr = addToGraph(graph, inputs, extent);
+    if (hdr) {
+        bb.post.hdrSceneColor = *hdr;
+    }
+    return hdr;
 }
 } // namespace ar::render

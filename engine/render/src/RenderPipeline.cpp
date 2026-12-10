@@ -142,7 +142,25 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
 
     auto& formatOut = *m_outputs[static_cast<std::size_t>(view.output.format)];
     RenderPipelineOutputs result{};
+
+    // Per-frame resource blackboard flowing cleanly across all render stages:
+    //   1. GpuCull  -> visible indirect draws
+    //   2. Shadow   -> bb.shadow.directionalDepth
+    //   3. GBuffer  -> bb.gbuffer.{baseColor, viewNormal, metallicRoughness, emissiveAo,
+    //   sceneDepth}
+    //   4. Lighting -> bb.post.hdrSceneColor  (reads bb.gbuffer + bb.shadow + IBL)
+    //   5. Skybox   -> bb.post.hdrSceneColor  (reads bb.gbuffer.sceneDepth)
+    //   6. Bloom    -> bb.post.bloom          (reads bb.post.hdrSceneColor)
+    //   7. Display  -> bb.post.ldrTonemapped  (ACES tone map + Bloom + 8-channel DebugView)
+    //   8. Fxaa     -> output                 (reads bb.post.ldrTonemapped)
+    //   9. Overlay  -> output                 (ImGui / Gizmo on top of crisp LDR)
+    FrameBlackboard bb{};
+    bb.samplers = m_samplers.slots();
+    bb.frameCameraUbo = inputs.geometry.frame;
+    bb.lightUbo = inputs.light;
     auto geometry = inputs.geometry;
+
+    // Stage 1: Main-camera GPU frustum culling.
     if (view.config.enableGpuCull && m_indirect) {
         const std::uint32_t requested = (std::min)(geometry.capacity, geometry.instanceCount);
         if (requested > m_maxIndirect) {
@@ -163,6 +181,7 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         result.gpuCulled = false;
     }
 
+    // Stage 2: Directional shadow map.
     if (view.config.enableShadows) {
         auto casters = *inputs.shadowCasters;
         if (view.config.enableGpuCull && m_indirect) {
@@ -187,66 +206,54 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
             return std::unexpected(depth.error());
         }
         result.shadow = *depth;
+        bb.shadow.directionalDepth = *depth;
     }
 
+    // Stage 3: Opaque G-Buffer geometry pass.
     auto gbuffer = m_gbuffer.addToGraph(graph, geometry, view.renderExtent);
     if (!gbuffer) {
         return std::unexpected(gbuffer.error());
     }
     result.gbuffer = *gbuffer;
+    bb.gbuffer.baseColor = gbuffer->baseColor;
+    bb.gbuffer.viewNormal = gbuffer->normal;
+    bb.gbuffer.metallicRoughness = gbuffer->material;
+    bb.gbuffer.emissiveAo = gbuffer->emissiveAo;
+    bb.gbuffer.sceneDepth = gbuffer->depth;
 
-    DeferredLightingInputs lighting{};
-    lighting.gbuffer = *gbuffer;
-    lighting.frame = geometry.frame;
-    lighting.light = inputs.light;
-    if (view.config.enableShadows) {
-        lighting.shadow = result.shadow;
-        lighting.receiverDepthBias = inputs.shadowView.depthBias;
-        lighting.pcfRadiusTexels = inputs.shadowView.pcfRadiusTexels;
-    }
-    if (view.config.enableIbl) {
-        lighting.environment = inputs.environment;
-    }
-    auto hdr = m_lighting.addToGraph(graph, lighting, view.renderExtent);
+    // Stage 4: Deferred PBR + IBL + shadow lighting -> bb.post.hdrSceneColor.
+    auto hdr = m_lighting.addToGraph(
+        graph,
+        bb,
+        view.renderExtent,
+        view.config.enableIbl ? inputs.environment : std::nullopt,
+        view.config.enableShadows ? inputs.shadowView.depthBias : 0.0005F,
+        view.config.enableShadows ? inputs.shadowView.pcfRadiusTexels : 1.0F);
     if (!hdr) {
         return std::unexpected(hdr.error());
     }
-    result.hdr = *hdr;
+    result.hdr = bb.post.hdrSceneColor;
 
+    // Stage 5: Background skybox composited behind opaque geometry.
     if (view.config.enableSkybox) {
         auto sky = m_skybox.addToGraph(
-            graph,
-            {result.hdr,
-             gbuffer->depth,
-             *inputs.skybox,
-             geometry.frame,
-             inputs.environmentIntensity,
-             inputs.environmentRotation});
+            graph, bb, *inputs.skybox, inputs.environmentIntensity, inputs.environmentRotation);
         if (!sky) {
             return std::unexpected(sky.error());
         }
-        result.hdr = *sky;
+        result.hdr = bb.post.hdrSceneColor;
     }
 
-    RgTexture bloomTex{};
+    // Stage 6: HDR multi-mip Bloom -> bb.post.bloom.
     if (view.config.debugView == DebugViewMode::Final && view.config.postProcess.bloomEnabled &&
         view.config.postProcess.bloomIntensity > 0.0F) {
-        auto bloom = m_bloom.addToGraph(graph, result.hdr, view.config.postProcess);
+        auto bloom = m_bloom.addToGraph(graph, bb, view.config.postProcess);
         if (!bloom) {
             return std::unexpected(bloom.error());
         }
-        bloomTex = bloom->bloom;
     }
 
-    const DisplayPassInputs display{
-        result.hdr,
-        bloomTex,
-        gbuffer->baseColor,
-        gbuffer->normal,
-        gbuffer->material,
-        gbuffer->depth,
-        result.shadow,
-        gbuffer->emissiveAo};
+    // Stage 7 & 8: Tone-mapping / DebugView -> optional FXAA.
     if (view.config.debugView == DebugViewMode::Final && view.config.postProcess.fxaaEnabled) {
         RgTextureDesc ldrDesc{};
         ldrDesc.type = rhi::ImageType::Image2D;
@@ -257,11 +264,12 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         ldrDesc.arrayLayers = 1u;
         ldrDesc.samples = rhi::SampleCount::Count1;
         const RgTexture displayLdr = graph.createTexture("PostProcess.DisplayLdr", ldrDesc);
-        const RgTexture ldrReady = formatOut.display.addToGraph(graph, view, display, displayLdr);
-        result.color = formatOut.fxaa.addToGraph(graph, ldrReady, output);
+        static_cast<void>(formatOut.display.addToGraph(graph, view, bb, displayLdr));
+        result.color = formatOut.fxaa.addToGraph(graph, bb, output);
     } else {
-        result.color = formatOut.display.addToGraph(graph, view, display, output);
+        result.color = formatOut.display.addToGraph(graph, view, bb, output);
     }
+    // Stage 9: Editor/UI overlay.
     if (view.config.enableOverlay) {
         result.color = formatOut.overlay.addToGraph(
             graph, *inputs.overlay, result.color, false, view.output.isSrgbFormat);

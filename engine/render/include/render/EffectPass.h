@@ -143,6 +143,9 @@ public:
     [[nodiscard]] virtual std::string_view name() const noexcept = 0;
     [[nodiscard]] virtual std::string_view fragmentShader() const noexcept = 0;
     [[nodiscard]] virtual rhi::Format outputFormat() const noexcept = 0;
+    [[nodiscard]] virtual rhi::BlendState blendState() const noexcept {
+        return {};
+    }
     [[nodiscard]] virtual std::array<float, 4> debugColor() const noexcept {
         return {0.35F, 0.72F, 0.88F, 1.0F};
     }

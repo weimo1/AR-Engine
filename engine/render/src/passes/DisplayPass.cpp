@@ -211,6 +211,22 @@ RgTexture DisplayPass::addToGraph(
     return outTex;
 }
 
+RgTexture DisplayPass::addToGraph(
+    RenderGraph& graph, const ViewDesc& view, FrameBlackboard& bb, RgTexture outputTarget) const {
+    const DisplayPassInputs inputs{
+        bb.post.hdrSceneColor,
+        bb.post.bloom,
+        bb.gbuffer.baseColor,
+        bb.gbuffer.viewNormal,
+        bb.gbuffer.metallicRoughness,
+        bb.gbuffer.sceneDepth,
+        bb.shadow.directionalDepth,
+        bb.gbuffer.emissiveAo};
+    const RgTexture outTex = addToGraph(graph, view, inputs, outputTarget);
+    bb.post.ldrTonemapped = outTex;
+    return outTex;
+}
+
 void DisplayPass::release(rhi::BindingSystem& binding) noexcept {
     if (m_linearSamplerBinding.valid()) {
         if (binding.resolve(m_linearSamplerBinding).has_value()) {

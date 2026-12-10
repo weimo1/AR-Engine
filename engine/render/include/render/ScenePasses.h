@@ -4,6 +4,7 @@
 #include <span>
 #include <vector>
 #include "InstanceGpu.h"
+#include "render/EffectPass.h"
 #include "render/PassContext.h"
 #include "render/RenderGraph.h"
 #include "render/DirectionalShadow.h"
@@ -77,25 +78,6 @@ struct SceneGeometryInputs {
     std::optional<std::uint32_t> indirectDrawCount{};
 };
 
-// Legacy static preview: texture only, no depth, material factors, lighting or tone mapping.
-// CPU direct-draw order is preserved. Release its sampler before BindingSystem shutdown.
-class StaticPreviewPass {
-public:
-    StaticPreviewPass() = default;
-    StaticPreviewPass(const StaticPreviewPass&) = delete;
-    StaticPreviewPass& operator=(const StaticPreviewPass&) = delete;
-    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext&, rhi::Format);
-    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
-        RenderGraph&, const SceneGeometryInputs&, RgTexture output, rhi::ClearColorValue) const;
-    void release(rhi::BindingSystem&) noexcept;
-
-private:
-    rhi::PipelineHandle m_pipeline{};
-    rhi::BindlessHandle m_sampler{};
-    std::uint32_t m_samplerSlot = 0;
-    rhi::Format m_format = rhi::Format::Undefined;
-};
-
 // Opaque shadow casters only. Reads geometry + instances, never camera/material inputs.
 // Optional indirect commands must be generated for the LIGHT view, not the main camera.
 class ShadowPass {
@@ -145,6 +127,13 @@ public:
         std::optional<std::array<std::uint32_t, 2>> sharedSamplerSlots = std::nullopt);
     [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
         RenderGraph& graph, const DeferredLightingInputs& inputs, rhi::Extent2D extent) const;
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        FrameBlackboard& bb,
+        rhi::Extent2D extent,
+        std::optional<LightingEnvironmentInputs> environment = std::nullopt,
+        float receiverDepthBias = .0005F,
+        float pcfRadiusTexels = 1.F) const;
     void release(rhi::BindingSystem& binding) noexcept;
 
 private:
@@ -169,6 +158,12 @@ public:
         PassPrepareContext& context, std::optional<std::uint32_t> sharedSamplerSlot = std::nullopt);
     [[nodiscard]] std::expected<RgTexture, core::Error>
     addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const;
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        FrameBlackboard& bb,
+        RgTexture environment,
+        float intensity = 1.F,
+        float rotationRadians = 0.F) const;
     void release(rhi::BindingSystem& binding) noexcept;
 
 private:

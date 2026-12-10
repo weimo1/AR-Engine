@@ -227,6 +227,15 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
     return BloomPassOutputs{bloomTex, mipCount};
 }
 
+std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
+    RenderGraph& graph, FrameBlackboard& bb, const PostProcessSettings& settings) const {
+    auto out = addToGraph(graph, bb.post.hdrSceneColor, settings);
+    if (out) {
+        bb.post.bloom = out->bloom;
+    }
+    return out;
+}
+
 void BloomPass::release(rhi::BindingSystem& binding) noexcept {
     if (m_linearSamplerBinding.valid()) {
         if (binding.resolve(m_linearSamplerBinding).has_value()) {

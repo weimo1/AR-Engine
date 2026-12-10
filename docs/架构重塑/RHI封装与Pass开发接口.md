@@ -48,7 +48,7 @@ flowchart TD
 
 以延迟光照读取法线为例。上一 Pass 的写操作产生图版本 RgTexture。光照 Pass 在 setup 对这个版本声明 sampled read，取得 RgSampledTexture；执行器将其解析到具体 view 和映射；录制回调调用 sampledSlot(token)，把得到的整数写入当前 Shader 的 normalSlot。令牌只随本次图的对应 Pass 使用。长期材质可以存由 RenderWorld 管理的已发布映射，前提是帧槽发布与旧版本退役共同维护其有效期。把图令牌或临时 shaderIndex 存进跨帧材质会绕过该协议。
 
-**最先改善的实际调用点是延迟光照。** [GBufferOutputs](../../engine/render/include/render/ScenePasses.h) 已定义五个具名字段。[DeferredLightingPassNode](../../engine/render/src/passes/DeferredLightingPassNode.cpp) 将它们转成数组，在 setup 用 i == 4 识别深度，在 record 又按 0 到 4 填回具名字段。五个采样令牌类型相同，调换法线和材质后仍能编译。建议在此文件内保留语义直到最后一次转换。
+**最先改善的实际调用点是延迟光照。** [GBufferOutputs](../../engine/render/include/render/ScenePasses.h) 已定义五个具名字段。[DeferredLightingPass](../../engine/render/src/passes/DeferredLightingPass.cpp) 将它们转成数组，在 setup 用 i == 4 识别深度，在 record 又按 0 到 4 填回具名字段。五个采样令牌类型相同，调换法线和材质后仍能编译。建议在此文件内保留语义直到最后一次转换。
 
 ```cpp
 // 候选，属于延迟光照实现文件。两个函数都按字段名映射。
@@ -163,14 +163,14 @@ ctx.draw(3);
 ### 7.2 怎样判断优化值得保留
 
 1. **以 DeferredLighting 做正例。** 必选五项逐项可追溯到图版本、aspect 和 Shader 槽。对固定光源分别改变法线方向和材质粗糙度，使用原路径或已知像素作为参照，配合 Set/Heap 对照，防止两个后端一起接错。关闭 shadow 或 environment 时，相应输入从 Graph 访问清单消失。
-2. **以 Display 做反例。** 只显示阴影深度时继续只声明该模式实际读取的纹理。为了共用参数组而声明整套 GBuffer，会影响图裁剪和资源生命周期。Display 与 DeferredLighting 虽然都 draw(3)，也各自保留附件用途和 Shader 参数。[Display 实现](../../engine/render/src/passes/DisplayPassNode.cpp)
+2. **以 Display 做反例。** 只显示阴影深度时继续只声明该模式实际读取的纹理。为了共用参数组而声明整套 GBuffer，会影响图裁剪和资源生命周期。Display 与 DeferredLighting 虽然都 draw(3)，也各自保留附件用途和 Shader 参数。[Display 实现](../../engine/render/src/passes/DisplayPass.cpp)
 3. **控制录制成本。** 映射编译期固定，令牌随 PassData 生存，录制沿用现有上下文。以同一帧的 Pass 数、图访问数、PSO 创建数与描述符更新次数作前后比较；如声称改善 CPU 录制性能，再给同场景采样。简单效果继续使用直接写法，后续第二个真实调用方确有重复时才提取共享工具。
 
 此试点是第 6 节第一项的候选实现。验收通过后再决定是否推广到其他效果；保持现有 Runtime 迁移与人工里程碑顺序。
 
 ## 8. 从真实调用方提取全屏效果工具
 
-[Display](../../engine/render/src/passes/DisplayPassNode.cpp) 的 prepare 从第 13 行开始，约 80 行才准备好一条管线和一个 sampler；最终录制只有 bind、push、draw 三个操作。中间的八种展示模式有真实差异，包括阴影深度从 source 读、主深度从 depth 读、某些模式同时需要颜色和深度。把三行录制合并成一行并不能改善新增一个效果的主要成本。[MipChain](../../engine/render/src/passes/MipChainPass.cpp)、[Skybox](../../engine/render/src/passes/SkyboxPassNode.cpp) 和 [DeferredLighting](../../engine/render/src/passes/DeferredLightingPassNode.cpp) 都重复加载同一个 fullscreen.vert、加载片元 Shader、构建 GraphicsPipelineDesc 并处理错误。Skybox 有自己的混合状态，MipChain 每级有自己的资源范围。
+[Display](../../engine/render/src/passes/DisplayPass.cpp) 的 prepare 从第 13 行开始，约 80 行才准备好一条管线和一个 sampler；最终录制只有 bind、push、draw 三个操作。中间的八种展示模式有真实差异，包括阴影深度从 source 读、主深度从 depth 读、某些模式同时需要颜色和深度。把三行录制合并成一行并不能改善新增一个效果的主要成本。[MipChain](../../engine/render/src/passes/MipChainPass.cpp)、[Skybox](../../engine/render/src/passes/SkyboxPass.cpp) 和 [DeferredLighting](../../engine/render/src/passes/DeferredLightingPass.cpp) 都重复加载同一个 fullscreen.vert、加载片元 Shader、构建 GraphicsPipelineDesc 并处理错误。Skybox 有自己的混合状态，MipChain 每级有自己的资源范围。
 
 ### 同类代码省在哪里
 
@@ -214,7 +214,7 @@ ctx.draw(3);
 
 **建议执行顺序。** 第一批做 1、2，分别用两个真实调用方验证；第二批优先评估 3、4，可同时减少几何 Pass 重复和能力判定漂移；5 可作为 Display 私有小改。6–11 按实际重复或定位需求推进。12–16 以复用现有能力或出现明确效果需求为主。不要以增加类的数量验收；检查新增一个效果需要触及哪些模块、重复描述几次用途，以及发生失败后资源归谁。
 
-本轮核对入口还包括 [GBuffer](../../engine/render/src/passes/GBufferPassNode.cpp)、[Shadow](../../engine/render/src/passes/ShadowPassNode.cpp)、[Overlay](../../engine/render/src/passes/OverlayPassNode.cpp)、[PassContext](../../engine/render/include/render/PassContext.h) 和 [FrameTelemetry](../../engine/render/include/render/FrameTelemetry.h)。
+本轮核对入口还包括 [GBuffer](../../engine/render/src/passes/GBufferPass.cpp)、[Shadow](../../engine/render/src/passes/ShadowPass.cpp)、[Overlay](../../engine/render/src/passes/OverlayPass.cpp)、[PassContext](../../engine/render/include/render/PassContext.h) 和 [FrameTelemetry](../../engine/render/include/render/FrameTelemetry.h)。
 
 ## 10. 以 TAA 区分效果调用和底层参数
 
