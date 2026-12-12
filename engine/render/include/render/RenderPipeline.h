@@ -37,7 +37,9 @@ struct RenderPipelineOutputs {
     std::optional<GpuCullOutputs> shadowMaskVisible{};
     std::uint32_t transparentInstanceCount = 0u;
     std::uint32_t transparentDrawCount = 0u;
+    TransparencyMode usedTransparencyMode = TransparencyMode::SortedAlpha;
     bool ranTransparentPass = false;
+    bool ranOitPass = false;
     bool gpuCulled = false;
 };
 
@@ -62,6 +64,9 @@ public:
     }
     [[nodiscard]] std::uint32_t maxDrawIndirectCount() const noexcept {
         return m_maxIndirect;
+    }
+    [[nodiscard]] const OitSupport& oitSupport() const noexcept {
+        return m_oitSupport;
     }
 
     [[nodiscard]] std::expected<RenderPipelineOutputs, core::Error> addToGraph(
@@ -97,6 +102,9 @@ private:
     DeferredLightingPass m_lighting;
     SkyboxPass m_skybox;
     TransparentForwardPass m_transparentForward;
+    OitAccumulationPass m_oitAccum;
+    OitCompositePass m_oitComposite;
+    OitSupport m_oitSupport{};
     ShaderLabPass m_shaderLab;
     BloomPass m_bloom;
     std::array<std::unique_ptr<FormatOutputs>, rhi::kFormatCount> m_outputs{};

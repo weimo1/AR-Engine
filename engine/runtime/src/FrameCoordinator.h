@@ -15,6 +15,7 @@ struct FrameBackend {
 struct FrameSettings {
     float exposureEV = 0;
     render::PostProcessSettings postProcess{};
+    render::TransparencyMode transparencyMode = render::TransparencyMode::SortedAlpha;
     rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
     rhi::SceneOutputMode outputMode = rhi::SceneOutputMode::Direct;
 };
@@ -57,6 +58,9 @@ public:
     }
     void acceptPostProcess(const render::PostProcessSettings& settings) noexcept {
         m_settings.postProcess = settings;
+    }
+    void acceptTransparencyMode(render::TransparencyMode mode) noexcept {
+        m_settings.transparencyMode = mode;
     }
     void acceptDebugView(rhi::DebugViewMode mode) noexcept {
         m_settings.debugView = mode;

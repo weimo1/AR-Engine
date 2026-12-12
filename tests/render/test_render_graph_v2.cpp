@@ -5496,3 +5496,623 @@ TEST_CASE(
         h.closeAndVerifyClean();
     }
 }
+
+TEST_CASE(
+    "Weighted Blended OIT preserves exact single-layer/zero-alpha/depth, stays order-independent "
+    "on intersecting planes, bounds multi-layer HDR without NaN/Inf, skips zero-visible Blend, "
+    "rejects unsupported devices without silent fallback, and matches Set/Heap parity",
+    "[render-oit-weighted-blended-parity]") {
+    constexpr std::uint32_t kSize = 64u;
+    constexpr std::uint64_t kHdrBytes = std::uint64_t{kSize} * kSize * 8u;
+    constexpr std::uint64_t kDepthBytes = std::uint64_t{kSize} * kSize * 4u;
+    constexpr std::uint64_t kReadbackBytes = kHdrBytes + kDepthBytes;
+
+    auto makeQuadMesh = [](std::array<std::array<float, 3>, 4> positions,
+                           std::array<float, 4> baseColor,
+                           std::array<float, 3> emissive,
+                           ar::assets::AlphaMode alphaMode,
+                           bool doubleSided) {
+        auto mesh = std::make_shared<ar::assets::StaticMesh>();
+        mesh->vertices = {
+            {positions[0], {0.F, 0.F}},
+            {positions[1], {1.F, 0.F}},
+            {positions[2], {1.F, 1.F}},
+            {positions[3], {0.F, 1.F}}};
+        mesh->indices = {0u, 1u, 2u, 0u, 2u, 3u};
+        mesh->normals = {{0.F, 0.F, -1.F}, {0.F, 0.F, -1.F}, {0.F, 0.F, -1.F}, {0.F, 0.F, -1.F}};
+        mesh->width = 1u;
+        mesh->height = 1u;
+        mesh->rgba = {255u, 255u, 255u, 255u};
+        mesh->material.baseColorFactor = baseColor;
+        mesh->material.emissiveFactor = emissive;
+        mesh->material.metallicFactor = 0.F;
+        mesh->material.roughnessFactor = 1.F;
+        mesh->material.alphaMode = alphaMode;
+        mesh->material.doubleSided = doubleSided;
+        return mesh;
+    };
+
+    auto makeRectMesh = [&](float xMin,
+                            float xMax,
+                            float yMin,
+                            float yMax,
+                            float z,
+                            std::array<float, 4> baseColor,
+                            std::array<float, 3> emissive,
+                            ar::assets::AlphaMode alphaMode,
+                            bool doubleSided) {
+        return makeQuadMesh(
+            std::array<std::array<float, 3>, 4>{{
+                {xMin, yMin, z},
+                {xMax, yMin, z},
+                {xMax, yMax, z},
+                {xMin, yMax, z},
+            }},
+            baseColor,
+            emissive,
+            alphaMode,
+            doubleSided);
+    };
+
+    auto makeDraw = [](std::uint64_t id,
+                       const glm::mat4& model,
+                       std::shared_ptr<const ar::assets::StaticMesh> mesh,
+                       std::uint32_t materialId) {
+        render::StaticDraw d{};
+        d.objectId = id;
+        std::memcpy(d.modelMatrix.data(), &model, 64u);
+        d.mesh = std::move(mesh);
+        d.castShadows = false;
+        d.materialId = materialId;
+        return d;
+    };
+
+    std::vector<std::vector<std::byte>> heapCaptures;
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "oit-heap" : "oit-set", backend);
+        auto& dev = *h.device;
+        auto renderer = render::Renderer::create(dev, fs::path(AR_TEST_SHADER_DIR));
+        REQUIRE(renderer);
+        REQUIRE((*renderer)->prepareOutput(rhi::Format::Rgba8Unorm));
+        REQUIRE((*renderer)->oitSupport().supported);
+
+        rhi::ImageDesc outDesc{};
+        outDesc.width = kSize;
+        outDesc.height = kSize;
+        outDesc.format = rhi::Format::Rgba8Unorm;
+        outDesc.usage = rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc;
+        outDesc.debugName = "OitParityOut";
+        auto outputImage = dev.images().create(outDesc);
+        REQUIRE(outputImage);
+
+        auto lightBuf = dev.buffers().create(
+            {sizeof(gpu::LightGpu), rhi::BufferUsage::StorageBuffer, rhi::MemoryDomain::CpuToGpu});
+        REQUIRE(lightBuf);
+        auto rb = dev.buffers().create(
+            {kReadbackBytes, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(rb);
+
+        struct PassRunResult {
+            std::vector<std::byte> bytes;
+            render::RenderPipelineOutputs out{};
+            render::TransparentSortResult sorted{};
+        };
+
+        auto runScene = [&](render::RenderWorld& world,
+                            const render::CameraData& cam,
+                            render::TransparencyMode mode,
+                            bool reverseDrawOrder = false) -> PassRunResult {
+            gpu::LightGpu dirLight{};
+            dirLight.directionAndIntensity = {0.F, 0.F, -1.F, 0.F};
+            dirLight.colorAndShadowBias = {1.F, 1.F, 1.F, 0.F};
+            dirLight.lightViewProj = glm::mat4{1.F};
+            dirLight.envParams = {0.F, 0.F, 0.F, 1.F};
+            REQUIRE(dev.buffers().write(*lightBuf, 0u, std::as_bytes(std::span{&dirLight, 1u})));
+
+            REQUIRE((*renderer)->prepareFrame());
+            const auto slot = dev.frameClock().currentFrameSlot();
+            auto done = dev.queues().refreshCompletedValues();
+            REQUIRE(done);
+            auto worldFrame = world.prepareFrame(slot, {}, *done);
+            REQUIRE(worldFrame);
+
+            const bool sortFarToNear = (mode == render::TransparencyMode::SortedAlpha);
+            auto sorted = render::cullAndSortTransparentDraws(
+                world.transparentInstances(),
+                world.transparentObjectIds(),
+                world.materials(),
+                cam.view,
+                cam.viewProj,
+                sortFarToNear);
+            if (reverseDrawOrder) {
+                std::ranges::reverse(sorted.draws);
+            }
+
+            auto& graph = (*renderer)->graph();
+            const render::RgBufferSyncState host{
+                rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+            std::vector<render::SceneDrawCommand> emptyDraws;
+            auto geom = worldFrame->import(graph, dev, emptyDraws, emptyDraws, 16u);
+
+            render::RenderPipelineInputs pipeInputs{};
+            pipeInputs.geometry = geom.main;
+            pipeInputs.light = graph.importBuffer("OitDirLight", dev.buffers(), *lightBuf, host);
+            if (worldFrame->transparentCount > 0u) {
+                pipeInputs.transparentGeometry = geom.transparent;
+                pipeInputs.transparentDraws = sorted.draws;
+            }
+
+            render::ViewDesc view{};
+            view.camera = cam;
+            view.renderExtent = {kSize, kSize};
+            view.output.extent = {kSize, kSize};
+            view.output.format = rhi::Format::Rgba8Unorm;
+            view.output.isSrgbFormat = false;
+            view.output.image = *outputImage;
+            view.output.finalLayout = rhi::ImageLayout::TransferSrc;
+            view.config.enableGpuCull = true;
+            view.config.enableShadows = false;
+            view.config.enableIbl = false;
+            view.config.enableSkybox = false;
+            view.config.enableOverlay = false;
+            view.config.transparencyMode = mode;
+            view.config.postProcess.bloomEnabled = false;
+            view.config.postProcess.fxaaEnabled = false;
+
+            auto out = (*renderer)->renderView(view, pipeInputs);
+            INFO((out ? "rendered" : out.error().message));
+            REQUIRE(out);
+
+            auto readbackBuf = graph.importBuffer(
+                "OitReadback",
+                dev.buffers(),
+                *rb,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct Copy {
+                render::RgTransferTexture hdr;
+                render::RgTransferTexture depth;
+                render::RgTransferBuffer dst;
+            };
+            graph.addTransferPass<Copy>(
+                "OitReadbackPass",
+                [&](render::TransferPassBuilder& b, Copy& d) {
+                    d.hdr = b.readTexture(out->hdr);
+                    d.depth = b.readTexture(out->gbuffer.depth);
+                    d.dst = b.writeBuffer(readbackBuf).token;
+                },
+                [=](render::TransferContext& ctx, const Copy& d) {
+                    const rhi::BufferImageCopyRegion rHdr{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Color,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kSize, kSize, 1u}};
+                    const rhi::BufferImageCopyRegion rDepth{
+                        kHdrBytes,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Depth,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kSize, kSize, 1u}};
+                    ctx.copyImageToBuffer(d.hdr, d.dst, std::span{&rHdr, 1u});
+                    ctx.copyImageToBuffer(d.depth, d.dst, std::span{&rDepth, 1u});
+                });
+
+            std::vector<rhi::QueueWait> waits;
+            if (worldFrame->ready.valid()) {
+                waits.push_back({worldFrame->ready, rhi::PipelineStage::AllCommands});
+            }
+            auto sp = (*renderer)->endFrame(nullptr, waits);
+            REQUIRE(sp);
+            world.onSubmitted(*sp);
+            REQUIRE(dev.queues().wait(*sp));
+            REQUIRE(dev.buffers().invalidate(*rb));
+            std::vector<std::byte> bytes(kReadbackBytes);
+            REQUIRE(dev.buffers().read(*rb, 0u, bytes));
+            return PassRunResult{std::move(bytes), *out, std::move(sorted)};
+        };
+
+        auto sampleHdr =
+            [](const std::vector<std::byte>& bytes, std::uint32_t x, std::uint32_t y) -> glm::vec3 {
+            glm::vec3 rgb(0.F);
+            const std::size_t base = (std::size_t{y} * kSize + x) * 8u;
+            for (std::size_t c = 0u; c < 3u; ++c) {
+                std::uint16_t bits = 0u;
+                std::memcpy(&bits, bytes.data() + base + c * 2u, 2u);
+                rgb[static_cast<int>(c)] = render::halfToFloat(bits);
+            }
+            return rgb;
+        };
+        auto sampleDepth =
+            [](const std::vector<std::byte>& bytes, std::uint32_t x, std::uint32_t y) -> float {
+            float d = 0.F;
+            std::memcpy(
+                &d, bytes.data() + kHdrBytes + (std::size_t{y} * kSize + x) * 4u, sizeof(float));
+            return d;
+        };
+        auto checkRgb =
+            [&](const glm::vec3& actual, const glm::vec3& expected, float tol = 0.015F) {
+                CHECK(std::isfinite(actual.r));
+                CHECK(std::isfinite(actual.g));
+                CHECK(std::isfinite(actual.b));
+                CHECK(std::fabs(actual.r - expected.r) < tol);
+                CHECK(std::fabs(actual.g - expected.g) < tol);
+                CHECK(std::fabs(actual.b - expected.b) < tol);
+            };
+
+        std::vector<std::vector<std::byte>> backendCaptures;
+
+        // Pass 1: Single-layer exact color, zero-alpha background untouched, opaque occlusion,
+        // and bit-exact read-only depth preservation via StoreOp::None.
+        {
+            const auto bgOpaque = makeRectMesh(
+                -1.F,
+                1.F,
+                -1.F,
+                1.F,
+                0.40F,
+                {0.F, 0.F, 0.F, 1.F},
+                {0.2F, 0.3F, 0.4F},
+                ar::assets::AlphaMode::Opaque,
+                false);
+            const auto blockerOpaque = makeRectMesh(
+                -1.F,
+                0.F,
+                -1.F,
+                1.F,
+                0.80F,
+                {0.F, 0.F, 0.F, 1.F},
+                {0.1F, 0.5F, 0.2F},
+                ar::assets::AlphaMode::Opaque,
+                false);
+            const auto singleBlend = makeRectMesh(
+                0.05F,
+                0.95F,
+                0.05F,
+                0.95F,
+                0.60F,
+                {0.F, 0.F, 0.F, 0.45F},
+                {1.8F, 0.6F, 0.3F},
+                ar::assets::AlphaMode::Blend,
+                false);
+            const auto zeroAlphaBlend = makeRectMesh(
+                0.05F,
+                0.95F,
+                -0.95F,
+                -0.05F,
+                0.60F,
+                {0.F, 0.F, 0.F, 0.0F},
+                {99.F, 99.F, 99.F},
+                ar::assets::AlphaMode::Blend,
+                true);
+            const auto occludedBlend = makeRectMesh(
+                -0.95F,
+                -0.05F,
+                -0.95F,
+                0.95F,
+                0.50F,
+                {0.F, 0.F, 0.F, 0.50F},
+                {5.F, 0.F, 5.F},
+                ar::assets::AlphaMode::Blend,
+                true);
+
+            render::StaticRenderInput in{};
+            in.draws.push_back(makeDraw(1u, glm::mat4{1.F}, bgOpaque, 1u));
+            in.draws.push_back(makeDraw(2u, glm::mat4{1.F}, blockerOpaque, 2u));
+            in.draws.push_back(makeDraw(10u, glm::mat4{1.F}, singleBlend, 10u));
+            in.draws.push_back(makeDraw(11u, glm::mat4{1.F}, zeroAlphaBlend, 11u));
+            in.draws.push_back(makeDraw(12u, glm::mat4{1.F}, occludedBlend, 12u));
+            auto world = render::RenderWorld::create(dev, in);
+            REQUIRE(world);
+
+            const auto p1 = runScene(
+                **world, render::CameraData{}, render::TransparencyMode::WeightedBlendedOIT);
+            backendCaptures.push_back(p1.bytes);
+            CHECK(p1.out.ranTransparentPass);
+            CHECK(p1.out.ranOitPass);
+            CHECK(p1.out.usedTransparencyMode == render::TransparencyMode::WeightedBlendedOIT);
+            CHECK(p1.out.transparentInstanceCount == 3u);
+            CHECK(p1.out.transparentDrawCount == 3u);
+
+            // Top-right (48, 16): exact single-layer premultiplied blend.
+            const glm::vec3 expSingle =
+                glm::vec3(1.8F, 0.6F, 0.3F) * 0.45F + glm::vec3(0.2F, 0.3F, 0.4F) * 0.55F;
+            checkRgb(sampleHdr(p1.bytes, 48u, 16u), expSingle, 0.01F);
+            // Bottom-right (48, 48): alpha == 0 discarded, background unchanged.
+            checkRgb(sampleHdr(p1.bytes, 48u, 48u), glm::vec3(0.2F, 0.3F, 0.4F), 1.0e-3F);
+            // Left (16, 32): occluded by blockerOpaque at z=0.80.
+            checkRgb(sampleHdr(p1.bytes, 16u, 32u), glm::vec3(0.1F, 0.5F, 0.2F), 1.0e-3F);
+            // Depth bit-exact after OIT readDepthAttachment (StoreOp::None).
+            CHECK(std::fabs(sampleDepth(p1.bytes, 16u, 32u) - 0.80F) < 1e-6F);
+            CHECK(std::fabs(sampleDepth(p1.bytes, 48u, 16u) - 0.40F) < 1e-6F);
+        }
+
+        // Pass 2: Intersecting dual-color transparent planes submitted in [Red, Blue] vs reversed
+        // [Blue, Red] order -> order-independent HDR match + Reverse-Z near-bias + background=0.
+        {
+            const auto redSlanted = makeQuadMesh(
+                std::array<std::array<float, 3>, 4>{{
+                    {-1.5F, -1.0F, 1.0F},
+                    {1.5F, -1.0F, -1.0F},
+                    {1.5F, 1.0F, -1.0F},
+                    {-1.5F, 1.0F, 1.0F},
+                }},
+                {0.F, 0.F, 0.F, 0.50F},
+                {1.0F, 0.F, 0.F},
+                ar::assets::AlphaMode::Blend,
+                true);
+            const auto blueSlanted = makeQuadMesh(
+                std::array<std::array<float, 3>, 4>{{
+                    {-1.5F, -1.0F, -1.0F},
+                    {1.5F, -1.0F, 1.0F},
+                    {1.5F, 1.0F, 1.0F},
+                    {-1.5F, 1.0F, -1.0F},
+                }},
+                {0.F, 0.F, 0.F, 0.50F},
+                {0.F, 0.F, 1.0F},
+                ar::assets::AlphaMode::Blend,
+                true);
+
+            render::StaticRenderInput crossIn{};
+            crossIn.draws.push_back(makeDraw(201u, glm::mat4{1.F}, redSlanted, 201u));
+            crossIn.draws.push_back(makeDraw(202u, glm::mat4{1.F}, blueSlanted, 202u));
+            auto crossWorld = render::RenderWorld::create(dev, crossIn);
+            REQUIRE(crossWorld);
+
+            render::StaticCamera sc{};
+            sc.position = {0.F, 0.F, 4.F};
+            sc.orientation = {0.F, 0.F, 0.F, 1.F};
+            sc.verticalFovRadians = 1.0F;
+            sc.nearPlane = 0.1F;
+            sc.farPlane = 50.F;
+            const auto cam = render::buildCameraData(sc, {kSize, kSize});
+            REQUIRE(cam);
+
+            const auto orderAB =
+                runScene(**crossWorld, *cam, render::TransparencyMode::WeightedBlendedOIT, false);
+            const auto orderBA =
+                runScene(**crossWorld, *cam, render::TransparencyMode::WeightedBlendedOIT, true);
+            backendCaptures.push_back(orderAB.bytes);
+            backendCaptures.push_back(orderBA.bytes);
+            CHECK(orderAB.out.ranOitPass);
+            CHECK(orderBA.out.ranOitPass);
+
+            const glm::vec3 leftAB = sampleHdr(orderAB.bytes, 22u, 32u);
+            const glm::vec3 leftBA = sampleHdr(orderBA.bytes, 22u, 32u);
+            const glm::vec3 rightAB = sampleHdr(orderAB.bytes, 42u, 32u);
+            const glm::vec3 rightBA = sampleHdr(orderBA.bytes, 42u, 32u);
+            // Order invariance across reversed draw submission:
+            checkRgb(leftAB, leftBA, 1.0e-2F);
+            checkRgb(rightAB, rightBA, 1.0e-2F);
+            // Nearer surface carries strictly higher depth weight on each side of the crossing:
+            CHECK(leftAB.r > leftAB.b);
+            CHECK(rightAB.b > rightAB.r);
+            // Untouched background pixel & depth outside both planes:
+            checkRgb(sampleHdr(orderAB.bytes, 2u, 2u), glm::vec3(0.F), 1.0e-4F);
+            CHECK(sampleDepth(orderAB.bytes, 2u, 2u) == 0.F);
+
+            // Pass 4: Zero-visible Blend fast-path skip under OIT mode.
+            render::StaticCamera scAway = sc;
+            scAway.position = {0.F, 0.F, 10.F};
+            scAway.orientation = {0.F, 1.F, 0.F, 0.F};
+            const auto camAway = render::buildCameraData(scAway, {kSize, kSize});
+            REQUIRE(camAway);
+            const auto p4 = runScene(
+                **crossWorld, *camAway, render::TransparencyMode::WeightedBlendedOIT, false);
+            backendCaptures.push_back(p4.bytes);
+            CHECK(p4.out.transparentInstanceCount == 2u);
+            CHECK(p4.out.transparentDrawCount == 0u);
+            CHECK_FALSE(p4.out.ranTransparentPass);
+            CHECK_FALSE(p4.out.ranOitPass);
+            checkRgb(sampleHdr(p4.bytes, 32u, 32u), glm::vec3(0.F), 1.0e-4F);
+        }
+
+        // Pass 3: Multi-layer high-brightness HDR finite guard + high-opacity OIT vs SortedAlpha
+        // approximation difference verification (confirms OIT is not silently SortedAlpha).
+        {
+            render::StaticRenderInput brightIn{};
+            for (std::uint32_t i = 0u; i < 6u; ++i) {
+                const auto layer = makeRectMesh(
+                    -1.F,
+                    1.F,
+                    -1.F,
+                    1.F,
+                    0.45F + 0.06F * static_cast<float>(i),
+                    {0.F, 0.F, 0.F, 0.50F},
+                    {500.F, 250.F, 125.F},
+                    ar::assets::AlphaMode::Blend,
+                    true);
+                brightIn.draws.push_back(makeDraw(300u + i, glm::mat4{1.F}, layer, 300u + i));
+            }
+            auto brightWorld = render::RenderWorld::create(dev, brightIn);
+            REQUIRE(brightWorld);
+            const auto pBright = runScene(
+                **brightWorld, render::CameraData{}, render::TransparencyMode::WeightedBlendedOIT);
+            backendCaptures.push_back(pBright.bytes);
+            const glm::vec3 c = sampleHdr(pBright.bytes, 32u, 32u);
+            CHECK(std::isfinite(c.r));
+            CHECK(std::isfinite(c.g));
+            CHECK(std::isfinite(c.b));
+            CHECK(c.r > 100.F);
+            CHECK(c.g > 50.F);
+            CHECK(c.b > 25.F);
+
+            // High-opacity two-layer stack (alpha=0.90) documenting weighted OIT approximation
+            // error against SortedAlpha exact reference.
+            const auto nearRed = makeRectMesh(
+                -2.F,
+                2.F,
+                -2.F,
+                2.F,
+                0.5F,
+                {0.F, 0.F, 0.F, 0.90F},
+                {1.0F, 0.F, 0.F},
+                ar::assets::AlphaMode::Blend,
+                true);
+            const auto farBlue = makeRectMesh(
+                -2.F,
+                2.F,
+                -2.F,
+                2.F,
+                -0.5F,
+                {0.F, 0.F, 0.F, 0.90F},
+                {0.F, 0.F, 1.0F},
+                ar::assets::AlphaMode::Blend,
+                true);
+            render::StaticRenderInput hiOpIn{};
+            hiOpIn.draws.push_back(makeDraw(320u, glm::mat4{1.F}, nearRed, 320u));
+            hiOpIn.draws.push_back(makeDraw(321u, glm::mat4{1.F}, farBlue, 321u));
+            auto hiOpWorld = render::RenderWorld::create(dev, hiOpIn);
+            REQUIRE(hiOpWorld);
+
+            render::StaticCamera sc{};
+            sc.position = {0.F, 0.F, 4.F};
+            sc.orientation = {0.F, 0.F, 0.F, 1.F};
+            sc.verticalFovRadians = 1.0F;
+            sc.nearPlane = 0.1F;
+            sc.farPlane = 50.F;
+            const auto cam = render::buildCameraData(sc, {kSize, kSize});
+            REQUIRE(cam);
+
+            const auto sortedRef =
+                runScene(**hiOpWorld, *cam, render::TransparencyMode::SortedAlpha);
+            const auto oitApprox =
+                runScene(**hiOpWorld, *cam, render::TransparencyMode::WeightedBlendedOIT);
+            backendCaptures.push_back(sortedRef.bytes);
+            backendCaptures.push_back(oitApprox.bytes);
+            CHECK_FALSE(sortedRef.out.ranOitPass);
+            CHECK(oitApprox.out.ranOitPass);
+            const glm::vec3 refRgb = sampleHdr(sortedRef.bytes, 32u, 32u);
+            const glm::vec3 oitRgb = sampleHdr(oitApprox.bytes, 32u, 32u);
+            checkRgb(refRgb, glm::vec3(0.90F, 0.F, 0.09F), 0.015F);
+            CHECK(std::isfinite(oitRgb.r));
+            CHECK(std::isfinite(oitRgb.b));
+            CHECK(oitRgb.r > oitRgb.b);
+            // High-opacity weighted OIT visibly bleeds more far layer than exact sorted alpha:
+            CHECK(std::fabs(oitRgb.b - refRgb.b) > 0.05F);
+        }
+
+        // Pass 5: Explicit capability-insufficient rejection without silent fallback to
+        // SortedAlpha.
+        {
+            render::detail::forceNextOitUnsupportedForTesting(
+                "mock: device lacks independentBlend");
+            auto limited = render::Renderer::create(dev, fs::path(AR_TEST_SHADER_DIR));
+            REQUIRE(limited);
+            REQUIRE((*limited)->prepareOutput(rhi::Format::Rgba8Unorm));
+            CHECK_FALSE((*limited)->oitSupport().supported);
+            CHECK((*limited)->oitSupport().reason.find("independentBlend") != std::string::npos);
+
+            const auto mesh = makeRectMesh(
+                -0.5F,
+                0.5F,
+                -0.5F,
+                0.5F,
+                0.5F,
+                {0.F, 0.F, 0.F, 0.5F},
+                {1.F, 0.F, 0.F},
+                ar::assets::AlphaMode::Blend,
+                true);
+            render::StaticRenderInput oneIn{};
+            oneIn.draws.push_back(makeDraw(401u, glm::mat4{1.F}, mesh, 401u));
+            auto oneWorld = render::RenderWorld::create(dev, oneIn);
+            REQUIRE(oneWorld);
+
+            REQUIRE((*limited)->prepareFrame());
+            const auto slot = dev.frameClock().currentFrameSlot();
+            auto done = dev.queues().refreshCompletedValues();
+            REQUIRE(done);
+            auto wf = (*oneWorld)->prepareFrame(slot, {}, *done);
+            REQUIRE(wf);
+            std::vector<render::SceneDrawCommand> emptyDraws;
+            auto geom = wf->import((*limited)->graph(), dev, emptyDraws, emptyDraws, 8u);
+            const render::RgBufferSyncState host{
+                rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+            render::RenderPipelineInputs pi{};
+            pi.geometry = geom.main;
+            pi.light = (*limited)->graph().importBuffer("LimLight", dev.buffers(), *lightBuf, host);
+            pi.transparentGeometry = geom.transparent;
+            auto draws = render::cullAndSortTransparentDraws(
+                (*oneWorld)->transparentInstances(),
+                (*oneWorld)->transparentObjectIds(),
+                (*oneWorld)->materials(),
+                glm::mat4{1.F},
+                glm::mat4{1.F},
+                false);
+            pi.transparentDraws = draws.draws;
+
+            render::ViewDesc view{};
+            view.renderExtent = {kSize, kSize};
+            view.output.extent = {kSize, kSize};
+            view.output.format = rhi::Format::Rgba8Unorm;
+            view.output.isSrgbFormat = false;
+            view.output.image = *outputImage;
+            view.output.finalLayout = rhi::ImageLayout::TransferSrc;
+            view.config.enableShadows = false;
+            view.config.enableIbl = false;
+            view.config.enableSkybox = false;
+            view.config.transparencyMode = render::TransparencyMode::WeightedBlendedOIT;
+
+            const auto rejected = (*limited)->renderView(view, pi);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().stage == core::ErrorStage::Capability);
+            (*limited)->cancelFrame();
+            (*oneWorld)->cancelFrame();
+            if (wf->ready.valid()) {
+                REQUIRE(dev.queues().wait(wf->ready));
+            }
+
+            // SortedAlpha still succeeds cleanly on the same renderer!
+            REQUIRE((*limited)->prepareFrame());
+            const auto slot2 = dev.frameClock().currentFrameSlot();
+            REQUIRE((*oneWorld)->waitForSlot(slot2));
+            auto done2 = dev.queues().refreshCompletedValues();
+            REQUIRE(done2);
+            auto wf2 = (*oneWorld)->prepareFrame(slot2, {}, *done2);
+            REQUIRE(wf2);
+            auto geom2 = wf2->import((*limited)->graph(), dev, emptyDraws, emptyDraws, 8u);
+            render::RenderPipelineInputs pi2{};
+            pi2.geometry = geom2.main;
+            pi2.light =
+                (*limited)->graph().importBuffer("LimLight2", dev.buffers(), *lightBuf, host);
+            pi2.transparentGeometry = geom2.transparent;
+            pi2.transparentDraws = draws.draws;
+            view.config.transparencyMode = render::TransparencyMode::SortedAlpha;
+            const auto okOut = (*limited)->renderView(view, pi2);
+            REQUIRE(okOut);
+            CHECK(okOut->ranTransparentPass);
+            CHECK_FALSE(okOut->ranOitPass);
+            (*limited)->cancelFrame();
+            (*oneWorld)->cancelFrame();
+            if (wf2->ready.valid()) {
+                REQUIRE(dev.queues().wait(wf2->ready));
+            }
+
+            REQUIRE((*limited)->close());
+            limited->reset();
+        }
+
+        if (heapCaptures.empty()) {
+            heapCaptures = std::move(backendCaptures);
+        } else {
+            CHECK(backendCaptures == heapCaptures);
+        }
+
+        REQUIRE((*renderer)->close());
+        renderer->reset();
+        REQUIRE(dev.images().destroy(*outputImage));
+        REQUIRE(dev.buffers().destroy(*lightBuf));
+        REQUIRE(dev.buffers().destroy(*rb));
+        h.closeAndVerifyClean();
+    }
+}

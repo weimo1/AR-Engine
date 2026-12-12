@@ -652,6 +652,7 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
 
     VkPhysicalDeviceFeatures enabled10{};
     enabled10.samplerAnisotropy = sel.features10.samplerAnisotropy;
+    enabled10.independentBlend = sel.features10.independentBlend;
     enabled10.multiDrawIndirect = sel.features10.multiDrawIndirect;
     enabled10.drawIndirectFirstInstance = sel.features10.drawIndirectFirstInstance;
     enabled10.imageCubeArray = sel.features10.imageCubeArray;
@@ -910,6 +911,7 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
     caps.supportsTimelineSemaphore = true;
     caps.supportsSwapchainMaintenance1 = enableSwapMaint1;
     caps.supportsSamplerAnisotropy = enabled10.samplerAnisotropy == VK_TRUE;
+    caps.supportsIndependentBlend = enabled10.independentBlend == VK_TRUE;
     caps.supportsMaintenance5 = sel.features14.maintenance5 == VK_TRUE;
     caps.supportsMaintenance6 = sel.features14.maintenance6 == VK_TRUE;
     caps.supportsDynamicRenderingLocalRead = sel.features14.dynamicRenderingLocalRead == VK_TRUE;

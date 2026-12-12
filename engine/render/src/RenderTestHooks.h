@@ -28,6 +28,11 @@ void failNextWorldAfterMaterialForTesting() noexcept;
 // completes before Device::close().
 void failNextRendererCloseWaitForTesting() noexcept;
 
+// Forces the next RenderPipeline::prepareCore() call to treat Weighted Blended OIT as unsupported
+// with the given reason (one-shot), verifying explicit capability rejection without silent
+// fallback.
+void forceNextOitUnsupportedForTesting(const char* reason) noexcept;
+
 } // namespace ar::render::detail
 
 #endif

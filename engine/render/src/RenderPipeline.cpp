@@ -2,8 +2,24 @@
 
 #include <algorithm>
 #include <array>
+#ifdef AR_ENABLE_TEST_HOOKS
+#include <atomic>
+#include "RenderTestHooks.h"
+#endif
 
 namespace ar::render {
+
+#ifdef AR_ENABLE_TEST_HOOKS
+namespace {
+std::atomic<const char*> gForceNextOitUnsupportedReason{nullptr};
+} // namespace
+
+namespace detail {
+void forceNextOitUnsupportedForTesting(const char* reason) noexcept {
+    gForceNextOitUnsupportedReason.store(reason, std::memory_order_release);
+}
+} // namespace detail
+#endif
 
 namespace {
 
@@ -48,6 +64,24 @@ std::expected<void, core::Error> RenderPipeline::prepareCore(PassPrepareContext&
             m_shadow.release(context.binding());
             m_samplers.release(context.binding());
             return std::unexpected(result.error());
+        }
+    }
+
+    m_oitSupport = evaluateOitSupport(context.caps());
+#ifdef AR_ENABLE_TEST_HOOKS
+    if (const char* forced =
+            gForceNextOitUnsupportedReason.exchange(nullptr, std::memory_order_acq_rel);
+        forced != nullptr) {
+        m_oitSupport = OitSupport{false, forced};
+    }
+#endif
+    if (m_oitSupport.supported) {
+        auto accumOk = m_oitAccum.prepare(sharedCtx);
+        auto compOk = accumOk ? m_oitComposite.prepare(sharedCtx) : accumOk;
+        if (!compOk) {
+            m_oitComposite.release();
+            m_oitAccum.release(context.binding());
+            m_oitSupport = OitSupport{false, compOk.error().message};
         }
     }
 
@@ -111,6 +145,9 @@ void RenderPipeline::release(rhi::BindingSystem& binding) noexcept {
     }
     m_bloom.release(binding);
     m_shaderLab.release();
+    m_oitComposite.release();
+    m_oitAccum.release(binding);
+    m_oitSupport = {};
     m_transparentForward.release(binding);
     m_skybox.release(binding);
     m_lighting.release(binding);
@@ -146,6 +183,19 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
     }
     if (view.config.enableOverlay && !inputs.overlay) {
         return invalidArg("RenderPipeline requires overlay input");
+    }
+    if (!isValidTransparencyMode(view.config.transparencyMode)) {
+        return invalidArg("RenderPipeline invalid transparency mode");
+    }
+    if (view.config.transparencyMode == TransparencyMode::WeightedBlendedOIT &&
+        !m_oitSupport.supported) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                m_oitSupport.reason.empty()
+                    ? std::string("Weighted Blended OIT is unsupported on this device")
+                    : m_oitSupport.reason});
     }
 
     auto& formatOut = *m_outputs[static_cast<std::size_t>(view.output.format)];
@@ -275,24 +325,47 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         result.hdr = bb.post.hdrSceneColor;
     }
 
-    // Stage 5.5: Sorted forward transparency (skipped completely when visible draws == 0).
+    // Stage 5.5: Transparency (Sorted Forward or Weighted Blended OIT; skipped completely when
+    // visible Blend draws == 0, creating zero OIT transient attachments).
+    result.usedTransparencyMode = view.config.transparencyMode;
     result.transparentInstanceCount =
         inputs.transparentGeometry ? inputs.transparentGeometry->instanceCount : 0u;
     result.transparentDrawCount = static_cast<std::uint32_t>(inputs.transparentDraws.size());
     if (inputs.transparentGeometry.has_value() && !inputs.transparentDraws.empty()) {
-        auto transHdr = m_transparentForward.addToGraph(
-            graph,
-            bb,
-            *inputs.transparentGeometry,
-            inputs.transparentDraws,
-            view.config.enableIbl ? inputs.environment : std::nullopt,
-            view.config.enableShadows ? inputs.shadowView.depthBias : 0.0005F,
-            view.config.enableShadows ? inputs.shadowView.pcfRadiusTexels : 1.0F);
-        if (!transHdr) {
-            return std::unexpected(transHdr.error());
+        if (view.config.transparencyMode == TransparencyMode::WeightedBlendedOIT) {
+            auto accum = m_oitAccum.addToGraph(
+                graph,
+                bb,
+                *inputs.transparentGeometry,
+                inputs.transparentDraws,
+                view.config.enableIbl ? inputs.environment : std::nullopt,
+                view.config.enableShadows ? inputs.shadowView.depthBias : 0.0005F,
+                view.config.enableShadows ? inputs.shadowView.pcfRadiusTexels : 1.0F);
+            if (!accum) {
+                return std::unexpected(accum.error());
+            }
+            auto comp = m_oitComposite.addToGraph(graph, bb);
+            if (!comp) {
+                return std::unexpected(comp.error());
+            }
+            result.hdr = bb.post.hdrSceneColor;
+            result.ranTransparentPass = true;
+            result.ranOitPass = true;
+        } else {
+            auto transHdr = m_transparentForward.addToGraph(
+                graph,
+                bb,
+                *inputs.transparentGeometry,
+                inputs.transparentDraws,
+                view.config.enableIbl ? inputs.environment : std::nullopt,
+                view.config.enableShadows ? inputs.shadowView.depthBias : 0.0005F,
+                view.config.enableShadows ? inputs.shadowView.pcfRadiusTexels : 1.0F);
+            if (!transHdr) {
+                return std::unexpected(transHdr.error());
+            }
+            result.hdr = bb.post.hdrSceneColor;
+            result.ranTransparentPass = true;
         }
-        result.hdr = bb.post.hdrSceneColor;
-        result.ranTransparentPass = true;
     }
 
     // Stage 6: Optional Shader Lab HDR experiment pass (before Bloom; zero passes when disabled).

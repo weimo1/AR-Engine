@@ -301,6 +301,14 @@ std::expected<VkPipeline, core::Error> PipelineCache::Impl::buildGraphicsVkPipel
     std::array<VkFormat, kMaxColorAttachments> vkColorFormats{};
     std::array<VkPipelineColorBlendAttachmentState, kMaxColorAttachments> vkBlends{};
     for (std::uint32_t i = 0u; i < desc.colorFormatCount; ++i) {
+        if (i > 0u && !(desc.colorBlends[i] == desc.colorBlends[0]) &&
+            !vulkan->caps().supportsIndependentBlend) {
+            return std::unexpected(pipeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                "Graphics pipeline requires Vulkan independentBlend feature for differing "
+                "per-attachment blend states"));
+        }
         vkColorFormats[i] = detail::toVkFormat(desc.colorFormats[i]);
         const BlendState& bl = desc.colorBlends[i];
         vkBlends[i].blendEnable = bl.enable ? VK_TRUE : VK_FALSE;

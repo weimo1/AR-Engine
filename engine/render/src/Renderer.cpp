@@ -447,6 +447,10 @@ const rhi::GpuTimingFrame& Renderer::harvestGpuTimings() {
     return m_impl->device.harvestGpuTimings();
 }
 
+const OitSupport& Renderer::oitSupport() const noexcept {
+    return m_impl->pipeline.oitSupport();
+}
+
 std::expected<void, core::Error> Renderer::close() {
     if (m_impl->closed) {
         return {};

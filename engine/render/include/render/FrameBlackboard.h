@@ -39,6 +39,11 @@ struct FrameBlackboard {
         RgTexture ldrTonemapped{}; // Tone-mapped LDR output.
     } post;
 
+    struct Transparent {
+        RgTexture oitAccum{};     // Transient RGBA16F Weighted Blended OIT accumulation.
+        RgTexture oitRevealage{}; // Transient R16F Weighted Blended OIT revealage.
+    } transparent;
+
     RgBuffer frameCameraUbo{};
     RgBuffer lightUbo{};
     RgBuffer localLightsBuffer{};

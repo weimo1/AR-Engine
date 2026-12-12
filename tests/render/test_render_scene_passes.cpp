@@ -202,5 +202,62 @@ TEST_CASE(
     REQUIRE(tiedRes.draws.size() == 2u);
     CHECK(tiedRes.draws[0].objectId == 12u);
     CHECK(tiedRes.draws[1].objectId == 99u);
+
+    // Unsorted mode (used by Weighted Blended OIT) skips CPU depth sort while keeping frustum
+    // culling and PSO variant classification intact.
+    const auto unsorted = ar::render::cullAndSortTransparentDraws(
+        instances, ids, materials, fwdCam->view, fwdCam->viewProj, false);
+    REQUIRE(unsorted.draws.size() == 4u);
+    CHECK(unsorted.draws[0].objectId == 30u);
+    CHECK(unsorted.draws[1].objectId == 40u);
+    CHECK(unsorted.draws[2].objectId == 10u);
+    CHECK(unsorted.draws[3].objectId == 20u);
+    CHECK(unsorted.draws[1].pipeline == ar::render::TransparentPipelineKind::SingleSidedCw);
+    CHECK(unsorted.draws[3].pipeline == ar::render::TransparentPipelineKind::DoubleSided);
 }
+
+TEST_CASE(
+    "evaluateOitSupport validates independentBlend and RGBA16F/R16F blendable sampled formats",
+    "[render-scene-passes]") {
+    using ar::rhi::Format;
+    using ar::rhi::FormatFeatures;
+    const auto fullFormatFeatures = FormatFeatures::ColorAttachment |
+                                    FormatFeatures::ColorAttachmentBlend | FormatFeatures::Sampled;
+
+    ar::rhi::DeviceCaps caps{};
+    caps.supportsIndependentBlend = true;
+    caps.formatFeatures[static_cast<std::size_t>(Format::Rgba16Float)] = fullFormatFeatures;
+    caps.formatFeatures[static_cast<std::size_t>(Format::R16Float)] = fullFormatFeatures;
+
+    const auto ok = ar::render::evaluateOitSupport(caps);
+    CHECK(ok.supported);
+    CHECK(ok.reason.empty());
+
+    {
+        auto missingIndep = caps;
+        missingIndep.supportsIndependentBlend = false;
+        const auto res = ar::render::evaluateOitSupport(missingIndep);
+        CHECK_FALSE(res.supported);
+        CHECK(res.reason.find("independentBlend") != std::string::npos);
+    }
+    {
+        auto missingRgbaBlend = caps;
+        missingRgbaBlend.formatFeatures[static_cast<std::size_t>(Format::Rgba16Float)] =
+            FormatFeatures::ColorAttachment | FormatFeatures::Sampled;
+        const auto res = ar::render::evaluateOitSupport(missingRgbaBlend);
+        CHECK_FALSE(res.supported);
+        CHECK(res.reason.find("RGBA16F") != std::string::npos);
+    }
+    {
+        auto missingR16Sampled = caps;
+        missingR16Sampled.formatFeatures[static_cast<std::size_t>(Format::R16Float)] =
+            FormatFeatures::ColorAttachment | FormatFeatures::ColorAttachmentBlend;
+        const auto res = ar::render::evaluateOitSupport(missingR16Sampled);
+        CHECK_FALSE(res.supported);
+        CHECK(res.reason.find("R16F") != std::string::npos);
+    }
+}
+
 static_assert(!std::is_copy_constructible_v<ar::render::TransparentForwardPass>);
+static_assert(!std::is_copy_constructible_v<ar::render::OitAccumulationPass>);
+static_assert(!std::is_copy_constructible_v<ar::render::OitCompositePass>);

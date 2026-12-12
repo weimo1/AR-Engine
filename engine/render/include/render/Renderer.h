@@ -53,6 +53,7 @@ public:
 
     [[nodiscard]] const rhi::GpuTimingFrame& lastGpuTimings() const noexcept;
     [[nodiscard]] const rhi::GpuTimingFrame& harvestGpuTimings();
+    [[nodiscard]] const OitSupport& oitSupport() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error> close();
 

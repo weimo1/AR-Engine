@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 #include "core/Bounds.h"
 #include "core/Math.h"
@@ -32,6 +33,24 @@ enum class ToneMapMode : std::uint32_t {
 };
 
 inline constexpr std::uint32_t kToneMapModeCount = 4u;
+
+enum class TransparencyMode : std::uint32_t {
+    SortedAlpha = 0u,
+    WeightedBlendedOIT = 1u,
+};
+
+inline constexpr std::uint32_t kTransparencyModeCount = 2u;
+
+[[nodiscard]] constexpr bool isValidTransparencyMode(TransparencyMode mode) noexcept {
+    return static_cast<std::uint32_t>(mode) < kTransparencyModeCount;
+}
+
+// Device capability verdict for Weighted Blended OIT (independentBlend + RGBA16F/R16F blendable
+// sampled color attachments). When supported == false, reason carries the user-facing explanation.
+struct OitSupport {
+    bool supported = false;
+    std::string reason;
+};
 
 // Generic 8-float experiment block for rapid shader prototyping (GTAO/HZB/custom effects)
 // without plumbing new fields through Runtime/Editor layers for every experiment.
@@ -90,6 +109,7 @@ struct RenderPipelineConfig {
     bool enableGpuCull = true;
     float exposureEV = 0.0F;
     DebugViewMode debugView = DebugViewMode::Final;
+    TransparencyMode transparencyMode = TransparencyMode::SortedAlpha;
     PostProcessSettings postProcess{};
 };
 

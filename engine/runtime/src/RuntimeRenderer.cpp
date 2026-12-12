@@ -314,13 +314,16 @@ struct RuntimeRenderer::Impl {
         }
         const auto transparentInstances = world->transparentInstances();
         if (!transparentInstances.empty()) {
+            const bool sortFarToNear =
+                (params.transparencyMode == render::TransparencyMode::SortedAlpha);
+            AR_PROFILE_SCOPE_N("Transparent.Sort");
             auto sorted = render::cullAndSortTransparentDraws(
                 transparentInstances,
                 world->transparentObjectIds(),
                 world->materials(),
                 camData.view,
                 camData.viewProj,
-                true);
+                sortFarToNear);
             work.transparentTotalCount = sorted.totalCount;
             work.transparentVisibleCount = sorted.visibleCount;
             work.transparentDraws = std::move(sorted.draws);
@@ -431,6 +434,7 @@ struct RuntimeRenderer::Impl {
             view.config.enableGpuCull = work.useGpuCull;
             view.config.exposureEV = params.exposureEV;
             view.config.postProcess = params.postProcess;
+            view.config.transparencyMode = params.transparencyMode;
             view.config.debugView = toRenderDebugView(params.debugView);
             view.config.enableOverlay = false;
 
@@ -506,6 +510,7 @@ struct RuntimeRenderer::Impl {
             view.config.enableGpuCull = work.useGpuCull;
             view.config.exposureEV = params.exposureEV;
             view.config.postProcess = params.postProcess;
+            view.config.transparencyMode = params.transparencyMode;
             view.config.debugView = toRenderDebugView(params.debugView);
             view.config.enableOverlay = overlayInputs->has_value();
             if (overlayInputs->has_value()) {
@@ -1306,6 +1311,16 @@ RuntimeRenderer::drainCompletedGpuTimings() {
 
 bool RuntimeRenderer::shadowMappingEnabled() const noexcept {
     return m_impl->shadowsEnabled;
+}
+
+render::OitSupport RuntimeRenderer::oitSupport() const noexcept {
+    if (m_impl->closed || !m_impl->renderer) {
+        return render::OitSupport{false, "no active render session"};
+    }
+    if (!m_impl->query.enableGBuffer) {
+        return render::OitSupport{false, "Weighted Blended OIT requires deferred lighting"};
+    }
+    return m_impl->renderer->oitSupport();
 }
 
 std::uint64_t RuntimeRenderer::staticSceneUploadCount() const noexcept {

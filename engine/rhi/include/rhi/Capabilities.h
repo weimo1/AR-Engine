@@ -229,6 +229,7 @@ struct DeviceCaps {
     bool supportsTimelineSemaphore = false;
     bool supportsSwapchainMaintenance1 = false;
     bool supportsSamplerAnisotropy = false;
+    bool supportsIndependentBlend = false;
     bool supportsMaintenance5 = false;
     bool supportsMaintenance6 = false;
     bool supportsDynamicRenderingLocalRead = false;

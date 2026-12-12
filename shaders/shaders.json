@@ -518,6 +518,26 @@
       "defines": {},
       "extra_flags": [],
       "product": true
+    },
+    {
+      "id": "render_scene_oit_accum.frag",
+      "source": "render_scene_oit_accum.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
+    },
+    {
+      "id": "render_oit_composite.frag",
+      "source": "render_oit_composite.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
     }
   ]
 }

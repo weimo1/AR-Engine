@@ -28,6 +28,8 @@ EXPECTED_PRODUCT_SHADERS = sorted(
         "render_scene_shadow_mask.vert",
         "render_scene_transparent.frag",
         "render_scene_transparent.vert",
+        "render_scene_oit_accum.frag",
+        "render_oit_composite.frag",
         "render_shader_lab.frag",
         "render_skybox.frag",
     ]
@@ -149,8 +151,8 @@ def check_built_repo_manifest(manifest_path: Path, expected_config: str, spirv_v
         raise RuntimeError("shader manifest must record glslc_version and spirv_val_version")
 
     entries = data.get("shaders", [])
-    if len(entries) != 50:
-        raise RuntimeError(f"expected 50 compiled shader entries, got {len(entries)}")
+    if len(entries) != 52:
+        raise RuntimeError(f"expected 52 compiled shader entries, got {len(entries)}")
 
     shader_dir = manifest_path.parent
     product_ids: list[str] = []

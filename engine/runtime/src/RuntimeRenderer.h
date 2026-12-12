@@ -34,6 +34,7 @@ struct FrameParams {
     rhi::DirectionalLightingState lighting{};
     float exposureEV = 0.F;
     render::PostProcessSettings postProcess{};
+    render::TransparencyMode transparencyMode = render::TransparencyMode::SortedAlpha;
     rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
     rhi::SceneOutputMode outputMode = rhi::SceneOutputMode::Direct;
     rhi::SkySettings sky{};
@@ -84,6 +85,7 @@ public:
     [[nodiscard]] std::expected<std::vector<rhi::GpuFrameTimings>, core::Error>
     drainCompletedGpuTimings();
     [[nodiscard]] bool shadowMappingEnabled() const noexcept;
+    [[nodiscard]] render::OitSupport oitSupport() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error>

@@ -87,6 +87,10 @@ public:
     [[nodiscard]] std::expected<void, core::Error>
     setPostProcess(const render::PostProcessSettings& settings);
     [[nodiscard]] render::PostProcessSettings activePostProcess() const noexcept;
+    [[nodiscard]] render::OitSupport oitSupport() const noexcept;
+    [[nodiscard]] std::expected<void, core::Error>
+    setTransparencyMode(render::TransparencyMode mode);
+    [[nodiscard]] render::TransparencyMode activeTransparencyMode() const noexcept;
     [[nodiscard]] std::expected<void, core::Error> setDebugView(rhi::DebugViewMode mode);
     [[nodiscard]] rhi::DebugViewMode activeDebugView() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>

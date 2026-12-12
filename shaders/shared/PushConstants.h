@@ -355,6 +355,24 @@ AR_GPU_STATIC_ASSERT(
     "RenderTransparentPushParams environmentRotation offset");
 #endif
 
+// Production Weighted Blended OIT fullscreen composite push parameters (16 bytes).
+AR_GPU_PUSH_STRUCT(RenderOitCompositePushParams) {
+    ar_uint accumSlot;     // offset 0
+    ar_uint revealageSlot; // offset 4
+    ar_uint pad0;          // offset 8
+    ar_uint pad1;          // offset 12
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(
+    std::is_trivially_copyable_v<RenderOitCompositePushParams>,
+    "RenderOitCompositePushParams must be trivially copyable");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderOitCompositePushParams) == 16u, "RenderOitCompositePushParams size");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderOitCompositePushParams, revealageSlot) == 4u,
+    "RenderOitCompositePushParams revealageSlot offset");
+#endif
+
 AR_SHARED_NAMESPACE_END
 
 #endif // AR_SHADERS_SHARED_PUSH_CONSTANTS_H

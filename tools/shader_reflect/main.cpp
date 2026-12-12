@@ -229,6 +229,13 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderTransparentPushParams, pad0),
          AR_FIELD(RenderTransparentPushParams, pad1),
          AR_FIELD(RenderTransparentPushParams, pad2)}};
+    reg["RenderOitCompositePushParams"] = ExpectedDto{
+        "RenderOitCompositePushParams",
+        static_cast<std::uint32_t>(sizeof(RenderOitCompositePushParams)),
+        {AR_FIELD(RenderOitCompositePushParams, accumSlot),
+         AR_FIELD(RenderOitCompositePushParams, revealageSlot),
+         AR_FIELD(RenderOitCompositePushParams, pad0),
+         AR_FIELD(RenderOitCompositePushParams, pad1)}};
     return reg;
 }
 

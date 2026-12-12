@@ -758,6 +758,52 @@ render::PostProcessSettings RuntimeSession::activePostProcess() const noexcept {
     return m_impl->frames.settings().postProcess;
 }
 
+render::OitSupport RuntimeSession::oitSupport() const noexcept {
+    if (m_impl->closed || !m_impl->modern) {
+        return render::OitSupport{false, "no active render session"};
+    }
+    return m_impl->modern->oitSupport();
+}
+
+std::expected<void, core::Error>
+RuntimeSession::setTransparencyMode(render::TransparencyMode mode) {
+    if (m_impl->closed || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render session"));
+    }
+    if (!m_impl->modern || !m_impl->config.query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "transparency algorithm selection requires deferred lighting"));
+    }
+    if (!render::isValidTransparencyMode(mode)) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "invalid transparency mode"));
+    }
+    if (mode == render::TransparencyMode::WeightedBlendedOIT) {
+        const render::OitSupport support = m_impl->modern->oitSupport();
+        if (!support.supported) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty()
+                    ? std::string("Weighted Blended OIT is unsupported on this device")
+                    : support.reason));
+        }
+    }
+    m_impl->frames.acceptTransparencyMode(mode);
+    return {};
+}
+
+render::TransparencyMode RuntimeSession::activeTransparencyMode() const noexcept {
+    return m_impl->frames.settings().transparencyMode;
+}
+
 std::expected<void, core::Error> RuntimeSession::setDebugView(rhi::DebugViewMode mode) {
     if (m_impl->closed || !m_impl->hasBackend()) {
         return std::unexpected(makeError(
