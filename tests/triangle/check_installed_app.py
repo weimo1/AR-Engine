@@ -32,6 +32,7 @@ EXPECTED_PRODUCT_SHADERS = [
     "render_scene_gbuffer.frag.spv",
     "render_scene_gbuffer.vert.spv",
     "render_scene_shadow.vert.spv",
+    "render_shader_lab.frag.spv",
     "render_skybox.frag.spv",
 ]
 

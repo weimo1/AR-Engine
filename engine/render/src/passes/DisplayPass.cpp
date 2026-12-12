@@ -217,9 +217,9 @@ RgTexture DisplayPass::addToGraph(
         bb.post.hdrSceneColor,
         bb.post.bloom,
         bb.gbuffer.baseColor,
-        bb.gbuffer.viewNormal,
-        bb.gbuffer.metallicRoughness,
-        bb.gbuffer.sceneDepth,
+        bb.gbuffer.normal,
+        bb.gbuffer.material,
+        bb.gbuffer.depth,
         bb.shadow.directionalDepth,
         bb.gbuffer.emissiveAo};
     const RgTexture outTex = addToGraph(graph, view, inputs, outputTarget);

@@ -35,9 +35,11 @@ std::expected<void, core::Error> RenderPipeline::prepareCore(PassPrepareContext&
           m_gbuffer.prepare(sharedCtx),
           m_lighting.prepare(sharedCtx),
           m_skybox.prepare(sharedCtx),
+          m_shaderLab.prepare(sharedCtx),
           m_bloom.prepare(sharedCtx)}) {
         if (!result) {
             m_bloom.release(context.binding());
+            m_shaderLab.release();
             m_skybox.release(context.binding());
             m_lighting.release(context.binding());
             m_gbuffer.release(context.binding());
@@ -105,6 +107,7 @@ void RenderPipeline::release(rhi::BindingSystem& binding) noexcept {
         }
     }
     m_bloom.release(binding);
+    m_shaderLab.release();
     m_skybox.release(binding);
     m_lighting.release(binding);
     m_gbuffer.release(binding);
@@ -144,16 +147,16 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
     RenderPipelineOutputs result{};
 
     // Per-frame resource blackboard flowing cleanly across all render stages:
-    //   1. GpuCull  -> visible indirect draws
-    //   2. Shadow   -> bb.shadow.directionalDepth
-    //   3. GBuffer  -> bb.gbuffer.{baseColor, viewNormal, metallicRoughness, emissiveAo,
-    //   sceneDepth}
-    //   4. Lighting -> bb.post.hdrSceneColor  (reads bb.gbuffer + bb.shadow + IBL)
-    //   5. Skybox   -> bb.post.hdrSceneColor  (reads bb.gbuffer.sceneDepth)
-    //   6. Bloom    -> bb.post.bloom          (reads bb.post.hdrSceneColor)
-    //   7. Display  -> bb.post.ldrTonemapped  (ACES tone map + Bloom + 8-channel DebugView)
-    //   8. Fxaa     -> output                 (reads bb.post.ldrTonemapped)
-    //   9. Overlay  -> output                 (ImGui / Gizmo on top of crisp LDR)
+    //   1. GpuCull   -> visible indirect draws
+    //   2. Shadow    -> bb.shadow.directionalDepth
+    //   3. GBuffer   -> bb.gbuffer (baseColor, normal, material, emissiveAo, depth)
+    //   4. Lighting  -> bb.post.hdrSceneColor  (reads bb.gbuffer + bb.shadow + IBL)
+    //   5. Skybox    -> bb.post.hdrSceneColor  (reads bb.gbuffer.depth)
+    //   6. ShaderLab -> bb.post.hdrSceneColor  (optional HDR experiment pass, zero cost when off)
+    //   7. Bloom     -> bb.post.bloom          (reads bb.post.hdrSceneColor)
+    //   8. Display   -> bb.post.ldrTonemapped  (ACES tone map + Bloom + 8-channel DebugView)
+    //   9. Fxaa      -> output                 (reads bb.post.ldrTonemapped)
+    //  10. Overlay   -> output                 (ImGui / Gizmo on top of crisp LDR)
     FrameBlackboard bb{};
     bb.samplers = m_samplers.slots();
     bb.frameCameraUbo = inputs.geometry.frame;
@@ -215,11 +218,7 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         return std::unexpected(gbuffer.error());
     }
     result.gbuffer = *gbuffer;
-    bb.gbuffer.baseColor = gbuffer->baseColor;
-    bb.gbuffer.viewNormal = gbuffer->normal;
-    bb.gbuffer.metallicRoughness = gbuffer->material;
-    bb.gbuffer.emissiveAo = gbuffer->emissiveAo;
-    bb.gbuffer.sceneDepth = gbuffer->depth;
+    bb.gbuffer = *gbuffer;
 
     // Stage 4: Deferred PBR + IBL + shadow lighting -> bb.post.hdrSceneColor.
     auto hdr = m_lighting.addToGraph(
@@ -244,7 +243,17 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         result.hdr = bb.post.hdrSceneColor;
     }
 
-    // Stage 6: HDR multi-mip Bloom -> bb.post.bloom.
+    // Stage 6: Optional Shader Lab HDR experiment pass (before Bloom; zero passes when disabled).
+    if (view.config.debugView == DebugViewMode::Final &&
+        view.config.postProcess.shaderLab.enabled) {
+        auto labOut = m_shaderLab.addToGraph(graph, bb, view.config.postProcess.shaderLab);
+        if (!labOut) {
+            return std::unexpected(std::move(labOut.error()));
+        }
+        result.hdr = bb.post.hdrSceneColor;
+    }
+
+    // Stage 7: HDR multi-mip Bloom -> bb.post.bloom.
     if (view.config.debugView == DebugViewMode::Final && view.config.postProcess.bloomEnabled &&
         view.config.postProcess.bloomIntensity > 0.0F) {
         auto bloom = m_bloom.addToGraph(graph, bb, view.config.postProcess);

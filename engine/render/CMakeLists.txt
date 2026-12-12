@@ -36,6 +36,7 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/BloomPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/DisplayPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/FxaaPass.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/ShaderLabPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/OverlayPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/EffectPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/FullscreenPipeline.cpp"

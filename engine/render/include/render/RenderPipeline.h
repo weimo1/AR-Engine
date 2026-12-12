@@ -87,6 +87,7 @@ private:
     GBufferPass m_gbuffer;
     DeferredLightingPass m_lighting;
     SkyboxPass m_skybox;
+    ShaderLabPass m_shaderLab;
     BloomPass m_bloom;
     std::array<std::unique_ptr<FormatOutputs>, rhi::kFormatCount> m_outputs{};
     bool m_coreReady = false;

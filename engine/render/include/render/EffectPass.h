@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "core/Error.h"
+#include "render/FrameBlackboard.h"
 #include "render/PassContext.h"
 #include "render/RenderGraph.h"
 #include "render/RenderGraphTypes.h"
@@ -23,41 +24,6 @@ using TextureInput = RgSampledTexture;
 using BufferInput = RgBufferRead;
 using StorageTextureAccess = RgStorageTexture;
 using StorageBufferAccess = RgBufferWrite;
-
-// Grouped per-frame resource blackboard (inspired by Flower GBufferTextures/RenderHistoryInfo and
-// UE5 SceneTextures). Separates current-frame G-Buffer, shadow maps, previous-frame history, and
-// lighting/post-processing outputs so depth/color sources are unambiguous.
-struct FrameBlackboard {
-    struct GBuffer {
-        RgTexture sceneDepth{};        // Current-frame main camera depth (Reverse-Z, D32F).
-        RgTexture baseColor{};         // Current-frame albedo.
-        RgTexture viewNormal{};        // Current-frame view-space normal.
-        RgTexture metallicRoughness{}; // Current-frame metallic/roughness.
-        RgTexture emissiveAo{};        // Current-frame emissive + baked material AO.
-    } gbuffer;
-
-    struct Shadow {
-        RgTexture directionalDepth{}; // Directional light shadow depth map.
-    } shadow;
-
-    struct History {
-        RgTexture prevSceneDepth{};  // Previous-frame main camera depth.
-        RgTexture prevHzbFurthest{}; // Previous-frame furthest HZB pyramid.
-        RgTexture prevHzbClosest{};  // Previous-frame closest HZB pyramid.
-        RgTexture prevHdrColor{};    // Previous-frame HDR scene color (TAA/SSR).
-    } history;
-
-    struct Post {
-        RgTexture screenSpaceAo{}; // Screen-space AO (GTAO/SSAO) output.
-        RgTexture hdrSceneColor{}; // HDR color after lighting + skybox.
-        RgTexture bloom{};         // Multi-mip bloom contribution.
-        RgTexture ldrTonemapped{}; // Tone-mapped LDR output.
-    } post;
-
-    RgBuffer frameCameraUbo{};
-    RgBuffer lightUbo{};
-    SharedSamplerSlots samplers{};
-};
 
 // Setup helper for FullscreenEffectPass (hides RasterPassBuilder details).
 class FullscreenPassSetup {

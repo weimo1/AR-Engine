@@ -468,6 +468,16 @@
       "defines": {},
       "extra_flags": [],
       "product": true
+    },
+    {
+      "id": "render_shader_lab.frag",
+      "source": "render_shader_lab.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
     }
   ]
 }

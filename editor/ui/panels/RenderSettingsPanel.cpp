@@ -192,13 +192,20 @@ void RenderSettingsPanel::onDraw(
                 ppChanged |= ImGui::Checkbox("Enable Shader Lab", &pp.shaderLab.enabled);
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Reset##slab")) {
-                    pp.shaderLab.values = {0.5F, 1.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+                    pp.shaderLab.values = {0.5F, 1.5F, 0.15F, 0.65F, 0.0F, 0.0F, 0.0F, 0.0F};
                     ppChanged = true;
                 }
+                constexpr std::array<const char*, 8> kLabLabels{
+                    "P0 Threshold",
+                    "P1 Bright Gain",
+                    "P2 Dim Scale",
+                    "P3 Tint Mix",
+                    "P4",
+                    "P5",
+                    "P6",
+                    "P7"};
                 for (std::size_t i = 0u; i < pp.shaderLab.values.size(); ++i) {
-                    char label[16]{};
-                    std::snprintf(label, sizeof(label), "P%zu", i);
-                    ppChanged |= ImGui::DragFloat(label, &pp.shaderLab.values[i], 0.02F);
+                    ppChanged |= ImGui::DragFloat(kLabLabels[i], &pp.shaderLab.values[i], 0.02F);
                 }
                 ImGui::TreePop();
             }

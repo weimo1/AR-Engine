@@ -5,6 +5,7 @@
 #include <vector>
 #include "InstanceGpu.h"
 #include "render/EffectPass.h"
+#include "render/FrameBlackboard.h"
 #include "render/PassContext.h"
 #include "render/RenderGraph.h"
 #include "render/DirectionalShadow.h"
@@ -92,14 +93,6 @@ private:
     rhi::PipelineHandle m_pipeline{};
     std::uint32_t m_maxIndirectDraws = 0;
     bool m_supportsIndirect = false;
-};
-
-struct GBufferOutputs {
-    RgTexture baseColor{};
-    RgTexture normal{};
-    RgTexture material{};
-    RgTexture emissiveAo{};
-    RgTexture depth{};
 };
 
 // Complete sampled IBL textures. LightGpu.envParams.z must fit the specular mip range.

@@ -1099,3 +1099,251 @@ TEST_CASE(
     sharedSamplers.release(dev.binding());
     harness.closeAndCheckClean();
 }
+
+namespace {
+
+float halfToFloat(std::uint16_t h) noexcept {
+    const std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000u) << 16u;
+    const std::uint32_t exp = (h >> 10u) & 0x1Fu;
+    const std::uint32_t mant = h & 0x03FFu;
+    std::uint32_t bits = 0u;
+    if (exp == 0u) {
+        bits = sign;
+    } else if (exp == 31u) {
+        bits = sign | 0x7F800000u | (mant << 13u);
+    } else {
+        bits = sign | ((exp + 112u) << 23u) | (mant << 13u);
+    }
+    float out = 0.0F;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+struct ShaderLabRunResult {
+    std::vector<std::uint16_t> thresh05;
+    std::vector<std::uint16_t> thresh10;
+    std::vector<std::uint16_t> disabled;
+};
+
+ShaderLabRunResult
+runShaderLabSuite(const std::string& runName, rhi::BindingBackendPreference pref) {
+    auto harness = P4bHarness::open(runName, pref);
+    rhi::Device& dev = *harness.device;
+
+    render::PassPrepareContext prep(dev);
+    REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+    render::SharedSamplers sharedSamplers;
+    REQUIRE(sharedSamplers.prepare(prep).has_value());
+    render::PassPrepareContext sharedPrep = prep.withSharedSamplers(sharedSamplers.slots());
+
+    render::ShaderLabPass labPass;
+    REQUIRE(labPass.prepare(sharedPrep).has_value());
+
+    const std::size_t pixelCount = std::size_t{kWidth} * kHeight;
+    const std::size_t byteSize = pixelCount * 8u; // Rgba16Float = 8 bytes/pixel
+
+    rhi::ImageDesc imgDesc{};
+    imgDesc.format = rhi::Format::Rgba16Float;
+    imgDesc.width = kWidth;
+    imgDesc.height = kHeight;
+    imgDesc.usage =
+        rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled | rhi::ImageUsage::TransferSrc;
+    auto srcRes = dev.images().create(imgDesc);
+    REQUIRE(srcRes.has_value());
+    const rhi::ImageHandle hdrSrcImg = *srcRes;
+
+    rhi::BufferDesc stageDesc{};
+    stageDesc.size = byteSize;
+    stageDesc.usage = rhi::BufferUsage::TransferSrc;
+    stageDesc.memory = rhi::MemoryDomain::CpuToGpu;
+    auto stageRes = dev.buffers().create(stageDesc);
+    REQUIRE(stageRes.has_value());
+    const rhi::BufferHandle stageBuf = *stageRes;
+
+    rhi::BufferDesc rbDesc{};
+    rbDesc.size = byteSize;
+    rbDesc.usage = rhi::BufferUsage::TransferDst;
+    rbDesc.memory = rhi::MemoryDomain::GpuToCpu;
+    auto rbRes = dev.buffers().create(rbDesc);
+    REQUIRE(rbRes.has_value());
+    const rhi::BufferHandle rbBuf = *rbRes;
+
+    // 3 deterministic neutral-gray blocks with exact linear luminance:
+    //   x in [0..1] -> 0.25 (below 0.5 threshold)
+    //   x in [2..4] -> 0.50 (equal to 0.5 threshold -> bright side by contract)
+    //   x in [5..7] -> 1.50 (above both 0.5 and 1.0 thresholds)
+    std::vector<std::uint16_t> hdrData(pixelCount * 4u, 0u);
+    for (std::uint32_t y = 0u; y < kHeight; ++y) {
+        for (std::uint32_t x = 0u; x < kWidth; ++x) {
+            const float val = (x < 2u) ? 0.25F : ((x < 5u) ? 0.50F : 1.50F);
+            const std::uint16_t h = floatToHalf(val);
+            const std::size_t idx = (std::size_t{y} * kWidth + x) * 4u;
+            hdrData[idx + 0u] = h;
+            hdrData[idx + 1u] = h;
+            hdrData[idx + 2u] = h;
+            hdrData[idx + 3u] = floatToHalf(1.0F);
+        }
+    }
+    REQUIRE(dev.buffers().write(stageBuf, 0u, std::as_bytes(std::span{hdrData})).has_value());
+
+    auto cmdRes = dev.createCommandContext(rhi::QueueType::Graphics);
+    REQUIRE(cmdRes.has_value());
+    rhi::CommandContext& cmd = **cmdRes;
+    core::FrameLinearArena arena(256u * 1024u);
+    render::TransientBindingCache bindingCache;
+
+    // Upload HDR source texture.
+    {
+        REQUIRE(dev.beginFrame().has_value());
+        render::RenderGraph graph;
+        graph.reset(arena);
+        const auto rgStage = graph.importBuffer("LabStage", dev.buffers(), stageBuf);
+        const auto rgSrc = graph.importTexture(
+            "LabSrc", dev.images(), hdrSrcImg, rhi::ImageLayout::ShaderReadOnly);
+        struct Up {
+            render::RgTransferBuffer s;
+            render::RgTransferTexture d;
+        };
+        graph.addTransferPass<Up>(
+            "UploadLabHdr",
+            [&](render::TransferPassBuilder& b, Up& u) {
+                u.s = b.readBuffer(rgStage);
+                u.d = b.writeTexture(rgSrc).token;
+            },
+            [](render::TransferContext& ctx, const Up& u) {
+                const rhi::BufferImageCopyRegion reg{
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {kWidth, kHeight, 1u}};
+                ctx.copyBufferToImage(u.s, u.d, std::span{&reg, 1u});
+            });
+        REQUIRE(graph.compile().has_value());
+        const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+    }
+
+    auto runWithParams = [&](const render::ShaderLabParams& params) {
+        arena.reset();
+        REQUIRE(dev.beginFrame().has_value());
+        render::RenderGraph graph;
+        graph.reset(arena);
+        render::FrameBlackboard bb{};
+        bb.samplers = sharedSamplers.slots();
+        bb.post.hdrSceneColor = graph.importTexture("LabHdrIn", dev.images(), hdrSrcImg);
+        const auto rgRb = graph.importBuffer(
+            "LabRb",
+            dev.buffers(),
+            rbBuf,
+            {},
+            render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+        const auto out = labPass.addToGraph(graph, bb, params);
+        REQUIRE(out.has_value());
+        CHECK(bb.post.hdrSceneColor == *out);
+
+        struct Rb {
+            render::RgTransferTexture src;
+            render::RgTransferBuffer dst;
+        };
+        graph.addTransferPass<Rb>(
+            "ReadbackLab",
+            [&](render::TransferPassBuilder& b, Rb& d) {
+                d.src = b.readTexture(bb.post.hdrSceneColor);
+                d.dst = b.writeBuffer(rgRb).token;
+            },
+            [](render::TransferContext& ctx, const Rb& d) {
+                const rhi::BufferImageCopyRegion reg{
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {kWidth, kHeight, 1u}};
+                ctx.copyImageToBuffer(d.src, d.dst, std::span{&reg, 1u});
+            });
+        const auto stats = graph.compile();
+        REQUIRE(stats.has_value());
+        if (!params.enabled) {
+            // Disabled ShaderLab creates zero raster passes (only ReadbackLab exists).
+            CHECK(stats->alivePasses == 1u);
+        }
+        const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+
+        REQUIRE(dev.buffers().invalidate(rbBuf).has_value());
+        std::vector<std::uint16_t> outHalfs(pixelCount * 4u, 0u);
+        REQUIRE(
+            dev.buffers().read(rbBuf, 0u, std::as_writable_bytes(std::span{outHalfs})).has_value());
+        return outHalfs;
+    };
+
+    render::ShaderLabParams p05{};
+    p05.enabled = true;
+    p05.values = {0.5F, 2.0F, 0.1F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+
+    render::ShaderLabParams p10 = p05;
+    p10.values[0] = 1.0F;
+
+    render::ShaderLabParams pDisabled = p05;
+    pDisabled.enabled = false;
+
+    ShaderLabRunResult result{};
+    result.thresh05 = runWithParams(p05);
+    result.thresh10 = runWithParams(p10);
+    result.disabled = runWithParams(pDisabled);
+
+    auto rAt = [](const std::vector<std::uint16_t>& buf, std::uint32_t x, std::uint32_t y) {
+        return halfToFloat(buf[(std::size_t{y} * kWidth + x) * 4u]);
+    };
+
+    // Threshold 0.5: x=0 (0.25) dimmed -> ~0.025; x=3 (0.50 == threshold) boosted -> ~1.0;
+    // x=6 (1.50 > threshold) boosted -> ~3.0.
+    CHECK(rAt(result.thresh05, 0u, 4u) < 0.05F);
+    CHECK(std::abs(rAt(result.thresh05, 3u, 4u) - 1.0F) < 0.02F);
+    CHECK(std::abs(rAt(result.thresh05, 6u, 4u) - 3.0F) < 0.05F);
+
+    // Threshold 1.0: x=3 (0.50) flips from bright side to dimmed (~0.05); x=6 (1.50) stays bright.
+    CHECK(rAt(result.thresh10, 3u, 4u) < 0.08F);
+    CHECK(std::abs(rAt(result.thresh10, 6u, 4u) - 3.0F) < 0.05F);
+
+    // Disabled passes original HDR through byte-identically.
+    CHECK(result.disabled == hdrData);
+
+    REQUIRE(dev.waitIdle().has_value());
+    labPass.release();
+    sharedSamplers.release(dev.binding());
+    bindingCache.clear(dev.binding());
+    REQUIRE(dev.images().destroy(hdrSrcImg).has_value());
+    REQUIRE(dev.buffers().destroy(stageBuf).has_value());
+    REQUIRE(dev.buffers().destroy(rbBuf).has_value());
+    harness.closeAndCheckClean();
+    return result;
+}
+
+} // namespace
+
+TEST_CASE(
+    "ShaderLabPass threshold visualizer matches exact linear HDR boundaries and Set/Heap parity",
+    "[render-display-and-overlay-set-heap-parity]") {
+    const ShaderLabRunResult heapRes =
+        runShaderLabSuite("p13-shaderlab-heap", rhi::BindingBackendPreference::Auto);
+    const ShaderLabRunResult setRes =
+        runShaderLabSuite("p13-shaderlab-set13", rhi::BindingBackendPreference::DescriptorSet13);
+    CHECK(heapRes.thresh05 == setRes.thresh05);
+    CHECK(heapRes.thresh10 == setRes.thresh10);
+    CHECK(heapRes.disabled == setRes.disabled);
+}

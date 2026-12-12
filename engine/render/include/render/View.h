@@ -37,7 +37,9 @@ inline constexpr std::uint32_t kToneMapModeCount = 4u;
 // without plumbing new fields through Runtime/Editor layers for every experiment.
 struct ShaderLabParams {
     bool enabled = false;
-    std::array<float, 8> values{0.5F, 1.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+    // Defaults for HDR Luminance Threshold Visualizer:
+    // P0=threshold (0.5), P1=brightGain (1.5), P2=dimScale (0.15), P3=tintMix (0.65), P4..P7 free.
+    std::array<float, 8> values{0.5F, 1.5F, 0.15F, 0.65F, 0.0F, 0.0F, 0.0F, 0.0F};
 
     bool operator==(const ShaderLabParams&) const = default;
 };

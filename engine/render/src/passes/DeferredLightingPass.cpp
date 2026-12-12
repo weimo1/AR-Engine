@@ -245,11 +245,7 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     float receiverDepthBias,
     float pcfRadiusTexels) const {
     DeferredLightingInputs inputs{};
-    inputs.gbuffer.baseColor = bb.gbuffer.baseColor;
-    inputs.gbuffer.normal = bb.gbuffer.viewNormal;
-    inputs.gbuffer.material = bb.gbuffer.metallicRoughness;
-    inputs.gbuffer.emissiveAo = bb.gbuffer.emissiveAo;
-    inputs.gbuffer.depth = bb.gbuffer.sceneDepth;
+    inputs.gbuffer = bb.gbuffer;
     inputs.frame = bb.frameCameraUbo;
     inputs.light = bb.lightUbo;
     if (bb.shadow.directionalDepth.valid()) {

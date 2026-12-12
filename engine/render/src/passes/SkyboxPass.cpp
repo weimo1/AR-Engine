@@ -128,7 +128,7 @@ std::expected<RgTexture, core::Error> SkyboxPass::addToGraph(
         graph,
         SkyboxInputs{
             bb.post.hdrSceneColor,
-            bb.gbuffer.sceneDepth,
+            bb.gbuffer.depth,
             environment,
             bb.frameCameraUbo,
             intensity,
