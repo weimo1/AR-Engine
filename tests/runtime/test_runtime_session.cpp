@@ -931,7 +931,9 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
         REQUIRE(present(&after) == runtime::FrameStatus::Presented);
         REQUIRE(after.gbuffer.size() == 3);
     } else {
-        CHECK(after.rgba[center] > after.rgba[0]);
+        // Clear-only presentation fills the rebuilt swapchain uniformly with the clear color.
+        CHECK(after.rgba[center + 3u] == 255u);
+        CHECK(after.rgba[center] == after.rgba[0]);
     }
 
     // Change the iconic style directly so the test window remains hidden and never activates.
@@ -954,16 +956,16 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
     std::ifstream events(config.diagnostics.outputRoot / config.diagnostics.runId / "events.jsonl");
     REQUIRE(events);
     std::size_t starts = 0;
-    bool graphTriangle = false;
+    bool graphClear = false;
     for (std::string line; std::getline(events, line);) {
         const auto id = Json::parse(line).at("event_id").get<std::string>();
         CHECK(id != "rhi.validation.error");
         starts += id == "rhi.query.start";
-        graphTriangle |= id == "runtime.renderer.graph-triangle";
+        graphClear |= id == "runtime.renderer.graph-clear";
     }
     CHECK(starts == 1);
     if (!graph) {
-        CHECK(graphTriangle);
+        CHECK(graphClear);
     }
 }
 
@@ -4346,29 +4348,20 @@ TEST_CASE(
     }
 }
 
-TEST_CASE("Triangle modern and legacy presentation have identical pixels", "[sample-resize]") {
+TEST_CASE(
+    "Clear-only presentation produces identical pixels across consecutive frames",
+    "[sample-resize]") {
     runtime::RuntimeConfig config;
     config.mode = runtime::QueryMode::Development;
     config.query.requestedApi = rhi::makeApiVersion(1, 3);
     config.query.createGraphicsDevice = true;
     config.query.enableScreenshot = true;
     config.shaderDirectory = std::filesystem::path(AR_TEST_SHADER_DIR);
-    config.window = ar::platform::WindowConfig{128, 80, "AR triangle migration", false};
-    const auto load = [&](const char* name) {
-        std::ifstream in(config.shaderDirectory / name, std::ios::binary | std::ios::ate);
-        REQUIRE(in.good());
-        const auto size = static_cast<std::streamoff>(in.tellg());
-        REQUIRE(size > 0);
-        std::vector<std::uint32_t> words(static_cast<std::size_t>(size / 4));
-        REQUIRE(in.seekg(0).read(reinterpret_cast<char*>(words.data()), size));
-        return words;
-    };
-    config.query.triangleShaders =
-        rhi::TriangleShaders{load("triangle.vert.spv"), load("triangle.frag.spv")};
+    config.window = ar::platform::WindowConfig{128, 80, "AR clear frame consistency", false};
     const auto& build = core::buildInfo();
-    const auto root = freshRunDirectory("triangle-entry-parity");
+    const auto root = freshRunDirectory("clear-frame-consistency");
     auto diagnostics = core::DiagnosticSession::create(
-        {root, "triangle-entry-parity"},
+        {root, "clear-frame-consistency"},
         {build.buildId, build.inputHash, build.configuration, build.source});
     REQUIRE(diagnostics);
     runtime::detail::FrameCoordinator window;
@@ -4393,10 +4386,11 @@ TEST_CASE("Triangle modern and legacy presentation have identical pixels", "[sam
         REQUIRE((*modern)->close().resourcesReleased);
     }
     REQUIRE(firstFramePixels.size() == 128u * 80u * 4u);
-    CHECK(firstFramePixels[(40u * 128u + 64u) * 4u] > firstFramePixels[0]);
+    CHECK(firstFramePixels[(40u * 128u + 64u) * 4u + 3u] == 255u);
+    CHECK(firstFramePixels[(40u * 128u + 64u) * 4u] == firstFramePixels[0]);
     window.closeWindow({});
     diagnostics->reset();
-    std::ifstream events(root / "triangle-entry-parity" / "events.jsonl");
+    std::ifstream events(root / "clear-frame-consistency" / "events.jsonl");
     REQUIRE(events);
     for (std::string line; std::getline(events, line);) {
         CHECK(Json::parse(line).at("event_id") != "rhi.validation.error");
