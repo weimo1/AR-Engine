@@ -185,12 +185,52 @@ TEST_CASE(
 
     SECTION("joinBenchmarkSamples joins strictly by frameNumber and isolates overflowed samples") {
         std::vector<app::BenchmarkCpuSample> cpuSamples{
-            {0u, 0u, rhi::CpuFrameTimings{10u, 0.25, 0.50, 0.75, 100u, 100u, false}},
-            {0u, 1u, rhi::CpuFrameTimings{11u, 0.35, 0.60, 0.95, 110u, 110u, false}},
+            {0u,
+             0u,
+             rhi::CpuFrameTimings{
+                 .frameNumber = 10u,
+                 .cullMs = 0.25,
+                 .recordSubmitMs = 0.50,
+                 .totalCpuMs = 0.75,
+                 .visibleCount = 100u,
+                 .drawCount = 100u,
+                 .overflowed = false,
+             }},
+            {0u,
+             1u,
+             rhi::CpuFrameTimings{
+                 .frameNumber = 11u,
+                 .cullMs = 0.35,
+                 .recordSubmitMs = 0.60,
+                 .totalCpuMs = 0.95,
+                 .visibleCount = 110u,
+                 .drawCount = 110u,
+                 .overflowed = false,
+             }},
             // Frame 12 has missing GPU sample; must NOT pull frame 99!
-            {0u, 2u, rhi::CpuFrameTimings{12u, 0.45, 0.70, 1.15, 120u, 120u, false}},
+            {0u,
+             2u,
+             rhi::CpuFrameTimings{
+                 .frameNumber = 12u,
+                 .cullMs = 0.45,
+                 .recordSubmitMs = 0.70,
+                 .totalCpuMs = 1.15,
+                 .visibleCount = 120u,
+                 .drawCount = 120u,
+                 .overflowed = false,
+             }},
             // Frame 13 overflowed; must be excluded from formal stats and counted separately!
-            {0u, 3u, rhi::CpuFrameTimings{13u, 9.99, 9.99, 19.98, 500u, 128u, true}},
+            {0u,
+             3u,
+             rhi::CpuFrameTimings{
+                 .frameNumber = 13u,
+                 .cullMs = 9.99,
+                 .recordSubmitMs = 9.99,
+                 .totalCpuMs = 19.98,
+                 .visibleCount = 500u,
+                 .drawCount = 128u,
+                 .overflowed = true,
+             }},
         };
         std::vector<rhi::GpuFrameTimings> gpuSamples{
             rhi::GpuFrameTimings{
