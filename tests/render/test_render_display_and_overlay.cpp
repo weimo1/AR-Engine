@@ -650,3 +650,360 @@ TEST_CASE(
     CHECK(heapPx.debugAo == setPx.debugAo);
     CHECK(heapPx.composedOverlay == setPx.composedOverlay);
 }
+
+TEST_CASE(
+    "FxaaPass isolates per-invocation PassData across multiple calls in one RenderGraph and "
+    "propagates registration failures cleanly",
+    "[render-display-and-overlay-set-heap-parity]") {
+    auto harness = P4bHarness::open("p01-p02-fxaa-multi-call", rhi::BindingBackendPreference::Auto);
+    rhi::Device& dev = *harness.device;
+
+    render::PassPrepareContext prep(dev);
+    REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+    render::SharedSamplers sharedSamplers;
+    REQUIRE(sharedSamplers.prepare(prep).has_value());
+    render::PassPrepareContext sharedPrep = prep.withSharedSamplers(sharedSamplers.slots());
+
+    // P0.2: Unprepared FxaaPass rejects addToGraph and leaves FrameBlackboard untouched.
+    render::FxaaPass fxaa;
+    {
+        core::FrameLinearArena arena(64u * 1024u);
+        render::RenderGraph graph;
+        graph.reset(arena);
+        render::RgTextureDesc desc{};
+        desc.format = rhi::Format::Rgba8Unorm;
+        desc.width = kWidth;
+        desc.height = kHeight;
+        const render::RgTexture src = graph.createTexture("UnpreparedSrc", desc);
+        const render::RgTexture dst = graph.createTexture("UnpreparedDst", desc);
+
+        render::FrameBlackboard bb{};
+        bb.samplers = sharedSamplers.slots();
+        bb.post.ldrTonemapped = src;
+        const auto res = fxaa.addToGraph(graph, bb, dst);
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().category == core::ErrorCategory::InvalidState);
+        CHECK(bb.post.ldrTonemapped == src);
+    }
+
+    REQUIRE(fxaa.prepare(sharedPrep, rhi::Format::Rgba8Unorm).has_value());
+
+    // P0.2: Registration before reset(), invalid source handle, and recovery after reset().
+    {
+        render::RenderGraph unresetGraph;
+        const auto preResetRes =
+            fxaa.addToGraph(unresetGraph, render::RgTexture{}, render::RgTexture{});
+        REQUIRE_FALSE(preResetRes.has_value());
+        CHECK(preResetRes.error().category == core::ErrorCategory::InvalidState);
+        CHECK(unresetGraph.hasSetupError());
+
+        core::FrameLinearArena arena(64u * 1024u);
+        unresetGraph.reset(arena);
+        CHECK_FALSE(unresetGraph.hasSetupError());
+
+        render::RgTextureDesc desc{};
+        desc.format = rhi::Format::Rgba8Unorm;
+        desc.width = kWidth;
+        desc.height = kHeight;
+        const render::RgTexture validDst = unresetGraph.createTexture("ValidDst", desc);
+        render::FrameBlackboard bb{};
+        bb.samplers = sharedSamplers.slots();
+        bb.post.ldrTonemapped = render::RgTexture{}; // invalid source
+        const auto badSrcRes = fxaa.addToGraph(unresetGraph, bb, validDst);
+        REQUIRE_FALSE(badSrcRes.has_value());
+        CHECK(badSrcRes.error().category == core::ErrorCategory::InvalidArguments);
+        CHECK(unresetGraph.hasSetupError());
+        CHECK_FALSE(bb.post.ldrTonemapped.valid());
+
+        // Recovery after reset() builds cleanly.
+        arena.reset();
+        unresetGraph.reset(arena);
+        const render::RgTexture goodSrc = unresetGraph.createTexture("GoodSrc", desc);
+        const render::RgTexture goodDst = unresetGraph.createTexture("GoodDst", desc);
+        struct Empty {};
+        render::RgTexture initializedSrc{};
+        static_cast<void>(unresetGraph.addRasterPass<Empty>(
+            "InitSrc",
+            [&](render::RasterPassBuilder& b, Empty&) {
+                initializedSrc = b.writeColor(0u, goodSrc, rhi::LoadOp::Clear, rhi::StoreOp::Store);
+            },
+            [](render::RasterContext&, const Empty&) {}));
+        bb.post.ldrTonemapped = initializedSrc;
+        const auto okRes = fxaa.addToGraph(unresetGraph, bb, goodDst);
+        REQUIRE(okRes.has_value());
+        CHECK(bb.post.ldrTonemapped == *okRes);
+        CHECK(unresetGraph.compile().has_value());
+    }
+
+    // P0.1: Same FxaaPass instance registered twice in one RenderGraph with distinct high-contrast
+    // inputs and independent outputs, plus reversed order and an unconsumed dead invocation.
+    const std::size_t pixelCount = std::size_t{kWidth} * kHeight;
+    const std::size_t byteSize = pixelCount * 4u;
+
+    auto createImage = [&](rhi::ImageUsage usage) {
+        rhi::ImageDesc d{};
+        d.format = rhi::Format::Rgba8Unorm;
+        d.width = kWidth;
+        d.height = kHeight;
+        d.usage = usage;
+        auto res = dev.images().create(d);
+        REQUIRE(res.has_value());
+        return *res;
+    };
+    auto createBuf = [&](rhi::BufferUsage usage, rhi::MemoryDomain mem) {
+        rhi::BufferDesc d{};
+        d.size = byteSize;
+        d.usage = usage;
+        d.memory = mem;
+        auto res = dev.buffers().create(d);
+        REQUIRE(res.has_value());
+        return *res;
+    };
+
+    const rhi::ImageHandle srcAImg =
+        createImage(rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled);
+    const rhi::ImageHandle srcBImg =
+        createImage(rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled);
+    const rhi::ImageHandle outAImg =
+        createImage(rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc);
+    const rhi::ImageHandle outBImg =
+        createImage(rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc);
+    const rhi::ImageHandle deadImg =
+        createImage(rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc);
+
+    const rhi::BufferHandle stageA =
+        createBuf(rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle stageB =
+        createBuf(rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle rbA =
+        createBuf(rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu);
+    const rhi::BufferHandle rbB =
+        createBuf(rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu);
+
+    std::vector<std::uint8_t> dataA(byteSize, 0u);
+    std::vector<std::uint8_t> dataB(byteSize, 0u);
+    for (std::uint32_t y = 0u; y < kHeight; ++y) {
+        for (std::uint32_t x = 0u; x < kWidth; ++x) {
+            const std::size_t idx = (std::size_t{y} * kWidth + x) * 4u;
+            // Pattern A: sharp diagonal red/white contrast edge.
+            const bool aHigh = (x > y);
+            dataA[idx + 0u] = aHigh ? 250u : 20u;
+            dataA[idx + 1u] = aHigh ? 240u : 10u;
+            dataA[idx + 2u] = aHigh ? 240u : 40u;
+            dataA[idx + 3u] = 255u;
+
+            // Pattern B: sharp horizontal blue/yellow contrast bands.
+            const bool bHigh = (y < kHeight / 2u) ^ ((x % 2u) == 0u);
+            dataB[idx + 0u] = bHigh ? 15u : 245u;
+            dataB[idx + 1u] = bHigh ? 60u : 220u;
+            dataB[idx + 2u] = bHigh ? 250u : 15u;
+            dataB[idx + 3u] = 255u;
+        }
+    }
+    REQUIRE(dev.buffers().write(stageA, 0u, std::as_bytes(std::span{dataA})).has_value());
+    REQUIRE(dev.buffers().write(stageB, 0u, std::as_bytes(std::span{dataB})).has_value());
+
+    auto cmdRes = dev.createCommandContext(rhi::QueueType::Graphics);
+    REQUIRE(cmdRes.has_value());
+    rhi::CommandContext& cmd = **cmdRes;
+
+    core::FrameLinearArena arena(256u * 1024u);
+    render::TransientBindingCache bindingCache;
+
+    // Upload both input patterns once.
+    {
+        auto slot = dev.beginFrame();
+        REQUIRE(slot.has_value());
+        render::RenderGraph graph;
+        graph.reset(arena);
+        const auto rgStageA = graph.importBuffer("StageA", dev.buffers(), stageA);
+        const auto rgStageB = graph.importBuffer("StageB", dev.buffers(), stageB);
+        const auto rgSrcA =
+            graph.importTexture("SrcA", dev.images(), srcAImg, rhi::ImageLayout::ShaderReadOnly);
+        const auto rgSrcB =
+            graph.importTexture("SrcB", dev.images(), srcBImg, rhi::ImageLayout::ShaderReadOnly);
+        struct UploadData {
+            render::RgTransferBuffer sA, sB;
+            render::RgTransferTexture dA, dB;
+        };
+        graph.addTransferPass<UploadData>(
+            "UploadFxaaInputs",
+            [&](render::TransferPassBuilder& b, UploadData& d) {
+                d.sA = b.readBuffer(rgStageA);
+                d.sB = b.readBuffer(rgStageB);
+                d.dA = b.writeTexture(rgSrcA).token;
+                d.dB = b.writeTexture(rgSrcB).token;
+            },
+            [](render::TransferContext& ctx, const UploadData& d) {
+                const rhi::BufferImageCopyRegion reg{
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {kWidth, kHeight, 1u}};
+                ctx.copyBufferToImage(d.sA, d.dA, std::span{&reg, 1u});
+                ctx.copyBufferToImage(d.sB, d.dB, std::span{&reg, 1u});
+            });
+        REQUIRE(graph.compile().has_value());
+        const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+    }
+
+    auto readbackBuffer = [&](rhi::BufferHandle buf) {
+        REQUIRE(dev.buffers().invalidate(buf).has_value());
+        std::vector<std::uint8_t> pixels(byteSize, 0u);
+        REQUIRE(dev.buffers().read(buf, 0u, std::as_writable_bytes(std::span{pixels})).has_value());
+        return pixels;
+    };
+
+    auto addReadbackPass = [&](render::RenderGraph& graph,
+                               const char* passName,
+                               render::RgTexture tex,
+                               render::RgBuffer dstBuf) {
+        struct RbData {
+            render::RgTransferTexture src;
+            render::RgTransferBuffer dst;
+        };
+        graph.addTransferPass<RbData>(
+            passName,
+            [&](render::TransferPassBuilder& b, RbData& d) {
+                d.src = b.readTexture(tex);
+                d.dst = b.writeBuffer(dstBuf).token;
+            },
+            [](render::TransferContext& ctx, const RbData& d) {
+                const rhi::BufferImageCopyRegion reg{
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {kWidth, kHeight, 1u}};
+                ctx.copyImageToBuffer(d.src, d.dst, std::span{&reg, 1u});
+            });
+    };
+
+    auto runSingle = [&](rhi::ImageHandle srcImg, rhi::ImageHandle dstImg, rhi::BufferHandle rb) {
+        arena.reset();
+        auto slot = dev.beginFrame();
+        REQUIRE(slot.has_value());
+        render::RenderGraph graph;
+        graph.reset(arena);
+        const auto rgSrc = graph.importTexture("SingleSrc", dev.images(), srcImg);
+        const auto rgDst = graph.importTexture("SingleDst", dev.images(), dstImg);
+        const auto rgRb = graph.importBuffer(
+            "SingleRb",
+            dev.buffers(),
+            rb,
+            {},
+            render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+        const auto out = fxaa.addToGraph(graph, rgSrc, rgDst, {}, sharedSamplers.slots());
+        REQUIRE(out.has_value());
+        addReadbackPass(graph, "SingleReadback", *out, rgRb);
+        REQUIRE(graph.compile().has_value());
+        const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+        return readbackBuffer(rb);
+    };
+
+    const std::vector<std::uint8_t> refA = runSingle(srcAImg, outAImg, rbA);
+    const std::vector<std::uint8_t> refB = runSingle(srcBImg, outBImg, rbB);
+    REQUIRE(refA != refB);
+
+    auto runDual = [&](bool reverseOrder, bool withDeadCall) {
+        arena.reset();
+        auto slot = dev.beginFrame();
+        REQUIRE(slot.has_value());
+        render::RenderGraph graph;
+        graph.reset(arena);
+        const auto rgSrcA = graph.importTexture("DualSrcA", dev.images(), srcAImg);
+        const auto rgSrcB = graph.importTexture("DualSrcB", dev.images(), srcBImg);
+        const auto rgOutA = graph.importTexture("DualOutA", dev.images(), outAImg);
+        const auto rgOutB = graph.importTexture("DualOutB", dev.images(), outBImg);
+        const auto rgRbA = graph.importBuffer(
+            "DualRbA",
+            dev.buffers(),
+            rbA,
+            {},
+            render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+        const auto rgRbB = graph.importBuffer(
+            "DualRbB",
+            dev.buffers(),
+            rbB,
+            {},
+            render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+        render::RgTexture resA{};
+        render::RgTexture resB{};
+        if (!reverseOrder) {
+            auto a = fxaa.addToGraph(graph, rgSrcA, rgOutA, {}, sharedSamplers.slots());
+            REQUIRE(a.has_value());
+            resA = *a;
+            auto b = fxaa.addToGraph(graph, rgSrcB, rgOutB, {}, sharedSamplers.slots());
+            REQUIRE(b.has_value());
+            resB = *b;
+        } else {
+            auto b = fxaa.addToGraph(graph, rgSrcB, rgOutB, {}, sharedSamplers.slots());
+            REQUIRE(b.has_value());
+            resB = *b;
+            auto a = fxaa.addToGraph(graph, rgSrcA, rgOutA, {}, sharedSamplers.slots());
+            REQUIRE(a.has_value());
+            resA = *a;
+        }
+
+        if (withDeadCall) {
+            render::RgTextureDesc deadDesc{};
+            deadDesc.format = rhi::Format::Rgba8Unorm;
+            deadDesc.width = kWidth;
+            deadDesc.height = kHeight;
+            const auto rgDead = graph.createTexture("DualDeadOut", deadDesc);
+            auto dead = fxaa.addToGraph(graph, rgSrcA, rgDead, {}, sharedSamplers.slots());
+            REQUIRE(dead.has_value());
+        }
+
+        addReadbackPass(graph, "DualReadbackA", resA, rgRbA);
+        addReadbackPass(graph, "DualReadbackB", resB, rgRbB);
+
+        const auto stats = graph.compile();
+        REQUIRE(stats.has_value());
+        if (withDeadCall) {
+            CHECK(stats->culledPasses >= 1u);
+        }
+        const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+        return std::pair{readbackBuffer(rbA), readbackBuffer(rbB)};
+    };
+
+    const auto [dualA, dualB] = runDual(false, true);
+    CHECK(dualA == refA);
+    CHECK(dualB == refB);
+
+    const auto [swapA, swapB] = runDual(true, false);
+    CHECK(swapA == refA);
+    CHECK(swapB == refB);
+
+    REQUIRE(dev.waitIdle().has_value());
+    fxaa.release(dev.binding());
+    sharedSamplers.release(dev.binding());
+    bindingCache.clear(dev.binding());
+    for (const auto img : {srcAImg, srcBImg, outAImg, outBImg, deadImg}) {
+        REQUIRE(dev.images().destroy(img).has_value());
+    }
+    for (const auto buf : {stageA, stageB, rbA, rbB}) {
+        REQUIRE(dev.buffers().destroy(buf).has_value());
+    }
+    harness.closeAndCheckClean();
+}

@@ -40,24 +40,6 @@ FullscreenEffectPass::prepare(PassPrepareContext& ctx, std::optional<rhi::Format
     return {};
 }
 
-void FullscreenEffectPass::addToGraph(RenderGraph& graph, FrameBlackboard& bb) {
-    const SharedSamplerSlots samplers = bb.samplers.valid() ? bb.samplers : m_samplers;
-    const rhi::PipelineHandle pso = m_pipeline;
-    const std::array<float, 4> color = debugColor();
-    struct EmptyData {};
-    static_cast<void>(graph.addRasterPass<EmptyData>(
-        RgName{name()},
-        [this, &bb, color](RasterPassBuilder& builder, EmptyData&) {
-            builder.setDebugColor(color);
-            FullscreenPassSetup setupHelper(builder);
-            this->setup(setupHelper, bb);
-        },
-        [this, pso, samplers](RasterContext& ctx, const EmptyData&) {
-            FullscreenPassExec execHelper(ctx, pso, samplers);
-            this->execute(execHelper);
-        }));
-}
-
 std::expected<void, core::Error> ComputeEffectPass::prepare(PassPrepareContext& ctx) {
     if (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid()) {
         m_samplers = *ctx.sharedSamplers();
@@ -80,24 +62,6 @@ std::expected<void, core::Error> ComputeEffectPass::prepare(PassPrepareContext& 
     }
     m_pipeline = *pso;
     return {};
-}
-
-void ComputeEffectPass::addToGraph(RenderGraph& graph, FrameBlackboard& bb) {
-    const SharedSamplerSlots samplers = bb.samplers.valid() ? bb.samplers : m_samplers;
-    const rhi::PipelineHandle pso = m_pipeline;
-    const std::array<float, 4> color = debugColor();
-    struct EmptyData {};
-    static_cast<void>(graph.addComputePass<EmptyData>(
-        RgName{name()},
-        [this, &bb, color](ComputePassBuilder& builder, EmptyData&) {
-            builder.setDebugColor(color);
-            ComputePassSetup setupHelper(builder);
-            this->setup(setupHelper, bb);
-        },
-        [this, pso, samplers](ComputeContext& ctx, const EmptyData&) {
-            ComputePassExec execHelper(ctx, pso, samplers);
-            this->execute(execHelper);
-        }));
 }
 
 } // namespace ar::render

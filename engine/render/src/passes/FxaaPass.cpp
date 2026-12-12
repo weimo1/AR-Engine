@@ -39,35 +39,79 @@ std::expected<void, core::Error> FxaaPass::prepare(
     return FullscreenEffectPass::prepare(ctx, outputFormat);
 }
 
-void FxaaPass::setup(FullscreenPassSetup& s, FrameBlackboard& bb) {
-    m_ldrSource = s.read(bb.post.ldrTonemapped);
-    s.writeColor(m_outputTarget);
-}
+namespace {
 
-void FxaaPass::execute(FullscreenPassExec& ctx) {
+struct FxaaPassData {
+    TextureInput ldrSource{};
+    std::uint32_t samplerSlot = 0u;
+    FxaaSettings settings{};
+};
+
+void recordFxaa(FullscreenPassExec& ctx, const FxaaPassData& data) {
     const rhi::Extent2D ext = ctx.extent();
     gpu::RenderFxaaPushParams push{};
-    push.sourceSlot = ctx.id(m_ldrSource);
-    push.samplerSlot = m_samplerSlotOverride != 0u ? m_samplerSlotOverride : ctx.linearSampler();
+    push.sourceSlot = ctx.id(data.ldrSource);
+    push.samplerSlot = data.samplerSlot != 0u ? data.samplerSlot : ctx.linearSampler();
     push.outputWidth = ext.width;
     push.outputHeight = ext.height;
-    push.contrastThreshold = 0.0312F;
-    push.relativeThreshold = 0.125F;
-    push.subpixelQuality = 0.75F;
+    push.contrastThreshold = data.settings.contrastThreshold;
+    push.relativeThreshold = data.settings.relativeThreshold;
+    push.subpixelQuality = data.settings.subpixelQuality;
     ctx.drawFullscreen(push);
 }
 
-RgTexture FxaaPass::addToGraph(RenderGraph& graph, FrameBlackboard& bb, RgTexture outputTarget) {
-    m_outputTarget = outputTarget;
-    FullscreenEffectPass::addToGraph(graph, bb);
-    bb.post.ldrTonemapped = m_outputTarget;
-    return m_outputTarget;
+} // namespace
+
+std::expected<RgTexture, core::Error> FxaaPass::addToGraph(
+    RenderGraph& graph,
+    RgTexture ldrSource,
+    RgTexture outputTarget,
+    FxaaSettings settings,
+    const SharedSamplerSlots& frameSamplers) const {
+    const std::uint32_t resolvedSampler =
+        m_samplerSlotOverride != 0u
+            ? m_samplerSlotOverride
+            : (frameSamplers.valid() ? frameSamplers.linearClamp : preparedSamplers().linearClamp);
+    if (resolvedSampler == 0u) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "FxaaPass requires a valid linear sampler slot"});
+    }
+
+    RgTexture candidateOut = outputTarget;
+    auto passId = addPass<FxaaPassData>(
+        graph,
+        frameSamplers,
+        [&](FullscreenPassSetup& s, FxaaPassData& data) {
+            data.ldrSource = s.read(ldrSource);
+            data.samplerSlot = resolvedSampler;
+            data.settings = settings;
+            s.writeColor(candidateOut);
+        },
+        recordFxaa);
+    if (!passId) {
+        return std::unexpected(std::move(passId.error()));
+    }
+    if (!candidateOut.valid()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "FxaaPass failed to produce a valid output texture version"});
+    }
+    return candidateOut;
 }
 
-RgTexture FxaaPass::addToGraph(RenderGraph& graph, RgTexture ldrSource, RgTexture outputTarget) {
-    FrameBlackboard bb{};
-    bb.post.ldrTonemapped = ldrSource;
-    return addToGraph(graph, bb, outputTarget);
+std::expected<RgTexture, core::Error> FxaaPass::addToGraph(
+    RenderGraph& graph, FrameBlackboard& bb, RgTexture outputTarget, FxaaSettings settings) const {
+    auto out = addToGraph(graph, bb.post.ldrTonemapped, outputTarget, settings, bb.samplers);
+    if (!out) {
+        return std::unexpected(std::move(out.error()));
+    }
+    bb.post.ldrTonemapped = *out;
+    return *out;
 }
 
 void FxaaPass::release(rhi::BindingSystem& binding) noexcept {

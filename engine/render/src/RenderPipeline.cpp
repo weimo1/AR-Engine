@@ -265,9 +265,19 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         ldrDesc.samples = rhi::SampleCount::Count1;
         const RgTexture displayLdr = graph.createTexture("PostProcess.DisplayLdr", ldrDesc);
         static_cast<void>(formatOut.display.addToGraph(graph, view, bb, displayLdr));
-        result.color = formatOut.fxaa.addToGraph(graph, bb, output);
+        if (graph.hasSetupError()) {
+            return std::unexpected(*graph.setupError());
+        }
+        auto fxaaOut = formatOut.fxaa.addToGraph(graph, bb, output);
+        if (!fxaaOut) {
+            return std::unexpected(std::move(fxaaOut.error()));
+        }
+        result.color = *fxaaOut;
     } else {
         result.color = formatOut.display.addToGraph(graph, view, bb, output);
+        if (graph.hasSetupError()) {
+            return std::unexpected(*graph.setupError());
+        }
     }
     // Stage 9: Editor/UI overlay.
     if (view.config.enableOverlay) {

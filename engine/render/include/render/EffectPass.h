@@ -4,7 +4,10 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 #include "core/Error.h"
 #include "render/PassContext.h"
@@ -133,9 +136,9 @@ private:
     SharedSamplerSlots m_samplers{};
 };
 
-// Flower/UE-style base class for fullscreen raster effects (GTAO, blur, post-processing).
-// Subclasses override name(), fragmentShader(), outputFormat(), setup(), and execute() with zero
-// nested lambdas or manual Vulkan/barrier boilerplate.
+// Flower/UE-style base class for fullscreen raster effects (FXAA, GTAO, blur, post-processing).
+// Owns persistent prepared PSO/format/samplers; per-invocation PassData is owned by RenderGraph
+// via addPass<PassData>() so one effect instance can safely register multiple times in one graph.
 class FullscreenEffectPass {
 public:
     virtual ~FullscreenEffectPass() = default;
@@ -153,20 +156,76 @@ public:
     [[nodiscard]] std::expected<void, core::Error>
     prepare(PassPrepareContext& ctx, std::optional<rhi::Format> formatOverride = std::nullopt);
 
-    void addToGraph(RenderGraph& graph, FrameBlackboard& bb);
-
     void release() noexcept {
         m_pipeline = {};
         m_preparedFormat = rhi::Format::Undefined;
+        m_samplers = {};
     }
 
     [[nodiscard]] bool prepared() const noexcept {
         return m_pipeline.valid();
     }
+    [[nodiscard]] rhi::PipelineHandle pipeline() const noexcept {
+        return m_pipeline;
+    }
+    [[nodiscard]] rhi::Format preparedFormat() const noexcept {
+        return m_preparedFormat;
+    }
+    [[nodiscard]] const SharedSamplerSlots& preparedSamplers() const noexcept {
+        return m_samplers;
+    }
 
 protected:
-    virtual void setup(FullscreenPassSetup& s, FrameBlackboard& bb) = 0;
-    virtual void execute(FullscreenPassExec& ctx) = 0;
+    template <typename PassData, typename SetupFn, typename RecordFn>
+        requires std::is_default_constructible_v<PassData> &&
+                 std::is_invocable_v<SetupFn&, FullscreenPassSetup&, PassData&> &&
+                 std::is_invocable_v<RecordFn&, FullscreenPassExec&, const PassData&>
+    [[nodiscard]] std::expected<std::uint16_t, core::Error> addPass(
+        RenderGraph& graph,
+        const SharedSamplerSlots& frameSamplers,
+        SetupFn&& setupFn,
+        RecordFn&& recordFn) const {
+        if (!prepared()) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidState,
+                    core::ErrorStage::Validation,
+                    std::string(name()) + " requires successful prepare before addToGraph"});
+        }
+        if (graph.hasSetupError()) {
+            return std::unexpected(*graph.setupError());
+        }
+
+        const rhi::PipelineHandle pso = m_pipeline;
+        const SharedSamplerSlots samplers = frameSamplers.valid() ? frameSamplers : m_samplers;
+        const std::array<float, 4> color = debugColor();
+        auto recordCallback = std::forward<RecordFn>(recordFn);
+
+        const std::uint16_t passId = graph.addRasterPass<PassData>(
+            RgName{name()},
+            [&setupFn, color](RasterPassBuilder& builder, PassData& data) {
+                builder.setDebugColor(color);
+                FullscreenPassSetup setupHelper(builder);
+                setupFn(setupHelper, data);
+            },
+            [pso, samplers, record = std::move(recordCallback)](
+                RasterContext& ctx, const PassData& data) {
+                FullscreenPassExec execHelper(ctx, pso, samplers);
+                record(execHelper, data);
+            });
+
+        if (graph.hasSetupError()) {
+            return std::unexpected(*graph.setupError());
+        }
+        if (passId == kInvalidRgResourceId) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidState,
+                    core::ErrorStage::Validation,
+                    std::string(name()) + " failed to register raster pass in RenderGraph"});
+        }
+        return passId;
+    }
 
 private:
     rhi::PipelineHandle m_pipeline{};
@@ -277,6 +336,8 @@ private:
 };
 
 // Flower/UE-style base class for compute shader passes (HZB pyramid, compute AO, GPU culling).
+// Owns persistent prepared PSO/samplers; per-invocation PassData is owned by RenderGraph via
+// addPass<PassData>() so one effect instance can safely register multiple times in one graph.
 class ComputeEffectPass {
 public:
     virtual ~ComputeEffectPass() = default;
@@ -289,19 +350,72 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
 
-    void addToGraph(RenderGraph& graph, FrameBlackboard& bb);
-
     void release() noexcept {
         m_pipeline = {};
+        m_samplers = {};
     }
 
     [[nodiscard]] bool prepared() const noexcept {
         return m_pipeline.valid();
     }
+    [[nodiscard]] rhi::PipelineHandle pipeline() const noexcept {
+        return m_pipeline;
+    }
+    [[nodiscard]] const SharedSamplerSlots& preparedSamplers() const noexcept {
+        return m_samplers;
+    }
 
 protected:
-    virtual void setup(ComputePassSetup& s, FrameBlackboard& bb) = 0;
-    virtual void execute(ComputePassExec& ctx) = 0;
+    template <typename PassData, typename SetupFn, typename RecordFn>
+        requires std::is_default_constructible_v<PassData> &&
+                 std::is_invocable_v<SetupFn&, ComputePassSetup&, PassData&> &&
+                 std::is_invocable_v<RecordFn&, ComputePassExec&, const PassData&>
+    [[nodiscard]] std::expected<std::uint16_t, core::Error> addPass(
+        RenderGraph& graph,
+        const SharedSamplerSlots& frameSamplers,
+        SetupFn&& setupFn,
+        RecordFn&& recordFn) const {
+        if (!prepared()) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidState,
+                    core::ErrorStage::Validation,
+                    std::string(name()) + " requires successful prepare before addToGraph"});
+        }
+        if (graph.hasSetupError()) {
+            return std::unexpected(*graph.setupError());
+        }
+
+        const rhi::PipelineHandle pso = m_pipeline;
+        const SharedSamplerSlots samplers = frameSamplers.valid() ? frameSamplers : m_samplers;
+        const std::array<float, 4> color = debugColor();
+        auto recordCallback = std::forward<RecordFn>(recordFn);
+
+        const std::uint16_t passId = graph.addComputePass<PassData>(
+            RgName{name()},
+            [&setupFn, color](ComputePassBuilder& builder, PassData& data) {
+                builder.setDebugColor(color);
+                ComputePassSetup setupHelper(builder);
+                setupFn(setupHelper, data);
+            },
+            [pso, samplers, record = std::move(recordCallback)](
+                ComputeContext& ctx, const PassData& data) {
+                ComputePassExec execHelper(ctx, pso, samplers);
+                record(execHelper, data);
+            });
+
+        if (graph.hasSetupError()) {
+            return std::unexpected(*graph.setupError());
+        }
+        if (passId == kInvalidRgResourceId) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidState,
+                    core::ErrorStage::Validation,
+                    std::string(name()) + " failed to register compute pass in RenderGraph"});
+        }
+        return passId;
+    }
 
 private:
     rhi::PipelineHandle m_pipeline{};

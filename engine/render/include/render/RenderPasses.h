@@ -78,8 +78,15 @@ private:
     std::uint32_t m_linearSamplerSlot = 0u;
 };
 
+struct FxaaSettings {
+    float contrastThreshold = 0.0312F;
+    float relativeThreshold = 0.125F;
+    float subpixelQuality = 0.75F;
+};
+
 // Autonomous LDR FXAA 3.11 edge antialiasing pass executed after DisplayPass and before OverlayPass
-// so UI text remains crisp.
+// so UI text remains crisp. Stateless per invocation: one instance may register multiple times in
+// the same RenderGraph with independent inputs, outputs, and settings.
 class FxaaPass final : public FullscreenEffectPass {
 public:
     FxaaPass() = default;
@@ -106,11 +113,18 @@ public:
         rhi::Format outputFormat,
         std::optional<std::uint32_t> sharedLinearSamplerSlot = std::nullopt);
 
-    [[nodiscard]] RgTexture
-    addToGraph(RenderGraph& graph, FrameBlackboard& bb, RgTexture outputTarget);
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        RgTexture ldrSource,
+        RgTexture outputTarget,
+        FxaaSettings settings = {},
+        const SharedSamplerSlots& frameSamplers = {}) const;
 
-    [[nodiscard]] RgTexture
-    addToGraph(RenderGraph& graph, RgTexture ldrSource, RgTexture outputTarget);
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        FrameBlackboard& bb,
+        RgTexture outputTarget,
+        FxaaSettings settings = {}) const;
 
     void release(rhi::BindingSystem& binding) noexcept;
 
@@ -118,16 +132,10 @@ public:
         return prepared();
     }
 
-protected:
-    void setup(FullscreenPassSetup& s, FrameBlackboard& bb) override;
-    void execute(FullscreenPassExec& ctx) override;
-
 private:
     rhi::Format m_format = rhi::Format::Undefined;
     rhi::BindlessHandle m_ownedSampler{};
     std::uint32_t m_samplerSlotOverride = 0u;
-    TextureInput m_ldrSource{};
-    RgTexture m_outputTarget{};
 };
 
 // Autonomous HDR->FilmACES->sRGB & 8-channel DebugView pass.

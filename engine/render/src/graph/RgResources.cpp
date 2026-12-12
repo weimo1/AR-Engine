@@ -276,6 +276,15 @@ std::uint32_t RenderGraph::generation() const noexcept {
     return m_state->graphGen;
 }
 
+bool RenderGraph::hasSetupError() const noexcept {
+    return m_state != nullptr && m_state->setupError.has_value();
+}
+
+const std::optional<core::Error>& RenderGraph::setupError() const noexcept {
+    static const std::optional<core::Error> kNoError{};
+    return m_state != nullptr ? m_state->setupError : kNoError;
+}
+
 std::optional<std::uint64_t> RenderGraph::bufferSize(RgBuffer buffer) const noexcept {
     if (!m_state || !m_state->isValidBuffer(buffer)) {
         return std::nullopt;

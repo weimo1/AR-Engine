@@ -122,6 +122,8 @@ public:
     void clear() noexcept;
 
     [[nodiscard]] std::uint32_t generation() const noexcept;
+    [[nodiscard]] bool hasSetupError() const noexcept;
+    [[nodiscard]] const std::optional<core::Error>& setupError() const noexcept;
 
     // Metadata for input-range validation without exposing a physical resource or access token.
     [[nodiscard]] std::optional<std::uint64_t> bufferSize(RgBuffer buffer) const noexcept;
