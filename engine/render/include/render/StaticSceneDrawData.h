@@ -76,6 +76,7 @@ struct StaticDrawMaterial {
     std::array<float, 3> emissiveFactor{0.F, 0.F, 0.F};
     float normalScale = 1.F;
     float occlusionStrength = 1.F;
+    AlphaMode alphaMode = AlphaMode::Opaque;
     float alphaCutoff = 0.5F;
     std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
     std::uint32_t flags = 0u;

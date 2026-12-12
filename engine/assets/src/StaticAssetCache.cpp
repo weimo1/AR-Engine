@@ -342,9 +342,19 @@ bool sameUvTransform(const std::array<float, 4>& a, const std::array<float, 4>& 
 
 std::expected<void, AssetError>
 readFactors(OpaqueMaterial& target, const fastgltf::Material& material, const fs::path& model) {
-    if (material.alphaMode != fastgltf::AlphaMode::Opaque) {
+    switch (material.alphaMode) {
+    case fastgltf::AlphaMode::Opaque:
+        target.alphaMode = AlphaMode::Opaque;
+        break;
+    case fastgltf::AlphaMode::Mask:
+        target.alphaMode = AlphaMode::Mask;
+        break;
+    case fastgltf::AlphaMode::Blend:
+    default:
         return failure(
-            AssetStage::Material, model, "static PBR material requires opaque alpha mode");
+            AssetStage::Material,
+            model,
+            "static PBR material supports opaque and mask alpha modes");
     }
     const auto& pbr = material.pbrData;
     const auto validUnit = [](fastgltf::num value) {
@@ -403,10 +413,11 @@ readFactors(OpaqueMaterial& target, const fastgltf::Material& material, const fs
         target.occlusionStrength = strength;
     }
     target.doubleSided = material.doubleSided;
-    if (std::isfinite(material.alphaCutoff) && material.alphaCutoff >= 0.F &&
-        material.alphaCutoff <= 1.F) {
-        target.alphaCutoff = static_cast<float>(material.alphaCutoff);
+    const float alphaCutoff = static_cast<float>(material.alphaCutoff);
+    if (!std::isfinite(alphaCutoff) || alphaCutoff < 0.F) {
+        return failure(AssetStage::Material, model, "alphaCutoff must be finite and non-negative");
     }
+    target.alphaCutoff = alphaCutoff;
     return {};
 }
 

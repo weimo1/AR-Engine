@@ -6,13 +6,14 @@
 #include "render/ViewPreparation.h"
 namespace ar::render {
 struct SceneGeometryViews {
-    SceneGeometryInputs main{}, casters{};
+    SceneGeometryInputs main{}, casters{}, maskCasters{};
 };
 // Frozen capture/culling metadata, independent of later edits and frame-slot reuse.
 class WorldSceneSnapshot {
 public:
     ~WorldSceneSnapshot();
     [[nodiscard]] std::span<const gpu::InstanceGpu> instances(bool casters = false) const noexcept;
+    [[nodiscard]] std::span<const gpu::InstanceGpu> maskShadowInstances() const noexcept;
     [[nodiscard]] std::span<const std::uint64_t> objectIds() const noexcept;
 
 private:
@@ -27,7 +28,8 @@ struct WorldFrame {
     std::uint32_t slot = 0;
     std::shared_ptr<const WorldSceneSnapshot> scene;
     std::shared_ptr<const EnvironmentResources> environment;
-    rhi::BufferHandle mainInstances{}, shadowInstances{}, materials{}, light{};
+    rhi::BufferHandle mainInstances{}, shadowInstances{}, maskShadowInstances{}, materials{},
+        light{};
     rhi::SyncPoint ready{};
     WorldUploadStats uploaded{};
     // Borrowed buffer handles until this slot is reused. Build/submit before cancel/onSubmitted.
@@ -36,7 +38,8 @@ struct WorldFrame {
         rhi::Device&,
         std::span<const SceneDrawCommand> mainDraws,
         std::span<const SceneDrawCommand> shadowDraws,
-        std::uint32_t capacity) const;
+        std::uint32_t capacity,
+        std::span<const SceneDrawCommand> maskShadowDraws = {}) const;
 };
 // CPU candidate publication plus a shared per-slot GPU world. Device outlives every world/frame.
 // Owner thread; one active prepared frame across all candidate branches at a time.
@@ -54,6 +57,7 @@ public:
     [[nodiscard]] bool hasScene() const noexcept;
     [[nodiscard]] std::shared_ptr<const WorldSceneSnapshot> snapshot() const noexcept;
     [[nodiscard]] std::span<const gpu::InstanceGpu> instances(bool casters = false) const noexcept;
+    [[nodiscard]] std::span<const gpu::InstanceGpu> maskShadowInstances() const noexcept;
     [[nodiscard]] std::span<const std::uint64_t> objectIds() const noexcept;
     [[nodiscard]] std::optional<RenderInstanceHandle> findInstance(std::uint64_t) const;
     [[nodiscard]] WorldUploadStats candidateUploads() const noexcept;

@@ -134,9 +134,11 @@ struct Renderer::Impl {
         rhi::BufferHandle frame{}, shadow{};
         CpuIndirectBuffers mainIndirect;
         CpuIndirectBuffers shadowIndirect;
+        CpuIndirectBuffers shadowMaskIndirect;
 
         explicit ViewBuffers(rhi::Device& owner)
-            : device(owner), mainIndirect(owner), shadowIndirect(owner) {}
+            : device(owner), mainIndirect(owner), shadowIndirect(owner), shadowMaskIndirect(owner) {
+        }
         ~ViewBuffers() {
             if (frame.valid()) {
                 static_cast<void>(device.buffers().destroy(frame));
@@ -366,6 +368,16 @@ Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
                     buffers.shadowIndirect,
                     "CpuShadowIndirectCommands",
                     "CpuShadowIndirectCounts");
+                !ok) {
+                return std::unexpected(ok.error());
+            }
+        }
+        if (inputs.shadowMaskCasters && inputs.shadowMaskCasters->instanceCount != 0u) {
+            if (auto ok = uploadCpuIndirect(
+                    *inputs.shadowMaskCasters,
+                    buffers.shadowMaskIndirect,
+                    "CpuShadowMaskIndirectCommands",
+                    "CpuShadowMaskIndirectCounts");
                 !ok) {
                 return std::unexpected(ok.error());
             }

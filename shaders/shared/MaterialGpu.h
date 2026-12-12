@@ -6,6 +6,10 @@
 
 AR_SHARED_NAMESPACE_BEGIN
 
+AR_GPU_CONST(ar_uint, kAlphaModeOpaque, 0u);
+AR_GPU_CONST(ar_uint, kAlphaModeMask, 1u);
+AR_GPU_CONST(ar_uint, kAlphaModeBlend, 2u);
+
 AR_GPU_STRUCT(MaterialGpu) {
     ar_vec4 baseColorFactor;              // offset 0
     ar_vec4 emissiveFactorAndNormalScale; // offset 16 (xyz = linear emissive, w = normalScale)

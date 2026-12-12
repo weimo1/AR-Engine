@@ -688,6 +688,7 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     enabled13.dynamicRendering = VK_TRUE;
     enabled13.synchronization2 = VK_TRUE;
+    enabled13.shaderDemoteToHelperInvocation = sel.features13.shaderDemoteToHelperInvocation;
     enabled13.pNext = &enabled12;
 
     VkPhysicalDeviceMaintenance5Features enabledMaint5{

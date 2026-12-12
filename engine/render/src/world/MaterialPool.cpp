@@ -38,12 +38,14 @@ struct MaterialRecord {
 bool valid(const StaticDrawMaterial& m) {
     auto finite = [](float x) { return std::isfinite(x); };
     auto unit = [](float x) { return std::isfinite(x) && x >= 0 && x <= 1; };
-    return m.source && std::ranges::all_of(m.baseColorFactor, unit) &&
+    const bool validAlphaMode =
+        (m.alphaMode == AlphaMode::Opaque || m.alphaMode == AlphaMode::Mask);
+    return m.source && validAlphaMode && std::ranges::all_of(m.baseColorFactor, unit) &&
            std::ranges::all_of(
                m.emissiveFactor, [](float x) { return std::isfinite(x) && x >= 0; }) &&
            unit(m.metallicFactor) && unit(m.roughnessFactor) && unit(m.occlusionStrength) &&
-           unit(m.alphaCutoff) && finite(m.normalScale) && m.normalScale >= 0 &&
-           std::ranges::all_of(m.uvScaleOffset, finite);
+           finite(m.alphaCutoff) && m.alphaCutoff >= 0.F && finite(m.normalScale) &&
+           m.normalScale >= 0 && std::ranges::all_of(m.uvScaleOffset, finite);
 }
 struct TextureKey {
     const assets::StaticMesh* source;

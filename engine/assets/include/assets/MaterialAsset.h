@@ -3,6 +3,7 @@
 #include <array>
 #include <optional>
 
+#include "assets/AssetTypes.h"
 #include "assets/TextureAsset.h"
 
 namespace ar::assets {
@@ -22,6 +23,7 @@ struct MaterialAsset {
     float occlusionStrength = 1.F;
     bool doubleSided = false;
     std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
+    AlphaMode alphaMode = AlphaMode::Opaque;
     float alphaCutoff = 0.5F;
 };
 } // namespace ar::assets

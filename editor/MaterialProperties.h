@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -20,6 +21,8 @@ enum class MaterialField {
     NormalScale,
     OcclusionStrength,
     DoubleSided,
+    AlphaMode,
+    AlphaCutoff,
     UvScale,
     UvOffset,
 };
@@ -29,6 +32,7 @@ enum class PropertyWidgetKind {
     ColorRgbHdr,
     FloatSlider,
     BoolCheckbox,
+    AlphaModeCombo,
     Vec2Drag,
 };
 
@@ -47,7 +51,7 @@ struct MaterialPropertyDesc {
 
 // Complete fixed C++23 property table driving the Material Inspector.
 // Preserves the confirmed interactive roughness range [0.04, 1.0].
-inline constexpr std::array<MaterialPropertyDesc, 9> kMaterialProperties{{
+inline constexpr std::array<MaterialPropertyDesc, 11> kMaterialProperties{{
     MaterialPropertyDesc{
         MaterialField::BaseColor,
         "base_color",
@@ -126,6 +130,28 @@ inline constexpr std::array<MaterialPropertyDesc, 9> kMaterialProperties{{
         1.F,
     },
     MaterialPropertyDesc{
+        MaterialField::AlphaMode,
+        "alpha_mode",
+        "Alpha Mode",
+        PropertyWidgetKind::AlphaModeCombo,
+        0.F,
+        1.F,
+        1.F,
+        0.F,
+        1.F,
+    },
+    MaterialPropertyDesc{
+        MaterialField::AlphaCutoff,
+        "alpha_cutoff",
+        "Alpha Cutoff",
+        PropertyWidgetKind::FloatSlider,
+        0.F,
+        1.F,
+        0.01F,
+        0.F,
+        std::numeric_limits<float>::max(),
+    },
+    MaterialPropertyDesc{
         MaterialField::UvScale,
         "uv_scale",
         "UV Scale",
@@ -149,8 +175,13 @@ inline constexpr std::array<MaterialPropertyDesc, 9> kMaterialProperties{{
     },
 }};
 
-using MaterialFieldValue =
-    std::variant<bool, float, std::array<float, 2>, std::array<float, 3>, std::array<float, 4>>;
+using MaterialFieldValue = std::variant<
+    bool,
+    float,
+    scene::AlphaMode,
+    std::array<float, 2>,
+    std::array<float, 3>,
+    std::array<float, 4>>;
 
 [[nodiscard]] constexpr const MaterialPropertyDesc*
 findMaterialPropertyDesc(MaterialField field) noexcept {
@@ -179,6 +210,10 @@ readMaterialField(const runtime::MaterialParameters& params, MaterialField field
         return params.occlusionStrength;
     case MaterialField::DoubleSided:
         return params.doubleSided;
+    case MaterialField::AlphaMode:
+        return params.alphaMode;
+    case MaterialField::AlphaCutoff:
+        return params.alphaCutoff;
     case MaterialField::UvScale:
         return std::array<float, 2>{params.uvScaleOffset[0], params.uvScaleOffset[1]};
     case MaterialField::UvOffset:
@@ -227,6 +262,16 @@ readMaterialField(const runtime::MaterialParameters& params, MaterialField field
             params.doubleSided = *flag;
         }
         break;
+    case MaterialField::AlphaMode:
+        if (const auto* mode = std::get_if<scene::AlphaMode>(&value)) {
+            params.alphaMode = *mode;
+        }
+        break;
+    case MaterialField::AlphaCutoff:
+        if (const auto* scalar = std::get_if<float>(&value)) {
+            params.alphaCutoff = *scalar;
+        }
+        break;
     case MaterialField::UvScale:
         if (const auto* v2 = std::get_if<std::array<float, 2>>(&value)) {
             params.uvScaleOffset[0] = (*v2)[0];
@@ -254,6 +299,9 @@ materialFieldEquals(const MaterialFieldValue& a, const MaterialFieldValue& b) no
     }
     if (const auto* fa = std::get_if<float>(&a)) {
         return std::abs(*fa - std::get<float>(b)) <= kEps;
+    }
+    if (const auto* ma = std::get_if<scene::AlphaMode>(&a)) {
+        return *ma == std::get<scene::AlphaMode>(b);
     }
     if (const auto* v2a = std::get_if<std::array<float, 2>>(&a)) {
         const auto& v2b = std::get<std::array<float, 2>>(b);
@@ -297,12 +345,18 @@ validateMaterialFieldValue(MaterialField field, const MaterialFieldValue& value)
     case MaterialField::Metallic:
     case MaterialField::Roughness:
     case MaterialField::NormalScale:
-    case MaterialField::OcclusionStrength: {
+    case MaterialField::OcclusionStrength:
+    case MaterialField::AlphaCutoff: {
         const auto* scalar = std::get_if<float>(&value);
         return scalar != nullptr && inRange(*scalar);
     }
     case MaterialField::DoubleSided:
         return std::holds_alternative<bool>(value);
+    case MaterialField::AlphaMode: {
+        const auto* mode = std::get_if<scene::AlphaMode>(&value);
+        return mode != nullptr &&
+               (*mode == scene::AlphaMode::Opaque || *mode == scene::AlphaMode::Mask);
+    }
     case MaterialField::UvScale: {
         const auto* v2 = std::get_if<std::array<float, 2>>(&value);
         return v2 != nullptr && std::ranges::all_of(*v2, inRange) && std::abs((*v2)[0]) > 1e-6F &&

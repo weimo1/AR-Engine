@@ -1347,6 +1347,26 @@ TEST_CASE(
         CHECK_FALSE(
             ar::app::validateMaterialFieldValue(
                 MaterialField::BaseColor, std::array<float, 4>{-0.1F, 0.4F, 0.6F, 1.F}));
+        const auto* alphaModeDesc = ar::app::findMaterialPropertyDesc(MaterialField::AlphaMode);
+        const auto* alphaCutoffDesc = ar::app::findMaterialPropertyDesc(MaterialField::AlphaCutoff);
+        REQUIRE(alphaModeDesc != nullptr);
+        REQUIRE(alphaCutoffDesc != nullptr);
+        CHECK(
+            ar::app::validateMaterialFieldValue(
+                MaterialField::AlphaMode, ar::scene::AlphaMode::Opaque));
+        CHECK(
+            ar::app::validateMaterialFieldValue(
+                MaterialField::AlphaMode, ar::scene::AlphaMode::Mask));
+        CHECK_FALSE(
+            ar::app::validateMaterialFieldValue(
+                MaterialField::AlphaMode, ar::scene::AlphaMode::Blend));
+        CHECK(ar::app::validateMaterialFieldValue(MaterialField::AlphaCutoff, 0.0F));
+        CHECK(ar::app::validateMaterialFieldValue(MaterialField::AlphaCutoff, 0.5F));
+        CHECK(ar::app::validateMaterialFieldValue(MaterialField::AlphaCutoff, 1.25F));
+        CHECK_FALSE(ar::app::validateMaterialFieldValue(MaterialField::AlphaCutoff, -0.01F));
+        CHECK_FALSE(
+            ar::app::validateMaterialFieldValue(
+                MaterialField::AlphaCutoff, std::numeric_limits<float>::quiet_NaN()));
     }
 
     const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
@@ -1446,6 +1466,119 @@ TEST_CASE(
         reopened.findNodeMaterial(kPillarA)->parameters.baseColorFactor == params.baseColorFactor);
     CHECK(reopened.findNodeMaterial(kPillarA)->parameters.roughnessFactor == Catch::Approx(0.77F));
     CHECK(reopened.findNodeMaterial(kPillarB)->parameters.roughnessFactor == Catch::Approx(0.8F));
+
+    // T108: AlphaMode Opaque/Mask toggle, alphaCutoff preview/commit, castShadows toggle,
+    // undo/redo, and save/reopen persistence.
+    {
+        const auto matBefore = *session.findNodeMaterial(kPillarB);
+        REQUIRE(matBefore.parameters.alphaMode == ar::scene::AlphaMode::Opaque);
+        REQUIRE(matBefore.parameters.alphaCutoff == Catch::Approx(0.5F));
+
+        auto maskParams = matBefore.parameters;
+        maskParams.alphaMode = ar::scene::AlphaMode::Mask;
+        history.enqueue(
+            std::make_unique<ar::app::MaterialEditCmd>(
+                matBefore.sceneGeneration,
+                kPillarB,
+                matBefore.materialId,
+                MaterialEditScope::SharedMaterial,
+                matBefore.parameters,
+                maskParams,
+                "Alpha Mode",
+                false));
+        flush();
+        CHECK(
+            session.findNodeMaterial(kPillarB)->parameters.alphaMode == ar::scene::AlphaMode::Mask);
+        // kPillarA is an instance override, so its mode remains Opaque while shared kPillarB is
+        // Mask.
+        CHECK(
+            session.findNodeMaterial(kPillarA)->parameters.alphaMode ==
+            ar::scene::AlphaMode::Opaque);
+
+        const auto afterMode = *session.findNodeMaterial(kPillarB);
+        for (float cutoff : {0.25F, 0.65F}) {
+            auto next = afterMode.parameters;
+            next.alphaCutoff = cutoff;
+            history.updatePreview(
+                ar::app::makeMaterialPreview(
+                    afterMode,
+                    MaterialEditScope::SharedMaterial,
+                    next,
+                    "alpha_cutoff",
+                    "Alpha Cutoff"));
+            flush();
+        }
+        history.requestCommitPreview();
+        flush();
+        CHECK(session.findNodeMaterial(kPillarB)->parameters.alphaCutoff == Catch::Approx(0.65F));
+
+        // Invalid cutoff / Blend mode rejected by session validation without mutating live state.
+        ar::runtime::MaterialEditRequest invalidReq{};
+        invalidReq.sceneGeneration = session.sceneGeneration();
+        invalidReq.objectId = kPillarB;
+        invalidReq.scope = MaterialEditScope::SharedMaterial;
+        invalidReq.parameters = session.findNodeMaterial(kPillarB)->parameters;
+        invalidReq.parameters.alphaCutoff = -0.2F;
+        CHECK_FALSE(session.updateNodeMaterial(invalidReq).has_value());
+        invalidReq.parameters.alphaCutoff = 0.65F;
+        invalidReq.parameters.alphaMode = ar::scene::AlphaMode::Blend;
+        CHECK_FALSE(session.updateNodeMaterial(invalidReq).has_value());
+        CHECK(
+            session.findNodeMaterial(kPillarB)->parameters.alphaMode == ar::scene::AlphaMode::Mask);
+        CHECK(session.findNodeMaterial(kPillarB)->parameters.alphaCutoff == Catch::Approx(0.65F));
+
+        // Toggle castShadows on kPillarB and undo/redo both castShadows and cutoff/mode.
+        const auto nodeBeforeVis = *session.findSceneNode(kPillarB);
+        REQUIRE(nodeBeforeVis.castShadows);
+        history.enqueue(
+            std::make_unique<ar::app::VisibilityEditCmd>(
+                session.sceneGeneration(),
+                kPillarB,
+                nodeBeforeVis.visible,
+                true,
+                nodeBeforeVis.visible,
+                false));
+        flush();
+        CHECK_FALSE(session.findSceneNode(kPillarB)->castShadows);
+        CHECK(session.findSceneNode(kPillarA)->castShadows);
+
+        history.requestUndo(); // undo castShadows
+        flush();
+        CHECK(session.findSceneNode(kPillarB)->castShadows);
+        history.requestUndo(); // undo alphaCutoff
+        flush();
+        CHECK(session.findNodeMaterial(kPillarB)->parameters.alphaCutoff == Catch::Approx(0.5F));
+        history.requestUndo(); // undo alphaMode
+        flush();
+        CHECK(
+            session.findNodeMaterial(kPillarB)->parameters.alphaMode ==
+            ar::scene::AlphaMode::Opaque);
+
+        history.requestRedo(); // redo alphaMode -> Mask
+        history.requestRedo(); // redo alphaCutoff -> 0.65
+        history.requestRedo(); // redo castShadows -> false
+        flush();
+        CHECK(
+            session.findNodeMaterial(kPillarB)->parameters.alphaMode == ar::scene::AlphaMode::Mask);
+        CHECK(session.findNodeMaterial(kPillarB)->parameters.alphaCutoff == Catch::Approx(0.65F));
+        CHECK_FALSE(session.findSceneNode(kPillarB)->castShadows);
+
+        const fs::path maskSavedScene = temp.path / "mask_saved_scene.json";
+        REQUIRE(session.save(maskSavedScene));
+        StaticSceneSession reopenedMask(showroomAssets, true);
+        REQUIRE(reopenedMask.open(maskSavedScene));
+        CHECK(
+            reopenedMask.findNodeMaterial(kPillarB)->parameters.alphaMode ==
+            ar::scene::AlphaMode::Mask);
+        CHECK(
+            reopenedMask.findNodeMaterial(kPillarB)->parameters.alphaCutoff ==
+            Catch::Approx(0.65F));
+        CHECK_FALSE(reopenedMask.findSceneNode(kPillarB)->castShadows);
+        CHECK(
+            reopenedMask.findNodeMaterial(kPillarA)->parameters.alphaMode ==
+            ar::scene::AlphaMode::Opaque);
+    }
+
     history.markDirty();
     history.onSceneGenerationChanged(session.sceneGeneration() + 1);
     CHECK_FALSE(history.isDirty());

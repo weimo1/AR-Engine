@@ -15,6 +15,7 @@ struct RenderPipelineInputs {
     SceneGeometryInputs geometry{};
     RgBuffer light{};
     std::optional<SceneGeometryInputs> shadowCasters{};
+    std::optional<SceneGeometryInputs> shadowMaskCasters{};
     RgBuffer shadowFrame{};
     DirectionalShadowView shadowView{};
     std::optional<LightingEnvironmentInputs> environment{};
@@ -29,6 +30,7 @@ struct RenderPipelineOutputs {
     RgTexture shadow{}, hdr{}, color{};
     std::optional<GpuCullOutputs> visible{};
     std::optional<GpuCullOutputs> shadowVisible{};
+    std::optional<GpuCullOutputs> shadowMaskVisible{};
     bool gpuCulled = false;
 };
 

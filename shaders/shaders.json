@@ -420,6 +420,26 @@
       "product": true
     },
     {
+      "id": "render_scene_shadow_mask.vert",
+      "source": "render_scene_shadow_mask.vert",
+      "stage": "vertex",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
+    },
+    {
+      "id": "render_scene_shadow_mask.frag",
+      "source": "render_scene_shadow_mask.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
+    },
+    {
       "id": "render_deferred.frag",
       "source": "render_deferred.frag",
       "stage": "fragment",

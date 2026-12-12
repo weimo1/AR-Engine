@@ -101,6 +101,7 @@ AssetImporter::loadMesh(const std::filesystem::path& reference) const {
     material->occlusionStrength = old.occlusionStrength;
     material->doubleSided = old.doubleSided;
     material->uvScaleOffset = old.uvScaleOffset;
+    material->alphaMode = old.alphaMode;
     material->alphaCutoff = old.alphaCutoff;
     if (auto result =
             bind(old.metallicRoughness, material->metallicRoughness, TextureColorSpace::Linear);

@@ -26,6 +26,19 @@ struct MaterialKeyHash {
     }
 };
 
+std::expected<AlphaMode, core::Error> toRenderAlphaMode(assets::AlphaMode mode) {
+    switch (mode) {
+    case assets::AlphaMode::Opaque:
+        return AlphaMode::Opaque;
+    case assets::AlphaMode::Mask:
+        return AlphaMode::Mask;
+    case assets::AlphaMode::Blend:
+    default:
+        return detail::invalidStaticGeometry(
+            "static mesh material alphaMode must be Opaque or Mask");
+    }
+}
+
 std::expected<StaticDrawMaterial, core::Error>
 buildDrawMaterial(const StaticDraw& draw, std::uint32_t fallbackMaterialId) {
     const auto& src = draw.mesh->material;
@@ -41,7 +54,21 @@ buildDrawMaterial(const StaticDraw& draw, std::uint32_t fallbackMaterialId) {
     out.normalScale = draw.materialOverride ? draw.materialOverride->normalScale : src.normalScale;
     out.occlusionStrength =
         draw.materialOverride ? draw.materialOverride->occlusionStrength : src.occlusionStrength;
-    out.alphaCutoff = src.alphaCutoff;
+    if (draw.materialOverride) {
+        out.alphaMode = draw.materialOverride->alphaMode;
+        out.alphaCutoff = draw.materialOverride->alphaCutoff;
+    } else {
+        auto resolvedMode = toRenderAlphaMode(src.alphaMode);
+        if (!resolvedMode) {
+            return std::unexpected(std::move(resolvedMode.error()));
+        }
+        out.alphaMode = *resolvedMode;
+        out.alphaCutoff = src.alphaCutoff;
+    }
+    if (out.alphaMode != AlphaMode::Opaque && out.alphaMode != AlphaMode::Mask) {
+        return detail::invalidStaticGeometry(
+            "static mesh material alphaMode must be Opaque or Mask");
+    }
     out.uvScaleOffset =
         draw.materialOverride ? draw.materialOverride->uvScaleOffset : src.uvScaleOffset;
     const bool doubleSided =
@@ -49,11 +76,12 @@ buildDrawMaterial(const StaticDraw& draw, std::uint32_t fallbackMaterialId) {
 
     if (!detail::isFiniteFloat(out.metallicFactor) || !detail::isFiniteFloat(out.roughnessFactor) ||
         !detail::isFiniteFloat(out.normalScale) || !detail::isFiniteFloat(out.occlusionStrength) ||
-        !detail::isFiniteFloat(out.alphaCutoff) ||
+        !detail::isFiniteFloat(out.alphaCutoff) || out.alphaCutoff < 0.F ||
         !std::ranges::all_of(out.baseColorFactor, detail::isFiniteFloat) ||
         !std::ranges::all_of(out.emissiveFactor, detail::isFiniteFloat) ||
         !std::ranges::all_of(out.uvScaleOffset, detail::isFiniteFloat)) {
-        return detail::invalidStaticGeometry("static mesh has non-finite material factors");
+        return detail::invalidStaticGeometry(
+            "static mesh has non-finite or out-of-range material factors");
     }
 
     std::uint32_t flags = 0u;
@@ -108,7 +136,7 @@ MaterialGpu packMaterialGpu(
     gpu.textureSlots0 = {baseColorSlot, metalRoughSlot, normalSlot, emissiveSlot};
     gpu.textureSlots1 = {occlusionSlot, 0u, 0u, 0u};
     gpu.flags = material.flags;
-    gpu.alphaMode = 0u;
+    gpu.alphaMode = static_cast<std::uint32_t>(material.alphaMode);
     gpu.materialId = material.materialId;
     gpu.flagsReserved = 0u;
     gpu.reserved = {0u, 0u, 0u, 0u};

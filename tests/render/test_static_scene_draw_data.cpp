@@ -105,6 +105,28 @@ TEST_CASE(
         badMaterial->material.roughnessFactor = std::numeric_limits<float>::infinity();
         expectRejected(badMaterial);
 
+        auto badCutoff = triangle();
+        badCutoff->material.alphaMode = ar::assets::AlphaMode::Mask;
+        badCutoff->material.alphaCutoff = -0.05F;
+        expectRejected(badCutoff);
+
+        auto blendMat = triangle();
+        blendMat->material.alphaMode = ar::assets::AlphaMode::Blend;
+        expectRejected(blendMat);
+
+        auto maskMat = triangle();
+        maskMat->material.alphaMode = ar::assets::AlphaMode::Mask;
+        maskMat->material.alphaCutoff = 1.25F;
+        const auto packedMask =
+            ar::render::packStaticSceneDrawData({{}, {{10, identity, maskMat}}});
+        REQUIRE(packedMask.has_value());
+        REQUIRE(packedMask->materials.size() == 1u);
+        CHECK(packedMask->materials[0].alphaMode == ar::render::AlphaMode::Mask);
+        CHECK(packedMask->materials[0].alphaCutoff == 1.25F);
+        const auto gpuMat = ar::render::packMaterialGpu(packedMask->materials[0], 1u, 2u);
+        CHECK(gpuMat.alphaMode == 1u);
+        CHECK(gpuMat.metallicRoughnessAoCutoff[3] == 1.25F);
+
         auto degenerate = triangle();
         degenerate->vertices = {{{0, 0, 0}, {0, 0}}, {{1, 0, 0}, {1, 0}}, {{2, 0, 0}, {1, 1}}};
         expectRejected(degenerate);

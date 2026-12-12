@@ -74,6 +74,8 @@ struct MaterialParameters {
     float occlusionStrength = 1.F;
     bool doubleSided = false;
     std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
+    scene::AlphaMode alphaMode = scene::AlphaMode::Opaque;
+    float alphaCutoff = 0.5F;
 
     bool operator==(const MaterialParameters&) const = default;
 };

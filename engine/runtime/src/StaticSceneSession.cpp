@@ -23,6 +23,30 @@ namespace {
 
 using detail::sceneError;
 
+scene::AlphaMode toSceneAlphaMode(assets::AlphaMode mode) noexcept {
+    switch (mode) {
+    case assets::AlphaMode::Mask:
+        return scene::AlphaMode::Mask;
+    case assets::AlphaMode::Blend:
+        return scene::AlphaMode::Blend;
+    case assets::AlphaMode::Opaque:
+    default:
+        return scene::AlphaMode::Opaque;
+    }
+}
+
+render::AlphaMode toRenderAlphaMode(scene::AlphaMode mode) noexcept {
+    switch (mode) {
+    case scene::AlphaMode::Mask:
+        return render::AlphaMode::Mask;
+    case scene::AlphaMode::Blend:
+        return render::AlphaMode::Blend;
+    case scene::AlphaMode::Opaque:
+    default:
+        return render::AlphaMode::Opaque;
+    }
+}
+
 MaterialParameters materialParametersFromAsset(const assets::OpaqueMaterial& mat) noexcept {
     return MaterialParameters{
         mat.baseColorFactor,
@@ -32,7 +56,9 @@ MaterialParameters materialParametersFromAsset(const assets::OpaqueMaterial& mat
         mat.normalScale,
         mat.occlusionStrength,
         mat.doubleSided,
-        mat.uvScaleOffset};
+        mat.uvScaleOffset,
+        toSceneAlphaMode(mat.alphaMode),
+        mat.alphaCutoff};
 }
 
 render::MaterialOverride toMaterialOverride(const MaterialParameters& params) noexcept {
@@ -44,7 +70,9 @@ render::MaterialOverride toMaterialOverride(const MaterialParameters& params) no
         params.normalScale,
         params.occlusionStrength,
         params.doubleSided,
-        params.uvScaleOffset};
+        params.uvScaleOffset,
+        toRenderAlphaMode(params.alphaMode),
+        params.alphaCutoff};
 }
 
 std::optional<std::string> validateMaterialParameters(const MaterialParameters& params) {
@@ -53,8 +81,15 @@ std::optional<std::string> validateMaterialParameters(const MaterialParameters& 
         !std::ranges::all_of(params.emissiveFactor, finite) ||
         !std::ranges::all_of(params.uvScaleOffset, finite) || !finite(params.metallicFactor) ||
         !finite(params.roughnessFactor) || !finite(params.normalScale) ||
-        !finite(params.occlusionStrength)) {
+        !finite(params.occlusionStrength) || !finite(params.alphaCutoff)) {
         return "material parameters contain non-finite values";
+    }
+    if (params.alphaMode != scene::AlphaMode::Opaque &&
+        params.alphaMode != scene::AlphaMode::Mask) {
+        return "alphaMode must be Opaque or Mask";
+    }
+    if (params.alphaCutoff < 0.F) {
+        return "alphaCutoff must be finite and non-negative";
     }
     for (float c : params.baseColorFactor) {
         if (c < 0.F || c > 1.F) {
@@ -110,6 +145,12 @@ MaterialParameters applySceneMaterialOverrides(
     if (ov.uvScaleOffset) {
         base.uvScaleOffset = *ov.uvScaleOffset;
     }
+    if (ov.alphaMode) {
+        base.alphaMode = *ov.alphaMode;
+    }
+    if (ov.alphaCutoff) {
+        base.alphaCutoff = *ov.alphaCutoff;
+    }
     return base;
 }
 
@@ -123,7 +164,9 @@ toFullSceneMaterialOverrides(const MaterialParameters& params) noexcept {
         params.normalScale,
         params.occlusionStrength,
         params.doubleSided,
-        params.uvScaleOffset};
+        params.uvScaleOffset,
+        params.alphaMode,
+        params.alphaCutoff};
 }
 
 std::optional<scene::MaterialParameterOverrides> diffSceneMaterialOverrides(
@@ -152,6 +195,12 @@ std::optional<scene::MaterialParameterOverrides> diffSceneMaterialOverrides(
     }
     if (current.uvScaleOffset != base.uvScaleOffset) {
         diff.uvScaleOffset = current.uvScaleOffset;
+    }
+    if (current.alphaMode != base.alphaMode) {
+        diff.alphaMode = current.alphaMode;
+    }
+    if (current.alphaCutoff != base.alphaCutoff) {
+        diff.alphaCutoff = current.alphaCutoff;
     }
     if (diff.empty()) {
         return std::nullopt;

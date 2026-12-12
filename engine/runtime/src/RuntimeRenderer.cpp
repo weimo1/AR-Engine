@@ -204,6 +204,7 @@ struct RuntimeRenderer::Impl {
         bool cpuOverflowed = false;
         std::vector<render::SceneDrawCommand> mainCpuDraws;
         std::vector<render::SceneDrawCommand> shadowCpuDraws;
+        std::vector<render::SceneDrawCommand> shadowMaskCpuDraws;
         std::optional<render::WorldFrame> worldFrame;
         std::optional<render::RenderPipelineOutputs> sceneOut;
         render::CaptureTicket captureTicket{};
@@ -294,6 +295,16 @@ struct RuntimeRenderer::Impl {
                     (std::min)(indirectCapacity, static_cast<std::uint32_t>(casters.size()));
                 auto shadowResult = render::cpuCullReference(casters, lightVp, casterCap);
                 work.shadowCpuDraws = std::move(shadowResult.commands);
+                const auto maskCasters = world->maskShadowInstances();
+                if (!maskCasters.empty()) {
+                    const std::uint32_t maskCap =
+                        (std::min)(indirectCapacity,
+                                   static_cast<std::uint32_t>(maskCasters.size()));
+                    auto maskShadowResult = render::cpuCullReference(maskCasters, lightVp, maskCap);
+                    work.shadowMaskCpuDraws = std::move(maskShadowResult.commands);
+                } else {
+                    work.shadowMaskCpuDraws.clear();
+                }
             }
             const auto cullEnd = std::chrono::steady_clock::now();
             work.cpuCullMs = std::chrono::duration<double, std::milli>(cullEnd - cullStart).count();
@@ -306,7 +317,12 @@ struct RuntimeRenderer::Impl {
         const render::RgBufferSyncState ready{
             rhi::PipelineStage::AllCommands, rhi::AccessFlags::MemoryRead};
         const auto importedGeom = work.worldFrame->import(
-            graph, *device, work.mainCpuDraws, work.shadowCpuDraws, indirectCapacity);
+            graph,
+            *device,
+            work.mainCpuDraws,
+            work.shadowCpuDraws,
+            indirectCapacity,
+            work.shadowMaskCpuDraws);
 
         render::RenderPipelineInputs pipeInputs{};
         pipeInputs.geometry = importedGeom.main;
@@ -314,6 +330,9 @@ struct RuntimeRenderer::Impl {
             graph.importBuffer("LightGpu", device->buffers(), work.worldFrame->light, ready);
         if (work.enableShadows) {
             pipeInputs.shadowCasters = importedGeom.casters;
+            if (importedGeom.maskCasters.instanceCount != 0u) {
+                pipeInputs.shadowMaskCasters = importedGeom.maskCasters;
+            }
             pipeInputs.shadowView.lightViewProj = params.lighting.lightViewProj;
             pipeInputs.shadowView.resolution = shadowResolution;
             pipeInputs.shadowView.normalBias = params.lighting.normalBias;

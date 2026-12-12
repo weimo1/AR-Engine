@@ -254,6 +254,12 @@ std::optional<std::string> validateMaterialOverrides(const MaterialParameterOver
             return "material uv_scale_offset scale components must be non-zero";
         }
     }
+    if (ov.alphaMode && (*ov.alphaMode != AlphaMode::Opaque && *ov.alphaMode != AlphaMode::Mask)) {
+        return "material alpha_mode must be opaque or mask";
+    }
+    if (ov.alphaCutoff && (!finite(*ov.alphaCutoff) || *ov.alphaCutoff < 0.F)) {
+        return "material alpha_cutoff must be finite and non-negative";
+    }
     return std::nullopt;
 }
 
@@ -289,6 +295,22 @@ MaterialParameterOverrides readMaterialOverrides(const Json& value) {
     if (const auto it = value.find("uv_scale_offset"); it != value.end() && !it->is_null()) {
         ov.uvScaleOffset = vector<4>(*it);
     }
+    if (const auto it = value.find("alpha_mode"); it != value.end() && !it->is_null()) {
+        if (!it->is_string()) {
+            throw std::invalid_argument("material alpha_mode must be a string");
+        }
+        const auto modeStr = it->get<std::string>();
+        if (modeStr == "opaque") {
+            ov.alphaMode = AlphaMode::Opaque;
+        } else if (modeStr == "mask") {
+            ov.alphaMode = AlphaMode::Mask;
+        } else {
+            throw std::invalid_argument("material alpha_mode must be \"opaque\" or \"mask\"");
+        }
+    }
+    if (const auto it = value.find("alpha_cutoff"); it != value.end() && !it->is_null()) {
+        ov.alphaCutoff = number(*it);
+    }
     if (const auto err = validateMaterialOverrides(ov); err.has_value()) {
         throw std::invalid_argument(*err);
     }
@@ -320,6 +342,12 @@ Json writeMaterialOverrides(const MaterialParameterOverrides& ov) {
     }
     if (ov.uvScaleOffset) {
         out["uv_scale_offset"] = *ov.uvScaleOffset;
+    }
+    if (ov.alphaMode) {
+        out["alpha_mode"] = (*ov.alphaMode == AlphaMode::Mask) ? "mask" : "opaque";
+    }
+    if (ov.alphaCutoff) {
+        out["alpha_cutoff"] = *ov.alphaCutoff;
     }
     return out;
 }

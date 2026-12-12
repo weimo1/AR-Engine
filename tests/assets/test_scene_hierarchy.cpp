@@ -700,3 +700,67 @@ TEST_CASE(
     CHECK(session.findSceneNode(101)->parentId == 3);
     CHECK(session.findSceneNode(101)->position == target.position);
 }
+
+TEST_CASE(
+    "StaticScene serializes and strictly validates alpha_mode and alpha_cutoff overrides",
+    "[scene-hierarchy-and-migration]") {
+    using namespace ar::scene;
+    const TempDir temp(testOutputRoot());
+    const fs::path src = temp.path / "alpha_mask_scene.json";
+    writeText(
+        src,
+        R"({
+            "version": 2,
+            "camera": {"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1.0,"near":0.1,"far":100.0},
+            "shared_materials": {
+                "assets/fence.gltf": {"alpha_mode": "mask", "alpha_cutoff": 0.35}
+            },
+            "objects": [
+                {"id": 1, "asset": "assets/fence.gltf", "position":[0,0,0], "rotation":[0,0,0,1], "scale":[1,1,1]},
+                {"id": 2, "asset": "assets/fence.gltf", "position":[2,0,0], "rotation":[0,0,0,1], "scale":[1,1,1],
+                 "cast_shadows": false,
+                 "material_override": {"alpha_mode": "opaque", "alpha_cutoff": 1.25}}
+            ]
+        })");
+    auto loaded = StaticScene::load(src);
+    REQUIRE(loaded.has_value());
+    const auto sharedOv = loaded->findSharedMaterialOverride("assets/fence.gltf");
+    REQUIRE(sharedOv.has_value());
+    CHECK(sharedOv->alphaMode == AlphaMode::Mask);
+    REQUIRE(sharedOv->alphaCutoff.has_value());
+    CHECK(*sharedOv->alphaCutoff == Catch::Approx(0.35F));
+
+    const auto node2 = loaded->findNode(2u);
+    REQUIRE(node2.has_value());
+    REQUIRE(node2->mesh.has_value());
+    CHECK_FALSE(node2->mesh->castShadows);
+    REQUIRE(node2->mesh->materialOverride.has_value());
+    CHECK(node2->mesh->materialOverride->alphaMode == AlphaMode::Opaque);
+    REQUIRE(node2->mesh->materialOverride->alphaCutoff.has_value());
+    CHECK(*node2->mesh->materialOverride->alphaCutoff == Catch::Approx(1.25F));
+
+    const fs::path dst = temp.path / "alpha_mask_roundtrip.json";
+    REQUIRE(loaded->save(dst).has_value());
+    auto reopened = StaticScene::load(dst);
+    REQUIRE(reopened.has_value());
+    CHECK(reopened->findSharedMaterialOverride("assets/fence.gltf") == sharedOv);
+    CHECK(reopened->findNode(2u)->mesh->materialOverride == node2->mesh->materialOverride);
+
+    // Reject unsupported Blend mode, unknown strings, and negative alpha_cutoff (no silent
+    // fallback).
+    for (const char* badOverride :
+         {R"({"alpha_mode":"blend"})",
+          R"({"alpha_mode":"cutout"})",
+          R"({"alpha_mode":1})",
+          R"({"alpha_cutoff":-0.01})",
+          R"({"alpha_cutoff":"0.5"})"}) {
+        const fs::path badFile = temp.path / "bad_alpha_override.json";
+        writeText(
+            badFile,
+            std::string(
+                R"({"version":2,"camera":{"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1,"near":0.1,"far":100},"shared_materials":{"assets/fence.gltf":)") +
+                badOverride +
+                R"(},"objects":[{"id":1,"asset":"assets/fence.gltf","position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}]})");
+        CHECK_FALSE(StaticScene::load(badFile).has_value());
+    }
+}

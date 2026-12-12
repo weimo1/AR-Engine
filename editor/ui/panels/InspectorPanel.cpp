@@ -219,6 +219,12 @@ void InspectorPanel::onDraw(
                 MaterialFieldValue value = readMaterialField(params, prop.field);
                 bool propChanged = false;
                 bool singleStep = false;
+                const bool disableCutoff =
+                    (prop.field == MaterialField::AlphaCutoff &&
+                     params.alphaMode == scene::AlphaMode::Opaque);
+                if (disableCutoff) {
+                    ImGui::BeginDisabled();
+                }
                 switch (prop.widget) {
                 case PropertyWidgetKind::ColorRgba: {
                     auto color = std::get<std::array<float, 4>>(value);
@@ -257,6 +263,16 @@ void InspectorPanel::onDraw(
                     }
                     break;
                 }
+                case PropertyWidgetKind::AlphaModeCombo: {
+                    int modeIdx =
+                        (std::get<scene::AlphaMode>(value) == scene::AlphaMode::Mask) ? 1 : 0;
+                    if (ImGui::Combo(prop.label.data(), &modeIdx, "Opaque\0Mask\0")) {
+                        value = (modeIdx == 1) ? scene::AlphaMode::Mask : scene::AlphaMode::Opaque;
+                        propChanged = true;
+                        singleStep = true;
+                    }
+                    break;
+                }
                 case PropertyWidgetKind::Vec2Drag: {
                     auto v2 = std::get<std::array<float, 2>>(value);
                     if (ImGui::DragFloat2(
@@ -272,9 +288,12 @@ void InspectorPanel::onDraw(
                     break;
                 }
                 }
+                if (disableCutoff) {
+                    ImGui::EndDisabled();
+                }
                 if (propChanged) {
-                    runtime::MaterialParameters nextParams = params;
-                    static_cast<void>(writeMaterialField(nextParams, prop.field, value));
+                    const runtime::MaterialParameters nextParams =
+                        writeMaterialField(params, prop.field, value);
                     const auto scope = m_materialEditScope;
                     if (singleStep) {
                         ctx.commands.enqueue(

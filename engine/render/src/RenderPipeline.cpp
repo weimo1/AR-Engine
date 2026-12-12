@@ -43,6 +43,7 @@ std::expected<void, core::Error> RenderPipeline::prepareCore(PassPrepareContext&
             m_skybox.release(context.binding());
             m_lighting.release(context.binding());
             m_gbuffer.release(context.binding());
+            m_shadow.release(context.binding());
             m_samplers.release(context.binding());
             return std::unexpected(result.error());
         }
@@ -111,6 +112,7 @@ void RenderPipeline::release(rhi::BindingSystem& binding) noexcept {
     m_skybox.release(binding);
     m_lighting.release(binding);
     m_gbuffer.release(binding);
+    m_shadow.release(binding);
     m_samplers.release(binding);
     m_coreReady = false;
     m_indirect = false;
@@ -204,7 +206,32 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
                 {casters.instances, inputs.shadowFrame, casters.instanceCount, casters.capacity});
         }
         result.shadowVisible = casters.indirect;
-        auto depth = m_shadow.addToGraph(graph, casters, inputs.shadowView);
+        std::optional<SceneGeometryInputs> maskCasters;
+        if (inputs.shadowMaskCasters.has_value() && inputs.shadowMaskCasters->instanceCount != 0u) {
+            maskCasters = *inputs.shadowMaskCasters;
+            if (view.config.enableGpuCull && m_indirect) {
+                const std::uint32_t requested =
+                    (std::min)(maskCasters->capacity, maskCasters->instanceCount);
+                if (requested > m_maxIndirect) {
+                    return std::unexpected(
+                        core::Error{
+                            core::ErrorCategory::InvalidArguments,
+                            core::ErrorStage::Capability,
+                            "RenderPipeline mask shadow GPU-cull capacity exceeds device "
+                            "maxDrawIndirectCount"});
+                }
+                maskCasters->capacity = requested;
+                maskCasters->indirectDrawCount.reset();
+                maskCasters->indirect = m_cull.addToGraph(
+                    graph,
+                    {maskCasters->instances,
+                     inputs.shadowFrame,
+                     maskCasters->instanceCount,
+                     maskCasters->capacity});
+            }
+            result.shadowMaskVisible = maskCasters->indirect;
+        }
+        auto depth = m_shadow.addToGraph(graph, casters, inputs.shadowView, maskCasters);
         if (!depth) {
             return std::unexpected(depth.error());
         }

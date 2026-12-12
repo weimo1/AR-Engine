@@ -2417,6 +2417,7 @@ TEST_CASE(
         } else {
             CHECK(direct == heapReference);
         }
+        shadow.release(dev.binding());
         cache.clear(dev.binding());
         command->reset();
         for (auto b : owned) {
@@ -2727,6 +2728,7 @@ TEST_CASE(
             CHECK(captures == heapReference);
         }
         lighting.release(dev.binding());
+        shadow.release(dev.binding());
         cache.clear(dev.binding());
         command->reset();
         for (auto b : owned) {
@@ -4088,9 +4090,409 @@ TEST_CASE(
 
     bindingCache.clear(dev.binding());
     gbuffer.release(dev.binding());
+    shadow.release(dev.binding());
     cmdCtx->reset();
     scene->reset();
     REQUIRE(dev.buffers().destroy(*frameBuf));
     REQUIRE(dev.buffers().destroy(*cmdBuf));
     h.closeAndVerifyClean();
+}
+
+TEST_CASE(
+    "Alpha Mask cutout parity across GBuffer, dual-variant ShadowPass, dynamic edits, and Set/Heap",
+    "[render-alpha-mask-and-cutout-shadow-parity]") {
+    constexpr std::uint32_t kSize = 64u;
+    constexpr std::uint64_t kPlaneBytes = std::uint64_t{kSize} * kSize * 4u;
+    constexpr std::uint64_t kReadbackBytes = kPlaneBytes * 3u;
+    constexpr float kCutoffHalf = 128.F / 255.F;
+
+    auto makeBandMesh = [](float yMin,
+                           float yMax,
+                           float z,
+                           std::vector<std::uint8_t> rgba4x1,
+                           ar::assets::AlphaMode alphaMode,
+                           float alphaCutoff) {
+        auto mesh = std::make_shared<ar::assets::StaticMesh>();
+        mesh->vertices = {
+            {{-1.F, yMin, z}, {0.F, 0.5F}},
+            {{1.F, yMin, z}, {1.F, 0.5F}},
+            {{1.F, yMax, z}, {1.F, 0.5F}},
+            {{-1.F, yMax, z}, {0.F, 0.5F}}};
+        mesh->indices = {0u, 1u, 2u, 0u, 2u, 3u};
+        mesh->normals = {{0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}};
+        mesh->width = 4u;
+        mesh->height = 1u;
+        mesh->rgba = std::move(rgba4x1);
+        mesh->material.alphaMode = alphaMode;
+        mesh->material.alphaCutoff = alphaCutoff;
+        mesh->material.metallicFactor = 0.F;
+        mesh->material.roughnessFactor = 1.F;
+        return mesh;
+    };
+
+    // 4-column deterministic alpha strip:
+    //   col 0: alpha =   0/255 (<  128/255 -> discard)
+    //   col 1: alpha = 127/255 (<  128/255 -> discard, strict '<' boundary)
+    //   col 2: alpha = 128/255 (== 128/255 -> keep,    exact '>=' boundary)
+    //   col 3: alpha = 255/255 (>  128/255 -> keep)
+    const std::vector<std::uint8_t> kMaskStripRgba{
+        255u, 64u, 64u, 0u, 64u, 255u, 64u, 127u, 64u, 128u, 255u, 128u, 255u, 255u, 64u, 255u};
+    // Opaque band uses texAlpha = 0 everywhere to verify Opaque skips alpha clipping in both
+    // GBuffer and the pure depth-only ShadowPass pipeline inside a mixed scene.
+    const std::vector<std::uint8_t> kZeroAlphaRgba{
+        255u, 0u, 255u, 0u, 255u, 0u, 255u, 0u, 255u, 0u, 255u, 0u, 255u, 0u, 255u, 0u};
+
+    // Single shared mesh reused by two instances (Band A: castShadows=true at y=+0.675,
+    // Band B: castShadows=false at y=0.0) so both genuinely share one GPU MaterialGpu row.
+    const auto maskBandMesh = makeBandMesh(
+        -0.20F, 0.20F, 0.30F, kMaskStripRgba, ar::assets::AlphaMode::Mask, kCutoffHalf);
+    const auto opaqueBandC =
+        makeBandMesh(-0.90F, -0.45F, 0.25F, kZeroAlphaRgba, ar::assets::AlphaMode::Opaque, 0.5F);
+
+    constexpr std::array<std::uint32_t, 4> kColX{8u, 24u, 40u, 56u};
+    // GBuffer uses negative-height viewport: yMain = (1 - ndcY) * 32.
+    // ShadowPass uses positive-height viewport: yShadow = (1 + ndcY) * 32.
+    constexpr std::uint32_t kMainRowA = 10u, kShadowRowA = 53u;
+    constexpr std::uint32_t kMainRowB = 32u, kShadowRowB = 32u;
+    constexpr std::uint32_t kMainRowC = 53u, kShadowRowC = 10u;
+
+    std::vector<std::vector<std::byte>> heapCaptures;
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "alpha-mask-heap" : "alpha-mask-set",
+            backend);
+        auto& dev = *h.device;
+        auto renderer = render::Renderer::create(dev, fs::path(AR_TEST_SHADER_DIR));
+        REQUIRE(renderer);
+        REQUIRE((*renderer)->prepareOutput(rhi::Format::Rgba8Unorm));
+
+        rhi::ImageDesc outDesc{};
+        outDesc.width = kSize;
+        outDesc.height = kSize;
+        outDesc.format = rhi::Format::Rgba8Unorm;
+        outDesc.usage = rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc;
+        outDesc.debugName = "AlphaMaskOut";
+        auto outputImage = dev.images().create(outDesc);
+        REQUIRE(outputImage);
+
+        gpu::LightGpu light{};
+        light.directionAndIntensity = {0.F, 0.F, -1.F, 4.F};
+        light.colorAndShadowBias = {1.F, 1.F, 1.F, 0.F};
+        light.lightViewProj = glm::mat4{1.F};
+        light.envParams = {0.F, 0.F, 0.F, 1.F};
+        auto lightBuf = dev.buffers().create(
+            {sizeof(light), rhi::BufferUsage::StorageBuffer, rhi::MemoryDomain::CpuToGpu});
+        REQUIRE(lightBuf);
+        REQUIRE(dev.buffers().write(*lightBuf, 0u, std::as_bytes(std::span{&light, 1u})));
+
+        auto rb = dev.buffers().create(
+            {kReadbackBytes, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(rb);
+
+        const glm::mat4 identity{1.F};
+        auto makeDraw = [&](std::uint64_t id,
+                            float translateY,
+                            std::shared_ptr<const ar::assets::StaticMesh> mesh,
+                            bool castShadows,
+                            std::uint32_t materialId,
+                            std::optional<render::MaterialOverride> ov = std::nullopt) {
+            render::StaticDraw d{};
+            d.objectId = id;
+            glm::mat4 model{1.F};
+            model[3].y = translateY;
+            std::memcpy(d.modelMatrix.data(), &model, 64u);
+            d.mesh = std::move(mesh);
+            d.castShadows = castShadows;
+            d.materialId = materialId;
+            d.materialOverride = ov;
+            return d;
+        };
+
+        render::MaterialOverride maskOverride{};
+        maskOverride.metallicFactor = 0.F;
+        maskOverride.roughnessFactor = 1.F;
+        maskOverride.alphaMode = render::AlphaMode::Mask;
+        maskOverride.alphaCutoff = kCutoffHalf;
+
+        render::StaticRenderInput input{};
+        input.draws.push_back(makeDraw(1u, 0.675F, maskBandMesh, true, 10u, maskOverride));
+        input.draws.push_back(makeDraw(2u, 0.0F, maskBandMesh, false, 10u, maskOverride));
+        input.draws.push_back(makeDraw(3u, 0.0F, opaqueBandC, true, 20u, std::nullopt));
+
+        auto worldRes = render::RenderWorld::create(dev, input);
+        REQUIRE(worldRes);
+        auto world = std::move(*worldRes);
+
+        // Mixed scene caster split: 1 opaque caster (id=3), 1 mask caster (id=1); id=2 has
+        // castShadows=false.
+        CHECK(world->instances(false).size() == 3u);
+        CHECK(world->instances(true).size() == 1u);
+        CHECK(world->maskShadowInstances().size() == 1u);
+
+        auto renderAndReadback = [&](bool useGpuCull, bool expectMaskShadowVisible) {
+            REQUIRE((*renderer)->prepareFrame());
+            const auto slot = dev.frameClock().currentFrameSlot();
+            auto done = dev.queues().refreshCompletedValues();
+            REQUIRE(done);
+            auto worldFrame = world->prepareFrame(slot, {}, *done);
+            REQUIRE(worldFrame);
+
+            std::vector<render::SceneDrawCommand> mainDraws, shadowDraws, maskShadowDraws;
+            if (!useGpuCull) {
+                mainDraws =
+                    render::cpuCullReference(world->instances(false), identity, 8u).commands;
+                shadowDraws =
+                    render::cpuCullReference(world->instances(true), identity, 8u).commands;
+                maskShadowDraws =
+                    render::cpuCullReference(world->maskShadowInstances(), identity, 8u).commands;
+            }
+            auto& graph = (*renderer)->graph();
+            const render::RgBufferSyncState host{
+                rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+            auto geom = worldFrame->import(graph, dev, mainDraws, shadowDraws, 8u, maskShadowDraws);
+
+            render::RenderPipelineInputs pipeInputs{};
+            pipeInputs.geometry = geom.main;
+            pipeInputs.shadowCasters = geom.casters;
+            if (geom.maskCasters.instanceCount != 0u) {
+                pipeInputs.shadowMaskCasters = geom.maskCasters;
+            }
+            pipeInputs.light = graph.importBuffer("Light", dev.buffers(), *lightBuf, host);
+            pipeInputs.shadowView.resolution = kSize;
+            std::memcpy(pipeInputs.shadowView.lightViewProj.data(), &identity, 64u);
+
+            render::ViewDesc view{};
+            view.renderExtent = {kSize, kSize};
+            view.output.extent = {kSize, kSize};
+            view.output.format = rhi::Format::Rgba8Unorm;
+            view.output.isSrgbFormat = false;
+            view.output.image = *outputImage;
+            view.output.finalLayout = rhi::ImageLayout::TransferSrc;
+            view.config.enableGpuCull = useGpuCull;
+            view.config.enableShadows = true;
+            view.config.enableIbl = false;
+            view.config.enableSkybox = false;
+            view.config.enableOverlay = false;
+            view.config.postProcess.bloomEnabled = false;
+            view.config.postProcess.fxaaEnabled = false;
+
+            auto out = (*renderer)->renderView(view, pipeInputs);
+            INFO((out ? "rendered" : out.error().message));
+            REQUIRE(out);
+            CHECK(out->shadowMaskVisible.has_value() == expectMaskShadowVisible);
+
+            auto readbackBuf = graph.importBuffer(
+                "AlphaMaskReadback",
+                dev.buffers(),
+                *rb,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct Copy {
+                render::RgTransferTexture mainDepth, shadowDepth, baseColor;
+                render::RgTransferBuffer dst;
+            };
+            graph.addTransferPass<Copy>(
+                "AlphaMaskReadbackPass",
+                [&](render::TransferPassBuilder& b, Copy& d) {
+                    d.mainDepth = b.readTexture(out->gbuffer.depth);
+                    d.shadowDepth = b.readTexture(out->shadow);
+                    d.baseColor = b.readTexture(out->gbuffer.baseColor);
+                    d.dst = b.writeBuffer(readbackBuf).token;
+                },
+                [=](render::TransferContext& ctx, const Copy& d) {
+                    const rhi::BufferImageCopyRegion rMain{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Depth,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kSize, kSize, 1u}};
+                    const rhi::BufferImageCopyRegion rShadow{
+                        kPlaneBytes,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Depth,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kSize, kSize, 1u}};
+                    const rhi::BufferImageCopyRegion rBase{
+                        kPlaneBytes * 2u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Color,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kSize, kSize, 1u}};
+                    ctx.copyImageToBuffer(d.mainDepth, d.dst, std::span{&rMain, 1u});
+                    ctx.copyImageToBuffer(d.shadowDepth, d.dst, std::span{&rShadow, 1u});
+                    ctx.copyImageToBuffer(d.baseColor, d.dst, std::span{&rBase, 1u});
+                });
+
+            std::vector<rhi::QueueWait> waits;
+            if (worldFrame->ready.valid()) {
+                waits.push_back({worldFrame->ready, rhi::PipelineStage::AllCommands});
+            }
+            auto sp = (*renderer)->endFrame(nullptr, waits);
+            REQUIRE(sp);
+            world->onSubmitted(*sp);
+            REQUIRE(dev.queues().wait(*sp));
+            REQUIRE(dev.buffers().invalidate(*rb));
+            std::vector<std::byte> bytes(kReadbackBytes);
+            REQUIRE(dev.buffers().read(*rb, 0u, bytes));
+            return bytes;
+        };
+
+        auto sampleFloat = [](const std::vector<std::byte>& bytes,
+                              std::uint64_t planeOffset,
+                              std::uint32_t x,
+                              std::uint32_t y) {
+            float v = 0.F;
+            std::memcpy(&v, bytes.data() + planeOffset + (std::uint64_t{y} * kSize + x) * 4u, 4u);
+            return v;
+        };
+
+        std::vector<std::vector<std::byte>> backendCaptures;
+
+        // Pass 1 (GPU cull, mixed Opaque + Mask, cutoff == 128/255):
+        const auto pass1Gpu = renderAndReadback(true, true);
+        backendCaptures.push_back(pass1Gpu);
+        for (std::size_t c = 0u; c < 4u; ++c) {
+            const bool expectKeep = (c >= 2u);
+            const float mainA = sampleFloat(pass1Gpu, 0u, kColX[c], kMainRowA);
+            const float shadowA = sampleFloat(pass1Gpu, kPlaneBytes, kColX[c], kShadowRowA);
+            const float mainB = sampleFloat(pass1Gpu, 0u, kColX[c], kMainRowB);
+            const float shadowB = sampleFloat(pass1Gpu, kPlaneBytes, kColX[c], kShadowRowB);
+            const float mainC = sampleFloat(pass1Gpu, 0u, kColX[c], kMainRowC);
+            const float shadowC = sampleFloat(pass1Gpu, kPlaneBytes, kColX[c], kShadowRowC);
+            INFO("Pass1 col=" << c << " mainA=" << mainA << " shadowA=" << shadowA);
+            // Main-view depth & shadow cutout parity for Mask caster A.
+            CHECK((mainA > 0.01F) == expectKeep);
+            CHECK((shadowA < 0.99F) == expectKeep);
+            if (expectKeep) {
+                CHECK(std::fabs(mainA - 0.30F) < 1e-3F);
+                CHECK(std::fabs(shadowA - 0.30F) < 1e-3F);
+            } else {
+                CHECK(mainA == 0.F);
+                CHECK(shadowA == 1.F);
+            }
+            // Non-casting Mask instance B: main-view cutout matches A, shadow depth stays clear
+            // (1.0).
+            CHECK((mainB > 0.01F) == expectKeep);
+            CHECK(shadowB == 1.F);
+            // Opaque caster C (texAlpha == 0): 100% solid in both GBuffer and pure depth
+            // ShadowPass.
+            CHECK(std::fabs(mainC - 0.25F) < 1e-3F);
+            CHECK(std::fabs(shadowC - 0.25F) < 1e-3F);
+        }
+
+        // Pass 2 (CPU cull parity on exact same mixed scene):
+        const auto pass2Cpu = renderAndReadback(false, true);
+        CHECK(pass2Cpu == pass1Gpu);
+
+        // Pass 3 (Dynamic cutoff edit: raise cutoff to 200/255 -> col 2 flips kept->discarded):
+        maskOverride.alphaCutoff = 200.F / 255.F;
+        render::StaticSceneDelta cutoffDelta{};
+        cutoffDelta.upserts.push_back(makeDraw(1u, 0.675F, maskBandMesh, true, 10u, maskOverride));
+        cutoffDelta.upserts.push_back(makeDraw(2u, 0.0F, maskBandMesh, false, 10u, maskOverride));
+        REQUIRE(world->applyDelta(cutoffDelta));
+        const auto pass3Cutoff = renderAndReadback(true, true);
+        backendCaptures.push_back(pass3Cutoff);
+        for (std::size_t c = 0u; c < 4u; ++c) {
+            const bool expectKeep = (c == 3u);
+            CHECK((sampleFloat(pass3Cutoff, 0u, kColX[c], kMainRowA) > 0.01F) == expectKeep);
+            CHECK(
+                (sampleFloat(pass3Cutoff, kPlaneBytes, kColX[c], kShadowRowA) < 0.99F) ==
+                expectKeep);
+            CHECK((sampleFloat(pass3Cutoff, 0u, kColX[c], kMainRowB) > 0.01F) == expectKeep);
+            CHECK(sampleFloat(pass3Cutoff, kPlaneBytes, kColX[c], kShadowRowB) == 1.F);
+        }
+
+        // Pass 4 (Dynamic Mask -> Opaque toggle via shared material: all 4 columns solid, pure
+        // depth-only ShadowPass):
+        maskOverride.alphaMode = render::AlphaMode::Opaque;
+        render::StaticSceneDelta toOpaqueDelta{};
+        toOpaqueDelta.upserts.push_back(
+            makeDraw(1u, 0.675F, maskBandMesh, true, 10u, maskOverride));
+        toOpaqueDelta.upserts.push_back(makeDraw(2u, 0.0F, maskBandMesh, false, 10u, maskOverride));
+        REQUIRE(world->applyDelta(toOpaqueDelta));
+        CHECK(world->instances(true).size() == 2u);
+        CHECK(world->maskShadowInstances().empty());
+        const auto pass4Opaque = renderAndReadback(true, false);
+        backendCaptures.push_back(pass4Opaque);
+        for (std::size_t c = 0u; c < 4u; ++c) {
+            CHECK(std::fabs(sampleFloat(pass4Opaque, 0u, kColX[c], kMainRowA) - 0.30F) < 1e-3F);
+            CHECK(
+                std::fabs(sampleFloat(pass4Opaque, kPlaneBytes, kColX[c], kShadowRowA) - 0.30F) <
+                1e-3F);
+        }
+
+        // Pass 5 (Dynamic Opaque -> Mask + baseColorFactor.a * texAlpha + castShadows flip):
+        // Factor alpha = 0.5, cutoff = 0.5 -> only col 3 (0.5 * 1.0 == 0.5 >= 0.5) survives!
+        // Also enable castShadows on B and disable on A to verify dynamic shadow toggle.
+        maskOverride.alphaMode = render::AlphaMode::Mask;
+        maskOverride.baseColorFactor = {1.F, 1.F, 1.F, 0.5F};
+        maskOverride.alphaCutoff = 0.5F;
+        render::StaticSceneDelta backToMaskDelta{};
+        backToMaskDelta.upserts.push_back(
+            makeDraw(1u, 0.675F, maskBandMesh, false, 10u, maskOverride));
+        backToMaskDelta.upserts.push_back(
+            makeDraw(2u, 0.0F, maskBandMesh, true, 10u, maskOverride));
+        REQUIRE(world->applyDelta(backToMaskDelta));
+        CHECK(world->instances(true).size() == 1u);
+        CHECK(world->maskShadowInstances().size() == 1u);
+        const auto pass5Factor = renderAndReadback(true, true);
+        backendCaptures.push_back(pass5Factor);
+        for (std::size_t c = 0u; c < 4u; ++c) {
+            const bool expectKeep = (c == 3u);
+            CHECK((sampleFloat(pass5Factor, 0u, kColX[c], kMainRowA) > 0.01F) == expectKeep);
+            CHECK(sampleFloat(pass5Factor, kPlaneBytes, kColX[c], kShadowRowA) == 1.F);
+            CHECK((sampleFloat(pass5Factor, 0u, kColX[c], kMainRowB) > 0.01F) == expectKeep);
+            CHECK(
+                (sampleFloat(pass5Factor, kPlaneBytes, kColX[c], kShadowRowB) < 0.99F) ==
+                expectKeep);
+        }
+
+        // Pass 6 (Untouched shared-material caster reclassification: edit ONLY id=1 to Opaque while
+        // id=2 stays untouched with castShadows=true -> id=2 must automatically move from
+        // maskCasters back into opaque casters!).
+        maskOverride.alphaMode = render::AlphaMode::Opaque;
+        render::StaticSceneDelta partialSharedDelta{};
+        partialSharedDelta.upserts.push_back(
+            makeDraw(1u, 0.675F, maskBandMesh, false, 10u, maskOverride));
+        REQUIRE(world->applyDelta(partialSharedDelta));
+        CHECK(world->instances(true).size() == 2u);
+        CHECK(world->maskShadowInstances().empty());
+        const auto pass6Reclassified = renderAndReadback(true, false);
+        backendCaptures.push_back(pass6Reclassified);
+        for (std::size_t c = 0u; c < 4u; ++c) {
+            CHECK(
+                std::fabs(sampleFloat(pass6Reclassified, 0u, kColX[c], kMainRowB) - 0.30F) < 1e-3F);
+            CHECK(
+                std::fabs(
+                    sampleFloat(pass6Reclassified, kPlaneBytes, kColX[c], kShadowRowB) - 0.30F) <
+                1e-3F);
+        }
+
+        if (heapCaptures.empty()) {
+            heapCaptures = std::move(backendCaptures);
+        } else {
+            CHECK(backendCaptures == heapCaptures);
+        }
+
+        REQUIRE((*renderer)->close());
+        renderer->reset();
+        world.reset();
+        REQUIRE(dev.images().destroy(*outputImage));
+        REQUIRE(dev.buffers().destroy(*lightBuf));
+        REQUIRE(dev.buffers().destroy(*rb));
+        h.closeAndVerifyClean();
+    }
 }

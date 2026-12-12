@@ -160,16 +160,30 @@ TEST_CASE("Split assets preserve texture roles", "[assets-immutable-and-versions
     CHECK(bundle.material->emissiveFactor == std::array{0.1F, 0.2F, 0.3F});
     CHECK(bundle.material->occlusionStrength == Catch::Approx(0.9F));
     CHECK(bundle.material->doubleSided);
+    CHECK(bundle.material->alphaMode == AlphaMode::Opaque);
     CHECK(bundle.material->alphaCutoff == Catch::Approx(0.3F));
     CHECK(bundle.material->uvScaleOffset == std::array{1.F, 1.F, 0.F, 0.F});
     CHECK(bundle.mesh->tangents.size() == 6);
     CHECK(bundle.textures[0]->rgba == std::vector<std::uint8_t>{255, 0, 0, 255, 0, 0, 255, 255});
+    writeModel(
+        root / "models/mask.gltf",
+        "quad.bin",
+        "colors.png",
+        R"({"mesh":0})",
+        "0",
+        R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"alphaMode":"MASK","alphaCutoff":0.65})");
+    auto masked = importer->loadMesh("models/mask.gltf");
+    REQUIRE(masked);
+    CHECK((*masked)->material->alphaMode == AlphaMode::Mask);
+    CHECK((*masked)->material->alphaCutoff == Catch::Approx(0.65F));
     writeModel(
         root / "models/default.gltf", "quad.bin", "colors.png", R"({"mesh":0})", "0", "{}", "");
     auto defaults = importer->loadMesh("models/default.gltf");
     REQUIRE(defaults);
     CHECK((*defaults)->textures.empty());
     CHECK_FALSE((*defaults)->material->baseColor);
+    CHECK((*defaults)->material->alphaMode == AlphaMode::Opaque);
+    CHECK((*defaults)->material->alphaCutoff == Catch::Approx(0.5F));
     CHECK((*defaults)->material->baseColorFactor == std::array{1.F, 1.F, 1.F, 1.F});
 }
 
@@ -866,12 +880,27 @@ TEST_CASE("Opaque glTF keeps factors and texture roles", "[assets-opaque-materia
          {R"({"pbrMetallicRoughness":{"metallicFactor":1.2}})",
           R"({"pbrMetallicRoughness":{"baseColorFactor":[1,1,-0.5,1]}})",
           R"({"pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":5}}})",
-          R"({"alphaMode":"BLEND"})"}) {
+          R"({"alphaMode":"BLEND"})",
+          R"({"alphaMode":"MASK","alphaCutoff":-0.1})",
+          R"({"alphaMode":"OPAQUE","alphaCutoff":-0.25})"}) {
         writeModel(bad, "quad.bin", "material.png", R"({"mesh":0})", "0", invalid);
         const auto result = cache.load("models/bad-material.gltf");
         REQUIRE_FALSE(result.has_value());
         CHECK_FALSE(result.error().source.empty());
         CHECK_FALSE(result.error().message.empty());
+    }
+    // Valid glTF 2.0 MASK materials: default cutoff (0.5), 0.0, and > 1.0 (minimum: 0.0).
+    for (const auto& [jsonMat, expectedCutoff] : std::array<std::pair<const char*, float>, 3>{
+             {{R"({"alphaMode":"MASK"})", 0.5F},
+              {R"({"alphaMode":"MASK","alphaCutoff":0.0})", 0.0F},
+              {R"({"alphaMode":"MASK","alphaCutoff":1.25})", 1.25F}}}) {
+        const auto maskFile = models / "mask-material.gltf";
+        writeModel(maskFile, "quad.bin", "material.png", R"({"mesh":0})", "0", jsonMat);
+        ar::assets::StaticAssetCache maskCache(root, ar::assets::StaticMaterialMode::Opaque);
+        const auto loadedMask = maskCache.load("models/mask-material.gltf");
+        REQUIRE(loadedMask.has_value());
+        CHECK((*loadedMask)->material.alphaMode == ar::assets::AlphaMode::Mask);
+        CHECK((*loadedMask)->material.alphaCutoff == Catch::Approx(expectedCutoff));
     }
     writeModel(
         bad,

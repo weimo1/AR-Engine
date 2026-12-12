@@ -37,6 +37,8 @@ struct Transform {
     bool operator==(const Transform&) const = default;
 };
 
+enum class AlphaMode : std::uint8_t { Opaque = 0u, Mask = 1u, Blend = 2u };
+
 struct MaterialParameterOverrides {
     std::optional<std::array<float, 4>> baseColorFactor;
     std::optional<float> metallicFactor;
@@ -46,10 +48,13 @@ struct MaterialParameterOverrides {
     std::optional<float> occlusionStrength;
     std::optional<bool> doubleSided;
     std::optional<std::array<float, 4>> uvScaleOffset;
+    std::optional<AlphaMode> alphaMode;
+    std::optional<float> alphaCutoff;
 
     [[nodiscard]] bool empty() const noexcept {
         return !baseColorFactor && !metallicFactor && !roughnessFactor && !emissiveFactor &&
-               !normalScale && !occlusionStrength && !doubleSided && !uvScaleOffset;
+               !normalScale && !occlusionStrength && !doubleSided && !uvScaleOffset && !alphaMode &&
+               !alphaCutoff;
     }
     bool operator==(const MaterialParameterOverrides&) const = default;
 };

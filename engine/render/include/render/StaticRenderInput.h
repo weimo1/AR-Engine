@@ -12,6 +12,8 @@ struct StaticMesh;
 
 namespace ar::render {
 
+enum class AlphaMode : std::uint8_t { Opaque = 0u, Mask = 1u, Blend = 2u };
+
 struct StaticCamera {
     std::array<float, 3> position{};
     std::array<float, 4> orientation{0.F, 0.F, 0.F, 1.F};
@@ -31,6 +33,8 @@ struct MaterialOverride {
     float occlusionStrength = 1.F;
     bool doubleSided = false;
     std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    float alphaCutoff = 0.5F;
 
     bool operator==(const MaterialOverride&) const = default;
 };

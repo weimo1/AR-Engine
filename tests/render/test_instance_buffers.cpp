@@ -396,6 +396,23 @@ TEST_CASE(
         REQUIRE(h.device->queues().wait(grown->ready));
         desc.roughnessFactor = std::numeric_limits<float>::quiet_NaN();
         CHECK_FALSE((*pool)->upsert(10, desc));
+        desc.roughnessFactor = 0.5F;
+        // Strict glTF 2.0 alphaCutoff & AlphaMode validation (zero silent fallback).
+        desc.alphaMode = render::AlphaMode::Mask;
+        desc.alphaCutoff = 1.25F;
+        REQUIRE((*pool)->upsert(10, desc));
+        CHECK((*pool)->read(10)->flagsAndMeta.y == gpu::kAlphaModeMask);
+        CHECK((*pool)->read(10)->metallicRoughnessAoCutoff.w == 1.25F);
+        desc.alphaCutoff = -0.01F;
+        CHECK_FALSE((*pool)->upsert(10, desc));
+        desc.alphaCutoff = std::numeric_limits<float>::quiet_NaN();
+        CHECK_FALSE((*pool)->upsert(10, desc));
+        desc.alphaCutoff = 0.5F;
+        desc.alphaMode = render::AlphaMode::Blend;
+        CHECK_FALSE((*pool)->upsert(10, desc));
+        desc.alphaMode = static_cast<render::AlphaMode>(99u);
+        CHECK_FALSE((*pool)->upsert(10, desc));
+        desc.alphaMode = render::AlphaMode::Mask;
         CHECK_FALSE((*pool)->clone(10, 20));
         CHECK_FALSE((*pool)->upsert(0, desc));
         pool->reset();

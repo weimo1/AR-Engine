@@ -60,6 +60,7 @@ std::shared_ptr<const assets::StaticMesh> legacyMesh(const assets::MeshAssetBund
     out.occlusionStrength = m.occlusionStrength;
     out.doubleSided = m.doubleSided;
     out.uvScaleOffset = m.uvScaleOffset;
+    out.alphaMode = m.alphaMode;
     out.alphaCutoff = m.alphaCutoff;
     if (m.metallicRoughness) {
         out.metallicRoughness = pixel(*m.metallicRoughness);

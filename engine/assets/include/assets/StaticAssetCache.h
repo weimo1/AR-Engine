@@ -41,6 +41,7 @@ struct OpaqueMaterial {
     bool doubleSided = false;
     // Shared TEXCOORD_0 transform: (scaleU, scaleV, offsetU, offsetV).
     std::array<float, 4> uvScaleOffset{1.F, 1.F, 0.F, 0.F};
+    AlphaMode alphaMode = AlphaMode::Opaque;
     float alphaCutoff = 0.5F;
     bool operator==(const OpaqueMaterial&) const = default;
 };
