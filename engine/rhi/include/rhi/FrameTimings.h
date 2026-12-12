@@ -10,6 +10,8 @@ namespace ar::rhi {
 struct CpuFrameTimings {
     std::uint64_t frameNumber = 0u;
     std::optional<double> cullMs;
+    std::optional<double> transparentCullMs;
+    // Populated only when CPU far-to-near sorting ran (SortedAlpha); nullopt in OIT mode.
     std::optional<double> transparentSortMs;
     double recordSubmitMs = 0.0;
     double totalCpuMs = 0.0;

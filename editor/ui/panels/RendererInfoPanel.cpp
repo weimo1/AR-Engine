@@ -48,11 +48,20 @@ void RendererInfoPanel::onDraw(
             ImGui::Text("  CPU Cull: %.3f ms", *input.cpuTimings.cullMs);
         }
         if (input.cpuTimings.transparentInstanceCount > 0u) {
-            ImGui::Text(
-                "  Transp:   %.3f ms (%u/%u visible)",
-                input.cpuTimings.transparentSortMs.value_or(0.0),
-                input.cpuTimings.transparentDrawCount,
-                input.cpuTimings.transparentInstanceCount);
+            if (input.cpuTimings.transparentSortMs) {
+                ImGui::Text(
+                    "  Transp:   cull %.3f | sort %.3f ms (%u/%u vis)",
+                    input.cpuTimings.transparentCullMs.value_or(0.0),
+                    *input.cpuTimings.transparentSortMs,
+                    input.cpuTimings.transparentDrawCount,
+                    input.cpuTimings.transparentInstanceCount);
+            } else {
+                ImGui::Text(
+                    "  Transp:   cull %.3f | sort skipped (%u/%u vis)",
+                    input.cpuTimings.transparentCullMs.value_or(0.0),
+                    input.cpuTimings.transparentDrawCount,
+                    input.cpuTimings.transparentInstanceCount);
+            }
         }
         if (input.gpuTimings.available && input.gpuTimings.totalGpuMs) {
             ImGui::Text(

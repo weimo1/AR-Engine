@@ -18,6 +18,13 @@ namespace {
 std::atomic<bool> gFailWorld{false}, gFailScene{false};
 #endif
 using MatKey = std::tuple<core::Uuid, std::uint32_t, bool, std::uint64_t>;
+MatKey makeMatKey(const core::Uuid& assetId, const StaticDraw& draw) noexcept {
+    return MatKey{
+        assetId,
+        draw.materialId,
+        draw.materialOverride.has_value(),
+        draw.materialOverride && draw.materialId == 0u ? draw.objectId : 0u};
+}
 bool sameGeometry(const assets::StaticMesh& a, const assets::StaticMesh& b) {
     return a.vertices == b.vertices && a.indices == b.indices && a.normals == b.normals &&
            a.tangents == b.tangents;
@@ -135,6 +142,7 @@ struct RenderWorld::Impl {
     std::unique_ptr<MaterialPool> materials;
     std::map<const assets::StaticMesh*, Asset, std::less<>> assets;
     std::map<MatKey, std::uint64_t> materialIds;
+    std::map<MatKey, std::optional<MaterialOverride>> materialOverrides;
     std::uint64_t nextMaterialId = 1;
     std::uint64_t localLightsRevision = 0;
     std::shared_ptr<const WorldSceneSnapshot> snapshot;
@@ -314,11 +322,8 @@ std::expected<std::shared_ptr<RenderWorld>, core::Error> RenderWorld::create(
     std::vector<MatKey> keys(packed->materials.size());
     for (std::size_t i = 0; i < input.draws.size(); ++i) {
         const auto& draw = input.draws[i];
-        keys[packed->instances[i].materialIndex] = {
-            p->assets.at(draw.mesh.get()).id,
-            draw.materialId,
-            draw.materialOverride.has_value(),
-            draw.materialOverride && draw.materialId == 0 ? draw.objectId : 0};
+        keys[packed->instances[i].materialIndex] =
+            makeMatKey(p->assets.at(draw.mesh.get()).id, draw);
     }
     bool keep = true;
     for (const auto& [key, id] : old.materialIds) {
@@ -370,9 +375,11 @@ std::expected<std::shared_ptr<RenderWorld>, core::Error> RenderWorld::create(
         if (!draw.objectId || !allIds.insert(draw.objectId).second) {
             return detail::GpuRecordSlots::error("World object IDs must be unique and nonzero");
         }
-        const auto range = p->assets.at(draw.mesh.get()).lease->range();
+        const auto& asset = p->assets.at(draw.mesh.get());
+        const auto range = asset.lease->range();
         auto value = packWorldInstance(
             source.modelMatrix, source.normalMatrix, range, materialIndices[source.materialIndex]);
+        p->materialOverrides[makeMatKey(asset.id, draw)] = draw.materialOverride;
         p->bindings.emplace(draw.objectId, Impl::Binding{draw, value.materialIndex});
         const AlphaMode alphaMode = packed->materials[source.materialIndex].alphaMode;
         if (alphaMode == AlphaMode::Blend) {
@@ -525,8 +532,14 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
             return detail::invalidStaticGeometry("duplicate world delta object ID");
         }
         const auto& previous = p.bindings.at(draw.objectId).draw;
+        const auto& asset = p.assets.at(draw.mesh.get());
+        const MatKey key = makeMatKey(asset.id, draw);
+        const auto authIt = p.materialOverrides.find(key);
+        const bool differsFromAuthoritative =
+            (authIt == p.materialOverrides.end()) || (authIt->second != draw.materialOverride);
         materialChanged |= previous.materialId != draw.materialId ||
-                           previous.materialOverride != draw.materialOverride;
+                           previous.materialOverride != draw.materialOverride ||
+                           differsFromAuthoritative;
     }
     for (auto id : delta.removed) {
         if (!id || !changed.insert(id).second) {
@@ -542,6 +555,8 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
         materials = std::move(*candidate);
     }
     auto materialIds = materialChanged ? p.materialIds : std::map<MatKey, std::uint64_t>{};
+    auto materialOverrides =
+        materialChanged ? p.materialOverrides : std::map<MatKey, std::optional<MaterialOverride>>{};
     auto nextMaterialId = p.nextMaterialId;
     std::map<MatKey, const StaticDraw*> editsByMaterial;
     auto main = p.main->fork(), casters = p.casters->fork(), maskCasters = p.maskCasters->fork(),
@@ -612,11 +627,7 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
     };
     for (const auto& draw : delta.upserts) {
         const auto& asset = p.assets.at(draw.mesh.get());
-        const MatKey key{
-            asset.id,
-            draw.materialId,
-            draw.materialOverride.has_value(),
-            draw.materialOverride && draw.materialId == 0 ? draw.objectId : 0};
+        const MatKey key = makeMatKey(asset.id, draw);
         auto [shared, inserted] = editsByMaterial.emplace(key, &draw);
         if (!inserted && shared->second->materialOverride != draw.materialOverride) {
             return detail::invalidStaticGeometry("conflicting shared material delta values");
@@ -660,6 +671,7 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
             }
             value.materialIndex = *row;
             alphaMode = material->alphaMode;
+            materialOverrides[key] = draw.materialOverride;
         }
         if (auto placed = placeInBuckets(draw.objectId, value, alphaMode, draw.castShadows);
             !placed) {
@@ -682,12 +694,18 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
         }
     }
     auto nextMaterials = materials ? materials->snapshot() : p.snapshot->m_impl->materials;
+    std::vector<std::pair<std::uint64_t, std::optional<MaterialOverride>>> syncedSiblingOverrides;
     if (materialChanged) {
-        // Reclassify any untouched visible siblings sharing an edited material across
-        // Opaque / Mask / Blend (hidden siblings stay hidden; castShadows=false respected).
+        // Synchronize cached overrides on ALL siblings sharing an edited material (including hidden
+        // siblings) and reclassify untouched visible siblings across Opaque / Mask / Blend.
         for (const auto& [id, binding] : p.bindings) {
             if (changed.contains(id)) {
                 continue;
+            }
+            const auto& sibAsset = p.assets.at(binding.draw.mesh.get());
+            const MatKey sibKey = makeMatKey(sibAsset.id, binding.draw);
+            if (const auto editIt = editsByMaterial.find(sibKey); editIt != editsByMaterial.end()) {
+                syncedSiblingOverrides.emplace_back(id, editIt->second->materialOverride);
             }
             std::optional<gpu::InstanceGpu> existingInst;
             if (auto mainH = main->find(id)) {
@@ -766,10 +784,14 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
     if (materials) {
         p.materials = std::move(materials);
         p.materialIds.swap(materialIds);
+        p.materialOverrides.swap(materialOverrides);
         p.nextMaterialId = nextMaterialId;
     }
     for (auto& [id, binding] : bindings) {
         p.bindings.at(id) = std::move(binding);
+    }
+    for (auto& [id, syncedOverride] : syncedSiblingOverrides) {
+        p.bindings.at(id).draw.materialOverride = std::move(syncedOverride);
     }
     p.snapshot = std::move(frozen);
     p.candidate = uploaded;

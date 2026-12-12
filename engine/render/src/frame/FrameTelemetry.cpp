@@ -166,6 +166,7 @@ void FrameTelemetry::recordPresentedFrame(
     m_lastCpu = rhi::CpuFrameTimings{};
     m_lastCpu.frameNumber = m_presentedFrameCounter;
     m_lastCpu.cullMs = input.cullMs;
+    m_lastCpu.transparentCullMs = input.transparentCullMs;
     m_lastCpu.transparentSortMs = input.transparentSortMs;
     m_lastCpu.recordSubmitMs = input.recordSubmitMs;
     m_lastCpu.totalCpuMs = input.totalCpuMs;

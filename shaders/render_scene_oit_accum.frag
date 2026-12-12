@@ -38,13 +38,19 @@ void main() {
     float df3 = depthFactor * depthFactor * depthFactor;
     float rawWeight = clamp(s.alpha * (0.01 + 31.99 * df3), 0.01, 32.0);
 
-    // Cap per-fragment weight by radiance headroom so multi-layer bright HDR never overflows
-    // RGBA16F (65504), while keeping single-layer (C*a*w)/(a*w) == C exact and order-independent.
+    // Precision vs bandwidth policy (RGBA16F 8B/px + R16F 2B/px = 10B/px vs RGBA32F 18B/px):
+    // Scale proportionally by normalized depth-alpha weight so each fragment contributes at most
+    // 512.0 to RGBA16F (supporting up to 127 overlapping peak-HDR layers below 65504 without
+    // overflow), while:
+    //   1) leaving normal HDR (maxChannel * alpha <= 16) untouched (headroomScale == 32),
+    //   2) keeping single-layer (C*a*w)/(a*w) == C exact across [0, 65504],
+    //   3) preserving near-vs-far depth-weight ratios even between bright HDR layers.
+    float normWeight = rawWeight * (1.0 / 32.0);
     float maxChannel = max(s.radiance.r, max(s.radiance.g, s.radiance.b));
-    float safeMaxWeight = 4096.0 / max(maxChannel * s.alpha, 1.0);
-    float w = min(rawWeight, max(safeMaxWeight, 1e-3));
+    float headroomScale = min(32.0, 512.0 / max(maxChannel * s.alpha, 1.0));
+    float w = max(normWeight * headroomScale, 1e-4);
     float aw = s.alpha * w;
-    vec3 weightedPremul = min(s.radiance * aw, vec3(4096.0));
+    vec3 weightedPremul = min(s.radiance * aw, vec3(512.0));
     outAccum = vec4(weightedPremul, aw);
     outRevealage = s.alpha;
 }

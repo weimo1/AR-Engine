@@ -17,6 +17,7 @@ namespace ar::render {
 
 struct CpuFrameTimingInput {
     std::optional<double> cullMs{};
+    std::optional<double> transparentCullMs{};
     std::optional<double> transparentSortMs{};
     double recordSubmitMs = 0.0;
     double totalCpuMs = 0.0;

@@ -206,6 +206,7 @@ struct RuntimeRenderer::Impl {
         std::vector<render::SceneDrawCommand> shadowCpuDraws;
         std::vector<render::SceneDrawCommand> shadowMaskCpuDraws;
         std::vector<render::TransparentDraw> transparentDraws;
+        std::optional<double> transparentCullMs;
         std::optional<double> transparentSortMs;
         std::uint32_t transparentTotalCount = 0u;
         std::uint32_t transparentVisibleCount = 0u;
@@ -317,8 +318,6 @@ struct RuntimeRenderer::Impl {
         if (!transparentInstances.empty()) {
             const bool sortFarToNear =
                 (params.transparencyMode == render::TransparencyMode::SortedAlpha);
-            const auto sortStart = std::chrono::steady_clock::now();
-            AR_PROFILE_SCOPE_N("Transparent.Sort");
             auto sorted = render::cullAndSortTransparentDraws(
                 transparentInstances,
                 world->transparentObjectIds(),
@@ -326,13 +325,13 @@ struct RuntimeRenderer::Impl {
                 camData.view,
                 camData.viewProj,
                 sortFarToNear);
-            const auto sortEnd = std::chrono::steady_clock::now();
-            work.transparentSortMs =
-                std::chrono::duration<double, std::milli>(sortEnd - sortStart).count();
+            work.transparentCullMs = sorted.cullAndClassifyMs;
+            work.transparentSortMs = sorted.sortMs;
             work.transparentTotalCount = sorted.totalCount;
             work.transparentVisibleCount = sorted.visibleCount;
             work.transparentDraws = std::move(sorted.draws);
         } else {
+            work.transparentCullMs.reset();
             work.transparentSortMs.reset();
             work.transparentTotalCount = 0u;
             work.transparentVisibleCount = 0u;
@@ -609,6 +608,7 @@ struct RuntimeRenderer::Impl {
         // recording/submission and swapchain present wait (recordSubmitStart .. cpuEnd).
         render::CpuFrameTimingInput cpuTiming{};
         cpuTiming.cullMs = work.cpuCullMs;
+        cpuTiming.transparentCullMs = work.transparentCullMs;
         cpuTiming.transparentSortMs = work.transparentSortMs;
         cpuTiming.recordSubmitMs =
             std::chrono::duration<double, std::milli>(cpuEnd - recordSubmitStart).count();

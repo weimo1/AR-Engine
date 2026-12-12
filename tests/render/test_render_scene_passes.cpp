@@ -156,6 +156,9 @@ TEST_CASE(
     CHECK(fwd.totalCount == 4u);
     CHECK(fwd.visibleCount == 4u);
     CHECK(fwd.drawCount == 4u);
+    CHECK(fwd.cullAndClassifyMs >= 0.0);
+    REQUIRE(fwd.sortMs.has_value());
+    CHECK(*fwd.sortMs >= 0.0);
     REQUIRE(fwd.draws.size() == 4u);
     // Must stay strictly A -> B -> C -> D (NOT bucketed by PSO!).
     CHECK(fwd.draws[0].objectId == 10u);
@@ -207,6 +210,8 @@ TEST_CASE(
     // culling and PSO variant classification intact.
     const auto unsorted = ar::render::cullAndSortTransparentDraws(
         instances, ids, materials, fwdCam->view, fwdCam->viewProj, false);
+    CHECK(unsorted.cullAndClassifyMs >= 0.0);
+    CHECK_FALSE(unsorted.sortMs.has_value());
     REQUIRE(unsorted.draws.size() == 4u);
     CHECK(unsorted.draws[0].objectId == 30u);
     CHECK(unsorted.draws[1].objectId == 40u);

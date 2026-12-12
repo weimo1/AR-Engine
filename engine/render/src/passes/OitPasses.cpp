@@ -88,6 +88,10 @@ std::expected<void, core::Error> OitAccumulationPass::prepare(
         {1u, 0u, rhi::Format::Rg32Float, 12u},
         {2u, 0u, rhi::Format::Rgb32Float, 20u},
         {3u, 0u, rhi::Format::Rgba32Float, 32u}};
+    // Attachment 0 (Accum RGBA16F, 8 B/px) + Attachment 1 (Revealage R16F, 2 B/px) = 10 B/px
+    // (44% lower memory/bandwidth than RGBA32F+R16F and broadly supports hardware blending).
+    // Paired with the 512.0 per-fragment headroom budget in render_scene_oit_accum.frag, RGBA16F
+    // accumulates up to 127 overlapping peak-HDR layers safely below 65504.
     baseDesc.colorFormatCount = 2u;
     baseDesc.colorFormats[0] = rhi::Format::Rgba16Float;
     baseDesc.colorFormats[1] = rhi::Format::R16Float;

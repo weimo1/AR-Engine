@@ -927,25 +927,48 @@ TEST_CASE(
             CHECK((*world)->findTransparentInstance(2u).has_value());
             CHECK_FALSE((*world)->findAnyInstance(3u).has_value());
 
-            // Inject candidate failure during Blend -> Opaque: state must roll back cleanly.
+            // P1 regression: edit shared material back to Opaque via sibling #2 (which was NOT
+            // directly edited when #1 switched to Blend). Both #1 and #2 must return to main
+            // (#1 back in casters, #2 stays out of casters), #3 stays hidden, transparent empties!
+            render::StaticSceneDelta restoreViaB{};
+            restoreViaB.upserts = {makeDraw(2u, 2.F, false, render::AlphaMode::Opaque)};
+            REQUIRE((*world)->applyDelta(restoreViaB));
+            CHECK((*world)->instances(false).size() == 2u);
+            CHECK((*world)->instances(true).size() == 1u);
+            CHECK((*world)->maskShadowInstances().empty());
+            CHECK((*world)->transparentInstances().empty());
+            CHECK((*world)->findInstance(1u).has_value());
+            CHECK((*world)->findInstance(2u).has_value());
+            CHECK_FALSE((*world)->findTransparentInstance(1u).has_value());
+            CHECK_FALSE((*world)->findTransparentInstance(2u).has_value());
+            CHECK_FALSE((*world)->findAnyInstance(3u).has_value());
+
+            // Switch back to Blend via #1 so #1 & #2 return to transparent and hidden #3 syncs.
+            REQUIRE((*world)->applyDelta(toBlend));
+            CHECK((*world)->transparentInstances().size() == 2u);
+            CHECK((*world)->instances(false).empty());
+
+            // Inject candidate failure during Blend -> Opaque via sibling #2: authoritative state
+            // and sibling bindings must roll back cleanly (still Blend).
             const auto snapAtBlend = (*world)->snapshot();
             render::detail::failNextSceneUploadForTesting();
-            render::StaticSceneDelta toOpaque{};
-            toOpaque.upserts = {makeDraw(1u, 0.F, true, render::AlphaMode::Opaque)};
-            CHECK_FALSE((*world)->applyDelta(toOpaque));
+            CHECK_FALSE((*world)->applyDelta(restoreViaB));
             CHECK((*world)->snapshot() == snapAtBlend);
             CHECK((*world)->transparentInstances().size() == 2u);
 
-            // Restore hidden #3 while shared material is still Blend -> lands in transparent!
+            // Restore hidden #3 while shared material is Blend -> lands in transparent!
             render::StaticSceneDelta restore3{};
             restore3.upserts = {makeDraw(3u, 4.F, true, render::AlphaMode::Blend)};
             REQUIRE((*world)->applyDelta(restore3));
             CHECK((*world)->transparentInstances().size() == 3u);
             CHECK((*world)->findTransparentInstance(3u).has_value());
 
-            // Reclassify Blend -> Opaque: all 3 return to main with fresh main handles, #1 & #3
-            // return to opaque casters, #2 stays out of casters, transparent becomes empty!
-            REQUIRE((*world)->applyDelta(toOpaque));
+            // Reclassify Blend -> Opaque via #3 alone: all 3 return to main with fresh main
+            // handles, #1 & #3 return to opaque casters, #2 stays out of casters, transparent
+            // becomes empty!
+            render::StaticSceneDelta toOpaqueVia3{};
+            toOpaqueVia3.upserts = {makeDraw(3u, 4.F, true, render::AlphaMode::Opaque)};
+            REQUIRE((*world)->applyDelta(toOpaqueVia3));
             CHECK((*world)->instances(false).size() == 3u);
             CHECK((*world)->instances(true).size() == 2u);
             CHECK((*world)->maskShadowInstances().empty());

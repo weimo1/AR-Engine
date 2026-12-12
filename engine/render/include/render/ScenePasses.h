@@ -56,6 +56,10 @@ struct TransparentSortResult {
     std::uint32_t totalCount = 0u;
     std::uint32_t visibleCount = 0u;
     std::uint32_t drawCount = 0u;
+    double cullAndClassifyMs = 0.0;
+    // Populated ONLY when sortFarToNear == true (SortedAlpha); nullopt when sorting is skipped
+    // (OIT).
+    std::optional<double> sortMs{};
 };
 
 // Frustum-culls Blend instances against clipFromWorld and orders surviving draws in a single

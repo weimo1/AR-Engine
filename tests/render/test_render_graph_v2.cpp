@@ -5917,35 +5917,103 @@ TEST_CASE(
             checkRgb(sampleHdr(p4.bytes, 32u, 32u), glm::vec3(0.F), 1.0e-4F);
         }
 
-        // Pass 3: Multi-layer high-brightness HDR finite guard + high-opacity OIT vs SortedAlpha
-        // approximation difference verification (confirms OIT is not silently SortedAlpha).
+        // Pass 3: Multi-layer high-brightness HDR overflow & analytical reference check across
+        // 16, 32, and 64 overlapping layers + bright HDR depth-ratio check + high-opacity OIT vs
+        // SortedAlpha approximation difference verification.
         {
-            render::StaticRenderInput brightIn{};
-            for (std::uint32_t i = 0u; i < 6u; ++i) {
-                const auto layer = makeRectMesh(
-                    -1.F,
-                    1.F,
-                    -1.F,
-                    1.F,
-                    0.45F + 0.06F * static_cast<float>(i),
+            for (const std::uint32_t layerCount : {16u, 32u, 64u}) {
+                render::StaticRenderInput brightIn{};
+                const glm::vec3 layerRadiance(500.F, 250.F, 125.F);
+                constexpr float kLayerAlpha = 0.50F;
+                for (std::uint32_t i = 0u; i < layerCount; ++i) {
+                    const float z =
+                        0.25F + 0.65F * (static_cast<float>(i) / static_cast<float>(layerCount));
+                    const auto layer = makeRectMesh(
+                        -1.F,
+                        1.F,
+                        -1.F,
+                        1.F,
+                        z,
+                        {0.F, 0.F, 0.F, kLayerAlpha},
+                        {layerRadiance.r, layerRadiance.g, layerRadiance.b},
+                        ar::assets::AlphaMode::Blend,
+                        true);
+                    brightIn.draws.push_back(makeDraw(
+                        300u + layerCount * 100u + i,
+                        glm::mat4{1.F},
+                        layer,
+                        300u + layerCount * 100u + i));
+                }
+                auto brightWorld = render::RenderWorld::create(dev, brightIn);
+                REQUIRE(brightWorld);
+                const auto pBright = runScene(
+                    **brightWorld,
+                    render::CameraData{},
+                    render::TransparencyMode::WeightedBlendedOIT);
+                backendCaptures.push_back(pBright.bytes);
+                const glm::vec3 c = sampleHdr(pBright.bytes, 32u, 32u);
+                const float expOpacity = 1.F - std::pow(1.F - kLayerAlpha, float(layerCount));
+                const glm::vec3 expected = layerRadiance * expOpacity;
+                INFO(
+                    "layers=" << layerCount << " actual=(" << c.r << "," << c.g << "," << c.b
+                              << ") expected=(" << expected.r << "," << expected.g << ","
+                              << expected.b << ")");
+                CHECK(std::isfinite(c.r));
+                CHECK(std::isfinite(c.g));
+                CHECK(std::isfinite(c.b));
+                // Check relative accuracy against theoretical weighted-OIT reference (< 2.5% FP16
+                // accumulation error even at 64 overlapping 500-nit HDR layers!).
+                CHECK(std::fabs(c.r - expected.r) / expected.r < 0.025F);
+                CHECK(std::fabs(c.g - expected.g) / expected.g < 0.025F);
+                CHECK(std::fabs(c.b - expected.b) / expected.b < 0.025F);
+            }
+
+            // Two bright HDR layers (500 nit) at different depths: proportional headroom scaling
+            // must preserve near-vs-far depth dominance (never flatten weights to 1:1).
+            {
+                const auto brightNearRed = makeRectMesh(
+                    -2.F,
+                    2.F,
+                    -2.F,
+                    2.F,
+                    0.5F,
                     {0.F, 0.F, 0.F, 0.50F},
-                    {500.F, 250.F, 125.F},
+                    {500.F, 0.F, 0.F},
                     ar::assets::AlphaMode::Blend,
                     true);
-                brightIn.draws.push_back(makeDraw(300u + i, glm::mat4{1.F}, layer, 300u + i));
+                const auto brightFarBlue = makeRectMesh(
+                    -2.F,
+                    2.F,
+                    -2.F,
+                    2.F,
+                    -0.5F,
+                    {0.F, 0.F, 0.F, 0.50F},
+                    {0.F, 0.F, 500.F},
+                    ar::assets::AlphaMode::Blend,
+                    true);
+                render::StaticRenderInput hdrDepthIn{};
+                hdrDepthIn.draws.push_back(makeDraw(310u, glm::mat4{1.F}, brightNearRed, 310u));
+                hdrDepthIn.draws.push_back(makeDraw(311u, glm::mat4{1.F}, brightFarBlue, 311u));
+                auto hdrDepthWorld = render::RenderWorld::create(dev, hdrDepthIn);
+                REQUIRE(hdrDepthWorld);
+
+                render::StaticCamera sc{};
+                sc.position = {0.F, 0.F, 4.F};
+                sc.orientation = {0.F, 0.F, 0.F, 1.F};
+                sc.verticalFovRadians = 1.0F;
+                sc.nearPlane = 0.1F;
+                sc.farPlane = 50.F;
+                const auto cam = render::buildCameraData(sc, {kSize, kSize});
+                REQUIRE(cam);
+
+                const auto pHdrDepth =
+                    runScene(**hdrDepthWorld, *cam, render::TransparencyMode::WeightedBlendedOIT);
+                backendCaptures.push_back(pHdrDepth.bytes);
+                const glm::vec3 c = sampleHdr(pHdrDepth.bytes, 32u, 32u);
+                CHECK(std::isfinite(c.r));
+                CHECK(std::isfinite(c.b));
+                CHECK(c.r > c.b * 2.0F);
             }
-            auto brightWorld = render::RenderWorld::create(dev, brightIn);
-            REQUIRE(brightWorld);
-            const auto pBright = runScene(
-                **brightWorld, render::CameraData{}, render::TransparencyMode::WeightedBlendedOIT);
-            backendCaptures.push_back(pBright.bytes);
-            const glm::vec3 c = sampleHdr(pBright.bytes, 32u, 32u);
-            CHECK(std::isfinite(c.r));
-            CHECK(std::isfinite(c.g));
-            CHECK(std::isfinite(c.b));
-            CHECK(c.r > 100.F);
-            CHECK(c.g > 50.F);
-            CHECK(c.b > 25.F);
 
             // High-opacity two-layer stack (alpha=0.90) documenting weighted OIT approximation
             // error against SortedAlpha exact reference.

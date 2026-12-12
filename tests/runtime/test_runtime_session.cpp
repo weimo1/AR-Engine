@@ -4554,6 +4554,7 @@ TEST_CASE(
         presentCap(out.sortedFrame);
         const auto cpuSorted = (*session)->lastCpuTimings();
         CHECK(cpuSorted.transparentInstanceCount == 2u);
+        CHECK(cpuSorted.transparentCullMs.has_value());
         CHECK(cpuSorted.transparentSortMs.has_value());
         const auto gpuSorted = (*session)->drainCompletedGpuTimings();
         REQUIRE(gpuSorted.has_value());
@@ -4574,6 +4575,10 @@ TEST_CASE(
             ar::render::TransparencyMode::WeightedBlendedOIT);
         presentOne();
         presentCap(out.oitFrame);
+        const auto cpuOit = (*session)->lastCpuTimings();
+        CHECK(cpuOit.transparentInstanceCount == 2u);
+        CHECK(cpuOit.transparentCullMs.has_value());
+        CHECK_FALSE(cpuOit.transparentSortMs.has_value());
         const auto gpuOit = (*session)->drainCompletedGpuTimings();
         REQUIRE(gpuOit.has_value());
         bool sawOitGpu = false;
