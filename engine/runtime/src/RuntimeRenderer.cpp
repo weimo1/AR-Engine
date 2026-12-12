@@ -205,6 +205,9 @@ struct RuntimeRenderer::Impl {
         std::vector<render::SceneDrawCommand> mainCpuDraws;
         std::vector<render::SceneDrawCommand> shadowCpuDraws;
         std::vector<render::SceneDrawCommand> shadowMaskCpuDraws;
+        std::vector<render::TransparentDraw> transparentDraws;
+        std::uint32_t transparentTotalCount = 0u;
+        std::uint32_t transparentVisibleCount = 0u;
         std::optional<render::WorldFrame> worldFrame;
         std::optional<render::RenderPipelineOutputs> sceneOut;
         render::CaptureTicket captureTicket{};
@@ -309,6 +312,23 @@ struct RuntimeRenderer::Impl {
             const auto cullEnd = std::chrono::steady_clock::now();
             work.cpuCullMs = std::chrono::duration<double, std::milli>(cullEnd - cullStart).count();
         }
+        const auto transparentInstances = world->transparentInstances();
+        if (!transparentInstances.empty()) {
+            auto sorted = render::cullAndSortTransparentDraws(
+                transparentInstances,
+                world->transparentObjectIds(),
+                world->materials(),
+                camData.view,
+                camData.viewProj,
+                true);
+            work.transparentTotalCount = sorted.totalCount;
+            work.transparentVisibleCount = sorted.visibleCount;
+            work.transparentDraws = std::move(sorted.draws);
+        } else {
+            work.transparentTotalCount = 0u;
+            work.transparentVisibleCount = 0u;
+            work.transparentDraws.clear();
+        }
     }
 
     [[nodiscard]] render::RenderPipelineInputs
@@ -332,6 +352,10 @@ struct RuntimeRenderer::Impl {
             pipeInputs.localLights = graph.importBuffer(
                 "LocalLightsGpu", device->buffers(), work.worldFrame->localLights, ready);
             pipeInputs.localLightCount = work.worldFrame->localLightCount;
+        }
+        if (work.worldFrame->transparentCount > 0u) {
+            pipeInputs.transparentGeometry = importedGeom.transparent;
+            pipeInputs.transparentDraws = work.transparentDraws;
         }
         if (work.enableShadows) {
             pipeInputs.shadowCasters = importedGeom.casters;

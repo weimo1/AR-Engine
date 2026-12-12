@@ -35,11 +35,13 @@ std::expected<void, core::Error> RenderPipeline::prepareCore(PassPrepareContext&
           m_gbuffer.prepare(sharedCtx),
           m_lighting.prepare(sharedCtx),
           m_skybox.prepare(sharedCtx),
+          m_transparentForward.prepare(sharedCtx),
           m_shaderLab.prepare(sharedCtx),
           m_bloom.prepare(sharedCtx)}) {
         if (!result) {
             m_bloom.release(context.binding());
             m_shaderLab.release();
+            m_transparentForward.release(context.binding());
             m_skybox.release(context.binding());
             m_lighting.release(context.binding());
             m_gbuffer.release(context.binding());
@@ -109,6 +111,7 @@ void RenderPipeline::release(rhi::BindingSystem& binding) noexcept {
     }
     m_bloom.release(binding);
     m_shaderLab.release();
+    m_transparentForward.release(binding);
     m_skybox.release(binding);
     m_lighting.release(binding);
     m_gbuffer.release(binding);
@@ -270,6 +273,26 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
             return std::unexpected(sky.error());
         }
         result.hdr = bb.post.hdrSceneColor;
+    }
+
+    // Stage 5.5: Sorted forward transparency (skipped completely when visible draws == 0).
+    result.transparentInstanceCount =
+        inputs.transparentGeometry ? inputs.transparentGeometry->instanceCount : 0u;
+    result.transparentDrawCount = static_cast<std::uint32_t>(inputs.transparentDraws.size());
+    if (inputs.transparentGeometry.has_value() && !inputs.transparentDraws.empty()) {
+        auto transHdr = m_transparentForward.addToGraph(
+            graph,
+            bb,
+            *inputs.transparentGeometry,
+            inputs.transparentDraws,
+            view.config.enableIbl ? inputs.environment : std::nullopt,
+            view.config.enableShadows ? inputs.shadowView.depthBias : 0.0005F,
+            view.config.enableShadows ? inputs.shadowView.pcfRadiusTexels : 1.0F);
+        if (!transHdr) {
+            return std::unexpected(transHdr.error());
+        }
+        result.hdr = bb.post.hdrSceneColor;
+        result.ranTransparentPass = true;
     }
 
     // Stage 6: Optional Shader Lab HDR experiment pass (before Bloom; zero passes when disabled).

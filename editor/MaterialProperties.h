@@ -355,7 +355,8 @@ validateMaterialFieldValue(MaterialField field, const MaterialFieldValue& value)
     case MaterialField::AlphaMode: {
         const auto* mode = std::get_if<scene::AlphaMode>(&value);
         return mode != nullptr &&
-               (*mode == scene::AlphaMode::Opaque || *mode == scene::AlphaMode::Mask);
+               (*mode == scene::AlphaMode::Opaque || *mode == scene::AlphaMode::Mask ||
+                *mode == scene::AlphaMode::Blend);
     }
     case MaterialField::UvScale: {
         const auto* v2 = std::get_if<std::array<float, 2>>(&value);

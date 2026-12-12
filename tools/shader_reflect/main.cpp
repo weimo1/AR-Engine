@@ -206,6 +206,29 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderMipPushParams, destinationWidth),
          AR_FIELD(RenderMipPushParams, destinationHeight),
          AR_FIELD(RenderMipPushParams, pad0)}};
+    reg["RenderTransparentPushParams"] = ExpectedDto{
+        "RenderTransparentPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderTransparentPushParams)),
+        {AR_FIELD(RenderTransparentPushParams, instancesSlot),
+         AR_FIELD(RenderTransparentPushParams, materialsSlot),
+         AR_FIELD(RenderTransparentPushParams, frameSlot),
+         AR_FIELD(RenderTransparentPushParams, lightSlot),
+         AR_FIELD(RenderTransparentPushParams, localLightsSlot),
+         AR_FIELD(RenderTransparentPushParams, shadowSlot),
+         AR_FIELD(RenderTransparentPushParams, irradianceSlot),
+         AR_FIELD(RenderTransparentPushParams, specularSlot),
+         AR_FIELD(RenderTransparentPushParams, brdfSlot),
+         AR_FIELD(RenderTransparentPushParams, materialSampler),
+         AR_FIELD(RenderTransparentPushParams, linearSampler),
+         AR_FIELD(RenderTransparentPushParams, shadowSampler),
+         AR_FIELD(RenderTransparentPushParams, flags),
+         AR_FIELD(RenderTransparentPushParams, localLightCount),
+         AR_FIELD(RenderTransparentPushParams, depthBias),
+         AR_FIELD(RenderTransparentPushParams, pcfRadius),
+         AR_FIELD(RenderTransparentPushParams, environmentRotation),
+         AR_FIELD(RenderTransparentPushParams, pad0),
+         AR_FIELD(RenderTransparentPushParams, pad1),
+         AR_FIELD(RenderTransparentPushParams, pad2)}};
     return reg;
 }
 

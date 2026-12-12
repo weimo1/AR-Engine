@@ -34,6 +34,8 @@ EXPECTED_PRODUCT_SHADERS = [
     "render_scene_shadow.vert.spv",
     "render_scene_shadow_mask.frag.spv",
     "render_scene_shadow_mask.vert.spv",
+    "render_scene_transparent.frag.spv",
+    "render_scene_transparent.vert.spv",
     "render_shader_lab.frag.spv",
     "render_skybox.frag.spv",
 ]

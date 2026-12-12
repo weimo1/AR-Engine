@@ -85,8 +85,8 @@ std::optional<std::string> validateMaterialParameters(const MaterialParameters& 
         return "material parameters contain non-finite values";
     }
     if (params.alphaMode != scene::AlphaMode::Opaque &&
-        params.alphaMode != scene::AlphaMode::Mask) {
-        return "alphaMode must be Opaque or Mask";
+        params.alphaMode != scene::AlphaMode::Mask && params.alphaMode != scene::AlphaMode::Blend) {
+        return "alphaMode must be Opaque, Mask, or Blend";
     }
     if (params.alphaCutoff < 0.F) {
         return "alphaCutoff must be finite and non-negative";

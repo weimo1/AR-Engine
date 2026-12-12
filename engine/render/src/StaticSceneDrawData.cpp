@@ -33,9 +33,10 @@ std::expected<AlphaMode, core::Error> toRenderAlphaMode(assets::AlphaMode mode) 
     case assets::AlphaMode::Mask:
         return AlphaMode::Mask;
     case assets::AlphaMode::Blend:
+        return AlphaMode::Blend;
     default:
         return detail::invalidStaticGeometry(
-            "static mesh material alphaMode must be Opaque or Mask");
+            "static mesh material alphaMode must be Opaque, Mask, or Blend");
     }
 }
 
@@ -65,9 +66,10 @@ buildDrawMaterial(const StaticDraw& draw, std::uint32_t fallbackMaterialId) {
         out.alphaMode = *resolvedMode;
         out.alphaCutoff = src.alphaCutoff;
     }
-    if (out.alphaMode != AlphaMode::Opaque && out.alphaMode != AlphaMode::Mask) {
+    if (out.alphaMode != AlphaMode::Opaque && out.alphaMode != AlphaMode::Mask &&
+        out.alphaMode != AlphaMode::Blend) {
         return detail::invalidStaticGeometry(
-            "static mesh material alphaMode must be Opaque or Mask");
+            "static mesh material alphaMode must be Opaque, Mask, or Blend");
     }
     out.uvScaleOffset =
         draw.materialOverride ? draw.materialOverride->uvScaleOffset : src.uvScaleOffset;

@@ -39,7 +39,8 @@ bool valid(const StaticDrawMaterial& m) {
     auto finite = [](float x) { return std::isfinite(x); };
     auto unit = [](float x) { return std::isfinite(x) && x >= 0 && x <= 1; };
     const bool validAlphaMode =
-        (m.alphaMode == AlphaMode::Opaque || m.alphaMode == AlphaMode::Mask);
+        (m.alphaMode == AlphaMode::Opaque || m.alphaMode == AlphaMode::Mask ||
+         m.alphaMode == AlphaMode::Blend);
     return m.source && validAlphaMode && std::ranges::all_of(m.baseColorFactor, unit) &&
            std::ranges::all_of(
                m.emissiveFactor, [](float x) { return std::isfinite(x) && x >= 0; }) &&

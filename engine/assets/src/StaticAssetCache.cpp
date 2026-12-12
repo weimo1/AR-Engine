@@ -350,11 +350,13 @@ readFactors(OpaqueMaterial& target, const fastgltf::Material& material, const fs
         target.alphaMode = AlphaMode::Mask;
         break;
     case fastgltf::AlphaMode::Blend:
+        target.alphaMode = AlphaMode::Blend;
+        break;
     default:
         return failure(
             AssetStage::Material,
             model,
-            "static PBR material supports opaque and mask alpha modes");
+            "static PBR material supports opaque, mask, and blend alpha modes");
     }
     const auto& pbr = material.pbrData;
     const auto validUnit = [](fastgltf::num value) {

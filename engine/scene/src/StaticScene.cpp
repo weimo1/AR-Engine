@@ -254,8 +254,9 @@ std::optional<std::string> validateMaterialOverrides(const MaterialParameterOver
             return "material uv_scale_offset scale components must be non-zero";
         }
     }
-    if (ov.alphaMode && (*ov.alphaMode != AlphaMode::Opaque && *ov.alphaMode != AlphaMode::Mask)) {
-        return "material alpha_mode must be opaque or mask";
+    if (ov.alphaMode && (*ov.alphaMode != AlphaMode::Opaque && *ov.alphaMode != AlphaMode::Mask &&
+                         *ov.alphaMode != AlphaMode::Blend)) {
+        return "material alpha_mode must be opaque, mask, or blend";
     }
     if (ov.alphaCutoff && (!finite(*ov.alphaCutoff) || *ov.alphaCutoff < 0.F)) {
         return "material alpha_cutoff must be finite and non-negative";
@@ -304,8 +305,11 @@ MaterialParameterOverrides readMaterialOverrides(const Json& value) {
             ov.alphaMode = AlphaMode::Opaque;
         } else if (modeStr == "mask") {
             ov.alphaMode = AlphaMode::Mask;
+        } else if (modeStr == "blend") {
+            ov.alphaMode = AlphaMode::Blend;
         } else {
-            throw std::invalid_argument("material alpha_mode must be \"opaque\" or \"mask\"");
+            throw std::invalid_argument(
+                "material alpha_mode must be \"opaque\", \"mask\", or \"blend\"");
         }
     }
     if (const auto it = value.find("alpha_cutoff"); it != value.end() && !it->is_null()) {
@@ -344,7 +348,17 @@ Json writeMaterialOverrides(const MaterialParameterOverrides& ov) {
         out["uv_scale_offset"] = *ov.uvScaleOffset;
     }
     if (ov.alphaMode) {
-        out["alpha_mode"] = (*ov.alphaMode == AlphaMode::Mask) ? "mask" : "opaque";
+        switch (*ov.alphaMode) {
+        case AlphaMode::Opaque:
+            out["alpha_mode"] = "opaque";
+            break;
+        case AlphaMode::Mask:
+            out["alpha_mode"] = "mask";
+            break;
+        case AlphaMode::Blend:
+            out["alpha_mode"] = "blend";
+            break;
+        }
     }
     if (ov.alphaCutoff) {
         out["alpha_cutoff"] = *ov.alphaCutoff;

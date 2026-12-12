@@ -6,7 +6,16 @@
 #include "render/ViewPreparation.h"
 namespace ar::render {
 struct SceneGeometryViews {
-    SceneGeometryInputs main{}, casters{}, maskCasters{};
+    SceneGeometryInputs main{}, casters{}, maskCasters{}, transparent{};
+};
+enum class RenderInstanceBucket : std::uint8_t {
+    Main = 0u,
+    Transparent = 1u,
+};
+struct WorldInstanceRef {
+    RenderInstanceBucket bucket = RenderInstanceBucket::Main;
+    RenderInstanceHandle handle{};
+    bool operator==(const WorldInstanceRef&) const = default;
 };
 // Frozen capture/culling metadata, independent of later edits and frame-slot reuse.
 class WorldSceneSnapshot {
@@ -14,8 +23,11 @@ public:
     ~WorldSceneSnapshot();
     [[nodiscard]] std::span<const gpu::InstanceGpu> instances(bool casters = false) const noexcept;
     [[nodiscard]] std::span<const gpu::InstanceGpu> maskShadowInstances() const noexcept;
+    [[nodiscard]] std::span<const gpu::InstanceGpu> transparentInstances() const noexcept;
+    [[nodiscard]] std::span<const gpu::MaterialGpu> materials() const noexcept;
     [[nodiscard]] std::span<const gpu::LocalLightGpu> localLights() const noexcept;
     [[nodiscard]] std::span<const std::uint64_t> objectIds() const noexcept;
+    [[nodiscard]] std::span<const std::uint64_t> transparentObjectIds() const noexcept;
 
 private:
     friend class RenderWorld;
@@ -29,8 +41,9 @@ struct WorldFrame {
     std::uint32_t slot = 0;
     std::shared_ptr<const WorldSceneSnapshot> scene;
     std::shared_ptr<const EnvironmentResources> environment;
-    rhi::BufferHandle mainInstances{}, shadowInstances{}, maskShadowInstances{}, materials{},
-        light{}, localLights{};
+    rhi::BufferHandle mainInstances{}, shadowInstances{}, maskShadowInstances{},
+        transparentInstances{}, materials{}, light{}, localLights{};
+    std::uint32_t transparentCount = 0u;
     std::uint32_t localLightCount = 0u;
     rhi::SyncPoint ready{};
     WorldUploadStats uploaded{};
@@ -60,9 +73,14 @@ public:
     [[nodiscard]] std::shared_ptr<const WorldSceneSnapshot> snapshot() const noexcept;
     [[nodiscard]] std::span<const gpu::InstanceGpu> instances(bool casters = false) const noexcept;
     [[nodiscard]] std::span<const gpu::InstanceGpu> maskShadowInstances() const noexcept;
+    [[nodiscard]] std::span<const gpu::InstanceGpu> transparentInstances() const noexcept;
+    [[nodiscard]] std::span<const gpu::MaterialGpu> materials() const noexcept;
     [[nodiscard]] std::span<const gpu::LocalLightGpu> localLights() const noexcept;
     [[nodiscard]] std::span<const std::uint64_t> objectIds() const noexcept;
+    [[nodiscard]] std::span<const std::uint64_t> transparentObjectIds() const noexcept;
     [[nodiscard]] std::optional<RenderInstanceHandle> findInstance(std::uint64_t) const;
+    [[nodiscard]] std::optional<RenderInstanceHandle> findTransparentInstance(std::uint64_t) const;
+    [[nodiscard]] std::optional<WorldInstanceRef> findAnyInstance(std::uint64_t) const;
     [[nodiscard]] WorldUploadStats candidateUploads() const noexcept;
     // Copies for all changed pools go into one Graphics submission; metadata/CPU versions commit
     // together after submit succeeds. Abort before submit leaves the prior complete slot intact.

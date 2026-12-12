@@ -265,6 +265,7 @@ enum class LoadOp : std::uint8_t {
 enum class StoreOp : std::uint8_t {
     Store = 0u,
     DontCare = 1u,
+    None = 2u,
 };
 
 enum class CompareOp : std::uint8_t {

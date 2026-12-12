@@ -409,7 +409,8 @@ TEST_CASE(
         CHECK_FALSE((*pool)->upsert(10, desc));
         desc.alphaCutoff = 0.5F;
         desc.alphaMode = render::AlphaMode::Blend;
-        CHECK_FALSE((*pool)->upsert(10, desc));
+        REQUIRE((*pool)->upsert(10, desc));
+        CHECK((*pool)->read(10)->flagsAndMeta.y == gpu::kAlphaModeBlend);
         desc.alphaMode = static_cast<render::AlphaMode>(99u);
         CHECK_FALSE((*pool)->upsert(10, desc));
         desc.alphaMode = render::AlphaMode::Mask;
@@ -817,6 +818,152 @@ TEST_CASE(
             std::memcpy(&slowGpu, rawSlow.data(), sizeof(slowGpu));
             CHECK(slowGpu.positionAndRange.x == 0.F);
             CHECK(slowGpu.colorAndIntensity.w == 10.F);
+        }
+        h.close();
+    }
+}
+
+TEST_CASE(
+    "RenderWorld supports pure-transparent scenes, dynamic Opaque/Mask/Blend reclassification, "
+    "handle invalidation, and rollback",
+    "[render-world-env-transactional-swap]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        Harness h(backend, "world-transparent-buckets");
+        {
+            const auto mesh = triangle();
+            auto makeDraw =
+                [&](std::uint64_t id, float x, bool castShadows, render::AlphaMode mode) {
+                    render::StaticDraw d{};
+                    d.objectId = id;
+                    d.mesh = mesh;
+                    d.castShadows = castShadows;
+                    d.materialId = 10u;
+                    render::MaterialOverride ov{};
+                    ov.alphaMode = mode;
+                    ov.baseColorFactor = {1.F, 0.5F, 0.25F, 0.5F};
+                    d.materialOverride = ov;
+                    glm::mat4 model{1.F};
+                    model[3].x = x;
+                    std::memcpy(d.modelMatrix.data(), &model, 64u);
+                    return d;
+                };
+
+            // 1. Pure-transparent scene (Opaque=0, Mask=0, Blend=2): hasScene() is true and
+            // transparent stream populates cleanly while main/casters stay empty.
+            render::StaticRenderInput pureBlendInput{};
+            pureBlendInput.draws.push_back(makeDraw(101u, 0.F, true, render::AlphaMode::Blend));
+            pureBlendInput.draws.push_back(makeDraw(102u, 2.F, false, render::AlphaMode::Blend));
+            auto pureWorld = render::RenderWorld::create(*h.device, pureBlendInput);
+            REQUIRE(pureWorld);
+            CHECK((*pureWorld)->hasScene());
+            CHECK((*pureWorld)->instances(false).empty());
+            CHECK((*pureWorld)->instances(true).empty());
+            CHECK((*pureWorld)->maskShadowInstances().empty());
+            CHECK((*pureWorld)->transparentInstances().size() == 2u);
+            CHECK_FALSE((*pureWorld)->findInstance(101u).has_value());
+            REQUIRE((*pureWorld)->findTransparentInstance(101u).has_value());
+            const auto ref101 = (*pureWorld)->findAnyInstance(101u);
+            REQUIRE(ref101.has_value());
+            CHECK(ref101->bucket == render::RenderInstanceBucket::Transparent);
+            {
+                REQUIRE((*pureWorld)->waitForSlot(0u));
+                auto done = h.device->queues().refreshCompletedValues();
+                REQUIRE(done);
+                auto frame = (*pureWorld)->prepareFrame(0u, render::PackedLightGpu{}, *done);
+                REQUIRE(frame);
+                CHECK(frame->transparentCount == 2u);
+                CHECK(frame->transparentInstances.valid());
+                CHECK(frame->uploaded.transparentInstanceBytes == 2u * sizeof(gpu::InstanceGpu));
+                (*pureWorld)->cancelFrame();
+                REQUIRE((*pureWorld)->waitForSlot(0u));
+            }
+            pureWorld->reset();
+
+            // 2. Shared-material transactional reclassification across Opaque -> Mask -> Blend ->
+            // Opaque with sibling castShadows=false and hidden sibling preservation.
+            render::StaticRenderInput sharedInput{};
+            sharedInput.draws.push_back(makeDraw(1u, 0.F, true, render::AlphaMode::Opaque));
+            sharedInput.draws.push_back(makeDraw(2u, 2.F, false, render::AlphaMode::Opaque));
+            sharedInput.draws.push_back(makeDraw(3u, 4.F, true, render::AlphaMode::Opaque));
+            auto world = render::RenderWorld::create(*h.device, sharedInput);
+            REQUIRE(world);
+            const auto origMainHandle1 = (*world)->findInstance(1u);
+            const auto origMainHandle2 = (*world)->findInstance(2u);
+            REQUIRE(origMainHandle1.has_value());
+            REQUIRE(origMainHandle2.has_value());
+
+            // Hide sibling #3 first.
+            render::StaticSceneDelta hide3{};
+            hide3.removed = {3u};
+            REQUIRE((*world)->applyDelta(hide3));
+            CHECK((*world)->instances(false).size() == 2u);
+            CHECK((*world)->instances(true).size() == 1u);
+            CHECK_FALSE((*world)->findAnyInstance(3u).has_value());
+
+            // Edit ONLY #1 shared material Opaque -> Mask: #1 moves to maskCasters, #2 stays in
+            // main (no shadow), #3 stays hidden.
+            render::StaticSceneDelta toMask{};
+            toMask.upserts = {makeDraw(1u, 0.F, true, render::AlphaMode::Mask)};
+            REQUIRE((*world)->applyDelta(toMask));
+            CHECK((*world)->instances(false).size() == 2u);
+            CHECK((*world)->instances(true).empty());
+            CHECK((*world)->maskShadowInstances().size() == 1u);
+            CHECK((*world)->transparentInstances().empty());
+            CHECK_FALSE((*world)->findAnyInstance(3u).has_value());
+
+            // Edit ONLY #1 shared material Mask -> Blend: BOTH #1 and untouched #2 migrate to
+            // transparent, old main handles become invalid, #3 stays hidden, shadow casters empty.
+            render::StaticSceneDelta toBlend{};
+            toBlend.upserts = {makeDraw(1u, 0.F, true, render::AlphaMode::Blend)};
+            REQUIRE((*world)->applyDelta(toBlend));
+            CHECK((*world)->instances(false).empty());
+            CHECK((*world)->instances(true).empty());
+            CHECK((*world)->maskShadowInstances().empty());
+            CHECK((*world)->transparentInstances().size() == 2u);
+            CHECK_FALSE((*world)->findInstance(1u).has_value());
+            CHECK_FALSE((*world)->findInstance(2u).has_value());
+            CHECK((*world)->findTransparentInstance(1u).has_value());
+            CHECK((*world)->findTransparentInstance(2u).has_value());
+            CHECK_FALSE((*world)->findAnyInstance(3u).has_value());
+
+            // Inject candidate failure during Blend -> Opaque: state must roll back cleanly.
+            const auto snapAtBlend = (*world)->snapshot();
+            render::detail::failNextSceneUploadForTesting();
+            render::StaticSceneDelta toOpaque{};
+            toOpaque.upserts = {makeDraw(1u, 0.F, true, render::AlphaMode::Opaque)};
+            CHECK_FALSE((*world)->applyDelta(toOpaque));
+            CHECK((*world)->snapshot() == snapAtBlend);
+            CHECK((*world)->transparentInstances().size() == 2u);
+
+            // Restore hidden #3 while shared material is still Blend -> lands in transparent!
+            render::StaticSceneDelta restore3{};
+            restore3.upserts = {makeDraw(3u, 4.F, true, render::AlphaMode::Blend)};
+            REQUIRE((*world)->applyDelta(restore3));
+            CHECK((*world)->transparentInstances().size() == 3u);
+            CHECK((*world)->findTransparentInstance(3u).has_value());
+
+            // Reclassify Blend -> Opaque: all 3 return to main with fresh main handles, #1 & #3
+            // return to opaque casters, #2 stays out of casters, transparent becomes empty!
+            REQUIRE((*world)->applyDelta(toOpaque));
+            CHECK((*world)->instances(false).size() == 3u);
+            CHECK((*world)->instances(true).size() == 2u);
+            CHECK((*world)->maskShadowInstances().empty());
+            CHECK((*world)->transparentInstances().empty());
+            CHECK_FALSE((*world)->findTransparentInstance(1u).has_value());
+            const auto newMainHandle1 = (*world)->findInstance(1u);
+            REQUIRE(newMainHandle1.has_value());
+            CHECK(*newMainHandle1 != *origMainHandle1);
+
+            REQUIRE((*world)->waitForSlot(0u));
+            auto done = h.device->queues().refreshCompletedValues();
+            REQUIRE(done);
+            auto frame = (*world)->prepareFrame(0u, render::PackedLightGpu{}, *done);
+            REQUIRE(frame);
+            CHECK(frame->transparentCount == 0u);
+            CHECK_FALSE(frame->transparentInstances.valid());
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(0u));
         }
         h.close();
     }

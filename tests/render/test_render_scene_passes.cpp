@@ -3,6 +3,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include "render/ScenePasses.h"
 #include "render/MipChainPass.h"
+#include "render/ViewPreparation.h"
+#include "rhi/StaticSceneDraw.h"
 
 TEST_CASE(
     "Scene culling uses Vulkan clip volume and preserves source instance indices",
@@ -99,3 +101,106 @@ TEST_CASE("Mip postprocess requires preparation", "[render-mip-chain-input-valid
     REQUIRE_FALSE(result);
     CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
 }
+
+TEST_CASE(
+    "TransparentForwardPass rejects unprepared use and cullAndSortTransparentDraws keeps unified "
+    "far-to-near order across interleaved PSO variants",
+    "[render-deferred-input-validation]") {
+    ar::core::FrameLinearArena arena;
+    ar::render::RenderGraph graph;
+    graph.reset(arena);
+    ar::render::TransparentForwardPass pass;
+    const auto err = pass.addToGraph(graph, {});
+    REQUIRE_FALSE(err);
+    CHECK(err.error().category == ar::core::ErrorCategory::InvalidState);
+
+    // Materials: 0 = single-sided, 1 = double-sided.
+    ar::gpu::MaterialGpu singleMat{};
+    singleMat.flagsAndMeta.x = 0u;
+    ar::gpu::MaterialGpu doubleMat{};
+    doubleMat.flagsAndMeta.x = ar::rhi::kMaterialFlagDoubleSided;
+    const std::array materials{singleMat, doubleMat};
+
+    auto makeInst = [](float z, float sx, std::uint32_t matIdx) {
+        ar::gpu::InstanceGpu inst{};
+        inst.modelMatrix = glm::mat4{1.F};
+        inst.modelMatrix[0][0] = sx;
+        inst.modelMatrix[3].z = z;
+        inst.boundsMin = {-0.5F, -0.5F, -0.1F, 0.F};
+        inst.boundsMax = {0.5F, 0.5F, 0.1F, 0.F};
+        inst.indexCount = 6u;
+        inst.materialIndex = matIdx;
+        return inst;
+    };
+
+    // A=100m Ccw, B=80m DoubleSided, C=60m Ccw, D=40m Mirrored Cw (intentionally unsorted input).
+    const std::array instances{
+        makeInst(-60.F, 1.F, 0u),  // id 30 (C, Ccw)
+        makeInst(-40.F, -1.F, 0u), // id 40 (D, Cw)
+        makeInst(-100.F, 1.F, 0u), // id 10 (A, Ccw)
+        makeInst(-80.F, 1.F, 1u),  // id 20 (B, DoubleSided)
+    };
+    const std::array<std::uint64_t, 4> ids{30u, 40u, 10u, 20u};
+
+    ar::render::StaticCamera camFwd{};
+    camFwd.position = {0.F, 0.F, 0.F};
+    camFwd.orientation = {0.F, 0.F, 0.F, 1.F}; // Looking -Z
+    camFwd.verticalFovRadians = 1.0F;
+    camFwd.nearPlane = 0.5F;
+    camFwd.farPlane = 200.F;
+    const auto fwdCam = ar::render::buildCameraData(camFwd, {128u, 128u});
+    REQUIRE(fwdCam);
+
+    const auto fwd = ar::render::cullAndSortTransparentDraws(
+        instances, ids, materials, fwdCam->view, fwdCam->viewProj, true);
+    CHECK(fwd.totalCount == 4u);
+    CHECK(fwd.visibleCount == 4u);
+    CHECK(fwd.drawCount == 4u);
+    REQUIRE(fwd.draws.size() == 4u);
+    // Must stay strictly A -> B -> C -> D (NOT bucketed by PSO!).
+    CHECK(fwd.draws[0].objectId == 10u);
+    CHECK(fwd.draws[0].pipeline == ar::render::TransparentPipelineKind::SingleSidedCcw);
+    CHECK(fwd.draws[1].objectId == 20u);
+    CHECK(fwd.draws[1].pipeline == ar::render::TransparentPipelineKind::DoubleSided);
+    CHECK(fwd.draws[2].objectId == 30u);
+    CHECK(fwd.draws[2].pipeline == ar::render::TransparentPipelineKind::SingleSidedCcw);
+    CHECK(fwd.draws[3].objectId == 40u);
+    CHECK(fwd.draws[3].pipeline == ar::render::TransparentPipelineKind::SingleSidedCw);
+
+    // Flip camera to z=-140 looking +Z: order must reverse strictly to D -> C -> B -> A!
+    ar::render::StaticCamera camRev = camFwd;
+    camRev.position = {0.F, 0.F, -140.F};
+    camRev.orientation = {0.F, 1.F, 0.F, 0.F}; // 180 deg around Y -> looking +Z
+    const auto revCam = ar::render::buildCameraData(camRev, {128u, 128u});
+    REQUIRE(revCam);
+    const auto rev = ar::render::cullAndSortTransparentDraws(
+        instances, ids, materials, revCam->view, revCam->viewProj, true);
+    REQUIRE(rev.draws.size() == 4u);
+    CHECK(rev.draws[0].objectId == 40u);
+    CHECK(rev.draws[1].objectId == 30u);
+    CHECK(rev.draws[2].objectId == 20u);
+    CHECK(rev.draws[3].objectId == 10u);
+
+    // Looking away from all 4 instances -> totalCount=4, visibleCount=0, drawCount=0.
+    ar::render::StaticCamera camAway = camFwd;
+    camAway.position = {0.F, 0.F, 10.F};
+    camAway.orientation = {0.F, 1.F, 0.F, 0.F}; // Looking +Z away from negative-Z objects
+    const auto awayCam = ar::render::buildCameraData(camAway, {128u, 128u});
+    REQUIRE(awayCam);
+    const auto away = ar::render::cullAndSortTransparentDraws(
+        instances, ids, materials, awayCam->view, awayCam->viewProj, true);
+    CHECK(away.totalCount == 4u);
+    CHECK(away.visibleCount == 0u);
+    CHECK(away.drawCount == 0u);
+    CHECK(away.draws.empty());
+
+    // Tie-breaking on equal viewDepth is deterministic by objectId ascending.
+    const std::array tied{makeInst(-50.F, 1.F, 0u), makeInst(-50.F, 1.F, 0u)};
+    const std::array<std::uint64_t, 2> tiedIds{99u, 12u};
+    const auto tiedRes = ar::render::cullAndSortTransparentDraws(
+        tied, tiedIds, materials, fwdCam->view, fwdCam->viewProj, true);
+    REQUIRE(tiedRes.draws.size() == 2u);
+    CHECK(tiedRes.draws[0].objectId == 12u);
+    CHECK(tiedRes.draws[1].objectId == 99u);
+}
+static_assert(!std::is_copy_constructible_v<ar::render::TransparentForwardPass>);

@@ -18,6 +18,8 @@ struct RenderPipelineInputs {
     std::uint32_t localLightCount = 0u;
     std::optional<SceneGeometryInputs> shadowCasters{};
     std::optional<SceneGeometryInputs> shadowMaskCasters{};
+    std::optional<SceneGeometryInputs> transparentGeometry{};
+    std::span<const TransparentDraw> transparentDraws{};
     RgBuffer shadowFrame{};
     DirectionalShadowView shadowView{};
     std::optional<LightingEnvironmentInputs> environment{};
@@ -33,6 +35,9 @@ struct RenderPipelineOutputs {
     std::optional<GpuCullOutputs> visible{};
     std::optional<GpuCullOutputs> shadowVisible{};
     std::optional<GpuCullOutputs> shadowMaskVisible{};
+    std::uint32_t transparentInstanceCount = 0u;
+    std::uint32_t transparentDrawCount = 0u;
+    bool ranTransparentPass = false;
     bool gpuCulled = false;
 };
 
@@ -91,6 +96,7 @@ private:
     GBufferPass m_gbuffer;
     DeferredLightingPass m_lighting;
     SkyboxPass m_skybox;
+    TransparentForwardPass m_transparentForward;
     ShaderLabPass m_shaderLab;
     BloomPass m_bloom;
     std::array<std::unique_ptr<FormatOutputs>, rhi::kFormatCount> m_outputs{};

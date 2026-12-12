@@ -676,6 +676,9 @@ set_tests_properties(render-deferred-lighting-parity PROPERTIES LABELS gpu TIMEO
 add_test(NAME render-local-lights-parity COMMAND ar_render_tests "[render-local-lights-parity]")
 set_tests_properties(render-local-lights-parity PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+add_test(NAME render-transparent-forward-parity COMMAND ar_render_tests "[render-transparent-forward-parity]")
+set_tests_properties(render-transparent-forward-parity PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_test(NAME render-skybox-input-validation COMMAND ar_render_tests "[render-skybox-input-validation]")
 add_test(NAME render-skybox-background-parity COMMAND ar_render_tests "[render-skybox-background-parity]")

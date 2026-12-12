@@ -428,7 +428,7 @@ void InspectorPanel::onDraw(
                 bool singleStep = false;
                 const bool disableCutoff =
                     (prop.field == MaterialField::AlphaCutoff &&
-                     params.alphaMode == scene::AlphaMode::Opaque);
+                     params.alphaMode != scene::AlphaMode::Mask);
                 if (disableCutoff) {
                     ImGui::BeginDisabled();
                 }
@@ -471,12 +471,20 @@ void InspectorPanel::onDraw(
                     break;
                 }
                 case PropertyWidgetKind::AlphaModeCombo: {
-                    int modeIdx =
-                        (std::get<scene::AlphaMode>(value) == scene::AlphaMode::Mask) ? 1 : 0;
-                    if (ImGui::Combo(prop.label.data(), &modeIdx, "Opaque\0Mask\0")) {
-                        value = (modeIdx == 1) ? scene::AlphaMode::Mask : scene::AlphaMode::Opaque;
-                        propChanged = true;
-                        singleStep = true;
+                    const auto curMode = std::get<scene::AlphaMode>(value);
+                    if (curMode == scene::AlphaMode::Blend) {
+                        int modeIdx = 2;
+                        ImGui::BeginDisabled();
+                        ImGui::Combo(prop.label.data(), &modeIdx, "Opaque\0Mask\0Blend\0");
+                        ImGui::EndDisabled();
+                    } else {
+                        int modeIdx = (curMode == scene::AlphaMode::Mask) ? 1 : 0;
+                        if (ImGui::Combo(prop.label.data(), &modeIdx, "Opaque\0Mask\0")) {
+                            value =
+                                (modeIdx == 1) ? scene::AlphaMode::Mask : scene::AlphaMode::Opaque;
+                            propChanged = true;
+                            singleStep = true;
+                        }
                     }
                     break;
                 }

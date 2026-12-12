@@ -4,6 +4,7 @@
 #include <span>
 #include <vector>
 #include "InstanceGpu.h"
+#include "MaterialGpu.h"
 #include "render/EffectPass.h"
 #include "render/FrameBlackboard.h"
 #include "render/PassContext.h"
@@ -34,6 +35,37 @@ struct CpuCullResult {
     std::span<const gpu::InstanceGpu> instances,
     const glm::mat4& clipFromWorld,
     std::uint32_t capacity);
+
+enum class TransparentPipelineKind : std::uint8_t {
+    SingleSidedCcw = 0u,
+    SingleSidedCw = 1u,
+    DoubleSided = 2u,
+};
+
+struct TransparentDraw {
+    SceneDrawCommand command{};
+    std::uint64_t objectId = 0u;
+    float viewDepth = 0.F;
+    TransparentPipelineKind pipeline = TransparentPipelineKind::SingleSidedCcw;
+};
+
+struct TransparentSortResult {
+    std::vector<TransparentDraw> draws;
+    std::uint32_t totalCount = 0u;
+    std::uint32_t visibleCount = 0u;
+    std::uint32_t drawCount = 0u;
+};
+
+// Frustum-culls Blend instances against clipFromWorld and orders surviving draws in a single
+// unified far-to-near list (camera-space -viewPos.z descending, tie-breaking on objectId then
+// instance index). Never buckets globally by pipeline state.
+[[nodiscard]] TransparentSortResult cullAndSortTransparentDraws(
+    std::span<const gpu::InstanceGpu> instances,
+    std::span<const std::uint64_t> objectIds,
+    std::span<const gpu::MaterialGpu> materials,
+    const glm::mat4& viewFromWorld,
+    const glm::mat4& clipFromWorld,
+    bool sortFarToNear = true);
 
 struct GpuCullInputs {
     RgBuffer instances{};
@@ -203,6 +235,54 @@ private:
     std::uint32_t m_samplerSlot = 0u;
     std::uint32_t m_maxIndirectDraws = 0u;
     bool m_supportsIndirect = false;
+};
+
+struct TransparentForwardInputs {
+    RgTexture hdr{};
+    RgTexture depth{};
+    SceneGeometryInputs geometry{};
+    // Borrows immutable CPU sorted draw commands until graph execution finishes.
+    std::span<const TransparentDraw> sortedDraws{};
+    RgBuffer light{};
+    RgBuffer localLights{};
+    std::uint32_t localLightCount = 0u;
+    std::optional<RgTexture> shadow{};
+    std::optional<LightingEnvironmentInputs> environment{};
+    float receiverDepthBias = 0.0005F;
+    float pcfRadiusTexels = 1.F;
+};
+
+// Sorted forward transparency pass (T110):
+// - Reads opaque/mask depth strictly read-only via readDepthAttachment (StoreOp::None, Reverse-Z).
+// - Outputs premultiplied linear HDR onto loaded HDR scene color (ONE / ONE_MINUS_SRC_ALPHA).
+// - Shares world-space surface/lighting/shadow/IBL/local-light shaders with Deferred and T111 OIT.
+// - Preserves strict far-to-near draw order, switching PSO only between differing adjacent draws.
+class TransparentForwardPass {
+public:
+    TransparentForwardPass() = default;
+    ~TransparentForwardPass() = default;
+    TransparentForwardPass(const TransparentForwardPass&) = delete;
+    TransparentForwardPass& operator=(const TransparentForwardPass&) = delete;
+
+    [[nodiscard]] std::expected<void, core::Error> prepare(
+        PassPrepareContext& ctx,
+        std::optional<std::array<std::uint32_t, 3>> sharedSamplerSlots = std::nullopt);
+    [[nodiscard]] std::expected<RgTexture, core::Error>
+    addToGraph(RenderGraph& graph, const TransparentForwardInputs& inputs) const;
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        FrameBlackboard& bb,
+        const SceneGeometryInputs& geometry,
+        std::span<const TransparentDraw> sortedDraws,
+        std::optional<LightingEnvironmentInputs> environment = std::nullopt,
+        float receiverDepthBias = 0.0005F,
+        float pcfRadiusTexels = 1.F) const;
+    void release(rhi::BindingSystem& binding) noexcept;
+
+private:
+    std::array<rhi::PipelineHandle, 3> m_pipelines{};
+    std::array<rhi::BindlessHandle, 3> m_samplers{};
+    std::array<std::uint32_t, 3> m_samplerSlots{};
 };
 
 } // namespace ar::render

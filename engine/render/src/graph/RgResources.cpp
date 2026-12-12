@@ -779,7 +779,7 @@ RgTexture RasterPassBuilder::readDepthAttachment(RgTexture target, RgSubresource
         false,
         0xFEu,
         rhi::LoadOp::Load,
-        rhi::StoreOp::DontCare,
+        rhi::StoreOp::None,
         rhi::ClearColorValue{},
         rhi::ClearDepthStencilValue{},
         accessIdx,

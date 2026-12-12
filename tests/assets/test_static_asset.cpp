@@ -880,7 +880,6 @@ TEST_CASE("Opaque glTF keeps factors and texture roles", "[assets-opaque-materia
          {R"({"pbrMetallicRoughness":{"metallicFactor":1.2}})",
           R"({"pbrMetallicRoughness":{"baseColorFactor":[1,1,-0.5,1]}})",
           R"({"pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":5}}})",
-          R"({"alphaMode":"BLEND"})",
           R"({"alphaMode":"MASK","alphaCutoff":-0.1})",
           R"({"alphaMode":"OPAQUE","alphaCutoff":-0.25})"}) {
         writeModel(bad, "quad.bin", "material.png", R"({"mesh":0})", "0", invalid);
@@ -888,6 +887,23 @@ TEST_CASE("Opaque glTF keeps factors and texture roles", "[assets-opaque-materia
         REQUIRE_FALSE(result.has_value());
         CHECK_FALSE(result.error().source.empty());
         CHECK_FALSE(result.error().message.empty());
+    }
+    // Valid glTF 2.0 BLEND material (T110).
+    {
+        const auto blendFile = models / "blend-material.gltf";
+        writeModel(
+            blendFile,
+            "quad.bin",
+            "material.png",
+            R"({"mesh":0})",
+            "0",
+            R"({"alphaMode":"BLEND","doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.6,1.0,0.4]}})");
+        ar::assets::StaticAssetCache blendCache(root, ar::assets::StaticMaterialMode::Opaque);
+        const auto loadedBlend = blendCache.load("models/blend-material.gltf");
+        REQUIRE(loadedBlend.has_value());
+        CHECK((*loadedBlend)->material.alphaMode == ar::assets::AlphaMode::Blend);
+        CHECK((*loadedBlend)->material.doubleSided);
+        CHECK((*loadedBlend)->material.baseColorFactor[3] == Catch::Approx(0.4F));
     }
     // Valid glTF 2.0 MASK materials: default cutoff (0.5), 0.0, and > 1.0 (minimum: 0.0).
     for (const auto& [jsonMat, expectedCutoff] : std::array<std::pair<const char*, float>, 3>{

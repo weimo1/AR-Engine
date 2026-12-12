@@ -498,6 +498,26 @@
       "defines": {},
       "extra_flags": [],
       "product": true
+    },
+    {
+      "id": "render_scene_transparent.vert",
+      "source": "render_scene_transparent.vert",
+      "stage": "vertex",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
+    },
+    {
+      "id": "render_scene_transparent.frag",
+      "source": "render_scene_transparent.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
     }
   ]
 }

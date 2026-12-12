@@ -33,6 +33,8 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/GBufferPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/DeferredLightingPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/SkyboxPass.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/TransparentSorting.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/TransparentForwardPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/BloomPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/DisplayPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/FxaaPass.cpp"

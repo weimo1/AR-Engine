@@ -746,11 +746,27 @@ TEST_CASE(
     CHECK(reopened->findSharedMaterialOverride("assets/fence.gltf") == sharedOv);
     CHECK(reopened->findNode(2u)->mesh->materialOverride == node2->mesh->materialOverride);
 
-    // Reject unsupported Blend mode, unknown strings, and negative alpha_cutoff (no silent
-    // fallback).
+    // Valid "blend" alpha_mode round-trips cleanly (T110).
+    {
+        const fs::path blendSrc = temp.path / "alpha_blend_scene.json";
+        writeText(
+            blendSrc,
+            R"({"version":2,"camera":{"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1,"near":0.1,"far":100},"shared_materials":{"assets/glass.gltf":{"alpha_mode":"blend","base_color":[0.3,0.7,1.0,0.35],"double_sided":true}},"objects":[{"id":1,"asset":"assets/glass.gltf","position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}]})");
+        auto loadedBlend = StaticScene::load(blendSrc);
+        REQUIRE(loadedBlend.has_value());
+        const auto blendOv = loadedBlend->findSharedMaterialOverride("assets/glass.gltf");
+        REQUIRE(blendOv.has_value());
+        CHECK(blendOv->alphaMode == AlphaMode::Blend);
+        const fs::path blendDst = temp.path / "alpha_blend_roundtrip.json";
+        REQUIRE(loadedBlend->save(blendDst).has_value());
+        auto reopenedBlend = StaticScene::load(blendDst);
+        REQUIRE(reopenedBlend.has_value());
+        CHECK(reopenedBlend->findSharedMaterialOverride("assets/glass.gltf") == blendOv);
+    }
+
+    // Reject unknown strings and negative alpha_cutoff (no silent fallback).
     for (const char* badOverride :
-         {R"({"alpha_mode":"blend"})",
-          R"({"alpha_mode":"cutout"})",
+         {R"({"alpha_mode":"cutout"})",
           R"({"alpha_mode":1})",
           R"({"alpha_cutoff":-0.01})",
           R"({"alpha_cutoff":"0.5"})"}) {

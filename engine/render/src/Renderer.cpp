@@ -314,6 +314,9 @@ Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
         return std::unexpected(prepared.error());
     }
     inputs.geometry.frame = *prepared;
+    if (inputs.transparentGeometry) {
+        inputs.transparentGeometry->frame = *prepared;
+    }
     auto& slot = *m_impl->current;
     auto& buffers = *slot.views[slot.usedViews - 1u];
     const RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};

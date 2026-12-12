@@ -112,7 +112,18 @@ TEST_CASE(
 
         auto blendMat = triangle();
         blendMat->material.alphaMode = ar::assets::AlphaMode::Blend;
-        expectRejected(blendMat);
+        blendMat->material.baseColorFactor = {0.2F, 0.5F, 0.8F, 0.4F};
+        const auto packedBlend =
+            ar::render::packStaticSceneDrawData({{}, {{9, identity, blendMat}}});
+        REQUIRE(packedBlend.has_value());
+        REQUIRE(packedBlend->materials.size() == 1u);
+        CHECK(packedBlend->materials[0].alphaMode == ar::render::AlphaMode::Blend);
+        const auto gpuBlendMat = ar::render::packMaterialGpu(packedBlend->materials[0], 1u, 2u);
+        CHECK(gpuBlendMat.alphaMode == 2u);
+
+        auto unknownMode = triangle();
+        unknownMode->material.alphaMode = static_cast<ar::assets::AlphaMode>(99u);
+        expectRejected(unknownMode);
 
         auto maskMat = triangle();
         maskMat->material.alphaMode = ar::assets::AlphaMode::Mask;
