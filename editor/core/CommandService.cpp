@@ -27,6 +27,11 @@ RuntimeCommandBackend::updateNodeMaterial(const runtime::MaterialEditRequest& re
 }
 
 std::expected<runtime::SceneNodeDetails, core::Error>
+RuntimeCommandBackend::updateNodeLight(const runtime::LightEditRequest& request) {
+    return m_session.updateNodeLight(request);
+}
+
+std::expected<runtime::SceneNodeDetails, core::Error>
 RuntimeCommandBackend::updateNodeTransform(const runtime::TransformEditRequest& request) {
     return m_session.updateNodeTransform(request);
 }
@@ -61,6 +66,16 @@ std::expected<runtime::SceneNodeDetails, core::Error> RuntimeCommandBackend::spa
     runtime::SceneSubtreeSnapshot* undoSnapshot) {
     return m_session.spawnMeshNode(
         assetRef, std::string(name), localTransform, scene::kNoParent, undoSnapshot);
+}
+
+std::expected<runtime::SceneNodeDetails, core::Error> RuntimeCommandBackend::spawnLightNode(
+    const scene::LocalLight& light,
+    std::string_view name,
+    const scene::Transform& localTransform,
+    std::uint64_t parentId,
+    runtime::SceneSubtreeSnapshot* undoSnapshot) {
+    return m_session.spawnLightNode(
+        light, std::string(name), localTransform, parentId, undoSnapshot);
 }
 
 std::expected<runtime::SceneNodeDetails, core::Error> RuntimeCommandBackend::duplicateNode(

@@ -22,6 +22,7 @@ public:
     std::uint64_t generation = 1u;
     bool failNextTransform = false;
     bool failNextRename = false;
+    std::uint64_t nextSpawnId = 1000u;
     std::unordered_map<std::uint64_t, ar::runtime::SceneNodeDetails> nodes;
     std::unordered_map<std::uint64_t, ar::runtime::MaterialSnapshot> materials;
 
@@ -64,6 +65,21 @@ public:
         } else if (it->second.isInstanceOverride) {
             it->second.materialId = 2;
         }
+        return it->second;
+    }
+
+    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error>
+    updateNodeLight(const ar::runtime::LightEditRequest& request) override {
+        auto it = nodes.find(request.objectId);
+        if (it == nodes.end()) {
+            return std::unexpected(
+                ar::core::Error{
+                    ar::core::ErrorCategory::InvalidArguments,
+                    ar::core::ErrorStage::Validation,
+                    "missing node",
+                    std::nullopt});
+        }
+        it->second.light = request.light;
         return it->second;
     }
 
@@ -195,6 +211,38 @@ public:
                 std::nullopt});
     }
 
+    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error> spawnLightNode(
+        const ar::scene::LocalLight& light,
+        std::string_view name,
+        const ar::scene::Transform& transform,
+        std::uint64_t parentId = ar::scene::kNoParent,
+        ar::runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) override {
+        ar::runtime::SceneNodeDetails created{};
+        created.sceneGeneration = generation;
+        created.id = nextSpawnId++;
+        created.parentId = parentId;
+        created.name = std::string(name);
+        created.position = transform.position;
+        created.rotation = transform.rotation;
+        created.scale = transform.scale;
+        created.light = light;
+        nodes[created.id] = created;
+        if (undoSnapshot != nullptr) {
+            ar::runtime::SceneSubtreeSnapshot snap{};
+            snap.sceneGeneration = generation;
+            snap.rootId = created.id;
+            ar::scene::SceneNode sn{};
+            sn.id = created.id;
+            sn.parentId = parentId;
+            sn.name = created.name;
+            sn.localTransform = transform;
+            sn.light = light;
+            snap.nodes.push_back(std::move(sn));
+            *undoSnapshot = std::move(snap);
+        }
+        return created;
+    }
+
     std::expected<ar::runtime::SceneNodeDetails, ar::core::Error>
     duplicateNode(std::uint64_t, ar::runtime::SceneSubtreeSnapshot* = nullptr) override {
         return std::unexpected(
@@ -227,6 +275,15 @@ public:
         ar::runtime::SceneNodeDetails root{};
         root.sceneGeneration = generation;
         root.id = snapshot.rootId;
+        if (!snapshot.nodes.empty()) {
+            const auto& sn = snapshot.nodes.front();
+            root.parentId = sn.parentId;
+            root.name = sn.name;
+            root.position = sn.localTransform.position;
+            root.rotation = sn.localTransform.rotation;
+            root.scale = sn.localTransform.scale;
+            root.light = sn.light;
+        }
         nodes[root.id] = root;
         return root;
     }
@@ -730,4 +787,70 @@ TEST_CASE(
     CHECK(commands.undoCount() == 0);
     REQUIRE_FALSE(commands.flush(env).anyFailed);
     CHECK(backend.nodes.at(10).name == "Before");
+}
+
+TEST_CASE(
+    "Local light spawn, LightEditCmd, and makeLightPreview undo/redo and cancel cleanly",
+    "[editor-material-transactions][command-service]") {
+    InMemoryCommandBackend backend{};
+    ar::app::CommandService commands{};
+    ar::app::EditorSelection selection{};
+    ar::app::CommandEnv env{backend, selection, {}};
+
+    ar::app::EditorFrameActions spawnActions{};
+    ar::app::EditorSpawnLightRequest req{};
+    req.name = "Key Spot";
+    req.light.kind = ar::scene::LocalLightKind::Spot;
+    req.light.color = {1.F, 0.8F, 0.6F};
+    req.light.intensity = 50.F;
+    req.light.range = 12.F;
+    req.light.innerConeRadians = 0.25F;
+    req.light.outerConeRadians = 0.55F;
+    req.localTransform.position = {1.F, 3.F, 2.F};
+    spawnActions.requestedSpawnLight = req;
+
+    ar::app::enqueueSceneNodeActions(commands, 1u, spawnActions);
+    REQUIRE_FALSE(commands.flush(env).anyFailed);
+    REQUIRE(selection.valid());
+    const std::uint64_t lightId = selection.objectId;
+    REQUIRE(backend.nodes.contains(lightId));
+    REQUIRE(backend.nodes.at(lightId).light.has_value());
+    CHECK(backend.nodes.at(lightId).light->intensity == 50.F);
+
+    // Continuous preview -> cancel reverts cleanly.
+    const ar::scene::LocalLight initial = *backend.nodes.at(lightId).light;
+    ar::scene::LocalLight dragged = initial;
+    dragged.intensity = 125.F;
+    commands.updatePreview(
+        ar::app::makeLightPreview(1u, lightId, initial, dragged, "light_intensity", "Intensity"));
+    REQUIRE_FALSE(commands.flush(env).anyFailed);
+    CHECK(backend.nodes.at(lightId).light->intensity == 125.F);
+    commands.requestCancelPreview();
+    REQUIRE_FALSE(commands.flush(env).anyFailed);
+    CHECK(backend.nodes.at(lightId).light->intensity == 50.F);
+
+    // Continuous preview -> commit pushes single undo step.
+    dragged.intensity = 90.F;
+    commands.updatePreview(
+        ar::app::makeLightPreview(1u, lightId, initial, dragged, "light_intensity", "Intensity"));
+    commands.requestCommitPreview();
+    REQUIRE_FALSE(commands.flush(env).anyFailed);
+    CHECK(backend.nodes.at(lightId).light->intensity == 90.F);
+    CHECK(commands.undoCount() == 2u);
+
+    // Undo edit, undo spawn, redo spawn (preserving exact node ID), redo edit.
+    commands.requestUndo();
+    REQUIRE_FALSE(commands.flush(env).anyFailed);
+    CHECK(backend.nodes.at(lightId).light->intensity == 50.F);
+    commands.requestUndo();
+    REQUIRE_FALSE(commands.flush(env).anyFailed);
+    CHECK_FALSE(backend.nodes.contains(lightId));
+    CHECK_FALSE(selection.valid());
+    commands.requestRedo();
+    REQUIRE_FALSE(commands.flush(env).anyFailed);
+    REQUIRE(backend.nodes.contains(lightId));
+    CHECK(selection.objectId == lightId);
+    commands.requestRedo();
+    REQUIRE_FALSE(commands.flush(env).anyFailed);
+    CHECK(backend.nodes.at(lightId).light->intensity == 90.F);
 }

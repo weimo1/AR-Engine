@@ -115,6 +115,19 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
             AR_FIELD(LightGpu, envParams),
         }};
 
+    reg["LocalLightGpu"] = ExpectedDto{
+        "LocalLightGpu",
+        static_cast<std::uint32_t>(sizeof(LocalLightGpu)),
+        {
+            AR_FIELD(LocalLightGpu, positionAndRange),
+            AR_FIELD(LocalLightGpu, directionAndCosOuter),
+            AR_FIELD(LocalLightGpu, colorAndIntensity),
+            AR_FIELD(LocalLightGpu, cosInner),
+            AR_FIELD(LocalLightGpu, kind),
+            AR_FIELD(LocalLightGpu, enabled),
+            AR_FIELD(LocalLightGpu, pad0),
+        }};
+
     reg["DisplayPushParams"] = ExpectedDto{
         "DisplayPushParams",
         static_cast<std::uint32_t>(sizeof(DisplayPushParams)),
@@ -166,11 +179,11 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderLightingPushParams, irradianceSlot),
          AR_FIELD(RenderLightingPushParams, specularSlot),
          AR_FIELD(RenderLightingPushParams, brdfSlot),
-         AR_FIELD(RenderLightingPushParams, padSampler),
+         AR_FIELD(RenderLightingPushParams, localLightsSlot),
          AR_FIELD(RenderLightingPushParams, linearSampler),
          AR_FIELD(RenderLightingPushParams, shadowSampler),
          AR_FIELD(RenderLightingPushParams, flags),
-         AR_FIELD(RenderLightingPushParams, pad0),
+         AR_FIELD(RenderLightingPushParams, localLightCount),
          AR_FIELD(RenderLightingPushParams, depthBias),
          AR_FIELD(RenderLightingPushParams, pcfRadius),
          AR_FIELD(RenderLightingPushParams, environmentRotation),

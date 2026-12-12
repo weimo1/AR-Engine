@@ -1069,6 +1069,17 @@ RuntimeSession::updateNodeMaterial(const MaterialEditRequest& request) {
         });
 }
 
+std::expected<SceneNodeDetails, core::Error>
+RuntimeSession::updateNodeLight(const LightEditRequest& request) {
+    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    return m_impl->scenes.updateNodeLight(request, m_impl->scenePrepare());
+}
+
 std::expected<void, core::Error>
 RuntimeSession::setNodeVisibility(std::uint64_t id, bool visible, bool castShadows) {
     if (m_impl->closed || !m_impl->hasBackend()) {
@@ -1132,6 +1143,21 @@ std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnMeshNode(
     }
     return m_impl->scenes.spawnMeshNode(
         assetRef, std::move(name), localTransform, parentId, m_impl->scenePrepare(), undoSnapshot);
+}
+std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnLightNode(
+    const scene::LocalLight& light,
+    std::string name,
+    const scene::Transform& localTransform,
+    std::uint64_t parentId,
+    SceneSubtreeSnapshot* undoSnapshot) {
+    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active static scene session"));
+    }
+    return m_impl->scenes.spawnLightNode(
+        light, std::move(name), localTransform, parentId, m_impl->scenePrepare(), undoSnapshot);
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::renameNode(std::uint64_t id, std::string name) {

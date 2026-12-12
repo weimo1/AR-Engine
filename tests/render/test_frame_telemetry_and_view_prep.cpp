@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <limits>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "render/FrameTelemetry.h"
@@ -135,6 +136,94 @@ TEST_CASE(
     CHECK(
         ar::render::packLightGpu(light, *built, 1.5F, 5u).bytes !=
         ar::render::packLightGpu(light, *rotated, 1.5F, 5u).bytes);
+}
+
+TEST_CASE(
+    "ViewPreparation packs LocalLightGpu and enforces KHR_lights_punctual and 64-light bounds",
+    "[render-frame-telemetry-and-view-prep]") {
+    using namespace ar::render;
+    LocalLight pt{};
+    pt.objectId = 1u;
+    pt.kind = LocalLightKind::Point;
+    pt.worldPosition = {1.F, 2.F, 3.F};
+    pt.color = {1.F, 0.5F, 0.25F};
+    pt.intensity = 40.F;
+    pt.range = 10.F;
+    pt.enabled = true;
+
+    LocalLight sp{};
+    sp.objectId = 2u;
+    sp.kind = LocalLightKind::Spot;
+    sp.worldPosition = {0.F, 3.F, 0.F};
+    sp.worldDirection = {0.F, -3.F, -4.F}; // Unnormalized input must normalize cleanly.
+    sp.color = {0.2F, 0.8F, 1.F};
+    sp.intensity = 75.F;
+    sp.range = 15.F;
+    sp.innerConeRadians = 0.25F;
+    sp.outerConeRadians = 0.60F;
+    sp.enabled = true;
+
+    const std::array<LocalLight, 2> validLights{pt, sp};
+    auto packed = packLocalLights(validLights);
+    REQUIRE(packed.has_value());
+    REQUIRE(packed->size() == 2u);
+    CHECK((*packed)[0].kind == ar::gpu::kLocalLightKindPoint);
+    CHECK((*packed)[0].enabled == 1u);
+    CHECK((*packed)[0].positionAndRange.w == Catch::Approx(10.F));
+    CHECK((*packed)[0].colorAndIntensity.w == Catch::Approx(40.F));
+
+    CHECK((*packed)[1].kind == ar::gpu::kLocalLightKindSpot);
+    CHECK((*packed)[1].directionAndCosOuter.y == Catch::Approx(-0.6F));
+    CHECK((*packed)[1].directionAndCosOuter.z == Catch::Approx(-0.8F));
+    CHECK((*packed)[1].directionAndCosOuter.w == Catch::Approx(std::cos(0.60F)));
+    CHECK((*packed)[1].cosInner == Catch::Approx(std::cos(0.25F)));
+
+    // Empty span succeeds cleanly.
+    auto emptyPacked = packLocalLights({});
+    REQUIRE(emptyPacked.has_value());
+    CHECK(emptyPacked->empty());
+
+    // Reject duplicate IDs, zero ID, non-positive range, strict inner >= outer, zero spot dir,
+    // NaN/Inf, and > 64 lights.
+    {
+        auto bad = pt;
+        bad.objectId = 0u;
+        CHECK_FALSE(packLocalLights(std::span{&bad, 1u}).has_value());
+    }
+    {
+        const std::array<LocalLight, 2> dup{pt, pt};
+        CHECK_FALSE(packLocalLights(dup).has_value());
+    }
+    {
+        auto bad = pt;
+        bad.range = 0.F;
+        CHECK_FALSE(packLocalLights(std::span{&bad, 1u}).has_value());
+        bad.range = std::numeric_limits<float>::infinity();
+        CHECK_FALSE(packLocalLights(std::span{&bad, 1u}).has_value());
+    }
+    {
+        auto bad = sp;
+        bad.innerConeRadians = bad.outerConeRadians;
+        CHECK_FALSE(packLocalLights(std::span{&bad, 1u}).has_value());
+        bad.innerConeRadians = 0.7F;
+        bad.outerConeRadians = 0.5F;
+        CHECK_FALSE(packLocalLights(std::span{&bad, 1u}).has_value());
+        bad.innerConeRadians = 0.2F;
+        bad.outerConeRadians = 1.7F;
+        CHECK_FALSE(packLocalLights(std::span{&bad, 1u}).has_value());
+    }
+    {
+        auto bad = sp;
+        bad.worldDirection = {0.F, 0.F, 0.F};
+        CHECK_FALSE(packLocalLights(std::span{&bad, 1u}).has_value());
+    }
+    {
+        std::vector<LocalLight> tooMany(kMaxLocalLights + 1u, pt);
+        for (std::size_t i = 0u; i < tooMany.size(); ++i) {
+            tooMany[i].objectId = i + 1u;
+        }
+        CHECK_FALSE(packLocalLights(tooMany).has_value());
+    }
 }
 
 } // namespace

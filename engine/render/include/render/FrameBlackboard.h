@@ -41,6 +41,8 @@ struct FrameBlackboard {
 
     RgBuffer frameCameraUbo{};
     RgBuffer lightUbo{};
+    RgBuffer localLightsBuffer{};
+    std::uint32_t localLightCount = 0u;
     SharedSamplerSlots samplers{};
 };
 

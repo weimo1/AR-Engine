@@ -5,7 +5,9 @@
 #include "editor/core/commands/SceneNodeCommands.h"
 #include "editor/core/commands/TransformCommands.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -172,8 +174,213 @@ void InspectorPanel::onDraw(
                             visible,
                             castShadows));
                 }
-            } else {
+            } else if (!node.light) {
                 ImGui::TextDisabled("Component: Group / Transform Only");
+            }
+
+            ImGui::SeparatorText("Local Light");
+            if (!node.light) {
+                if (ImGui::SmallButton("+ Add Point Light")) {
+                    scene::LocalLight added{};
+                    added.kind = scene::LocalLightKind::Point;
+                    added.color = {1.F, 0.96F, 0.88F};
+                    added.intensity = 30.F;
+                    added.range = 10.F;
+                    ctx.commands.requestCommitPreview();
+                    ctx.commands.enqueue(
+                        std::make_unique<LightEditCmd>(
+                            node.sceneGeneration, node.id, std::nullopt, added, "Add Point Light"));
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("+ Add Spot Light")) {
+                    scene::LocalLight added{};
+                    added.kind = scene::LocalLightKind::Spot;
+                    added.color = {1.F, 0.96F, 0.88F};
+                    added.intensity = 60.F;
+                    added.range = 12.F;
+                    added.innerConeRadians = 0.34906585F;
+                    added.outerConeRadians = 0.61086524F;
+                    ctx.commands.requestCommitPreview();
+                    ctx.commands.enqueue(
+                        std::make_unique<LightEditCmd>(
+                            node.sceneGeneration, node.id, std::nullopt, added, "Add Spot Light"));
+                }
+            } else {
+                constexpr float kPi = 3.14159265358979323846F;
+                constexpr float kRadToDeg = 180.F / kPi;
+                constexpr float kDegToRad = kPi / 180.F;
+                constexpr float kMinConeGapDeg = 0.5F;
+
+                const scene::LocalLight currentLight = *node.light;
+                scene::LocalLight editLight = currentLight;
+                bool lightChanged = false;
+                bool lightSingleStep = false;
+                bool lightDeactivated = false;
+                std::string propKey;
+                std::string propLabel = "Edit Light";
+
+                if (ImGui::Checkbox("Enabled##local_light", &editLight.enabled)) {
+                    lightChanged = true;
+                    lightSingleStep = true;
+                    propLabel = "Toggle Light";
+                }
+                int kindIdx = (editLight.kind == scene::LocalLightKind::Spot) ? 1 : 0;
+                if (ImGui::Combo("Type##local_light", &kindIdx, "Point\0Spot\0")) {
+                    editLight.kind =
+                        (kindIdx == 1) ? scene::LocalLightKind::Spot : scene::LocalLightKind::Point;
+                    if (editLight.kind == scene::LocalLightKind::Spot &&
+                        !(editLight.innerConeRadians < editLight.outerConeRadians &&
+                          editLight.outerConeRadians <= 0.5F * kPi)) {
+                        editLight.innerConeRadians = 0.34906585F;
+                        editLight.outerConeRadians = 0.61086524F;
+                    }
+                    lightChanged = true;
+                    lightSingleStep = true;
+                    propLabel = "Change Light Type";
+                }
+                if (ImGui::ColorEdit3("Color##local_light", editLight.color.data())) {
+                    for (float& c : editLight.color) {
+                        c = std::max(0.F, c);
+                    }
+                    lightChanged = true;
+                    propKey = "color";
+                    propLabel = "Light Color";
+                }
+                lightDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                if (ImGui::DragFloat(
+                        "Intensity (cd)##local_light",
+                        &editLight.intensity,
+                        1.0F,
+                        0.F,
+                        100000.F,
+                        "%.2f")) {
+                    editLight.intensity = std::max(0.F, editLight.intensity);
+                    lightChanged = true;
+                    propKey = "intensity";
+                    propLabel = "Light Intensity";
+                }
+                lightDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                if (ImGui::DragFloat(
+                        "Range (m)##local_light", &editLight.range, 0.1F, 0.05F, 1000.F, "%.2f")) {
+                    editLight.range = std::max(0.05F, editLight.range);
+                    lightChanged = true;
+                    propKey = "range";
+                    propLabel = "Light Range";
+                }
+                lightDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                if (editLight.kind == scene::LocalLightKind::Spot) {
+                    float innerDeg = std::clamp(
+                        editLight.innerConeRadians * kRadToDeg, 0.F, 90.F - kMinConeGapDeg);
+                    float outerDeg =
+                        std::clamp(editLight.outerConeRadians * kRadToDeg, kMinConeGapDeg, 90.F);
+                    if (innerDeg > outerDeg - kMinConeGapDeg) {
+                        innerDeg = std::max(0.F, outerDeg - kMinConeGapDeg);
+                    }
+                    if (ImGui::SliderFloat(
+                            "Inner Cone##local_light",
+                            &innerDeg,
+                            0.F,
+                            90.F - kMinConeGapDeg,
+                            "%.1f deg")) {
+                        innerDeg = std::clamp(innerDeg, 0.F, 90.F - kMinConeGapDeg);
+                        if (outerDeg < innerDeg + kMinConeGapDeg) {
+                            outerDeg = std::min(90.F, innerDeg + kMinConeGapDeg);
+                        }
+                        editLight.innerConeRadians = innerDeg * kDegToRad;
+                        editLight.outerConeRadians = std::min(0.5F * kPi, outerDeg * kDegToRad);
+                        if (!(editLight.innerConeRadians < editLight.outerConeRadians)) {
+                            editLight.innerConeRadians =
+                                std::max(0.F, editLight.outerConeRadians - 1.0e-3F);
+                        }
+                        lightChanged = true;
+                        propKey = "inner_cone";
+                        propLabel = "Light Inner Cone";
+                    }
+                    lightDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
+                    if (ImGui::SliderFloat(
+                            "Outer Cone##local_light",
+                            &outerDeg,
+                            kMinConeGapDeg,
+                            90.F,
+                            "%.1f deg")) {
+                        outerDeg = std::clamp(outerDeg, kMinConeGapDeg, 90.F);
+                        if (innerDeg > outerDeg - kMinConeGapDeg) {
+                            innerDeg = std::max(0.F, outerDeg - kMinConeGapDeg);
+                        }
+                        editLight.innerConeRadians = innerDeg * kDegToRad;
+                        editLight.outerConeRadians = std::min(0.5F * kPi, outerDeg * kDegToRad);
+                        if (!(editLight.innerConeRadians < editLight.outerConeRadians)) {
+                            editLight.innerConeRadians =
+                                std::max(0.F, editLight.outerConeRadians - 1.0e-3F);
+                        }
+                        lightChanged = true;
+                        propKey = "outer_cone";
+                        propLabel = "Light Outer Cone";
+                    }
+                    lightDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+                }
+
+                const auto& m = node.worldMatrix;
+                ImGui::TextDisabled("World Pos: (%.2f, %.2f, %.2f)", m[12], m[13], m[14]);
+                if (editLight.kind == scene::LocalLightKind::Spot) {
+                    float dx = -m[8];
+                    float dy = -m[9];
+                    float dz = -m[10];
+                    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (len > 1.0e-6F) {
+                        dx /= len;
+                        dy /= len;
+                        dz /= len;
+                    } else {
+                        dx = 0.F;
+                        dy = 0.F;
+                        dz = -1.F;
+                    }
+                    ImGui::TextDisabled("World Dir: (%.2f, %.2f, %.2f)", dx, dy, dz);
+                }
+
+                if (lightChanged) {
+                    if (lightSingleStep) {
+                        ctx.commands.requestCommitPreview();
+                        ctx.commands.enqueue(
+                            std::make_unique<LightEditCmd>(
+                                node.sceneGeneration, node.id, currentLight, editLight, propLabel));
+                    } else {
+                        const std::string key = "light_" + std::to_string(node.id) + "_" + propKey;
+                        if (!ctx.commands.hasActivePreview() || m_activePreviewKey != key) {
+                            m_activePreviewKey = key;
+                            m_previewInitialLight = currentLight;
+                        }
+                        ctx.commands.updatePreview(makeLightPreview(
+                            node.sceneGeneration,
+                            node.id,
+                            m_previewInitialLight,
+                            editLight,
+                            key,
+                            propLabel));
+                    }
+                }
+                if (lightDeactivated) {
+                    m_activePreviewKey.clear();
+                    ctx.commands.requestCommitPreview();
+                }
+
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.58F, 0.22F, 0.22F, 0.90F));
+                if (ImGui::SmallButton("Remove Light")) {
+                    ctx.commands.requestCommitPreview();
+                    ctx.commands.enqueue(
+                        std::make_unique<LightEditCmd>(
+                            node.sceneGeneration,
+                            node.id,
+                            currentLight,
+                            std::nullopt,
+                            "Remove Local Light"));
+                }
+                ImGui::PopStyleColor();
             }
         } else {
             ImGui::TextDisabled("No node selected (click an item in Hierarchy)");

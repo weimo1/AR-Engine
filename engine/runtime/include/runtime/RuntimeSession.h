@@ -135,6 +135,8 @@ public:
     pickNodeByRay(std::array<float, 3> rayOrigin, std::array<float, 3> rayDirection) const;
     [[nodiscard]] std::expected<MaterialSnapshot, core::Error>
     updateNodeMaterial(const MaterialEditRequest& request);
+    [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
+    updateNodeLight(const LightEditRequest& request);
     [[nodiscard]] std::expected<void, core::Error>
     setNodeVisibility(std::uint64_t id, bool visible, bool castShadows);
     [[nodiscard]] std::expected<void, core::Error>
@@ -143,6 +145,12 @@ public:
     updateNodeTransform(const TransformEditRequest& request);
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error> spawnMeshNode(
         const std::filesystem::path& assetRef,
+        std::string name,
+        const scene::Transform& localTransform,
+        std::uint64_t parentId = scene::kNoParent,
+        SceneSubtreeSnapshot* undoSnapshot = nullptr);
+    [[nodiscard]] std::expected<SceneNodeDetails, core::Error> spawnLightNode(
+        const scene::LocalLight& light,
         std::string name,
         const scene::Transform& localTransform,
         std::uint64_t parentId = scene::kNoParent,

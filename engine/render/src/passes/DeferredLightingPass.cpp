@@ -123,10 +123,17 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     }
     auto frame = graph.bufferSize(inputs.frame), light = graph.bufferSize(inputs.light);
     if (!frame || *frame < sizeof(gpu::FrameGpu) || !light || *light < sizeof(gpu::LightGpu) ||
-        extent.width == 0 || extent.height == 0 || !std::isfinite(inputs.receiverDepthBias) ||
-        inputs.receiverDepthBias < 0 || !std::isfinite(inputs.pcfRadiusTexels) ||
-        inputs.pcfRadiusTexels < 0) {
+        inputs.localLightCount > gpu::kMaxLocalLights || extent.width == 0 || extent.height == 0 ||
+        !std::isfinite(inputs.receiverDepthBias) || inputs.receiverDepthBias < 0 ||
+        !std::isfinite(inputs.pcfRadiusTexels) || inputs.pcfRadiusTexels < 0) {
         return invalid("DeferredLightingPass invalid frame/light extent or PCF parameters");
+    }
+    if (inputs.localLightCount > 0u) {
+        const auto localSize = graph.bufferSize(inputs.localLights);
+        if (!localSize ||
+            *localSize < std::uint64_t{inputs.localLightCount} * sizeof(gpu::LocalLightGpu)) {
+            return invalid("DeferredLightingPass localLights buffer is missing or too small");
+        }
     }
     if (!isValidGBufferTexture(graph, inputs.gbuffer.baseColor, extent, rhi::Format::Rgba8Unorm) ||
         !isValidGBufferTexture(graph, inputs.gbuffer.normal, extent, rhi::Format::Rgba16Float) ||
@@ -174,6 +181,7 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
         TextureInput sceneDepth{};
         BufferInput frameCamera{};
         BufferInput light{};
+        BufferInput localLights{};
         TextureInput shadowDepth{};
         TextureInput irradiance{};
         TextureInput specular{};
@@ -191,6 +199,9 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
             d.sceneDepth = b.readTexture(inputs.gbuffer.depth, rhi::ImageAspect::Depth);
             d.frameCamera = b.readBuffer(inputs.frame, rhi::ShaderStage::Fragment);
             d.light = b.readBuffer(inputs.light, rhi::ShaderStage::Fragment);
+            if (inputs.localLightCount > 0u) {
+                d.localLights = b.readBuffer(inputs.localLights, rhi::ShaderStage::Fragment);
+            }
             if (inputs.shadow) {
                 d.shadowDepth = b.readTexture(*inputs.shadow, rhi::ImageAspect::Depth);
             }
@@ -215,6 +226,9 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
             push.depthSlot = context.sampledSlot(d.sceneDepth);
             push.frameSlot = context.bufferSlot(d.frameCamera);
             push.lightSlot = context.bufferSlot(d.light);
+            push.localLightCount = inputs.localLightCount;
+            push.localLightsSlot =
+                inputs.localLightCount > 0u ? context.bufferSlot(d.localLights) : 0u;
             push.linearSampler = samplers[0];
             push.shadowSampler = samplers[1];
             push.depthBias = inputs.receiverDepthBias;
@@ -248,6 +262,8 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     inputs.gbuffer = bb.gbuffer;
     inputs.frame = bb.frameCameraUbo;
     inputs.light = bb.lightUbo;
+    inputs.localLights = bb.localLightsBuffer;
+    inputs.localLightCount = bb.localLightCount;
     if (bb.shadow.directionalDepth.valid()) {
         inputs.shadow = bb.shadow.directionalDepth;
     }

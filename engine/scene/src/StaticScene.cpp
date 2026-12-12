@@ -352,6 +352,93 @@ Json writeMaterialOverrides(const MaterialParameterOverrides& ov) {
     return out;
 }
 
+std::optional<std::string> validateLocalLight(const LocalLight& light) {
+    if (light.kind != LocalLightKind::Point && light.kind != LocalLightKind::Spot) {
+        return "local light kind must be Point or Spot";
+    }
+    for (const float c : light.color) {
+        if (!std::isfinite(c) || c < 0.F) {
+            return "local light color channels must be finite and non-negative";
+        }
+    }
+    if (!std::isfinite(light.intensity) || light.intensity < 0.F) {
+        return "local light intensity must be finite and non-negative (candela)";
+    }
+    if (!std::isfinite(light.range) || light.range <= 0.F) {
+        return "local light range must be finite and strictly positive";
+    }
+    if (!std::isfinite(light.innerConeRadians) || !std::isfinite(light.outerConeRadians)) {
+        return "local light cone angles must be finite";
+    }
+    if (light.kind == LocalLightKind::Spot) {
+        constexpr float kHalfPi = std::numbers::pi_v<float> * 0.5F;
+        if (light.innerConeRadians < 0.F || light.innerConeRadians >= light.outerConeRadians ||
+            light.outerConeRadians > kHalfPi) {
+            return "spot light cone angles require 0 <= innerConeRadians < outerConeRadians <= "
+                   "pi/2";
+        }
+    }
+    return std::nullopt;
+}
+
+LocalLight readLocalLight(const Json& value) {
+    if (!value.is_object()) {
+        throw std::invalid_argument("node light must be a JSON object");
+    }
+    LocalLight light{};
+    const auto& type = value.at("type");
+    if (!type.is_string()) {
+        throw std::invalid_argument("node light type must be a string");
+    }
+    const auto typeStr = type.get<std::string>();
+    if (typeStr == "point") {
+        light.kind = LocalLightKind::Point;
+    } else if (typeStr == "spot") {
+        light.kind = LocalLightKind::Spot;
+    } else {
+        throw std::invalid_argument("node light type must be \"point\" or \"spot\"");
+    }
+    if (const auto it = value.find("color"); it != value.end() && !it->is_null()) {
+        light.color = vector<3>(*it);
+    }
+    if (const auto it = value.find("intensity"); it != value.end() && !it->is_null()) {
+        light.intensity = number(*it);
+    }
+    if (const auto it = value.find("range"); it != value.end() && !it->is_null()) {
+        light.range = number(*it);
+    }
+    if (const auto it = value.find("inner_cone"); it != value.end() && !it->is_null()) {
+        light.innerConeRadians = number(*it);
+    }
+    if (const auto it = value.find("outer_cone"); it != value.end() && !it->is_null()) {
+        light.outerConeRadians = number(*it);
+    }
+    if (const auto it = value.find("enabled"); it != value.end() && !it->is_null()) {
+        if (!it->is_boolean()) {
+            throw std::invalid_argument("node light enabled must be a boolean");
+        }
+        light.enabled = it->get<bool>();
+    }
+    if (const auto err = validateLocalLight(light); err.has_value()) {
+        throw std::invalid_argument(*err);
+    }
+    return light;
+}
+
+Json writeLocalLight(const LocalLight& light) {
+    Json out = Json::object();
+    out["type"] = (light.kind == LocalLightKind::Spot) ? "spot" : "point";
+    out["color"] = light.color;
+    out["intensity"] = light.intensity;
+    out["range"] = light.range;
+    if (light.kind == LocalLightKind::Spot) {
+        out["inner_cone"] = light.innerConeRadians;
+        out["outer_cone"] = light.outerConeRadians;
+    }
+    out["enabled"] = light.enabled;
+    return out;
+}
+
 SceneNode readSceneNode(const Json& value, int schemaVersion) {
     const auto& id = value.at("id");
     if (!id.is_number_unsigned() || id.get<std::uint64_t>() == 0u) {
@@ -407,6 +494,9 @@ SceneNode readSceneNode(const Json& value, int schemaVersion) {
             }
         }
         node.mesh = std::move(renderer);
+    }
+    if (const auto it = value.find("light"); it != value.end() && !it->is_null()) {
+        node.light = readLocalLight(*it);
     }
     return node;
 }
@@ -565,6 +655,9 @@ struct StaticScene::Data {
         if (const auto* mesh = registry.try_get<const MeshRenderer>(entity); mesh != nullptr) {
             node.mesh = *mesh;
         }
+        if (const auto* light = registry.try_get<const LocalLight>(entity); light != nullptr) {
+            node.light = *light;
+        }
         return node;
     }
 };
@@ -638,11 +731,21 @@ std::expected<StaticScene, FileError> StaticScene::load(const fs::path& source) 
 
         std::vector<SceneNode> parsedNodes;
         parsedNodes.reserve(objects.size());
+        std::size_t localLightCount = 0u;
         for (const auto& object : objects) {
             auto node = readSceneNode(object, schemaVersion);
             if (data->byId.contains(node.id)) {
                 return fail(
                     FileStage::Validate, source, "duplicate object ID " + std::to_string(node.id));
+            }
+            if (node.light.has_value()) {
+                if (++localLightCount > kMaxLocalLights) {
+                    return fail(
+                        FileStage::Validate,
+                        source,
+                        "scene exceeds maximum local light count of " +
+                            std::to_string(kMaxLocalLights));
+                }
             }
             const auto entity = data->registry.create();
             data->registry.emplace<NodeIdComp>(entity, node.id);
@@ -652,6 +755,9 @@ std::expected<StaticScene, FileError> StaticScene::load(const fs::path& source) 
                 entity, NodeTransformComp{node.localTransform, glm::mat4(1.F), true});
             if (node.mesh.has_value()) {
                 data->registry.emplace<MeshRenderer>(entity, *node.mesh);
+            }
+            if (node.light.has_value()) {
+                data->registry.emplace<LocalLight>(entity, *node.light);
             }
             data->byId.emplace(node.id, entity);
             parsedNodes.push_back(std::move(node));
@@ -1031,6 +1137,47 @@ StaticScene::setMeshVisibility(std::uint64_t id, bool visible, bool castShadows)
     return {};
 }
 
+std::expected<void, FileError>
+StaticScene::setNodeLight(std::uint64_t id, std::optional<LocalLight> light) {
+    const entt::entity entity = m_data->findEntity(id);
+    if (entity == entt::null) {
+        return fail(
+            FileStage::Validate, m_data->sourcePath, "unknown object ID " + std::to_string(id));
+    }
+    auto* existing = m_data->registry.try_get<LocalLight>(entity);
+    if (!light.has_value()) {
+        if (existing == nullptr) {
+            return {};
+        }
+        if (m_data->revision == std::numeric_limits<std::uint64_t>::max()) {
+            return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
+        }
+        m_data->registry.remove<LocalLight>(entity);
+        ++m_data->revision;
+        m_data->markChanged(id, SceneChangeFlags::Light);
+        return {};
+    }
+    if (const auto err = validateLocalLight(*light); err.has_value()) {
+        return fail(FileStage::Validate, m_data->sourcePath, *err);
+    }
+    if (existing != nullptr && *existing == *light) {
+        return {};
+    }
+    if (existing == nullptr && m_data->registry.view<LocalLight>().size() >= kMaxLocalLights) {
+        return fail(
+            FileStage::Validate,
+            m_data->sourcePath,
+            "scene exceeds maximum local light count of " + std::to_string(kMaxLocalLights));
+    }
+    if (m_data->revision == std::numeric_limits<std::uint64_t>::max()) {
+        return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
+    }
+    m_data->registry.emplace_or_replace<LocalLight>(entity, *light);
+    ++m_data->revision;
+    m_data->markChanged(id, SceneChangeFlags::Light);
+    return {};
+}
+
 std::expected<std::uint64_t, FileError> StaticScene::addNode(SceneNode node) {
     if (m_data->byId.size() >= maxInstances) {
         return fail(
@@ -1077,6 +1224,17 @@ std::expected<std::uint64_t, FileError> StaticScene::addNode(SceneNode node) {
             }
         }
     }
+    if (node.light) {
+        if (const auto err = validateLocalLight(*node.light); err.has_value()) {
+            return fail(FileStage::Validate, m_data->sourcePath, *err);
+        }
+        if (m_data->registry.view<LocalLight>().size() >= kMaxLocalLights) {
+            return fail(
+                FileStage::Validate,
+                m_data->sourcePath,
+                "scene exceeds maximum local light count of " + std::to_string(kMaxLocalLights));
+        }
+    }
     if (m_data->revision == std::numeric_limits<std::uint64_t>::max()) {
         return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
     }
@@ -1090,6 +1248,9 @@ std::expected<std::uint64_t, FileError> StaticScene::addNode(SceneNode node) {
     m_data->registry.emplace<NodeChangeComp>(entity);
     if (node.mesh) {
         m_data->registry.emplace<MeshRenderer>(entity, *node.mesh);
+    }
+    if (node.light) {
+        m_data->registry.emplace<LocalLight>(entity, *node.light);
     }
     m_data->byId.emplace(node.id, entity);
     m_data->children.try_emplace(node.id);
@@ -1190,7 +1351,7 @@ std::expected<void, FileError> StaticScene::save(const fs::path& destination) co
     bool needsV2 = !m_data->sharedMaterialOverrides.empty();
     for (const auto& node : allNodes) {
         if (node.parentId != kNoParent || !node.name.empty() || !node.mesh.has_value() ||
-            !node.mesh->visible || !node.mesh->castShadows ||
+            node.light.has_value() || !node.mesh->visible || !node.mesh->castShadows ||
             (node.mesh->materialOverride && !node.mesh->materialOverride->empty())) {
             needsV2 = true;
             break;
@@ -1224,6 +1385,9 @@ std::expected<void, FileError> StaticScene::save(const fs::path& destination) co
                         writeMaterialOverrides(*node.mesh->materialOverride);
                 }
             }
+        }
+        if (outputVersion == 2 && node.light.has_value()) {
+            item["light"] = writeLocalLight(*node.light);
         }
         objects.push_back(std::move(item));
     }

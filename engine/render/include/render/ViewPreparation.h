@@ -4,7 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
+#include <vector>
 
+#include "LightGpu.h"
 #include "core/Error.h"
 #include "render/StaticRenderInput.h"
 #include "render/View.h"
@@ -27,5 +30,9 @@ buildCameraData(const StaticCamera& camera, rhi::Extent2D extent);
     const CameraData& camera,
     float skyIntensity,
     std::uint32_t envSpecularMipCount) noexcept;
+
+// Validates and packs bounded Point/Spot lights (glTF KHR_lights_punctual, max 64, 64B each).
+[[nodiscard]] std::expected<std::vector<gpu::LocalLightGpu>, core::Error>
+packLocalLights(std::span<const LocalLight> lights);
 
 } // namespace ar::render

@@ -77,6 +77,13 @@ struct EditorSpawnMeshRequest {
     scene::Transform localTransform{};
 };
 
+struct EditorSpawnLightRequest {
+    scene::LocalLight light{};
+    std::string name;
+    scene::Transform localTransform{};
+    std::uint64_t parentId = scene::kNoParent;
+};
+
 struct EditorNodeRenameRequest {
     std::uint64_t objectId = 0u;
     std::string name;
@@ -114,6 +121,7 @@ struct EditorFrameActions {
     bool requestReloadShaders = false;
     bool escapeConsumed = false;
     std::optional<EditorSpawnMeshRequest> requestedSpawnMesh;
+    std::optional<EditorSpawnLightRequest> requestedSpawnLight;
     std::optional<EditorNodeRenameRequest> requestedNodeRename;
     std::optional<std::uint64_t> requestedDuplicateNode;
     std::optional<std::uint64_t> requestedDeleteNode;

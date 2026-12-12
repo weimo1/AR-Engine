@@ -208,6 +208,46 @@ std::optional<scene::MaterialParameterOverrides> diffSceneMaterialOverrides(
     return diff;
 }
 
+render::LocalLightKind toRenderLocalLightKind(scene::LocalLightKind kind) noexcept {
+    return (kind == scene::LocalLightKind::Spot) ? render::LocalLightKind::Spot
+                                                 : render::LocalLightKind::Point;
+}
+
+std::expected<render::LocalLight, StaticSceneError> extractWorldLocalLight(
+    std::uint64_t objectId,
+    const scene::LocalLight& src,
+    const std::array<float, 16>& worldMatrix,
+    const std::filesystem::path& source) {
+    render::LocalLight out{};
+    out.objectId = objectId;
+    out.kind = toRenderLocalLightKind(src.kind);
+    out.worldPosition = {worldMatrix[12], worldMatrix[13], worldMatrix[14]};
+    // Local -Z propagation axis transformed by node world matrix (handles non-uniform parent
+    // scale).
+    const glm::vec3 rawDir{-worldMatrix[8], -worldMatrix[9], -worldMatrix[10]};
+    const float dirLen = glm::length(rawDir);
+    if (!std::isfinite(dirLen) || dirLen <= 1e-6F) {
+        if (src.kind == scene::LocalLightKind::Spot) {
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Validate,
+                    source,
+                    "spot light node " + std::to_string(objectId) + " has singular world Z axis"});
+        }
+        out.worldDirection = {0.F, 0.F, -1.F};
+    } else {
+        const glm::vec3 unitDir = rawDir / dirLen;
+        out.worldDirection = {unitDir.x, unitDir.y, unitDir.z};
+    }
+    out.color = src.color;
+    out.intensity = src.intensity;
+    out.range = src.range;
+    out.innerConeRadians = src.innerConeRadians;
+    out.outerConeRadians = src.outerConeRadians;
+    out.enabled = src.enabled;
+    return out;
+}
+
 } // namespace
 
 struct StaticSceneSession::State {
@@ -285,7 +325,10 @@ struct StaticSceneSession::State {
                     std::move(assetStem),
                     node.mesh.has_value(),
                     node.mesh ? node.mesh->visible : true,
-                    node.mesh ? node.mesh->castShadows : false});
+                    node.mesh ? node.mesh->castShadows : false,
+                    node.light.has_value(),
+                    node.light ? node.light->kind : scene::LocalLightKind::Point,
+                    node.light ? node.light->enabled : false});
         }
         cachedOutline = std::move(rebuilt);
         ++outlineBuildCount;
@@ -350,6 +393,7 @@ struct StaticSceneSession::State {
         }
         auto candidate = std::make_shared<render::StaticRenderInput>(*active->input);
         const auto changes = result.changes.entries();
+        bool localLightsDirty = false;
         for (const auto id : ids) {
             const auto change = std::lower_bound(
                 changes.begin(),
@@ -379,6 +423,35 @@ struct StaticSceneSession::State {
                 world = *matrix;
             }
             ++result.examined;
+
+            // Independent local light extraction: never depends on node->mesh.
+            auto lightIt = std::lower_bound(
+                candidate->localLights.begin(),
+                candidate->localLights.end(),
+                id,
+                [](const render::LocalLight& a, std::uint64_t b) { return a.objectId < b; });
+            const bool lightExists =
+                lightIt != candidate->localLights.end() && lightIt->objectId == id;
+            if (node->light.has_value()) {
+                auto extractedLight =
+                    extractWorldLocalLight(id, *node->light, world, active->source);
+                if (!extractedLight) {
+                    return std::unexpected(std::move(extractedLight.error()));
+                }
+                if (lightExists) {
+                    if (*lightIt != *extractedLight) {
+                        *lightIt = *extractedLight;
+                        localLightsDirty = true;
+                    }
+                } else {
+                    candidate->localLights.insert(lightIt, *extractedLight);
+                    localLightsDirty = true;
+                }
+            } else if (lightExists) {
+                candidate->localLights.erase(lightIt);
+                localLightsDirty = true;
+            }
+
             auto draw = std::lower_bound(
                 candidate->draws.begin(),
                 candidate->draws.end(),
@@ -423,6 +496,9 @@ struct StaticSceneSession::State {
             } else {
                 candidate->draws.insert(draw, std::move(updated));
             }
+        }
+        if (localLightsDirty) {
+            result.delta.localLights = candidate->localLights;
         }
         result.input = std::move(candidate);
         return result;
@@ -554,12 +630,22 @@ std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
     std::unordered_map<std::uint64_t, bool> isOverrideByNodeId;
     std::uint32_t nextMaterialId = 1u;
     for (const auto& node : allNodes) {
-        if (!node.mesh.has_value()) {
+        if (!node.mesh.has_value() && !node.light.has_value()) {
             continue;
         }
         const auto world = candidate->worldMatrix(node.id);
         if (!world) {
             return std::unexpected(sceneError(world.error()));
+        }
+        if (node.light.has_value()) {
+            auto extractedLight = extractWorldLocalLight(node.id, *node.light, *world, source);
+            if (!extractedLight) {
+                return std::unexpected(std::move(extractedLight.error()));
+            }
+            input.localLights.push_back(std::move(*extractedLight));
+        }
+        if (!node.mesh.has_value()) {
+            continue;
         }
         const auto assetKey = node.mesh->asset.generic_u8string();
         const std::string assetKeyUtf8(assetKey.begin(), assetKey.end());
@@ -722,6 +808,7 @@ std::optional<SceneNodeDetails> StaticSceneSession::findSceneNode(std::uint64_t 
         details.visible = found->mesh->visible;
         details.castShadows = found->mesh->castShadows;
     }
+    details.light = found->light;
     return details;
 }
 
@@ -1159,6 +1246,125 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
     return *findNodeMaterial(request.objectId);
 }
 
+std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::updateNodeLight(
+    const LightEditRequest& request, const PrepareRender& prepareRender) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->active) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
+    }
+    auto& active = *m_state->active;
+    if (request.sceneGeneration != m_state->sceneGeneration) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                active.source,
+                "stale sceneGeneration in light edit request"});
+    }
+    const auto before = active.scene.findNode(request.objectId);
+    if (!before) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                active.source,
+                "unknown object ID " + std::to_string(request.objectId)});
+    }
+    if (before->light == request.light) {
+        return *findSceneNode(request.objectId);
+    }
+    const auto prevLight = before->light;
+    if (auto updated = active.scene.setNodeLight(request.objectId, request.light); !updated) {
+        return std::unexpected(sceneError(std::move(updated.error())));
+    }
+    const auto rollback = [&]() {
+        static_cast<void>(active.scene.setNodeLight(request.objectId, prevLight));
+        if (auto batch = active.scene.prepareChanges(); batch) {
+            static_cast<void>(active.scene.acknowledgeChanges(*batch));
+        }
+    };
+    auto extracted = m_state->extractChanges();
+    if (!extracted) {
+        rollback();
+        return std::unexpected(std::move(extracted.error()));
+    }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        rollback();
+        return std::unexpected(std::move(accepted.error()));
+    }
+    ++m_state->revision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
+    return *findSceneNode(request.objectId);
+}
+
+std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnLightNode(
+    const scene::LocalLight& light,
+    std::string name,
+    const scene::Transform& localTransform,
+    std::uint64_t parentId,
+    const PrepareRender& prepareRender,
+    SceneSubtreeSnapshot* undoSnapshot) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->active) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
+    }
+    auto& active = *m_state->active;
+    scene::SceneNode node{};
+    node.id = 0u;
+    node.parentId = parentId;
+    node.name = name.empty()
+                    ? (light.kind == scene::LocalLightKind::Spot ? "Spot Light" : "Point Light")
+                    : std::move(name);
+    node.localTransform = localTransform;
+    node.light = light;
+    auto addedId = active.scene.addNode(std::move(node));
+    if (!addedId) {
+        return std::unexpected(sceneError(std::move(addedId.error())));
+    }
+    const std::uint64_t newId = *addedId;
+    const auto rollback = [&]() { static_cast<void>(active.scene.removeNode(newId)); };
+    auto extracted = m_state->extractChanges();
+    if (!extracted) {
+        rollback();
+        return std::unexpected(std::move(extracted.error()));
+    }
+    std::optional<SceneSubtreeSnapshot> preparedUndo;
+    if (undoSnapshot) {
+        try {
+            preparedUndo = captureSubtreeSnapshot(newId);
+        } catch (...) {
+            rollback();
+            throw;
+        }
+        if (!preparedUndo) {
+            rollback();
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Validate,
+                    active.source,
+                    "cannot prepare undo snapshot before scene publication"});
+        }
+    }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        rollback();
+        return std::unexpected(std::move(accepted.error()));
+    }
+    if (undoSnapshot) {
+        *undoSnapshot = std::move(*preparedUndo);
+    }
+    ++m_state->revision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
+    return *findSceneNode(newId);
+}
+
 std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnMeshNode(
     const std::filesystem::path& assetRef,
     std::string name,
@@ -1321,6 +1527,10 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::duplicateN
         copy.name += " Copy";
     } else if (copy.mesh) {
         copy.name = copy.mesh->asset.stem().string() + " Copy";
+    } else if (copy.light) {
+        copy.name =
+            (copy.light->kind == scene::LocalLightKind::Spot ? "Spot Light Copy"
+                                                             : "Point Light Copy");
     } else {
         copy.name = "Node " + std::to_string(id) + " Copy";
     }
@@ -1456,8 +1666,15 @@ StaticSceneSession::removeNode(std::uint64_t id, const PrepareRender& prepareRen
         }
         return false;
     });
+    const std::size_t lightsBefore = candidate->localLights.size();
+    std::erase_if(candidate->localLights, [&](const render::LocalLight& l) {
+        return removingSet.contains(l.objectId);
+    });
+    if (candidate->localLights.size() != lightsBefore) {
+        delta.localLights = candidate->localLights;
+    }
 
-    if (!delta.removed.empty()) {
+    if (!delta.removed.empty() || delta.localLights.has_value()) {
         if (auto prepared = m_state->callPrepare(*candidate, prepareRender, &delta); !prepared) {
             return std::unexpected(std::move(prepared.error()));
         }

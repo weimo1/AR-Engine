@@ -16,6 +16,7 @@ namespace ar::scene {
 
 inline constexpr std::uint64_t kNoParent = 0u;
 inline constexpr std::size_t kMaxHierarchyDepth = 1024u;
+inline constexpr std::size_t kMaxLocalLights = 64u;
 
 enum class FileStage { Read, Parse, Validate, Save };
 
@@ -59,6 +60,24 @@ struct MaterialParameterOverrides {
     bool operator==(const MaterialParameterOverrides&) const = default;
 };
 
+enum class LocalLightKind : std::uint8_t { Point = 0u, Spot = 1u };
+
+// Authoritative punctual light component on a SceneNode (glTF KHR_lights_punctual).
+// World position comes from node translation; Spot propagation direction is local -Z transformed by
+// the node's world matrix. intensity is in candela (lm/sr); range is finite positive; Spot requires
+// 0 <= innerConeRadians < outerConeRadians <= pi/2.
+struct LocalLight {
+    LocalLightKind kind = LocalLightKind::Point;
+    std::array<float, 3> color{1.F, 1.F, 1.F};
+    float intensity = 10.F;
+    float range = 10.F;
+    float innerConeRadians = 0.261799388F; // 15 deg
+    float outerConeRadians = 0.523598776F; // 30 deg
+    bool enabled = true;
+
+    bool operator==(const LocalLight&) const = default;
+};
+
 struct MeshRenderer {
     std::filesystem::path asset;
     bool visible = true;
@@ -72,6 +91,7 @@ struct SceneNode {
     std::string name;
     Transform localTransform;
     std::optional<MeshRenderer> mesh;
+    std::optional<LocalLight> light;
 };
 
 enum class SceneChangeFlags : std::uint32_t {
@@ -82,6 +102,7 @@ enum class SceneChangeFlags : std::uint32_t {
     WorldTransform = 1u << 3,
     Hierarchy = 1u << 4,
     Visibility = 1u << 5,
+    Light = 1u << 6,
 };
 constexpr SceneChangeFlags operator|(SceneChangeFlags a, SceneChangeFlags b) noexcept {
     return static_cast<SceneChangeFlags>(
@@ -177,6 +198,8 @@ public:
         std::uint64_t id, std::uint64_t newParentId, ReparentMode mode = ReparentMode::KeepLocal);
     [[nodiscard]] std::expected<void, FileError>
     setMeshVisibility(std::uint64_t id, bool visible, bool castShadows);
+    [[nodiscard]] std::expected<void, FileError>
+    setNodeLight(std::uint64_t id, std::optional<LocalLight> light);
     [[nodiscard]] std::expected<std::uint64_t, FileError> addNode(SceneNode node);
     [[nodiscard]] std::expected<void, FileError> removeNode(std::uint64_t id);
 

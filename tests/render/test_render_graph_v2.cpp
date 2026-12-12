@@ -4496,3 +4496,391 @@ TEST_CASE(
         h.closeAndVerifyClean();
     }
 }
+
+TEST_CASE(
+    "Local point and spot lights match analytical KHR_lights_punctual BRDF across 64->0->1 and "
+    "Set/Heap parity",
+    "[render-local-lights-parity]") {
+    constexpr std::uint32_t kSize = 64u;
+    constexpr std::uint64_t kHdrBytes = std::uint64_t{kSize} * kSize * 8u;
+    constexpr float kPi = 3.14159265358979323846F;
+
+    auto makeQuadMesh = []() {
+        auto mesh = std::make_shared<ar::assets::StaticMesh>();
+        mesh->vertices = {
+            {{-1.F, -1.F, 0.5F}, {0.F, 0.F}},
+            {{1.F, -1.F, 0.5F}, {1.F, 0.F}},
+            {{1.F, 1.F, 0.5F}, {1.F, 1.F}},
+            {{-1.F, 1.F, 0.5F}, {0.F, 1.F}}};
+        mesh->indices = {0u, 1u, 2u, 0u, 2u, 3u};
+        mesh->normals = {{0.F, 0.F, -1.F}, {0.F, 0.F, -1.F}, {0.F, 0.F, -1.F}, {0.F, 0.F, -1.F}};
+        mesh->width = 1u;
+        mesh->height = 1u;
+        mesh->rgba = {255u, 255u, 255u, 255u};
+        mesh->material.baseColorFactor = {1.F, 1.F, 1.F, 1.F};
+        mesh->material.metallicFactor = 0.F;
+        mesh->material.roughnessFactor = 1.F;
+        return mesh;
+    };
+
+    auto evalRefPixel = [&](std::uint32_t px,
+                            std::uint32_t py,
+                            float dirIntensity,
+                            const std::vector<render::LocalLight>& localLights) -> glm::vec3 {
+        const float ndcX = 2.F * (float(px) + 0.5F) / float(kSize) - 1.F;
+        const float ndcY = 2.F * (float(py) + 0.5F) / float(kSize) - 1.F;
+        const glm::vec3 worldPos(ndcX, -ndcY, 0.5F);
+        const glm::vec3 N(0.F, 0.F, -1.F);
+        const glm::vec3 V = glm::normalize(-worldPos);
+        const float nv = std::max(glm::dot(N, V), 1.0e-4F);
+        const glm::vec3 f0(0.04F);
+        const float alpha = 1.F;
+        const float a2 = alpha * alpha;
+        const auto smithG1 = [&](float c) {
+            return 2.F * c / (c + std::sqrt(a2 + (1.F - a2) * c * c));
+        };
+        const auto evalBrdf = [&](const glm::vec3& L, const glm::vec3& rad) -> glm::vec3 {
+            const float nl = glm::dot(N, L);
+            if (nl <= 0.F) {
+                return glm::vec3(0.F);
+            }
+            const glm::vec3 hSum = V + L;
+            const float h2 = glm::dot(hSum, hSum);
+            const glm::vec3 H = h2 > 1.0e-8F ? (hSum / std::sqrt(h2)) : N;
+            const float nh = std::clamp(glm::dot(N, H), 0.F, 1.F);
+            const float vh = std::clamp(glm::dot(V, H), 0.F, 1.F);
+            const float d = (1.F - nh * nh) + nh * nh * a2;
+            const float D = a2 / (kPi * d * d);
+            const float G = smithG1(nl) * smithG1(nv);
+            const glm::vec3 F = f0 + (glm::vec3(1.F) - f0) * std::pow(1.F - vh, 5.F);
+            const glm::vec3 diff = (glm::vec3(1.F) - F) / kPi;
+            const glm::vec3 spec = D * G * F / std::max(4.F * nl * nv, 1.0e-5F);
+            return rad * nl * (diff + spec);
+        };
+
+        glm::vec3 total(0.F);
+        if (dirIntensity > 0.F) {
+            total += evalBrdf(glm::vec3(0.F, 0.F, -1.F), glm::vec3(dirIntensity));
+        }
+        for (const auto& l : localLights) {
+            if (!l.enabled || l.intensity <= 0.F || l.range <= 0.F) {
+                continue;
+            }
+            const glm::vec3 lPos(l.worldPosition[0], l.worldPosition[1], l.worldPosition[2]);
+            const glm::vec3 toLight = lPos - worldPos;
+            const float distSq = glm::dot(toLight, toLight);
+            if (distSq >= l.range * l.range) {
+                continue;
+            }
+            const float dist = std::sqrt(distSq);
+            const glm::vec3 L = dist > 1.0e-5F ? (toLight / dist) : N;
+            const float ratio = dist / l.range;
+            const float r2 = ratio * ratio;
+            const float w = std::clamp(1.F - r2 * r2, 0.F, 1.F);
+            float atten = (w * w) / std::max(distSq, 1.0e-4F);
+            if (l.kind == render::LocalLightKind::Spot) {
+                const glm::vec3 sDir = glm::normalize(
+                    glm::vec3(l.worldDirection[0], l.worldDirection[1], l.worldDirection[2]));
+                const float cosInner = std::cos(l.innerConeRadians);
+                const float cosOuter = std::cos(l.outerConeRadians);
+                const float cd = glm::dot(sDir, -L);
+                const float ang =
+                    std::clamp((cd - cosOuter) / std::max(cosInner - cosOuter, 1.0e-4F), 0.F, 1.F);
+                atten *= ang * ang;
+            }
+            if (atten <= 0.F) {
+                continue;
+            }
+            const glm::vec3 color(l.color[0], l.color[1], l.color[2]);
+            total += evalBrdf(L, color * (l.intensity * atten));
+        }
+        return glm::clamp(total, glm::vec3(0.F), glm::vec3(65504.F));
+    };
+
+    const auto quadMesh = makeQuadMesh();
+    std::vector<std::vector<std::byte>> heapCaptures;
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "local-lights-heap"
+                                                           : "local-lights-set",
+            backend);
+        auto& dev = *h.device;
+        auto renderer = render::Renderer::create(dev, fs::path(AR_TEST_SHADER_DIR));
+        REQUIRE(renderer);
+        REQUIRE((*renderer)->prepareOutput(rhi::Format::Rgba8Unorm));
+
+        rhi::ImageDesc outDesc{};
+        outDesc.width = kSize;
+        outDesc.height = kSize;
+        outDesc.format = rhi::Format::Rgba8Unorm;
+        outDesc.usage = rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc;
+        outDesc.debugName = "LocalLightsOut";
+        auto outputImage = dev.images().create(outDesc);
+        REQUIRE(outputImage);
+
+        auto lightBuf = dev.buffers().create(
+            {sizeof(gpu::LightGpu), rhi::BufferUsage::StorageBuffer, rhi::MemoryDomain::CpuToGpu});
+        REQUIRE(lightBuf);
+        auto rb = dev.buffers().create(
+            {kHdrBytes, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(rb);
+
+        render::StaticRenderInput input{};
+        render::StaticDraw draw{};
+        draw.objectId = 1u;
+        draw.mesh = quadMesh;
+        draw.materialId = 1u;
+        const glm::mat4 identity{1.F};
+        std::memcpy(draw.modelMatrix.data(), &identity, 64u);
+        input.draws.push_back(draw);
+        auto worldRes = render::RenderWorld::create(dev, input);
+        REQUIRE(worldRes);
+        auto world = std::move(*worldRes);
+
+        auto renderAndReadHdr = [&](float dirIntensity,
+                                    const std::vector<render::LocalLight>& lights) {
+            render::StaticSceneDelta delta{};
+            delta.localLights = lights;
+            REQUIRE(world->applyDelta(delta));
+
+            gpu::LightGpu dirLight{};
+            dirLight.directionAndIntensity = {0.F, 0.F, -1.F, dirIntensity};
+            dirLight.colorAndShadowBias = {1.F, 1.F, 1.F, 0.F};
+            dirLight.lightViewProj = identity;
+            dirLight.envParams = {0.F, 0.F, 0.F, 1.F};
+            REQUIRE(dev.buffers().write(*lightBuf, 0u, std::as_bytes(std::span{&dirLight, 1u})));
+
+            REQUIRE((*renderer)->prepareFrame());
+            const auto slot = dev.frameClock().currentFrameSlot();
+            auto done = dev.queues().refreshCompletedValues();
+            REQUIRE(done);
+            auto worldFrame = world->prepareFrame(slot, {}, *done);
+            REQUIRE(worldFrame);
+            CHECK(worldFrame->localLightCount == static_cast<std::uint32_t>(lights.size()));
+            CHECK(worldFrame->localLights.valid() == !lights.empty());
+
+            const auto mainDraws =
+                render::cpuCullReference(world->instances(false), identity, 4u).commands;
+            auto& graph = (*renderer)->graph();
+            const render::RgBufferSyncState host{
+                rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+            auto geom = worldFrame->import(graph, dev, mainDraws, {}, 4u);
+
+            render::RenderPipelineInputs pipeInputs{};
+            pipeInputs.geometry = geom.main;
+            pipeInputs.light = graph.importBuffer("DirLight", dev.buffers(), *lightBuf, host);
+            if (worldFrame->localLightCount > 0u && worldFrame->localLights.valid()) {
+                const render::RgBufferSyncState ready{
+                    rhi::PipelineStage::AllCommands, rhi::AccessFlags::MemoryRead};
+                pipeInputs.localLights = graph.importBuffer(
+                    "LocalLightsGpu", dev.buffers(), worldFrame->localLights, ready);
+                pipeInputs.localLightCount = worldFrame->localLightCount;
+            }
+
+            render::ViewDesc view{};
+            view.renderExtent = {kSize, kSize};
+            view.output.extent = {kSize, kSize};
+            view.output.format = rhi::Format::Rgba8Unorm;
+            view.output.isSrgbFormat = false;
+            view.output.image = *outputImage;
+            view.output.finalLayout = rhi::ImageLayout::TransferSrc;
+            view.config.enableGpuCull = false;
+            view.config.enableShadows = false;
+            view.config.enableIbl = false;
+            view.config.enableSkybox = false;
+            view.config.enableOverlay = false;
+            view.config.postProcess.bloomEnabled = false;
+            view.config.postProcess.fxaaEnabled = false;
+
+            auto out = (*renderer)->renderView(view, pipeInputs);
+            INFO((out ? "rendered" : out.error().message));
+            REQUIRE(out);
+
+            auto readbackBuf = graph.importBuffer(
+                "LocalLightsReadback",
+                dev.buffers(),
+                *rb,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct Copy {
+                render::RgTransferTexture hdr;
+                render::RgTransferBuffer dst;
+            };
+            graph.addTransferPass<Copy>(
+                "LocalLightsReadbackPass",
+                [&](render::TransferPassBuilder& b, Copy& d) {
+                    d.hdr = b.readTexture(out->hdr);
+                    d.dst = b.writeBuffer(readbackBuf).token;
+                },
+                [=](render::TransferContext& ctx, const Copy& d) {
+                    const rhi::BufferImageCopyRegion rHdr{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Color,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kSize, kSize, 1u}};
+                    ctx.copyImageToBuffer(d.hdr, d.dst, std::span{&rHdr, 1u});
+                });
+
+            std::vector<rhi::QueueWait> waits;
+            if (worldFrame->ready.valid()) {
+                waits.push_back({worldFrame->ready, rhi::PipelineStage::AllCommands});
+            }
+            auto sp = (*renderer)->endFrame(nullptr, waits);
+            REQUIRE(sp);
+            world->onSubmitted(*sp);
+            REQUIRE(dev.queues().wait(*sp));
+            REQUIRE(dev.buffers().invalidate(*rb));
+            std::vector<std::byte> bytes(kHdrBytes);
+            REQUIRE(dev.buffers().read(*rb, 0u, bytes));
+            return bytes;
+        };
+
+        auto sampleHdr =
+            [](const std::vector<std::byte>& bytes, std::uint32_t x, std::uint32_t y) -> glm::vec3 {
+            glm::vec3 rgb(0.F);
+            const std::size_t base = (std::size_t{y} * kSize + x) * 8u;
+            for (std::size_t c = 0u; c < 3u; ++c) {
+                std::uint16_t bits = 0u;
+                std::memcpy(&bits, bytes.data() + base + c * 2u, 2u);
+                rgb[static_cast<int>(c)] = render::halfToFloat(bits);
+            }
+            return rgb;
+        };
+
+        auto checkRgb =
+            [&](const glm::vec3& actual, const glm::vec3& expected, float tol = 0.015F) {
+                CHECK(std::isfinite(actual.r));
+                CHECK(std::isfinite(actual.g));
+                CHECK(std::isfinite(actual.b));
+                CHECK(std::fabs(actual.r - expected.r) < tol);
+                CHECK(std::fabs(actual.g - expected.g) < tol);
+                CHECK(std::fabs(actual.b - expected.b) < tol);
+            };
+
+        std::vector<std::vector<std::byte>> backendCaptures;
+
+        // Pass 1: Zero local lights regression (directional-only baseline).
+        const auto p1Zero = renderAndReadHdr(3.F, {});
+        backendCaptures.push_back(p1Zero);
+        checkRgb(sampleHdr(p1Zero, 32u, 32u), evalRefPixel(32u, 32u, 3.F, {}));
+
+        // Pass 2: Point light range attenuation, exact 0 outside range, disabled light = 0,
+        // and d -> 0 finite singularity guard.
+        render::LocalLight ptMain{};
+        ptMain.objectId = 10u;
+        ptMain.kind = render::LocalLightKind::Point;
+        ptMain.worldPosition = {0.F, 0.F, -0.5F};
+        ptMain.color = {1.F, 0.5F, 0.25F};
+        ptMain.intensity = 10.F;
+        ptMain.range = 1.15F;
+        ptMain.enabled = true;
+
+        render::LocalLight ptDisabled = ptMain;
+        ptDisabled.objectId = 11u;
+        ptDisabled.worldPosition = {0.F, 0.F, 0.49F};
+        ptDisabled.intensity = 500.F;
+        ptDisabled.enabled = false;
+
+        render::LocalLight ptOnSurface{};
+        ptOnSurface.objectId = 12u;
+        ptOnSurface.kind = render::LocalLightKind::Point;
+        ptOnSurface.worldPosition = {-0.5F, 0.5F, 0.5F};
+        ptOnSurface.color = {0.F, 1.F, 0.F};
+        ptOnSurface.intensity = 0.005F;
+        ptOnSurface.range = 0.20F;
+        ptOnSurface.enabled = true;
+
+        const std::vector<render::LocalLight> pass2Lights{ptMain, ptDisabled, ptOnSurface};
+        const auto p2Point = renderAndReadHdr(0.F, pass2Lights);
+        backendCaptures.push_back(p2Point);
+        checkRgb(sampleHdr(p2Point, 32u, 32u), evalRefPixel(32u, 32u, 0.F, pass2Lights));
+        checkRgb(sampleHdr(p2Point, 2u, 2u), glm::vec3(0.F), 1.0e-4F);
+        const glm::vec3 onSurfRgb = sampleHdr(p2Point, 16u, 16u);
+        CHECK(std::isfinite(onSurfRgb.r));
+        CHECK(std::isfinite(onSurfRgb.g));
+        CHECK(std::isfinite(onSurfRgb.b));
+
+        // Pass 3: Spot light cone boundaries (on-axis inside inner, mid-penumbra, outside outer)
+        // plus tilted world direction.
+        render::LocalLight spCenter{};
+        spCenter.objectId = 20u;
+        spCenter.kind = render::LocalLightKind::Spot;
+        spCenter.worldPosition = {0.F, 0.F, -0.5F};
+        spCenter.worldDirection = {0.F, 0.F, 1.F};
+        spCenter.color = {0.2F, 0.8F, 1.F};
+        spCenter.intensity = 12.F;
+        spCenter.range = 5.F;
+        spCenter.innerConeRadians = 15.F * kPi / 180.F;
+        spCenter.outerConeRadians = 35.F * kPi / 180.F;
+        spCenter.enabled = true;
+
+        const std::vector<render::LocalLight> pass3Lights{spCenter};
+        const auto p3Spot = renderAndReadHdr(0.F, pass3Lights);
+        backendCaptures.push_back(p3Spot);
+        const glm::vec3 spotAxis = sampleHdr(p3Spot, 32u, 32u);
+        const glm::vec3 spotPenumbra = sampleHdr(p3Spot, 44u, 32u);
+        const glm::vec3 spotOutside = sampleHdr(p3Spot, 60u, 32u);
+        checkRgb(spotAxis, evalRefPixel(32u, 32u, 0.F, pass3Lights));
+        checkRgb(spotPenumbra, evalRefPixel(44u, 32u, 0.F, pass3Lights));
+        checkRgb(spotOutside, glm::vec3(0.F), 1.0e-4F);
+        CHECK(spotAxis.b > spotPenumbra.b);
+        CHECK(spotPenumbra.b > 0.05F);
+
+        // Pass 4: 64 local lights live GPU linear sum.
+        std::vector<render::LocalLight> lights64;
+        lights64.reserve(render::kMaxLocalLights);
+        for (std::uint32_t i = 0u; i < render::kMaxLocalLights; ++i) {
+            render::LocalLight l{};
+            l.objectId = 100u + i;
+            l.kind = render::LocalLightKind::Point;
+            l.worldPosition = {0.F, 0.F, -0.5F};
+            l.color = {1.F, 1.F, 1.F};
+            l.intensity = 0.25F;
+            l.range = 3.F;
+            l.enabled = true;
+            lights64.push_back(l);
+        }
+        const auto p4All64 = renderAndReadHdr(0.F, lights64);
+        backendCaptures.push_back(p4All64);
+        checkRgb(sampleHdr(p4All64, 32u, 32u), evalRefPixel(32u, 32u, 0.F, lights64), 0.05F);
+
+        // Pass 5: 64 -> 0 live transition drops output to exact 0.
+        const auto p5Cleared = renderAndReadHdr(0.F, {});
+        backendCaptures.push_back(p5Cleared);
+        checkRgb(sampleHdr(p5Cleared, 32u, 32u), glm::vec3(0.F), 1.0e-4F);
+
+        // Pass 6: 0 -> 1 live transition matches single light analytically.
+        render::LocalLight singleLight{};
+        singleLight.objectId = 200u;
+        singleLight.kind = render::LocalLightKind::Point;
+        singleLight.worldPosition = {0.F, 0.F, -0.5F};
+        singleLight.color = {0.5F, 1.F, 0.25F};
+        singleLight.intensity = 8.F;
+        singleLight.range = 3.F;
+        singleLight.enabled = true;
+        const std::vector<render::LocalLight> pass6Lights{singleLight};
+        const auto p6One = renderAndReadHdr(0.F, pass6Lights);
+        backendCaptures.push_back(p6One);
+        checkRgb(sampleHdr(p6One, 32u, 32u), evalRefPixel(32u, 32u, 0.F, pass6Lights));
+
+        if (heapCaptures.empty()) {
+            heapCaptures = std::move(backendCaptures);
+        } else {
+            CHECK(backendCaptures == heapCaptures);
+        }
+
+        REQUIRE((*renderer)->close());
+        renderer->reset();
+        world.reset();
+        REQUIRE(dev.images().destroy(*outputImage));
+        REQUIRE(dev.buffers().destroy(*lightBuf));
+        REQUIRE(dev.buffers().destroy(*rb));
+        h.closeAndVerifyClean();
+    }
+}

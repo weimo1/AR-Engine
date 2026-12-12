@@ -1,4 +1,5 @@
-// Single-source typed PushConstant parameter structs (all strictly <= kMaxPushConstantsBytes = 128B).
+// Single-source typed PushConstant parameter structs (all strictly <= kMaxPushConstantsBytes =
+// 128B).
 #ifndef AR_SHADERS_SHARED_PUSH_CONSTANTS_H
 #define AR_SHADERS_SHARED_PUSH_CONSTANTS_H
 
@@ -9,14 +10,14 @@ AR_SHARED_NAMESPACE_BEGIN
 
 // Display / tone-mapping pass push parameters (32 bytes).
 AR_GPU_PUSH_STRUCT(DisplayPushParams) {
-    ar_uint hdrImageSlot;     // offset 0
-    ar_uint linearSamplerSlot;// offset 4
-    ar_uint debugMode;        // offset 8
-    ar_uint flags;            // offset 12
-    ar_float exposureScale;   // offset 16
-    ar_float gamma;           // offset 20
-    ar_float pad0;            // offset 24
-    ar_float pad1;            // offset 28
+    ar_uint hdrImageSlot;      // offset 0
+    ar_uint linearSamplerSlot; // offset 4
+    ar_uint debugMode;         // offset 8
+    ar_uint flags;             // offset 12
+    ar_float exposureScale;    // offset 16
+    ar_float gamma;            // offset 20
+    ar_float pad0;             // offset 24
+    ar_float pad1;             // offset 28
 };
 
 // Shadow comparison + environment cubemap parity parameters (48 bytes).
@@ -36,65 +37,102 @@ AR_GPU_PUSH_STRUCT(ShadowCubePushParams) {
 // Supports HDR->Bloom->ToneMap(ACES/AgX/Reinhard/Neutral)->sRGB plus all 8 DebugView modes while
 // consuming only the active pass's declared Bindless slots.
 AR_GPU_PUSH_STRUCT(RenderDisplayPushParams) {
-    ar_uint sourceImageSlot;  // offset 0
-    ar_uint depthImageSlot;   // offset 4
-    ar_uint samplerSlot;      // offset 8
-    ar_uint viewMode;         // offset 12
-    ar_uint encodeSrgb;       // offset 16
-    ar_float exposureEV;      // offset 20
-    ar_float cameraNear;      // offset 24
-    ar_float cameraFar;       // offset 28
-    ar_uint outputWidth;      // offset 32
-    ar_uint outputHeight;     // offset 36
-    ar_uint bloomImageSlot;   // offset 40 (0 = disabled)
-    ar_uint toneMapMode;      // offset 44 (0=ACES, 1=AgX, 2=Reinhard, 3=Neutral)
-    ar_float bloomIntensity;  // offset 48
-    ar_uint pad0;             // offset 52
-    ar_uint pad1;             // offset 56
-    ar_uint pad2;             // offset 60
+    ar_uint sourceImageSlot; // offset 0
+    ar_uint depthImageSlot;  // offset 4
+    ar_uint samplerSlot;     // offset 8
+    ar_uint viewMode;        // offset 12
+    ar_uint encodeSrgb;      // offset 16
+    ar_float exposureEV;     // offset 20
+    ar_float cameraNear;     // offset 24
+    ar_float cameraFar;      // offset 28
+    ar_uint outputWidth;     // offset 32
+    ar_uint outputHeight;    // offset 36
+    ar_uint bloomImageSlot;  // offset 40 (0 = disabled)
+    ar_uint toneMapMode;     // offset 44 (0=ACES, 1=AgX, 2=Reinhard, 3=Neutral)
+    ar_float bloomIntensity; // offset 48
+    ar_uint pad0;            // offset 52
+    ar_uint pad1;            // offset 56
+    ar_uint pad2;            // offset 60
 };
 
 // Production RenderGraph OverlayPass push parameters (32 bytes):
 // Dual-bit sRGB flags (bit0 = decode vertex color, bit1 = decode texel) + Bindless texture/sampler.
 AR_GPU_PUSH_STRUCT(RenderOverlayPushParams) {
-    ar_float scaleX;          // offset 0
-    ar_float scaleY;          // offset 4
-    ar_float translateX;      // offset 8
-    ar_float translateY;      // offset 12
-    ar_uint flags;            // offset 16
-    ar_uint textureSlot;      // offset 20
-    ar_uint samplerSlot;      // offset 24
-    ar_uint pad0;             // offset 28
+    ar_float scaleX;     // offset 0
+    ar_float scaleY;     // offset 4
+    ar_float translateX; // offset 8
+    ar_float translateY; // offset 12
+    ar_uint flags;       // offset 16
+    ar_uint textureSlot; // offset 20
+    ar_uint samplerSlot; // offset 24
+    ar_uint pad0;        // offset 28
 };
 
 #if defined(__cplusplus)
-AR_GPU_STATIC_ASSERT(std::is_trivially_copyable_v<DisplayPushParams>, "DisplayPushParams must be trivially copyable");
+AR_GPU_STATIC_ASSERT(
+    std::is_trivially_copyable_v<DisplayPushParams>,
+    "DisplayPushParams must be trivially copyable");
 AR_GPU_STATIC_ASSERT(sizeof(DisplayPushParams) == 32u, "DisplayPushParams size must be 32 bytes");
-AR_GPU_STATIC_ASSERT(sizeof(DisplayPushParams) <= kMaxPushConstantsBytes, "DisplayPushParams exceeds 128B budget");
-AR_GPU_STATIC_ASSERT(offsetof(DisplayPushParams, hdrImageSlot) == 0u, "DisplayPushParams::hdrImageSlot offset");
-AR_GPU_STATIC_ASSERT(offsetof(DisplayPushParams, exposureScale) == 16u, "DisplayPushParams::exposureScale offset");
+AR_GPU_STATIC_ASSERT(
+    sizeof(DisplayPushParams) <= kMaxPushConstantsBytes, "DisplayPushParams exceeds 128B budget");
+AR_GPU_STATIC_ASSERT(
+    offsetof(DisplayPushParams, hdrImageSlot) == 0u, "DisplayPushParams::hdrImageSlot offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(DisplayPushParams, exposureScale) == 16u, "DisplayPushParams::exposureScale offset");
 
-AR_GPU_STATIC_ASSERT(std::is_trivially_copyable_v<ShadowCubePushParams>, "ShadowCubePushParams must be trivially copyable");
-AR_GPU_STATIC_ASSERT(sizeof(ShadowCubePushParams) == 48u, "ShadowCubePushParams size must be 48 bytes");
-AR_GPU_STATIC_ASSERT(sizeof(ShadowCubePushParams) <= kMaxPushConstantsBytes, "ShadowCubePushParams exceeds 128B budget");
-AR_GPU_STATIC_ASSERT(offsetof(ShadowCubePushParams, shadowDepthSlot) == 0u, "ShadowCubePushParams::shadowDepthSlot offset");
-AR_GPU_STATIC_ASSERT(offsetof(ShadowCubePushParams, refDepth) == 16u, "ShadowCubePushParams::refDepth offset");
-AR_GPU_STATIC_ASSERT(offsetof(ShadowCubePushParams, sampleDirAndPad) == 32u, "ShadowCubePushParams::sampleDirAndPad offset");
+AR_GPU_STATIC_ASSERT(
+    std::is_trivially_copyable_v<ShadowCubePushParams>,
+    "ShadowCubePushParams must be trivially copyable");
+AR_GPU_STATIC_ASSERT(
+    sizeof(ShadowCubePushParams) == 48u, "ShadowCubePushParams size must be 48 bytes");
+AR_GPU_STATIC_ASSERT(
+    sizeof(ShadowCubePushParams) <= kMaxPushConstantsBytes,
+    "ShadowCubePushParams exceeds 128B budget");
+AR_GPU_STATIC_ASSERT(
+    offsetof(ShadowCubePushParams, shadowDepthSlot) == 0u,
+    "ShadowCubePushParams::shadowDepthSlot offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(ShadowCubePushParams, refDepth) == 16u, "ShadowCubePushParams::refDepth offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(ShadowCubePushParams, sampleDirAndPad) == 32u,
+    "ShadowCubePushParams::sampleDirAndPad offset");
 
-AR_GPU_STATIC_ASSERT(std::is_trivially_copyable_v<RenderDisplayPushParams>, "RenderDisplayPushParams must be trivially copyable");
-AR_GPU_STATIC_ASSERT(sizeof(RenderDisplayPushParams) == 64u, "RenderDisplayPushParams size must be 64 bytes");
-AR_GPU_STATIC_ASSERT(sizeof(RenderDisplayPushParams) <= kMaxPushConstantsBytes, "RenderDisplayPushParams exceeds 128B budget");
-AR_GPU_STATIC_ASSERT(offsetof(RenderDisplayPushParams, sourceImageSlot) == 0u, "RenderDisplayPushParams::sourceImageSlot offset");
-AR_GPU_STATIC_ASSERT(offsetof(RenderDisplayPushParams, encodeSrgb) == 16u, "RenderDisplayPushParams::encodeSrgb offset");
-AR_GPU_STATIC_ASSERT(offsetof(RenderDisplayPushParams, outputWidth) == 32u, "RenderDisplayPushParams::outputWidth offset");
-AR_GPU_STATIC_ASSERT(offsetof(RenderDisplayPushParams, bloomIntensity) == 48u, "RenderDisplayPushParams::bloomIntensity offset");
+AR_GPU_STATIC_ASSERT(
+    std::is_trivially_copyable_v<RenderDisplayPushParams>,
+    "RenderDisplayPushParams must be trivially copyable");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderDisplayPushParams) == 64u, "RenderDisplayPushParams size must be 64 bytes");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderDisplayPushParams) <= kMaxPushConstantsBytes,
+    "RenderDisplayPushParams exceeds 128B budget");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderDisplayPushParams, sourceImageSlot) == 0u,
+    "RenderDisplayPushParams::sourceImageSlot offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderDisplayPushParams, encodeSrgb) == 16u,
+    "RenderDisplayPushParams::encodeSrgb offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderDisplayPushParams, outputWidth) == 32u,
+    "RenderDisplayPushParams::outputWidth offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderDisplayPushParams, bloomIntensity) == 48u,
+    "RenderDisplayPushParams::bloomIntensity offset");
 
-AR_GPU_STATIC_ASSERT(std::is_trivially_copyable_v<RenderOverlayPushParams>, "RenderOverlayPushParams must be trivially copyable");
-AR_GPU_STATIC_ASSERT(sizeof(RenderOverlayPushParams) == 32u, "RenderOverlayPushParams size must be 32 bytes");
-AR_GPU_STATIC_ASSERT(sizeof(RenderOverlayPushParams) <= kMaxPushConstantsBytes, "RenderOverlayPushParams exceeds 128B budget");
-AR_GPU_STATIC_ASSERT(offsetof(RenderOverlayPushParams, scaleX) == 0u, "RenderOverlayPushParams::scaleX offset");
-AR_GPU_STATIC_ASSERT(offsetof(RenderOverlayPushParams, flags) == 16u, "RenderOverlayPushParams::flags offset");
-AR_GPU_STATIC_ASSERT(offsetof(RenderOverlayPushParams, samplerSlot) == 24u, "RenderOverlayPushParams::samplerSlot offset");
+AR_GPU_STATIC_ASSERT(
+    std::is_trivially_copyable_v<RenderOverlayPushParams>,
+    "RenderOverlayPushParams must be trivially copyable");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderOverlayPushParams) == 32u, "RenderOverlayPushParams size must be 32 bytes");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderOverlayPushParams) <= kMaxPushConstantsBytes,
+    "RenderOverlayPushParams exceeds 128B budget");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderOverlayPushParams, scaleX) == 0u, "RenderOverlayPushParams::scaleX offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderOverlayPushParams, flags) == 16u, "RenderOverlayPushParams::flags offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderOverlayPushParams, samplerSlot) == 24u,
+    "RenderOverlayPushParams::samplerSlot offset");
 #endif
 
 AR_GPU_PUSH_STRUCT(RenderCullPushParams) {
@@ -137,8 +175,7 @@ AR_GPU_STATIC_ASSERT(
     offsetof(RenderShadowPushParams, materialsSlot) == 68u,
     "RenderShadowPushParams materials offset");
 AR_GPU_STATIC_ASSERT(
-    offsetof(RenderShadowPushParams, samplerSlot) == 72u,
-    "RenderShadowPushParams sampler offset");
+    offsetof(RenderShadowPushParams, samplerSlot) == 72u, "RenderShadowPushParams sampler offset");
 AR_GPU_STATIC_ASSERT(
     sizeof(RenderShadowPushParams) <= kMaxPushConstantsBytes, "RenderShadowPushParams budget");
 #endif
@@ -155,11 +192,11 @@ AR_GPU_PUSH_STRUCT(RenderLightingPushParams) {
     ar_uint irradianceSlot;
     ar_uint specularSlot;
     ar_uint brdfSlot;
-    ar_uint padSampler;
+    ar_uint localLightsSlot;
     ar_uint linearSampler;
     ar_uint shadowSampler;
     ar_uint flags;
-    ar_uint pad0;
+    ar_uint localLightCount;
     ar_float depthBias;
     ar_float pcfRadius;
     ar_float environmentRotation;
@@ -167,6 +204,12 @@ AR_GPU_PUSH_STRUCT(RenderLightingPushParams) {
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(sizeof(RenderLightingPushParams) == 80u, "RenderLightingPushParams size");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderLightingPushParams, localLightsSlot) == 44u,
+    "RenderLightingPushParams localLightsSlot offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderLightingPushParams, localLightCount) == 60u,
+    "RenderLightingPushParams localLightCount offset");
 AR_GPU_STATIC_ASSERT(
     offsetof(RenderLightingPushParams, depthBias) == 64u, "RenderLightingPushParams float offset");
 AR_GPU_STATIC_ASSERT(

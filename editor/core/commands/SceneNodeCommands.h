@@ -3,6 +3,7 @@
 #include "editor/core/CommandService.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace ar::app {
@@ -94,5 +95,43 @@ private:
     std::uint64_t m_afterParentId = scene::kNoParent;
     scene::Transform m_afterLocal{};
 };
+
+class LightEditCmd final : public IEditorCommand {
+public:
+    LightEditCmd(
+        std::uint64_t sceneGeneration,
+        std::uint64_t objectId,
+        std::optional<scene::LocalLight> before,
+        std::optional<scene::LocalLight> after,
+        std::string label = "Edit Light");
+
+    [[nodiscard]] std::string_view label() const noexcept override {
+        return m_label;
+    }
+    [[nodiscard]] std::uint64_t sceneGeneration() const noexcept override {
+        return m_sceneGeneration;
+    }
+
+    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) override;
+    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) override;
+
+private:
+    [[nodiscard]] std::expected<void, core::Error>
+    applyLight(CommandEnv& env, const std::optional<scene::LocalLight>& value);
+
+    std::uint64_t m_sceneGeneration = 0u;
+    std::uint64_t m_objectId = 0u;
+    std::optional<scene::LocalLight> m_before;
+    std::optional<scene::LocalLight> m_after;
+    std::string m_label;
+};
+
+[[nodiscard]] PreviewTransaction makeLightPreview(
+    std::uint64_t sceneGeneration,
+    std::uint64_t objectId,
+    const scene::LocalLight& initial,
+    const scene::LocalLight& latest,
+    std::string key,
+    std::string label = "Edit Light");
 
 } // namespace ar::app

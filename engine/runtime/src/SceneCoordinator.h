@@ -46,8 +46,17 @@ public:
     std::expected<void, core::Error> editGeometry(const SceneGeometryEdit&, const Prepare&);
     std::expected<MaterialSnapshot, core::Error>
     updateMaterial(const MaterialEditRequest&, const PrepareMaterial&);
+    std::expected<SceneNodeDetails, core::Error>
+    updateNodeLight(const LightEditRequest&, const Prepare&);
     std::expected<SceneNodeDetails, core::Error> spawnMeshNode(
         const std::filesystem::path& assetRef,
+        std::string name,
+        const scene::Transform& localTransform,
+        std::uint64_t parentId,
+        const Prepare& prepare,
+        SceneSubtreeSnapshot* undoSnapshot = nullptr);
+    std::expected<SceneNodeDetails, core::Error> spawnLightNode(
+        const scene::LocalLight& light,
         std::string name,
         const scene::Transform& localTransform,
         std::uint64_t parentId,

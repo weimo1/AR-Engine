@@ -764,3 +764,161 @@ TEST_CASE(
         CHECK_FALSE(StaticScene::load(badFile).has_value());
     }
 }
+
+TEST_CASE(
+    "StaticScene and StaticSceneSession support standalone local lights, non-uniform parent scale, "
+    "KHR_lights_punctual validation, and 64-light capacity",
+    "[scene-hierarchy-and-migration]") {
+    using namespace ar::scene;
+    const TempDir temp(testOutputRoot());
+    const fs::path src = temp.path / "local_lights_scene.json";
+    writeText(
+        src,
+        R"({
+            "version": 2,
+            "camera": {"position":[0,2,6],"orientation":[0,0,0,1],"fov_y":1.0,"near":0.1,"far":100.0},
+            "objects": [
+                {"id": 10, "name": "PointOnly", "position":[1,2,3], "rotation":[0,0,0,1], "scale":[1,1,1],
+                 "light": {"type":"point", "color":[1.0,0.5,0.25], "intensity":42.0, "range":8.5, "enabled":true}},
+                {"id": 20, "name": "ScaledParent", "position":[0,0,0], "rotation":[0,0,0,1], "scale":[2.0,1.0,0.5]},
+                {"id": 21, "parent": 20, "name": "ChildSpot", "position":[0,1,0],
+                 "rotation":[0,0.38268343,0,0.92387953], "scale":[1,1,1],
+                 "light": {"type":"spot", "color":[0.2,0.6,1.0], "intensity":90.0, "range":15.0,
+                           "inner_cone":0.25, "outer_cone":0.60, "enabled":true}}
+            ]
+        })");
+    auto loaded = StaticScene::load(src);
+    REQUIRE(loaded.has_value());
+    const auto pt = loaded->findNode(10u);
+    REQUIRE(pt.has_value());
+    CHECK_FALSE(pt->mesh.has_value());
+    REQUIRE(pt->light.has_value());
+    CHECK(pt->light->kind == LocalLightKind::Point);
+    CHECK(pt->light->intensity == Catch::Approx(42.F));
+    CHECK(pt->light->range == Catch::Approx(8.5F));
+
+    const auto sp = loaded->findNode(21u);
+    REQUIRE(sp.has_value());
+    CHECK_FALSE(sp->mesh.has_value());
+    REQUIRE(sp->light.has_value());
+    CHECK(sp->light->kind == LocalLightKind::Spot);
+    CHECK(sp->light->innerConeRadians == Catch::Approx(0.25F));
+    CHECK(sp->light->outerConeRadians == Catch::Approx(0.60F));
+
+    const fs::path dst = temp.path / "local_lights_roundtrip.json";
+    REQUIRE(loaded->save(dst).has_value());
+    auto reopened = StaticScene::load(dst);
+    REQUIRE(reopened.has_value());
+    CHECK(reopened->findNode(10u)->light == pt->light);
+    CHECK(reopened->findNode(21u)->light == sp->light);
+
+    // Strict KHR_lights_punctual rejections: inner == outer, inner > outer, outer > pi/2,
+    // range <= 0, negative intensity/color, unknown type.
+    for (
+        const char* badLight :
+        {R"({"type":"spot","color":[1,1,1],"intensity":10,"range":5,"inner_cone":0.5,"outer_cone":0.5})",
+         R"({"type":"spot","color":[1,1,1],"intensity":10,"range":5,"inner_cone":0.6,"outer_cone":0.4})",
+         R"({"type":"spot","color":[1,1,1],"intensity":10,"range":5,"inner_cone":0.2,"outer_cone":1.7})",
+         R"({"type":"spot","color":[1,1,1],"intensity":10,"range":5,"inner_cone":-0.1,"outer_cone":0.5})",
+         R"({"type":"point","color":[1,1,1],"intensity":10,"range":0.0})",
+         R"({"type":"point","color":[1,1,1],"intensity":10,"range":-2.0})",
+         R"({"type":"point","color":[1,1,1],"intensity":-1.0,"range":5.0})",
+         R"({"type":"point","color":[-0.1,1,1],"intensity":10,"range":5.0})",
+         R"({"type":"directional","color":[1,1,1],"intensity":10,"range":5.0})"}) {
+        const fs::path badFile = temp.path / "bad_light.json";
+        writeText(
+            badFile,
+            std::string(
+                R"({"version":2,"camera":{"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1,"near":0.1,"far":100},"objects":[{"id":1,"position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],"light":)") +
+                badLight + R"(}]})");
+        CHECK_FALSE(StaticScene::load(badFile).has_value());
+    }
+
+    // 65 lights in JSON rejected by kMaxLocalLights = 64.
+    {
+        std::string many =
+            R"({"version":2,"camera":{"position":[0,0,5],"orientation":[0,0,0,1],"fov_y":1,"near":0.1,"far":100},"objects":[)";
+        for (std::uint32_t i = 0u; i < 65u; ++i) {
+            if (i > 0u) {
+                many += ',';
+            }
+            many +=
+                R"({"id":)" + std::to_string(i + 1u) +
+                R"(,"position":[0,1,0],"rotation":[0,0,0,1],"scale":[1,1,1],"light":{"type":"point","color":[1,1,1],"intensity":1,"range":5}})";
+        }
+        many += "]}";
+        const fs::path tooManyFile = temp.path / "too_many_lights.json";
+        writeText(tooManyFile, many);
+        CHECK_FALSE(StaticScene::load(tooManyFile).has_value());
+    }
+
+    // StaticSceneSession independent extraction, non-uniform parent scale spot direction,
+    // incremental delta without mesh upserts, and 64-light runtime capacity enforcement.
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    ar::runtime::StaticSceneSession session(showroomDir / "assets", true);
+    REQUIRE(session.open(src).has_value());
+    REQUIRE(session.input()->draws.empty());
+    REQUIRE(session.input()->localLights.size() == 2u);
+
+    // ChildSpot rotated +45 deg around Y under parent scale (2, 1, 0.5):
+    // local -Z -> (-sin45, 0, -cos45) -> scaled (-2*0.7071, 0, -0.5*0.7071) ->
+    // normalized (-4/sqrt(17), 0, -1/sqrt(17)) = (-0.9701425, 0, -0.2425356).
+    const auto spotIt = std::find_if(
+        session.input()->localLights.begin(),
+        session.input()->localLights.end(),
+        [](const ar::render::LocalLight& l) { return l.objectId == 21u; });
+    REQUIRE(spotIt != session.input()->localLights.end());
+    CHECK(spotIt->worldPosition[0] == Catch::Approx(0.F).margin(1e-5F));
+    CHECK(spotIt->worldPosition[1] == Catch::Approx(1.F).margin(1e-5F));
+    CHECK(spotIt->worldPosition[2] == Catch::Approx(0.F).margin(1e-5F));
+    CHECK(spotIt->worldDirection[0] == Catch::Approx(-4.F / std::sqrt(17.F)).margin(1e-4F));
+    CHECK(spotIt->worldDirection[1] == Catch::Approx(0.F).margin(1e-4F));
+    CHECK(spotIt->worldDirection[2] == Catch::Approx(-1.F / std::sqrt(17.F)).margin(1e-4F));
+
+    // Moving the parent emits delta.localLights with empty upserts/removed!
+    bool sawLightOnlyDelta = false;
+    REQUIRE(session.setNodeTransform(
+        20u,
+        Transform{{3.F, 0.F, -2.F}, {0.F, 0.F, 0.F, 1.F}, {2.F, 1.F, 0.5F}},
+        [&](const ar::render::StaticRenderInput&)
+            -> std::expected<void, ar::runtime::StaticSceneError> {
+            const auto* delta = session.pendingRenderDelta();
+            if (delta != nullptr && delta->upserts.empty() && delta->removed.empty() &&
+                delta->localLights.has_value()) {
+                sawLightOnlyDelta = true;
+            }
+            return {};
+        }));
+    CHECK(sawLightOnlyDelta);
+    const auto movedSpotIt = std::find_if(
+        session.input()->localLights.begin(),
+        session.input()->localLights.end(),
+        [](const ar::render::LocalLight& l) { return l.objectId == 21u; });
+    REQUIRE(movedSpotIt != session.input()->localLights.end());
+    CHECK(movedSpotIt->worldPosition[0] == Catch::Approx(3.F));
+    CHECK(movedSpotIt->worldPosition[2] == Catch::Approx(-2.F));
+
+    // Fill up to 64 lights (currently 2), then verify 65th is rejected cleanly.
+    LocalLight filler{};
+    filler.kind = LocalLightKind::Point;
+    filler.intensity = 10.F;
+    filler.range = 5.F;
+    for (std::size_t i = session.input()->localLights.size(); i < kMaxLocalLights; ++i) {
+        auto spawned = session.spawnLightNode(
+            filler,
+            "Filler " + std::to_string(i),
+            Transform{{float(i), 1.F, 0.F}, {0, 0, 0, 1}, {1, 1, 1}});
+        REQUIRE(spawned.has_value());
+    }
+    CHECK(session.input()->localLights.size() == kMaxLocalLights);
+    const auto revAt64 = session.revision();
+    CHECK_FALSE(session.spawnLightNode(filler, "Overflow", Transform{}).has_value());
+    // Also cannot attach a 65th light onto parent node #20.
+    ar::runtime::LightEditRequest overflowEdit{};
+    overflowEdit.sceneGeneration = session.sceneGeneration();
+    overflowEdit.objectId = 20u;
+    overflowEdit.light = filler;
+    CHECK_FALSE(session.updateNodeLight(overflowEdit).has_value());
+    CHECK(session.input()->localLights.size() == kMaxLocalLights);
+    CHECK(session.revision() == revAt64);
+}

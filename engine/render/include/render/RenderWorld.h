@@ -14,6 +14,7 @@ public:
     ~WorldSceneSnapshot();
     [[nodiscard]] std::span<const gpu::InstanceGpu> instances(bool casters = false) const noexcept;
     [[nodiscard]] std::span<const gpu::InstanceGpu> maskShadowInstances() const noexcept;
+    [[nodiscard]] std::span<const gpu::LocalLightGpu> localLights() const noexcept;
     [[nodiscard]] std::span<const std::uint64_t> objectIds() const noexcept;
 
 private:
@@ -29,7 +30,8 @@ struct WorldFrame {
     std::shared_ptr<const WorldSceneSnapshot> scene;
     std::shared_ptr<const EnvironmentResources> environment;
     rhi::BufferHandle mainInstances{}, shadowInstances{}, maskShadowInstances{}, materials{},
-        light{};
+        light{}, localLights{};
+    std::uint32_t localLightCount = 0u;
     rhi::SyncPoint ready{};
     WorldUploadStats uploaded{};
     // Borrowed buffer handles until this slot is reused. Build/submit before cancel/onSubmitted.
@@ -58,6 +60,7 @@ public:
     [[nodiscard]] std::shared_ptr<const WorldSceneSnapshot> snapshot() const noexcept;
     [[nodiscard]] std::span<const gpu::InstanceGpu> instances(bool casters = false) const noexcept;
     [[nodiscard]] std::span<const gpu::InstanceGpu> maskShadowInstances() const noexcept;
+    [[nodiscard]] std::span<const gpu::LocalLightGpu> localLights() const noexcept;
     [[nodiscard]] std::span<const std::uint64_t> objectIds() const noexcept;
     [[nodiscard]] std::optional<RenderInstanceHandle> findInstance(std::uint64_t) const;
     [[nodiscard]] WorldUploadStats candidateUploads() const noexcept;

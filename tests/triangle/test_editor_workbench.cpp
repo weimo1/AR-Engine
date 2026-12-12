@@ -187,6 +187,10 @@ public:
         return commandResult(s.updateNodeMaterial(r));
     }
     std::expected<ar::runtime::SceneNodeDetails, ar::core::Error>
+    updateNodeLight(const ar::runtime::LightEditRequest& r) override {
+        return commandResult(s.updateNodeLight(r));
+    }
+    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error>
     updateNodeTransform(const ar::runtime::TransformEditRequest& r) override {
         return commandResult(s.updateNodeTransform(r));
     }
@@ -216,6 +220,14 @@ public:
         ar::runtime::SceneSubtreeSnapshot* snapshot = nullptr) override {
         return commandResult(
             s.spawnMeshNode(path, std::string(n), t, ar::scene::kNoParent, {}, snapshot));
+    }
+    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error> spawnLightNode(
+        const ar::scene::LocalLight& light,
+        std::string_view n,
+        const ar::scene::Transform& t,
+        std::uint64_t parentId = ar::scene::kNoParent,
+        ar::runtime::SceneSubtreeSnapshot* snapshot = nullptr) override {
+        return commandResult(s.spawnLightNode(light, std::string(n), t, parentId, {}, snapshot));
     }
     std::expected<ar::runtime::SceneNodeDetails, ar::core::Error> duplicateNode(
         std::uint64_t id, ar::runtime::SceneSubtreeSnapshot* snapshot = nullptr) override {
@@ -2535,4 +2547,142 @@ TEST_CASE("EditorShell command flush shares authoritative UI selection", "[edito
     shell.commands().requestUndo();
     REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
     CHECK(shell.selection() == ar::app::EditorSelection{gen, id});
+}
+
+TEST_CASE(
+    "Editor local light create, Inspector edit, Gizmo transform, duplicate, undo/redo, and "
+    "save/reopen",
+    "[editor-material-transactions]") {
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    ar::runtime::StaticSceneSession session(showroomDir / "assets", true);
+    REQUIRE(session.open(showroomDir / "scene.json"));
+    SceneCommandBackend backend(session);
+    ar::app::EditorShell shell;
+    const auto gen = session.sceneGeneration();
+
+    // 1. Spawn standalone Point Light via editor action.
+    ar::app::EditorFrameActions spawnPt{};
+    spawnPt.requestedSpawnLight = ar::app::EditorSpawnLightRequest{
+        ar::scene::LocalLight{
+            ar::scene::LocalLightKind::Point,
+            {1.F, 0.9F, 0.75F},
+            45.F,
+            10.F,
+            0.F,
+            0.78539816F,
+            true},
+        "Key Point",
+        ar::scene::Transform{{1.5F, 2.5F, 0.5F}, {0.F, 0.F, 0.F, 1.F}, {1.F, 1.F, 1.F}},
+        ar::scene::kNoParent};
+    ar::app::enqueueSceneNodeActions(shell.commands(), gen, spawnPt);
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    REQUIRE(shell.selection().valid());
+    const std::uint64_t pointId = shell.selection().objectId;
+    const auto pointDetails = session.findSceneNode(pointId);
+    REQUIRE(pointDetails.has_value());
+    CHECK_FALSE(pointDetails->hasMesh);
+    REQUIRE(pointDetails->light.has_value());
+    CHECK(pointDetails->light->kind == ar::scene::LocalLightKind::Point);
+    REQUIRE(session.input()->localLights.size() == 1u);
+
+    // 2. Spawn standalone Spot Light via editor action.
+    ar::app::EditorFrameActions spawnSpot{};
+    spawnSpot.requestedSpawnLight = ar::app::EditorSpawnLightRequest{
+        ar::scene::LocalLight{
+            ar::scene::LocalLightKind::Spot, {0.4F, 0.8F, 1.0F}, 80.F, 14.F, 0.30F, 0.60F, true},
+        "Rim Spot",
+        ar::scene::Transform{{-2.F, 3.F, 1.F}, {-0.5F, 0.F, 0.F, 0.8660254F}, {1.F, 1.F, 1.F}},
+        ar::scene::kNoParent};
+    ar::app::enqueueSceneNodeActions(shell.commands(), gen, spawnSpot);
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    const std::uint64_t spotId = shell.selection().objectId;
+    REQUIRE(session.input()->localLights.size() == 2u);
+
+    // Outline advertises standalone light nodes properly.
+    bool sawPointOutline = false;
+    bool sawSpotOutline = false;
+    for (const auto& n : session.sceneOutline().nodes) {
+        if (n.id == pointId) {
+            sawPointOutline = !n.hasMesh && n.hasLight &&
+                              n.lightKind == ar::scene::LocalLightKind::Point && n.lightEnabled;
+        }
+        if (n.id == spotId) {
+            sawSpotOutline = !n.hasMesh && n.hasLight &&
+                             n.lightKind == ar::scene::LocalLightKind::Spot && n.lightEnabled;
+        }
+    }
+    CHECK(sawPointOutline);
+    CHECK(sawSpotOutline);
+
+    // 3. Edit Spot Light via preview -> cancel -> preview -> commit + Gizmo transform.
+    const auto spotBefore = *session.findSceneNode(spotId)->light;
+    auto spotEdited = spotBefore;
+    spotEdited.intensity = 140.F;
+    spotEdited.innerConeRadians = 0.20F;
+    spotEdited.outerConeRadians = 0.50F;
+    shell.commands().updatePreview(
+        ar::app::makeLightPreview(gen, spotId, spotBefore, spotEdited, "spot_edit", "Edit Spot"));
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    CHECK(session.findSceneNode(spotId)->light->intensity == Catch::Approx(140.F));
+    shell.commands().requestCancelPreview();
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    CHECK(session.findSceneNode(spotId)->light->intensity == Catch::Approx(80.F));
+
+    shell.commands().updatePreview(
+        ar::app::makeLightPreview(gen, spotId, spotBefore, spotEdited, "spot_edit", "Edit Spot"));
+    shell.commands().requestCommitPreview();
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    CHECK(session.findSceneNode(spotId)->light->intensity == Catch::Approx(140.F));
+
+    const auto spotNodeBeforeMove = *session.findSceneNode(spotId);
+    const ar::scene::Transform moveBefore{
+        spotNodeBeforeMove.position, spotNodeBeforeMove.rotation, spotNodeBeforeMove.scale};
+    ar::scene::Transform moveAfter = moveBefore;
+    moveAfter.position = {0.F, 4.5F, -1.F};
+    shell.commands().enqueue(
+        std::make_unique<ar::app::TransformEditCmd>(gen, spotId, moveBefore, moveAfter, "Move"));
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    CHECK(session.findSceneNode(spotId)->position[1] == Catch::Approx(4.5F));
+
+    // 4. Duplicate & Delete Point Light, then Undo/Redo back to edited state.
+    ar::app::EditorFrameActions dupAct{};
+    dupAct.requestedDuplicateNode = pointId;
+    ar::app::enqueueSceneNodeActions(shell.commands(), gen, dupAct);
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    const std::uint64_t dupId = shell.selection().objectId;
+    CHECK(session.input()->localLights.size() == 3u);
+
+    ar::app::EditorFrameActions delAct{};
+    delAct.requestedDeleteNode = dupId;
+    ar::app::enqueueSceneNodeActions(shell.commands(), gen, delAct);
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    CHECK(session.input()->localLights.size() == 2u);
+
+    // Undo delete -> dup restored; Undo dup -> back to 2 lights.
+    shell.commands().requestUndo();
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    CHECK(session.input()->localLights.size() == 3u);
+    shell.commands().requestUndo();
+    REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+    CHECK(session.input()->localLights.size() == 2u);
+
+    // 5. Save and reopen scene verifying both local lights & edits persist.
+    const TempDir temp(testOutputRoot(), "editor-local-lights");
+    const fs::path tempScene = temp.path / "editor_local_lights_roundtrip.json";
+    REQUIRE(session.save(tempScene).has_value());
+
+    ar::runtime::StaticSceneSession reopened(showroomDir / "assets", true);
+    REQUIRE(reopened.open(tempScene).has_value());
+    REQUIRE(reopened.input()->localLights.size() == 2u);
+    const auto reloadedPoint = reopened.findSceneNode(pointId);
+    const auto reloadedSpot = reopened.findSceneNode(spotId);
+    REQUIRE(reloadedPoint.has_value());
+    REQUIRE(reloadedSpot.has_value());
+    REQUIRE(reloadedPoint->light.has_value());
+    REQUIRE(reloadedSpot->light.has_value());
+    CHECK(reloadedPoint->light->intensity == Catch::Approx(45.F));
+    CHECK(reloadedSpot->light->intensity == Catch::Approx(140.F));
+    CHECK(reloadedSpot->light->innerConeRadians == Catch::Approx(0.20F));
+    CHECK(reloadedSpot->light->outerConeRadians == Catch::Approx(0.50F));
+    CHECK(reloadedSpot->position[1] == Catch::Approx(4.5F));
 }

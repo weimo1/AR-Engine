@@ -37,6 +37,8 @@ public:
     [[nodiscard]] virtual std::expected<runtime::MaterialSnapshot, core::Error>
     updateNodeMaterial(const runtime::MaterialEditRequest& request) = 0;
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
+    updateNodeLight(const runtime::LightEditRequest& request) = 0;
+    [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
     updateNodeTransform(const runtime::TransformEditRequest& request) = 0;
     [[nodiscard]] virtual std::expected<void, core::Error>
     setNodeTransform(std::uint64_t objectId, const scene::Transform& transform) = 0;
@@ -53,6 +55,12 @@ public:
         const std::filesystem::path& assetRef,
         std::string_view name,
         const scene::Transform& localTransform,
+        runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) = 0;
+    [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error> spawnLightNode(
+        const scene::LocalLight& light,
+        std::string_view name,
+        const scene::Transform& localTransform,
+        std::uint64_t parentId = scene::kNoParent,
         runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) = 0;
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error> duplicateNode(
         std::uint64_t objectId, runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) = 0;
@@ -77,6 +85,8 @@ public:
     [[nodiscard]] std::expected<runtime::MaterialSnapshot, core::Error>
     updateNodeMaterial(const runtime::MaterialEditRequest& request) override;
     [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error>
+    updateNodeLight(const runtime::LightEditRequest& request) override;
+    [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error>
     updateNodeTransform(const runtime::TransformEditRequest& request) override;
     [[nodiscard]] std::expected<void, core::Error>
     setNodeTransform(std::uint64_t objectId, const scene::Transform& transform) override;
@@ -93,6 +103,12 @@ public:
         const std::filesystem::path& assetRef,
         std::string_view name,
         const scene::Transform& localTransform,
+        runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) override;
+    [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error> spawnLightNode(
+        const scene::LocalLight& light,
+        std::string_view name,
+        const scene::Transform& localTransform,
+        std::uint64_t parentId = scene::kNoParent,
         runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) override;
     [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error> duplicateNode(
         std::uint64_t objectId, runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) override;

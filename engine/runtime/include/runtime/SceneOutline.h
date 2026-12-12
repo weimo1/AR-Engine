@@ -19,6 +19,9 @@ struct SceneOutlineNode {
     bool hasMesh = false;
     bool visible = true;
     bool castShadows = true;
+    bool hasLight = false;
+    scene::LocalLightKind lightKind = scene::LocalLightKind::Point;
+    bool lightEnabled = true;
 
     bool operator==(const SceneOutlineNode&) const = default;
 };
@@ -50,6 +53,7 @@ struct SceneNodeDetails {
     std::string meshAsset;
     bool visible = true;
     bool castShadows = true;
+    std::optional<scene::LocalLight> light;
 
     bool operator==(const SceneNodeDetails&) const = default;
 };
@@ -62,6 +66,14 @@ struct TransformEditRequest {
     std::array<float, 3> scale{1.F, 1.F, 1.F};
 
     bool operator==(const TransformEditRequest&) const = default;
+};
+
+struct LightEditRequest {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t objectId = 0u;
+    std::optional<scene::LocalLight> light;
+
+    bool operator==(const LightEditRequest&) const = default;
 };
 
 // Editable PBR material parameter value set; crosses runtime/editor boundary by value.

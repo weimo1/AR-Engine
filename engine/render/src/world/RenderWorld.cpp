@@ -61,7 +61,7 @@ struct EnvironmentPool {
 };
 struct GpuWorld {
     rhi::Device& device;
-    std::unique_ptr<detail::GpuRecordSlots> main, casters, maskCasters, materials;
+    std::unique_ptr<detail::GpuRecordSlots> main, casters, maskCasters, materials, localLights;
     LightPool lights;
     EnvironmentPool environments;
     std::unique_ptr<rhi::CommandContext> command;
@@ -86,6 +86,8 @@ struct WorldSceneSnapshot::Impl {
     core::Uuid version = core::Uuid::generate();
     std::vector<gpu::InstanceGpu> main, casters, maskCasters;
     std::vector<std::uint64_t> ids, casterIds, maskCasterIds;
+    std::vector<gpu::LocalLightGpu> localLights;
+    std::uint64_t localLightsRevision = 0u;
     std::shared_ptr<const MaterialSnapshot> materials;
     std::shared_ptr<const MeshPool> meshes;
 };
@@ -96,6 +98,9 @@ std::span<const gpu::InstanceGpu> WorldSceneSnapshot::instances(bool shadow) con
 }
 std::span<const gpu::InstanceGpu> WorldSceneSnapshot::maskShadowInstances() const noexcept {
     return m_impl->maskCasters;
+}
+std::span<const gpu::LocalLightGpu> WorldSceneSnapshot::localLights() const noexcept {
+    return m_impl->localLights;
 }
 std::span<const std::uint64_t> WorldSceneSnapshot::objectIds() const noexcept {
     return m_impl->ids;
@@ -121,6 +126,7 @@ struct RenderWorld::Impl {
     std::map<const assets::StaticMesh*, Asset, std::less<>> assets;
     std::map<MatKey, std::uint64_t> materialIds;
     std::uint64_t nextMaterialId = 1;
+    std::uint64_t localLightsRevision = 0;
     std::shared_ptr<const WorldSceneSnapshot> snapshot;
     std::vector<core::Uuid> acknowledged;
     WorldUploadStats candidate;
@@ -143,11 +149,13 @@ std::expected<std::shared_ptr<RenderWorld>, core::Error> RenderWorld::create(rhi
           &p->gpu->casters,
           &p->gpu->maskCasters,
           &p->gpu->materials,
+          &p->gpu->localLights,
           &p->gpu->lights.gpu}) {
-        const bool isInstance =
-            (slot == &p->gpu->main || slot == &p->gpu->casters || slot == &p->gpu->maskCasters);
-        auto made = detail::GpuRecordSlots::create(
-            device, count, isInstance ? sizeof(gpu::InstanceGpu) : 128u);
+        const std::uint32_t stride =
+            (slot == &p->gpu->main || slot == &p->gpu->casters || slot == &p->gpu->maskCasters)
+                ? sizeof(gpu::InstanceGpu)
+                : (slot == &p->gpu->localLights ? sizeof(gpu::LocalLightGpu) : 128u);
+        auto made = detail::GpuRecordSlots::create(device, count, stride);
         if (!made) {
             return std::unexpected(made.error());
         }
@@ -205,6 +213,10 @@ std::expected<std::shared_ptr<RenderWorld>, core::Error> RenderWorld::create(
     if (!packed) {
         return std::unexpected(packed.error());
     }
+    auto packedLocalLights = packLocalLights(input.localLights);
+    if (!packedLocalLights) {
+        return std::unexpected(packedLocalLights.error());
+    }
     auto p = std::make_unique<Impl>(device);
     p->gpu = old.gpu;
     p->main = old.main->fork();
@@ -212,6 +224,7 @@ std::expected<std::shared_ptr<RenderWorld>, core::Error> RenderWorld::create(
     p->maskCasters = old.maskCasters->fork();
     p->acknowledged = old.acknowledged;
     p->nextMaterialId = old.nextMaterialId;
+    p->localLightsRevision = old.localLightsRevision + 1u;
     std::vector<const assets::StaticMesh*> meshSources(packed->meshes.size());
     for (std::size_t i = 0; i < input.draws.size(); ++i) {
         meshSources[packed->instances[i].meshIndex] = input.draws[i].mesh.get();
@@ -412,6 +425,8 @@ std::expected<std::shared_ptr<RenderWorld>, core::Error> RenderWorld::create(
         snapshot->maskCasters[i] = *p->maskCasters->read(h);
         snapshot->maskCasterIds[i] = id;
     }
+    snapshot->localLights = std::move(*packedLocalLights);
+    snapshot->localLightsRevision = p->localLightsRevision;
     snapshot->materials = p->materials->snapshot();
     snapshot->meshes = p->meshes;
     p->snapshot =
@@ -451,9 +466,17 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
         return detail::GpuRecordSlots::error(
             "World delta requires prepared resource identities and no active frame");
     }
-    if (delta.upserts.empty() && delta.removed.empty()) {
+    if (delta.upserts.empty() && delta.removed.empty() && !delta.localLights.has_value()) {
         p.candidate = {};
         return {};
+    }
+    std::optional<std::vector<gpu::LocalLightGpu>> packedLocalLights;
+    if (delta.localLights.has_value()) {
+        auto packed = packLocalLights(*delta.localLights);
+        if (!packed) {
+            return std::unexpected(packed.error());
+        }
+        packedLocalLights = std::move(*packed);
     }
     std::set<std::uint64_t> changed;
     bool materialChanged = false;
@@ -652,6 +675,11 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
     for (const auto& draw : delta.upserts) {
         copy(draw.objectId);
     }
+    const std::uint64_t nextLocalLightsRevision =
+        packedLocalLights ? (p.localLightsRevision + 1u) : p.localLightsRevision;
+    snapshot->localLights =
+        packedLocalLights ? std::move(*packedLocalLights) : p.snapshot->m_impl->localLights;
+    snapshot->localLightsRevision = nextLocalLightsRevision;
     snapshot->meshes = p.meshes;
     snapshot->materials = std::move(nextMaterials);
 #ifdef AR_ENABLE_TEST_HOOKS
@@ -668,6 +696,7 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
     p.main = std::move(main);
     p.casters = std::move(casters);
     p.maskCasters = std::move(maskCasters);
+    p.localLightsRevision = nextLocalLightsRevision;
     if (materials) {
         p.materials = std::move(materials);
         p.materialIds.swap(materialIds);
@@ -691,6 +720,9 @@ std::span<const gpu::InstanceGpu> RenderWorld::instances(bool s) const noexcept 
 }
 std::span<const gpu::InstanceGpu> RenderWorld::maskShadowInstances() const noexcept {
     return m_impl->snapshot->maskShadowInstances();
+}
+std::span<const gpu::LocalLightGpu> RenderWorld::localLights() const noexcept {
+    return m_impl->snapshot->localLights();
 }
 std::span<const std::uint64_t> RenderWorld::objectIds() const noexcept {
     return m_impl->snapshot->objectIds();
@@ -738,6 +770,7 @@ std::expected<void, core::Error> RenderWorld::waitForSlot(std::uint32_t slot) {
           g.casters.get(),
           g.maskCasters.get(),
           g.materials.get(),
+          g.localLights.get(),
           g.lights.gpu.get()}) {
         uses.merge(channel->lastUse(slot));
     }
@@ -756,6 +789,7 @@ void RenderWorld::onSubmitted(rhi::SyncPoint point) noexcept {
           g.casters.get(),
           g.maskCasters.get(),
           g.materials.get(),
+          g.localLights.get(),
           g.lights.gpu.get()}) {
         static_cast<void>(slots->recordUse(g.activeSlot, point));
     }
@@ -817,6 +851,7 @@ std::expected<WorldFrame, core::Error> RenderWorld::prepareFrame(
           g.casters.get(),
           g.maskCasters.get(),
           g.materials.get(),
+          g.localLights.get(),
           g.lights.gpu.get()}) {
         if (auto w = slots->writable(slot, completed); !w) {
             return std::unexpected(w.error());
@@ -865,11 +900,18 @@ std::expected<WorldFrame, core::Error> RenderWorld::prepareFrame(
         g.materials->needsFull(slot, static_cast<std::uint32_t>(mat.rows().size())) ||
         !published.scene || published.scene->m_impl->materials->lineage() != mat.lineage();
     const bool materialChanged = fullMaterials || materialView.revision != mat.revision();
+    const auto localLightsView = *g.localLights->view(slot);
+    const auto localLightCount = static_cast<std::uint32_t>(s.localLights.size());
+    const bool fullLocalLights = branchMismatch ||
+                                 g.localLights->needsFull(slot, localLightCount) ||
+                                 localLightsView.count != localLightCount;
+    const bool localLightsChanged =
+        fullLocalLights || localLightsView.revision != s.localLightsRevision;
     const bool lightChanged =
         !g.lights.initialized[slot] || light.bytes != g.lights.values[slot].bytes;
     const bool hasCopies = (main && main->changed()) || (casters && casters->changed()) ||
                            (maskCasters && maskCasters->changed()) || materialChanged ||
-                           lightChanged;
+                           localLightsChanged || lightChanged;
     WorldFrame frame{};
     frame.slot = slot;
     frame.scene = p.snapshot;
@@ -885,7 +927,7 @@ std::expected<WorldFrame, core::Error> RenderWorld::prepareFrame(
             }
         } guard{*g.command};
         std::vector<detail::GpuRecordSlots::Prepared> plans;
-        plans.reserve(5);
+        plans.reserve(6);
         const auto stage = [&](detail::GpuRecordSlots& gpu,
                                InstanceUploadPlan& plan,
                                std::uint64_t& byteCount) -> std::expected<void, core::Error> {
@@ -959,6 +1001,28 @@ std::expected<WorldFrame, core::Error> RenderWorld::prepareFrame(
             frame.uploaded.materialBytes = value->bytes;
             plans.push_back(std::move(*value));
         }
+        if (localLightsChanged) {
+            const std::uint64_t copyBytes =
+                static_cast<std::uint64_t>(localLightCount) * sizeof(gpu::LocalLightGpu);
+            std::vector<rhi::BufferCopyRegion> copies;
+            if (copyBytes > 0u) {
+                copies.push_back(rhi::BufferCopyRegion{0u, 0u, copyBytes});
+            }
+            auto value = g.localLights->stage(
+                *g.command,
+                slot,
+                localLightCount,
+                s.localLightsRevision,
+                std::as_bytes(std::span(s.localLights)),
+                copies,
+                fullLocalLights,
+                completed);
+            if (!value) {
+                return std::unexpected(value.error());
+            }
+            frame.uploaded.lightBytes += value->bytes;
+            plans.push_back(std::move(*value));
+        }
 #ifdef AR_ENABLE_TEST_HOOKS
         if (gFailWorld.exchange(false)) {
             g.command->discard();
@@ -980,7 +1044,7 @@ std::expected<WorldFrame, core::Error> RenderWorld::prepareFrame(
             if (!value) {
                 return std::unexpected(value.error());
             }
-            frame.uploaded.lightBytes = 128;
+            frame.uploaded.lightBytes += 128;
             plans.push_back(std::move(*value));
         }
         auto point = g.command->submit();
@@ -1017,6 +1081,9 @@ std::expected<WorldFrame, core::Error> RenderWorld::prepareFrame(
     frame.maskShadowInstances = g.maskCasters->view(slot)->buffer;
     frame.materials = g.materials->view(slot)->buffer;
     frame.light = g.lights.gpu->view(slot)->buffer;
+    frame.localLights =
+        localLightCount > 0u ? g.localLights->view(slot)->buffer : rhi::BufferHandle{};
+    frame.localLightCount = localLightCount;
     p.acknowledged[slot] = s.version;
     published = frame;
     g.activeOwner = s.version;

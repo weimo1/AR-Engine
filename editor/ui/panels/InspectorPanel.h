@@ -30,6 +30,7 @@ private:
     runtime::MaterialEditScope m_materialEditScope = runtime::MaterialEditScope::SharedMaterial;
     std::string m_activePreviewKey;
     scene::Transform m_previewInitialTransform{};
+    scene::LocalLight m_previewInitialLight{};
     runtime::MaterialParameters m_previewInitialMaterial{};
     bool m_previewWasInstanceOverride = false;
 };

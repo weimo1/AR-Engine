@@ -328,6 +328,11 @@ struct RuntimeRenderer::Impl {
         pipeInputs.geometry = importedGeom.main;
         pipeInputs.light =
             graph.importBuffer("LightGpu", device->buffers(), work.worldFrame->light, ready);
+        if (work.worldFrame->localLightCount > 0u) {
+            pipeInputs.localLights = graph.importBuffer(
+                "LocalLightsGpu", device->buffers(), work.worldFrame->localLights, ready);
+            pipeInputs.localLightCount = work.worldFrame->localLightCount;
+        }
         if (work.enableShadows) {
             pipeInputs.shadowCasters = importedGeom.casters;
             if (importedGeom.maskCasters.instanceCount != 0u) {

@@ -139,6 +139,31 @@ void EditorWorkbench::drawDockHostAndMenuBar(
             if (ImGui::MenuItem("Delete", "Del", false, hasSel)) {
                 actions.requestedDeleteNode = ctx.selection.objectId;
             }
+            ImGui::Separator();
+            const bool hasScene = input.outline != nullptr;
+            if (ImGui::MenuItem("Create Point Light", nullptr, false, hasScene)) {
+                EditorSpawnLightRequest req{};
+                req.name = "Point Light";
+                req.light.kind = scene::LocalLightKind::Point;
+                req.light.color = {1.F, 0.96F, 0.88F};
+                req.light.intensity = 30.F;
+                req.light.range = 10.F;
+                req.localTransform.position = {0.F, 2.0F, 0.F};
+                actions.requestedSpawnLight = std::move(req);
+            }
+            if (ImGui::MenuItem("Create Spot Light", nullptr, false, hasScene)) {
+                EditorSpawnLightRequest req{};
+                req.name = "Spot Light";
+                req.light.kind = scene::LocalLightKind::Spot;
+                req.light.color = {1.F, 0.96F, 0.88F};
+                req.light.intensity = 60.F;
+                req.light.range = 12.F;
+                req.light.innerConeRadians = 0.34906585F;
+                req.light.outerConeRadians = 0.61086524F;
+                req.localTransform.position = {0.F, 2.5F, 0.F};
+                req.localTransform.rotation = {-0.5F, 0.F, 0.F, 0.8660254F};
+                actions.requestedSpawnLight = std::move(req);
+            }
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("View")) {

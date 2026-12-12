@@ -118,6 +118,8 @@ struct LightingEnvironmentInputs {
 struct DeferredLightingInputs {
     GBufferOutputs gbuffer{};
     RgBuffer frame{}, light{};
+    RgBuffer localLights{};
+    std::uint32_t localLightCount = 0u;
     std::optional<RgTexture> shadow{};
     std::optional<LightingEnvironmentInputs> environment{};
     float receiverDepthBias = .0005F;

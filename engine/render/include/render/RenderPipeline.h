@@ -14,6 +14,8 @@ namespace ar::render {
 struct RenderPipelineInputs {
     SceneGeometryInputs geometry{};
     RgBuffer light{};
+    RgBuffer localLights{};
+    std::uint32_t localLightCount = 0u;
     std::optional<SceneGeometryInputs> shadowCasters{};
     std::optional<SceneGeometryInputs> shadowMaskCasters{};
     RgBuffer shadowFrame{};

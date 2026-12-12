@@ -670,3 +670,154 @@ TEST_CASE(
         h.close();
     }
 }
+
+TEST_CASE(
+    "RenderWorld local light slots handle 0->64->0->1 transitions, capacity rejection, and "
+    "rollback",
+    "[render-world-env-transactional-swap]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        Harness h(backend, "world-local-lights");
+        {
+            render::StaticRenderInput input{};
+            render::StaticDraw draw{};
+            draw.objectId = 1u;
+            draw.mesh = triangle();
+            draw.materialId = 7u;
+            glm::mat4 model{1.F};
+            std::memcpy(draw.modelMatrix.data(), &model, 64u);
+            input.draws.push_back(draw);
+
+            auto world = render::RenderWorld::create(*h.device, input);
+            REQUIRE(world);
+            render::PackedLightGpu dirLight{};
+            auto prepare = [&](std::uint32_t slot) {
+                REQUIRE((*world)->waitForSlot(slot));
+                auto done = h.device->queues().refreshCompletedValues();
+                REQUIRE(done);
+                return (*world)->prepareFrame(slot, dirLight, *done);
+            };
+
+            // Start at 0 lights (128B directional light uploaded on initial slot fill).
+            auto f0 = prepare(0u);
+            REQUIRE(f0);
+            CHECK(f0->localLightCount == 0u);
+            CHECK_FALSE(f0->localLights.valid());
+            CHECK(f0->uploaded.lightBytes == 128u);
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(0u));
+
+            // 0 -> 64 lights via delta with zero mesh/texture uploads.
+            std::vector<render::LocalLight> lights64;
+            lights64.reserve(render::kMaxLocalLights);
+            for (std::uint32_t i = 0u; i < render::kMaxLocalLights; ++i) {
+                render::LocalLight l{};
+                l.objectId = 100u + i;
+                l.kind =
+                    (i % 2u == 0u) ? render::LocalLightKind::Point : render::LocalLightKind::Spot;
+                l.worldPosition = {float(i), 2.F, -1.F};
+                l.worldDirection = {0.F, -1.F, 0.F};
+                l.color = {1.F, 0.5F, 0.25F};
+                l.intensity = 10.F + float(i);
+                l.range = 8.F;
+                l.innerConeRadians = 0.25F;
+                l.outerConeRadians = 0.50F;
+                lights64.push_back(l);
+            }
+            render::StaticSceneDelta d64{};
+            d64.localLights = lights64;
+            REQUIRE((*world)->supportsDelta(d64));
+            REQUIRE((*world)->applyDelta(d64));
+            CHECK((*world)->candidateUploads().geometryBytes == 0u);
+            CHECK((*world)->candidateUploads().textureBytes == 0u);
+            CHECK((*world)->localLights().size() == render::kMaxLocalLights);
+
+            auto f64Slot0 = prepare(0u);
+            REQUIRE(f64Slot0);
+            CHECK(f64Slot0->localLightCount == render::kMaxLocalLights);
+            CHECK(f64Slot0->localLights.valid());
+            CHECK(
+                f64Slot0->uploaded.lightBytes ==
+                render::kMaxLocalLights * sizeof(gpu::LocalLightGpu));
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(0u));
+
+            // Read back first and last LocalLightGpu rows from slot 0 buffer.
+            auto raw64 = readBytes(
+                h, f64Slot0->localLights, 0u, render::kMaxLocalLights * sizeof(gpu::LocalLightGpu));
+            gpu::LocalLightGpu firstGpu{}, lastGpu{};
+            std::memcpy(&firstGpu, raw64.data(), sizeof(firstGpu));
+            std::memcpy(
+                &lastGpu,
+                raw64.data() + (render::kMaxLocalLights - 1u) * sizeof(gpu::LocalLightGpu),
+                sizeof(lastGpu));
+            CHECK(firstGpu.positionAndRange.x == 0.F);
+            CHECK(firstGpu.colorAndIntensity.w == 10.F);
+            CHECK(lastGpu.positionAndRange.x == 63.F);
+            CHECK(lastGpu.colorAndIntensity.w == 73.F);
+            CHECK(lastGpu.kind == gpu::kLocalLightKindSpot);
+
+            // Also upload 64 lights to slow slot 1.
+            auto f64Slot1 = prepare(1u);
+            REQUIRE(f64Slot1);
+            CHECK(f64Slot1->localLightCount == render::kMaxLocalLights);
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(1u));
+
+            // Reject 65 lights cleanly without mutating committed 64 lights.
+            auto lights65 = lights64;
+            render::LocalLight extra = lights64.front();
+            extra.objectId = 999u;
+            lights65.push_back(extra);
+            render::StaticSceneDelta d65{};
+            d65.localLights = lights65;
+            CHECK_FALSE((*world)->applyDelta(d65));
+            CHECK((*world)->localLights().size() == render::kMaxLocalLights);
+
+            // 64 -> 0 transition.
+            render::StaticSceneDelta d0{};
+            d0.localLights = std::vector<render::LocalLight>{};
+            REQUIRE((*world)->applyDelta(d0));
+            CHECK((*world)->localLights().empty());
+            auto fZero = prepare(0u);
+            REQUIRE(fZero);
+            CHECK(fZero->localLightCount == 0u);
+            CHECK_FALSE(fZero->localLights.valid());
+            CHECK(fZero->uploaded.lightBytes == 0u);
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(0u));
+
+            // 0 -> 1 transition with injected prepareFrame failure rollback check.
+            render::StaticSceneDelta d1{};
+            render::LocalLight single = lights64.front();
+            single.worldPosition = {4.5F, 1.5F, -2.5F};
+            single.intensity = 99.F;
+            d1.localLights = std::vector<render::LocalLight>{single};
+            REQUIRE((*world)->applyDelta(d1));
+            render::detail::failNextWorldAfterMaterialForTesting();
+            CHECK_FALSE(prepare(0u).has_value());
+            // Retrying slot 0 succeeds cleanly after rollback!
+            auto fOne = prepare(0u);
+            REQUIRE(fOne);
+            CHECK(fOne->localLightCount == 1u);
+            CHECK(fOne->localLights.valid());
+            CHECK(fOne->uploaded.lightBytes == sizeof(gpu::LocalLightGpu));
+            (*world)->cancelFrame();
+            REQUIRE((*world)->waitForSlot(0u));
+
+            auto rawOne = readBytes(h, fOne->localLights, 0u, sizeof(gpu::LocalLightGpu));
+            gpu::LocalLightGpu oneGpu{};
+            std::memcpy(&oneGpu, rawOne.data(), sizeof(oneGpu));
+            CHECK(oneGpu.positionAndRange.x == 4.5F);
+            CHECK(oneGpu.colorAndIntensity.w == 99.F);
+
+            // Slow slot 1 still preserves its untouched 64-light GPU buffer.
+            auto rawSlow = readBytes(h, f64Slot1->localLights, 0u, sizeof(gpu::LocalLightGpu));
+            gpu::LocalLightGpu slowGpu{};
+            std::memcpy(&slowGpu, rawSlow.data(), sizeof(slowGpu));
+            CHECK(slowGpu.positionAndRange.x == 0.F);
+            CHECK(slowGpu.colorAndIntensity.w == 10.F);
+        }
+        h.close();
+    }
+}

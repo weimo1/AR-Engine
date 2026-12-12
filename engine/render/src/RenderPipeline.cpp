@@ -163,6 +163,8 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
     bb.samplers = m_samplers.slots();
     bb.frameCameraUbo = inputs.geometry.frame;
     bb.lightUbo = inputs.light;
+    bb.localLightsBuffer = inputs.localLights;
+    bb.localLightCount = inputs.localLightCount;
     auto geometry = inputs.geometry;
 
     // Stage 1: Main-camera GPU frustum culling.

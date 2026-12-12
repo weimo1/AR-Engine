@@ -93,8 +93,80 @@ std::expected<void, core::Error> ReparentNodeCmd::undo(CommandEnv& env) {
         m_objectId, m_beforeParentId, scene::ReparentMode::KeepLocal, m_beforeLocal);
 }
 
+// ---- LightEditCmd ----
+
+LightEditCmd::LightEditCmd(
+    std::uint64_t sceneGeneration,
+    std::uint64_t objectId,
+    std::optional<scene::LocalLight> before,
+    std::optional<scene::LocalLight> after,
+    std::string label)
+    : m_sceneGeneration(sceneGeneration), m_objectId(objectId), m_before(before), m_after(after),
+      m_label(std::move(label)) {}
+
+std::expected<void, core::Error>
+LightEditCmd::applyLight(CommandEnv& env, const std::optional<scene::LocalLight>& value) {
+    runtime::LightEditRequest req{};
+    req.sceneGeneration = m_sceneGeneration;
+    req.objectId = m_objectId;
+    req.light = value;
+    auto updated = env.backend.updateNodeLight(req);
+    if (!updated) {
+        return std::unexpected(updated.error());
+    }
+    return {};
+}
+
+std::expected<void, core::Error> LightEditCmd::execute(CommandEnv& env) {
+    return applyLight(env, m_after);
+}
+
+std::expected<void, core::Error> LightEditCmd::undo(CommandEnv& env) {
+    return applyLight(env, m_before);
+}
+
+PreviewTransaction makeLightPreview(
+    std::uint64_t sceneGeneration,
+    std::uint64_t objectId,
+    const scene::LocalLight& initial,
+    const scene::LocalLight& latest,
+    std::string key,
+    std::string label) {
+    const auto apply = [sceneGeneration, objectId](
+                           CommandEnv& env,
+                           const scene::LocalLight& value) -> std::expected<void, core::Error> {
+        const auto cur = env.backend.findSceneNode(objectId);
+        if (!cur) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidArguments,
+                    core::ErrorStage::Validation,
+                    "preview light target is no longer present",
+                    std::nullopt});
+        }
+        runtime::LightEditRequest req{};
+        req.sceneGeneration = sceneGeneration;
+        req.objectId = objectId;
+        req.light = value;
+        auto updated = env.backend.updateNodeLight(req);
+        if (!updated) {
+            return std::unexpected(updated.error());
+        }
+        return {};
+    };
+    PreviewTransaction tx{};
+    tx.key = std::move(key);
+    tx.sceneGeneration = sceneGeneration;
+    tx.applyLatest = [apply, latest](CommandEnv& env) { return apply(env, latest); };
+    tx.revertToInitial = [apply, initial](CommandEnv& env) { return apply(env, initial); };
+    tx.buildCommitCommand = [sceneGeneration, objectId, initial, latest, label = std::move(label)] {
+        return std::make_unique<LightEditCmd>(sceneGeneration, objectId, initial, latest, label);
+    };
+    return tx;
+}
+
 namespace {
-enum class NodeAction { Spawn, Rename, Duplicate, Delete, Reparent };
+enum class NodeAction { Spawn, SpawnLight, Rename, Duplicate, Delete, Reparent };
 
 // Each command owns its recovery state before publishing. Redo reuses the saved node IDs.
 class DeferredNodeCommand final : public IEditorCommand {
@@ -102,6 +174,7 @@ public:
     DeferredNodeCommand(std::uint64_t generation, NodeAction action, std::uint64_t id = 0)
         : m_generation(generation), m_action(action), m_id(id) {}
     std::filesystem::path asset;
+    scene::LocalLight light{};
     std::string name;
     scene::Transform transform{};
     std::uint64_t parent = scene::kNoParent;
@@ -112,6 +185,9 @@ public:
         switch (m_action) {
         case NodeAction::Spawn:
             return "Spawn Mesh";
+        case NodeAction::SpawnLight:
+            return light.kind == scene::LocalLightKind::Spot ? "Spawn Spot Light"
+                                                             : "Spawn Point Light";
         case NodeAction::Rename:
             return "Rename Node";
         case NodeAction::Duplicate:
@@ -124,13 +200,17 @@ public:
         return "Edit Node";
     }
     std::expected<void, core::Error> execute(CommandEnv& env) override {
-        if (m_action == NodeAction::Spawn || m_action == NodeAction::Duplicate) {
+        if (m_action == NodeAction::Spawn || m_action == NodeAction::SpawnLight ||
+            m_action == NodeAction::Duplicate) {
             if (m_initialized) {
                 return restoreSubtreeAndSelect(env, m_snapshot);
             }
-            auto result = m_action == NodeAction::Spawn
-                              ? env.backend.spawnMeshNode(asset, name, transform, &m_snapshot)
-                              : env.backend.duplicateNode(m_id, &m_snapshot);
+            std::expected<runtime::SceneNodeDetails, core::Error> result =
+                m_action == NodeAction::Spawn
+                    ? env.backend.spawnMeshNode(asset, name, transform, &m_snapshot)
+                    : (m_action == NodeAction::SpawnLight
+                           ? env.backend.spawnLightNode(light, name, transform, parent, &m_snapshot)
+                           : env.backend.duplicateNode(m_id, &m_snapshot));
             if (!result) {
                 return std::unexpected(result.error());
             }
@@ -193,7 +273,8 @@ public:
         return {};
     }
     std::expected<void, core::Error> undo(CommandEnv& env) override {
-        if (m_action == NodeAction::Spawn || m_action == NodeAction::Duplicate) {
+        if (m_action == NodeAction::Spawn || m_action == NodeAction::SpawnLight ||
+            m_action == NodeAction::Duplicate) {
             if (auto removed = env.backend.removeNode(m_id); !removed) {
                 return removed;
             }
@@ -234,7 +315,7 @@ private:
 
 void enqueueSceneNodeActions(
     CommandService& commands, std::uint64_t generation, const EditorFrameActions& actions) {
-    if (actions.requestedSpawnMesh || actions.requestedNodeRename ||
+    if (actions.requestedSpawnMesh || actions.requestedSpawnLight || actions.requestedNodeRename ||
         actions.requestedDuplicateNode || actions.requestedDeleteNode ||
         actions.requestedNodeReparent) {
         commands.requestCommitPreview();
@@ -245,6 +326,14 @@ void enqueueSceneNodeActions(
         cmd->asset = actions.requestedSpawnMesh->assetRef;
         cmd->name = actions.requestedSpawnMesh->name;
         cmd->transform = actions.requestedSpawnMesh->localTransform;
+        commands.enqueue(std::move(cmd));
+    }
+    if (actions.requestedSpawnLight) {
+        auto cmd = std::make_unique<DeferredNodeCommand>(generation, NodeAction::SpawnLight);
+        cmd->light = actions.requestedSpawnLight->light;
+        cmd->name = actions.requestedSpawnLight->name;
+        cmd->transform = actions.requestedSpawnLight->localTransform;
+        cmd->parent = actions.requestedSpawnLight->parentId;
         commands.enqueue(std::move(cmd));
     }
     if (actions.requestedNodeRename) {
