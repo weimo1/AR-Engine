@@ -214,6 +214,47 @@ void RenderSettingsPanel::onDraw(
             }
         }
 
+        if (ImGui::CollapsingHeader("Transparency", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const auto currentTrans = input.activeTransparencyMode;
+            if (ImGui::RadioButton(
+                    "Sorted Alpha (Default)",
+                    currentTrans == render::TransparencyMode::SortedAlpha)) {
+                if (currentTrans != render::TransparencyMode::SortedAlpha) {
+                    actions.requestedTransparencyMode = render::TransparencyMode::SortedAlpha;
+                }
+            }
+            const bool oitDisabled = !input.oitSupport.supported;
+            if (oitDisabled) {
+                ImGui::BeginDisabled();
+            }
+            if (ImGui::RadioButton(
+                    "Weighted Blended OIT",
+                    currentTrans == render::TransparencyMode::WeightedBlendedOIT)) {
+                if (currentTrans != render::TransparencyMode::WeightedBlendedOIT) {
+                    actions.requestedTransparencyMode =
+                        render::TransparencyMode::WeightedBlendedOIT;
+                }
+            }
+            if (oitDisabled) {
+                ImGui::EndDisabled();
+                const std::string safeReason = sanitizeDisplayUtf8(
+                    input.oitSupport.reason.empty() ? "Device lacks OIT capability"
+                                                    : input.oitSupport.reason,
+                    160u);
+                ImGui::TextColored(
+                    ImVec4(0.95F, 0.72F, 0.35F, 1.0F), "OIT Unavailable: %s", safeReason.c_str());
+            } else if (
+                currentTrans == render::TransparencyMode::WeightedBlendedOIT &&
+                input.viewport.available && input.viewport.width > 0u &&
+                input.viewport.height > 0u) {
+                const double transientKiB = static_cast<double>(input.viewport.width) *
+                                            static_cast<double>(input.viewport.height) * 10.0 /
+                                            1024.0;
+                ImGui::TextDisabled(
+                    "OIT Transient Attachments: %.1f KiB (RGBA16F + R16F)", transientKiB);
+            }
+        }
+
         ImGui::SeparatorText("Debug View (8 Channels)");
         constexpr std::array<const char*, runtime::kDebugViewModeCount> kViewLabels{
             "Final (ACES HDR)",

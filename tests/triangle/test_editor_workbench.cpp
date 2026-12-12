@@ -1542,23 +1542,33 @@ TEST_CASE(
             session.findNodeMaterial(kPillarB)->parameters.alphaMode == ar::scene::AlphaMode::Mask);
         CHECK(session.findNodeMaterial(kPillarB)->parameters.alphaCutoff == Catch::Approx(0.65F));
 
-        // Blend material preservation: editing another property (roughness) via writeMaterialField
-        // and MaterialEditCmd preserves alphaMode == Blend without overwriting it to Opaque.
+        // T112 Blend material editing: switch Opaque/Mask -> Blend, edit Base Opacity (alpha),
+        // edit another property (roughness), undo/redo full chain, and persist via save & reopen.
         {
-            ar::runtime::MaterialEditRequest toBlendReq{};
-            toBlendReq.sceneGeneration = session.sceneGeneration();
-            toBlendReq.objectId = kPillarB;
-            toBlendReq.scope = MaterialEditScope::InstanceOverride;
-            toBlendReq.parameters = session.findNodeMaterial(kPillarB)->parameters;
-            toBlendReq.parameters.alphaMode = ar::scene::AlphaMode::Blend;
-            REQUIRE(session.updateNodeMaterial(toBlendReq).has_value());
+            const auto beforeBlend = session.findNodeMaterial(kPillarB);
+            REQUIRE(beforeBlend.has_value());
+            REQUIRE(beforeBlend->parameters.alphaMode == ar::scene::AlphaMode::Mask);
+
+            const auto toBlendParams = ar::app::writeMaterialField(
+                beforeBlend->parameters, MaterialField::AlphaMode, ar::scene::AlphaMode::Blend);
+            history.enqueue(
+                std::make_unique<ar::app::MaterialEditCmd>(
+                    session.sceneGeneration(),
+                    kPillarB,
+                    beforeBlend->materialId,
+                    MaterialEditScope::InstanceOverride,
+                    beforeBlend->parameters,
+                    toBlendParams,
+                    "Alpha Mode -> Blend",
+                    true));
+            flush();
             const auto blendSnap = session.findNodeMaterial(kPillarB);
             REQUIRE(blendSnap.has_value());
             CHECK(blendSnap->parameters.alphaMode == ar::scene::AlphaMode::Blend);
 
-            const auto editedParams =
-                ar::app::writeMaterialField(blendSnap->parameters, MaterialField::Roughness, 0.25F);
-            CHECK(editedParams.alphaMode == ar::scene::AlphaMode::Blend);
+            // Edit Base Opacity (baseColorFactor[3]) and roughness while preserving Blend mode.
+            auto opacityParams = blendSnap->parameters;
+            opacityParams.baseColorFactor[3] = 0.35F;
             history.enqueue(
                 std::make_unique<ar::app::MaterialEditCmd>(
                     session.sceneGeneration(),
@@ -1566,6 +1576,27 @@ TEST_CASE(
                     blendSnap->materialId,
                     MaterialEditScope::InstanceOverride,
                     blendSnap->parameters,
+                    opacityParams,
+                    "Base Opacity",
+                    true));
+            flush();
+            CHECK(
+                session.findNodeMaterial(kPillarB)->parameters.baseColorFactor[3] ==
+                Catch::Approx(0.35F));
+            CHECK(
+                session.findNodeMaterial(kPillarB)->parameters.alphaMode ==
+                ar::scene::AlphaMode::Blend);
+
+            const auto editedParams =
+                ar::app::writeMaterialField(opacityParams, MaterialField::Roughness, 0.25F);
+            CHECK(editedParams.alphaMode == ar::scene::AlphaMode::Blend);
+            history.enqueue(
+                std::make_unique<ar::app::MaterialEditCmd>(
+                    session.sceneGeneration(),
+                    kPillarB,
+                    blendSnap->materialId,
+                    MaterialEditScope::InstanceOverride,
+                    opacityParams,
                     editedParams,
                     "Edit Blend Roughness",
                     true));
@@ -1576,14 +1607,47 @@ TEST_CASE(
             CHECK(
                 session.findNodeMaterial(kPillarB)->parameters.roughnessFactor ==
                 Catch::Approx(0.25F));
-            // Undo roughness edit and restore Mask state so subsequent assertions stay identical.
-            history.requestUndo();
+
+            // Save & reopen while Blend + Base Opacity 0.35 are active.
+            const fs::path blendSavedScene = temp.path / "blend_saved_scene.json";
+            REQUIRE(session.save(blendSavedScene));
+            StaticSceneSession reopenedBlend(showroomAssets, true);
+            REQUIRE(reopenedBlend.open(blendSavedScene));
+            const auto reopenedSnap = reopenedBlend.findNodeMaterial(kPillarB);
+            REQUIRE(reopenedSnap.has_value());
+            CHECK(reopenedSnap->parameters.alphaMode == ar::scene::AlphaMode::Blend);
+            CHECK(reopenedSnap->parameters.baseColorFactor[3] == Catch::Approx(0.35F));
+            CHECK(reopenedSnap->parameters.roughnessFactor == Catch::Approx(0.25F));
+
+            // Undo roughness -> Base Opacity -> AlphaMode back to Mask, then Redo & Undo cleanly.
+            history.requestUndo(); // undo roughness
+            history.requestUndo(); // undo opacity
+            history.requestUndo(); // undo Blend -> Mask
+            flush();
+            CHECK(
+                session.findNodeMaterial(kPillarB)->parameters.alphaMode ==
+                ar::scene::AlphaMode::Mask);
+            CHECK(
+                session.findNodeMaterial(kPillarB)->parameters.baseColorFactor[3] ==
+                Catch::Approx(beforeBlend->parameters.baseColorFactor[3]));
+
+            history.requestRedo(); // redo Blend
+            history.requestRedo(); // redo Base Opacity 0.35
             flush();
             CHECK(
                 session.findNodeMaterial(kPillarB)->parameters.alphaMode ==
                 ar::scene::AlphaMode::Blend);
-            toBlendReq.parameters.alphaMode = ar::scene::AlphaMode::Mask;
-            REQUIRE(session.updateNodeMaterial(toBlendReq).has_value());
+            CHECK(
+                session.findNodeMaterial(kPillarB)->parameters.baseColorFactor[3] ==
+                Catch::Approx(0.35F));
+
+            // Undo back to Mask so subsequent castShadows/maskSave assertions stay unchanged.
+            history.requestUndo();
+            history.requestUndo();
+            flush();
+            CHECK(
+                session.findNodeMaterial(kPillarB)->parameters.alphaMode ==
+                ar::scene::AlphaMode::Mask);
         }
 
         // Toggle castShadows on kPillarB and undo/redo both castShadows and cutoff/mode.

@@ -213,6 +213,8 @@ ar::app::EditorFrameInput buildEditorFrameInput(
     editorInput.activeCamera = session.activeCamera().value_or(freeCamera.camera());
     editorInput.activeExposureEV = session.activeExposureEV();
     editorInput.activePostProcess = session.activePostProcess();
+    editorInput.activeTransparencyMode = session.activeTransparencyMode();
+    editorInput.oitSupport = session.oitSupport();
     editorInput.activeLight =
         session.activeDirectionalLight().value_or(ar::render::defaultDirectionalLight());
     editorInput.shadowsSupported = true;

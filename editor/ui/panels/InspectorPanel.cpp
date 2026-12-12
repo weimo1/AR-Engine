@@ -472,19 +472,14 @@ void InspectorPanel::onDraw(
                 }
                 case PropertyWidgetKind::AlphaModeCombo: {
                     const auto curMode = std::get<scene::AlphaMode>(value);
-                    if (curMode == scene::AlphaMode::Blend) {
-                        int modeIdx = 2;
-                        ImGui::BeginDisabled();
-                        ImGui::Combo(prop.label.data(), &modeIdx, "Opaque\0Mask\0Blend\0");
-                        ImGui::EndDisabled();
-                    } else {
-                        int modeIdx = (curMode == scene::AlphaMode::Mask) ? 1 : 0;
-                        if (ImGui::Combo(prop.label.data(), &modeIdx, "Opaque\0Mask\0")) {
-                            value =
-                                (modeIdx == 1) ? scene::AlphaMode::Mask : scene::AlphaMode::Opaque;
-                            propChanged = true;
-                            singleStep = true;
-                        }
+                    int modeIdx = static_cast<int>(curMode);
+                    if (modeIdx < 0 || modeIdx > 2) {
+                        modeIdx = 0;
+                    }
+                    if (ImGui::Combo(prop.label.data(), &modeIdx, "Opaque\0Mask\0Blend\0")) {
+                        value = static_cast<scene::AlphaMode>(modeIdx);
+                        propChanged = true;
+                        singleStep = true;
                     }
                     break;
                 }
@@ -543,6 +538,31 @@ void InspectorPanel::onDraw(
                     m_activePreviewKey.clear();
                     ctx.commands.requestCommitPreview();
                 }
+            }
+            if (params.alphaMode == scene::AlphaMode::Blend) {
+                float opacity = params.baseColorFactor[3];
+                if (ImGui::SliderFloat("Base Opacity", &opacity, 0.0F, 1.0F, "%.2f")) {
+                    runtime::MaterialParameters nextParams = params;
+                    nextParams.baseColorFactor[3] = std::clamp(opacity, 0.0F, 1.0F);
+                    const auto scope = m_materialEditScope;
+                    const std::string key = "mat_" + std::to_string(mat.objectId) + "_base_opacity";
+                    if (!ctx.commands.hasActivePreview() || m_activePreviewKey != key) {
+                        m_activePreviewKey = key;
+                        m_previewInitialMaterial = params;
+                        m_previewWasInstanceOverride = mat.isInstanceOverride;
+                    }
+                    auto initial = mat;
+                    initial.parameters = m_previewInitialMaterial;
+                    initial.isInstanceOverride = m_previewWasInstanceOverride;
+                    auto tx = makeMaterialPreview(initial, scope, nextParams, key, "Base Opacity");
+                    ctx.commands.updatePreview(std::move(tx));
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit()) {
+                    m_activePreviewKey.clear();
+                    ctx.commands.requestCommitPreview();
+                }
+                ImGui::TextDisabled(
+                    "Transparent meshes receive shadows; directional shadow casting is disabled.");
             }
         }
     }

@@ -188,6 +188,7 @@ set(AR_REQUIRED_RUNTIME_CASES
     sample-four-config-benchmark-parity
     sample-offscreen-viewport-parity
     sample-skybox-and-pbr-parity
+    sample-transparency-mode-switch-parity
 )
 
 add_executable(ar_runtime_tests
@@ -205,6 +206,7 @@ target_link_libraries(ar_runtime_tests
 target_include_directories(ar_runtime_tests
     PRIVATE
         "${PROJECT_SOURCE_DIR}/engine/rhi/src"
+        "${PROJECT_SOURCE_DIR}/engine/render/src"
         "${PROJECT_SOURCE_DIR}/engine/runtime/src"
 )
 target_compile_definitions(ar_runtime_tests PRIVATE
@@ -224,7 +226,7 @@ endforeach()
 # hosted CI runner) leave them out with `ctest -LE gpu`; keep it in step with gpu_cases in
 # workflow/p0-checks.json.
 set_tests_properties(runtime-system-inspect runtime-system-development PROPERTIES LABELS gpu)
-set_tests_properties(sample-resize sample-camera-view-update sample-static-scene-heap-gbuffer sample-static-scene-heap-gpu-driven sample-directional-shadow-parity sample-free-camera-shadows sample-debug-views-and-overlay sample-four-config-benchmark-parity sample-offscreen-viewport-parity sample-skybox-and-pbr-parity PROPERTIES LABELS gpu TIMEOUT 90
+set_tests_properties(sample-resize sample-camera-view-update sample-static-scene-heap-gbuffer sample-static-scene-heap-gpu-driven sample-directional-shadow-parity sample-free-camera-shadows sample-debug-views-and-overlay sample-four-config-benchmark-parity sample-offscreen-viewport-parity sample-skybox-and-pbr-parity sample-transparency-mode-switch-parity PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_executable(ar_platform_tests platform/test_window.cpp platform/test_window_input.cpp)

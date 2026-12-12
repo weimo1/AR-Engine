@@ -61,6 +61,8 @@ struct EditorFrameInput {
     render::StaticCamera activeCamera{};
     float activeExposureEV = 0.F;
     render::PostProcessSettings activePostProcess{};
+    render::TransparencyMode activeTransparencyMode = render::TransparencyMode::SortedAlpha;
+    render::OitSupport oitSupport{};
     render::DirectionalLight activeLight{};
     bool shadowsSupported = false;
     runtime::DebugViewMode activeViewMode = runtime::DebugViewMode::Final;
@@ -110,6 +112,7 @@ struct EditorFrameActions {
     EditorSelection selection{};
     std::optional<float> requestedExposureEV;
     std::optional<render::PostProcessSettings> requestedPostProcess;
+    std::optional<render::TransparencyMode> requestedTransparencyMode;
     std::optional<render::DirectionalLight> requestedLight;
     std::optional<runtime::DebugViewMode> requestedViewMode;
     std::optional<runtime::SkySettings> requestedSkySettings;

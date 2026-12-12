@@ -102,6 +102,11 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
             shell.setStatus(false, ok.error().message);
         }
     }
+    if (actions.requestedTransparencyMode) {
+        if (auto ok = session.setTransparencyMode(*actions.requestedTransparencyMode); !ok) {
+            shell.setStatus(false, ok.error().message);
+        }
+    }
     if (actions.requestedLight) {
         if (auto ok = session.setDirectionalLight(*actions.requestedLight); !ok) {
             shell.setStatus(false, ok.error().message);

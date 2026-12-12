@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "RenderTestHooks.h"
 #include "TestingHooks.h"
 #include "core/BuildInfo.h"
 #include "core/Diagnostics.h"
@@ -4394,5 +4395,266 @@ TEST_CASE(
     REQUIRE(events);
     for (std::string line; std::getline(events, line);) {
         CHECK(Json::parse(line).at("event_id") != "rhi.validation.error");
+    }
+}
+
+TEST_CASE(
+    "RuntimeSession switches SortedAlpha and WeightedBlendedOIT across viewport resizes without "
+    "losing camera/materials, records CPU/GPU transparent timings, rejects unsupported OIT while "
+    "preserving prior mode, and matches Set/Heap parity",
+    "[sample-transparency-mode-switch-parity]") {
+    const auto shader = [](const char* name) {
+        std::ifstream input(
+            std::filesystem::path(AR_TEST_SHADER_DIR) / name, std::ios::binary | std::ios::ate);
+        const auto size = static_cast<std::streamoff>(input.tellg());
+        REQUIRE(size > 0);
+        REQUIRE(size % 4 == 0);
+        std::vector<std::uint32_t> words(static_cast<std::size_t>(size / 4));
+        REQUIRE(input.seekg(0).read(reinterpret_cast<char*>(words.data()), size));
+        return words;
+    };
+
+    const std::string baseRunId = "sample-transparency-mode-switch-parity";
+    const std::filesystem::path runRoot = freshRunDirectory(baseRunId);
+    const std::filesystem::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const std::filesystem::path scenePath = showroomDir / "scene.json";
+    const std::filesystem::path assetRoot = showroomDir / "assets";
+
+    bool supportsHeap = false;
+    {
+        runtime::RuntimeConfig probe;
+        probe.mode = runtime::QueryMode::Inspect;
+        probe.query.loader = rhi::SystemLoader{};
+        probe.query.requestedApi = rhi::makeApiVersion(1, 3);
+        probe.query.device = rhi::ExplicitDeviceIndex{0};
+        probe.diagnostics.outputRoot = runRoot;
+        probe.diagnostics.runId = "probe";
+        auto probed = runtime::RuntimeSession::start(probe);
+        INFO(describeStart(probed));
+        REQUIRE(probed.has_value());
+        const auto& report = (*probed)->report();
+        supportsHeap = report.loaderApi >= rhi::kApiVersion1_4 &&
+                       report.deviceApi >= rhi::kApiVersion1_4 &&
+                       report.descriptorHeap == rhi::DescriptorHeapStatus::Supported;
+        REQUIRE((*probed)->close().resourcesReleased);
+    }
+
+    const auto directionalPacked = ar::render::packEnvironmentLighting(
+        ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
+    const rhi::EnvironmentUpload env{
+        directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
+    const rhi::TriangleShaders directShaders{
+        shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
+    const rhi::StaticIndirectShaders indirectShaders{
+        {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
+        shader("static_indirect.comp.spv"),
+        UINT32_MAX};
+    const rhi::ShadowMapConfig shadowCfg{
+        shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
+    const rhi::DeferredLighting lighting{
+        shader("fullscreen.vert.spv"),
+        shader("deferred_ibl_shadow.frag.spv"),
+        shader("display_sdr.frag.spv"),
+        0.F,
+        true,
+        shadowCfg};
+    const rhi::OverlayShaders overlayShaders{
+        shader("overlay.vert.spv"), shader("overlay.frag.spv")};
+
+    struct SwitchRun {
+        rhi::FrameScreenshot sortedFrame;
+        rhi::FrameScreenshot oitFrame;
+        rhi::FrameScreenshot sortedAfterCycles;
+    };
+
+    const auto makeConfig = [&](bool heapMode, const std::string& runId) {
+        runtime::RuntimeConfig config;
+        config.mode =
+            heapMode ? runtime::QueryMode::RequireProduct : runtime::QueryMode::Development;
+        config.query.loader = rhi::SystemLoader{};
+        config.query.device = rhi::ExplicitDeviceIndex{0};
+        config.query.requestedApi = heapMode ? rhi::kApiVersion1_4 : rhi::makeApiVersion(1, 3);
+        config.query.createGraphicsDevice = true;
+        config.query.enableScreenshot = true;
+        config.query.enableSetBinding = !heapMode;
+        config.query.enableDescriptorHeap = heapMode;
+        config.query.enableGBuffer = true;
+        config.shaderDirectory = std::filesystem::path(AR_TEST_SHADER_DIR);
+        config.staticAssetRoot = assetRoot;
+        config.query.triangleShaders = directShaders;
+        config.query.staticIndirect = indirectShaders;
+        config.query.deferredLighting = lighting;
+        config.query.overlayShaders = overlayShaders;
+        config.window.emplace();
+        config.window->width = 256;
+        config.window->height = 160;
+        config.window->visible = false;
+        config.window->title =
+            "AR transparency switch " + runId + " " + std::to_string(GetCurrentProcessId());
+        config.diagnostics.runId = runId;
+        config.diagnostics.outputRoot = runRoot;
+        return config;
+    };
+
+    const auto runBackend = [&](bool heapMode, const std::string& runId) -> SwitchRun {
+        auto session = runtime::RuntimeSession::start(makeConfig(heapMode, runId));
+        INFO(describeStart(session));
+        REQUIRE(session.has_value());
+        REQUIRE((*session)->openStaticScene(scenePath));
+        REQUIRE((*session)->replaceEnvironment(env, false));
+        REQUIRE((*session)->oitSupport().supported);
+        CHECK((*session)->activeTransparencyMode() == ar::render::TransparencyMode::SortedAlpha);
+
+        // Convert two visible scene meshes into semi-transparent Blend materials.
+        std::vector<std::uint64_t> blendNodeIds;
+        for (const auto& node : (*session)->sceneOutline().nodes) {
+            if (const auto mat = (*session)->findNodeMaterial(node.id); mat.has_value()) {
+                runtime::MaterialEditRequest req{};
+                req.sceneGeneration = mat->sceneGeneration;
+                req.objectId = node.id;
+                req.scope = runtime::MaterialEditScope::InstanceOverride;
+                req.parameters = mat->parameters;
+                req.parameters.alphaMode = ar::scene::AlphaMode::Blend;
+                req.parameters.baseColorFactor[3] = 0.45F;
+                REQUIRE((*session)->updateNodeMaterial(req).has_value());
+                blendNodeIds.push_back(node.id);
+                if (blendNodeIds.size() == 2u) {
+                    break;
+                }
+            }
+        }
+        REQUIRE(blendNodeIds.size() == 2u);
+
+        const auto savedCamera = (*session)->activeCamera();
+        REQUIRE(savedCamera.has_value());
+        const auto savedOutlineCount = (*session)->sceneOutline().nodes.size();
+        const auto savedMat0 = (*session)->findNodeMaterial(blendNodeIds[0])->parameters;
+        const auto savedMat1 = (*session)->findNodeMaterial(blendNodeIds[1])->parameters;
+
+        REQUIRE((*session)->setSceneOutputMode(rhi::SceneOutputMode::EditorViewport));
+        REQUIRE((*session)->configureViewport(rhi::ViewportRequest{160u, 120u}));
+
+        const auto presentCap = [&](rhi::FrameScreenshot& dst) {
+            auto st = (*session)->presentFrame(&dst);
+            INFO((st ? "" : st.error().message));
+            REQUIRE(st.has_value());
+            REQUIRE(*st == runtime::FrameStatus::Presented);
+        };
+        const auto presentOne = [&]() {
+            auto st = (*session)->presentFrame();
+            INFO((st ? "" : st.error().message));
+            REQUIRE(st.has_value());
+            REQUIRE(*st == runtime::FrameStatus::Presented);
+        };
+
+        SwitchRun out{};
+
+        // 1. SortedAlpha baseline at 160x120.
+        presentOne();
+        presentCap(out.sortedFrame);
+        const auto cpuSorted = (*session)->lastCpuTimings();
+        CHECK(cpuSorted.transparentInstanceCount == 2u);
+        CHECK(cpuSorted.transparentSortMs.has_value());
+        const auto gpuSorted = (*session)->drainCompletedGpuTimings();
+        REQUIRE(gpuSorted.has_value());
+        bool sawSortedGpu = false;
+        for (const auto& t : *gpuSorted) {
+            if (t.available && t.transparentMs.has_value()) {
+                sawSortedGpu = true;
+                CHECK_FALSE(t.oitAccumMs.has_value());
+                CHECK_FALSE(t.oitCompositeMs.has_value());
+            }
+        }
+        CHECK(sawSortedGpu);
+
+        // 2. Switch to WeightedBlendedOIT at 160x120.
+        REQUIRE((*session)->setTransparencyMode(ar::render::TransparencyMode::WeightedBlendedOIT));
+        CHECK(
+            (*session)->activeTransparencyMode() ==
+            ar::render::TransparencyMode::WeightedBlendedOIT);
+        presentOne();
+        presentCap(out.oitFrame);
+        const auto gpuOit = (*session)->drainCompletedGpuTimings();
+        REQUIRE(gpuOit.has_value());
+        bool sawOitGpu = false;
+        for (const auto& t : *gpuOit) {
+            if (t.available && t.transparentMs.has_value() && t.oitAccumMs.has_value() &&
+                t.oitCompositeMs.has_value()) {
+                sawOitGpu = true;
+            }
+        }
+        CHECK(sawOitGpu);
+
+        // 3. Repeatedly toggle algorithms while resizing offscreen viewport.
+        REQUIRE((*session)->configureViewport(rhi::ViewportRequest{224u, 160u}));
+        presentOne();
+        REQUIRE((*session)->setTransparencyMode(ar::render::TransparencyMode::SortedAlpha));
+        presentOne();
+        REQUIRE((*session)->configureViewport(rhi::ViewportRequest{128u, 96u}));
+        presentOne();
+        REQUIRE((*session)->setTransparencyMode(ar::render::TransparencyMode::WeightedBlendedOIT));
+        presentOne();
+        REQUIRE((*session)->configureViewport(rhi::ViewportRequest{160u, 120u}));
+        REQUIRE((*session)->setTransparencyMode(ar::render::TransparencyMode::SortedAlpha));
+        presentOne();
+        presentCap(out.sortedAfterCycles);
+
+        // Verify exact recovery and untouched camera, scene outline, and Blend materials.
+        CHECK(out.sortedAfterCycles.rgba == out.sortedFrame.rgba);
+        const auto afterCamera = (*session)->activeCamera();
+        REQUIRE(afterCamera.has_value());
+        CHECK(afterCamera->position == savedCamera->position);
+        CHECK(afterCamera->orientation == savedCamera->orientation);
+        CHECK((*session)->sceneOutline().nodes.size() == savedOutlineCount);
+        CHECK((*session)->findNodeMaterial(blendNodeIds[0])->parameters == savedMat0);
+        CHECK((*session)->findNodeMaterial(blendNodeIds[1])->parameters == savedMat1);
+
+        const auto closed = (*session)->close();
+        REQUIRE(closed.result == core::ResultKind::Success);
+        REQUIRE(closed.resourcesReleased);
+
+        std::ifstream events(runRoot / runId / "events.jsonl");
+        REQUIRE(events);
+        for (std::string line; std::getline(events, line);) {
+            const auto id = Json::parse(line).at("event_id").get<std::string>();
+            CHECK(id != "rhi.validation.error");
+        }
+        return out;
+    };
+
+    const SwitchRun setRun = runBackend(false, "set");
+    if (supportsHeap) {
+        const SwitchRun heapRun = runBackend(true, "heap");
+        CHECK(heapRun.sortedFrame.rgba == setRun.sortedFrame.rgba);
+        CHECK(heapRun.oitFrame.rgba == setRun.oitFrame.rgba);
+        CHECK(heapRun.sortedAfterCycles.rgba == setRun.sortedAfterCycles.rgba);
+    }
+
+    // 4. Capability-insufficient device: OIT rejected with explicit reason, prior mode preserved.
+    {
+        ar::render::detail::forceNextOitUnsupportedForTesting(
+            "mock: device lacks independentBlend");
+        auto limited = runtime::RuntimeSession::start(makeConfig(false, "oit-unsupported"));
+        INFO(describeStart(limited));
+        REQUIRE(limited.has_value());
+        REQUIRE((*limited)->openStaticScene(scenePath));
+        CHECK_FALSE((*limited)->oitSupport().supported);
+        CHECK((*limited)->oitSupport().reason.find("independentBlend") != std::string::npos);
+        CHECK((*limited)->activeTransparencyMode() == ar::render::TransparencyMode::SortedAlpha);
+
+        const auto rejected =
+            (*limited)->setTransparencyMode(ar::render::TransparencyMode::WeightedBlendedOIT);
+        REQUIRE_FALSE(rejected.has_value());
+        CHECK(rejected.error().stage == core::ErrorStage::Capability);
+        CHECK((*limited)->activeTransparencyMode() == ar::render::TransparencyMode::SortedAlpha);
+
+        auto st = (*limited)->presentFrame();
+        INFO((st ? "" : st.error().message));
+        REQUIRE(st.has_value());
+        REQUIRE(*st == runtime::FrameStatus::Presented);
+
+        const auto closed = (*limited)->close();
+        REQUIRE(closed.result == core::ResultKind::Success);
+        REQUIRE(closed.resourcesReleased);
     }
 }

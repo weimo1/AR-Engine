@@ -47,6 +47,14 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
             accumulate(out.lightingMs, pass.durationMs);
         } else if (name == "Skybox") {
             accumulate(out.skyboxMs, pass.durationMs);
+        } else if (name == "TransparentForward") {
+            accumulate(out.transparentMs, pass.durationMs);
+        } else if (name == "OitAccumulation") {
+            accumulate(out.oitAccumMs, pass.durationMs);
+            accumulate(out.transparentMs, pass.durationMs);
+        } else if (name == "OitComposite") {
+            accumulate(out.oitCompositeMs, pass.durationMs);
+            accumulate(out.transparentMs, pass.durationMs);
         } else if (name == "DisplayPass" || name == "Display") {
             accumulate(out.displayMs, pass.durationMs);
         } else if (name == "OverlayPass" || name == "Overlay") {
@@ -158,10 +166,13 @@ void FrameTelemetry::recordPresentedFrame(
     m_lastCpu = rhi::CpuFrameTimings{};
     m_lastCpu.frameNumber = m_presentedFrameCounter;
     m_lastCpu.cullMs = input.cullMs;
+    m_lastCpu.transparentSortMs = input.transparentSortMs;
     m_lastCpu.recordSubmitMs = input.recordSubmitMs;
     m_lastCpu.totalCpuMs = input.totalCpuMs;
     m_lastCpu.visibleCount = input.visibleCount;
     m_lastCpu.drawCount = input.drawCount;
+    m_lastCpu.transparentInstanceCount = input.transparentInstanceCount;
+    m_lastCpu.transparentDrawCount = input.transparentDrawCount;
     m_lastCpu.overflowed = input.overflowed;
 
     m_pendingMetaByFrame[submittedFrame] = FrameMeta{

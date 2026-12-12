@@ -10,10 +10,13 @@ namespace ar::rhi {
 struct CpuFrameTimings {
     std::uint64_t frameNumber = 0u;
     std::optional<double> cullMs;
+    std::optional<double> transparentSortMs;
     double recordSubmitMs = 0.0;
     double totalCpuMs = 0.0;
     std::optional<std::uint32_t> visibleCount;
     std::optional<std::uint32_t> drawCount;
+    std::uint32_t transparentInstanceCount = 0u;
+    std::uint32_t transparentDrawCount = 0u;
     bool overflowed = false;
 };
 
@@ -28,6 +31,9 @@ struct GpuFrameTimings {
     std::optional<double> geometryMs;
     std::optional<double> lightingMs;
     std::optional<double> skyboxMs;
+    std::optional<double> transparentMs;
+    std::optional<double> oitAccumMs;
+    std::optional<double> oitCompositeMs;
     std::optional<double> displayMs;
     std::optional<double> overlayMs;
     std::optional<double> totalGpuMs;

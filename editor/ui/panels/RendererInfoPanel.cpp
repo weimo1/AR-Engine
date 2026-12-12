@@ -47,6 +47,13 @@ void RendererInfoPanel::onDraw(
         if (input.cpuTimings.cullMs) {
             ImGui::Text("  CPU Cull: %.3f ms", *input.cpuTimings.cullMs);
         }
+        if (input.cpuTimings.transparentInstanceCount > 0u) {
+            ImGui::Text(
+                "  Transp:   %.3f ms (%u/%u visible)",
+                input.cpuTimings.transparentSortMs.value_or(0.0),
+                input.cpuTimings.transparentDrawCount,
+                input.cpuTimings.transparentInstanceCount);
+        }
         if (input.gpuTimings.available && input.gpuTimings.totalGpuMs) {
             ImGui::Text(
                 "GPU Total (#%llu): %.3f ms",
@@ -66,6 +73,17 @@ void RendererInfoPanel::onDraw(
             }
             if (input.gpuTimings.skyboxMs) {
                 ImGui::Text("  Skybox:   %.3f ms", *input.gpuTimings.skyboxMs);
+            }
+            if (input.gpuTimings.transparentMs) {
+                if (input.gpuTimings.oitAccumMs || input.gpuTimings.oitCompositeMs) {
+                    ImGui::Text(
+                        "  Transp:   %.3f ms (OIT %.3f + %.3f)",
+                        *input.gpuTimings.transparentMs,
+                        input.gpuTimings.oitAccumMs.value_or(0.0),
+                        input.gpuTimings.oitCompositeMs.value_or(0.0));
+                } else {
+                    ImGui::Text("  Transp:   %.3f ms", *input.gpuTimings.transparentMs);
+                }
             }
             if (input.gpuTimings.displayMs) {
                 ImGui::Text("  Display:  %.3f ms", *input.gpuTimings.displayMs);

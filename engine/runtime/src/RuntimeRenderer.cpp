@@ -206,6 +206,7 @@ struct RuntimeRenderer::Impl {
         std::vector<render::SceneDrawCommand> shadowCpuDraws;
         std::vector<render::SceneDrawCommand> shadowMaskCpuDraws;
         std::vector<render::TransparentDraw> transparentDraws;
+        std::optional<double> transparentSortMs;
         std::uint32_t transparentTotalCount = 0u;
         std::uint32_t transparentVisibleCount = 0u;
         std::optional<render::WorldFrame> worldFrame;
@@ -316,6 +317,7 @@ struct RuntimeRenderer::Impl {
         if (!transparentInstances.empty()) {
             const bool sortFarToNear =
                 (params.transparencyMode == render::TransparencyMode::SortedAlpha);
+            const auto sortStart = std::chrono::steady_clock::now();
             AR_PROFILE_SCOPE_N("Transparent.Sort");
             auto sorted = render::cullAndSortTransparentDraws(
                 transparentInstances,
@@ -324,10 +326,14 @@ struct RuntimeRenderer::Impl {
                 camData.view,
                 camData.viewProj,
                 sortFarToNear);
+            const auto sortEnd = std::chrono::steady_clock::now();
+            work.transparentSortMs =
+                std::chrono::duration<double, std::milli>(sortEnd - sortStart).count();
             work.transparentTotalCount = sorted.totalCount;
             work.transparentVisibleCount = sorted.visibleCount;
             work.transparentDraws = std::move(sorted.draws);
         } else {
+            work.transparentSortMs.reset();
             work.transparentTotalCount = 0u;
             work.transparentVisibleCount = 0u;
             work.transparentDraws.clear();
@@ -603,11 +609,14 @@ struct RuntimeRenderer::Impl {
         // recording/submission and swapchain present wait (recordSubmitStart .. cpuEnd).
         render::CpuFrameTimingInput cpuTiming{};
         cpuTiming.cullMs = work.cpuCullMs;
+        cpuTiming.transparentSortMs = work.transparentSortMs;
         cpuTiming.recordSubmitMs =
             std::chrono::duration<double, std::milli>(cpuEnd - recordSubmitStart).count();
         cpuTiming.totalCpuMs = std::chrono::duration<double, std::milli>(cpuEnd - cpuStart).count();
         cpuTiming.visibleCount = work.cpuVisibleCount;
         cpuTiming.drawCount = work.cpuDrawCount;
+        cpuTiming.transparentInstanceCount = work.transparentTotalCount;
+        cpuTiming.transparentDrawCount = work.transparentVisibleCount;
         cpuTiming.overflowed = work.cpuOverflowed;
         cpuTiming.scheduledGpuCountsReadback = work.scheduledGpuCounts;
         cpuTiming.indirectCapacity = indirectCapacity;

@@ -17,10 +17,13 @@ namespace ar::render {
 
 struct CpuFrameTimingInput {
     std::optional<double> cullMs{};
+    std::optional<double> transparentSortMs{};
     double recordSubmitMs = 0.0;
     double totalCpuMs = 0.0;
     std::optional<std::uint32_t> visibleCount{};
     std::optional<std::uint32_t> drawCount{};
+    std::uint32_t transparentInstanceCount = 0u;
+    std::uint32_t transparentDrawCount = 0u;
     bool overflowed = false;
     bool scheduledGpuCountsReadback = false;
     std::uint32_t indirectCapacity = 0u;
