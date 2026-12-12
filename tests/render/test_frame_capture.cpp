@@ -4,7 +4,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <limits>
+
 #include "render/FrameCapture.h"
+#include "rhi/CommandContext.h"
 #include "render/RenderPasses.h"
 
 namespace {
@@ -62,6 +65,25 @@ TEST_CASE("CaptureTicket default state and onSubmitted contract", "[render-frame
     capture.onSubmitted(ticket, ar::rhi::SyncPoint{});
     CHECK_FALSE(ticket.submitted);
     CHECK_FALSE(ticket.syncPoint.has_value());
+}
+
+TEST_CASE(
+    "CommandContext::computeDispatchGroupCount handles zero, multiples, odd extents, and "
+    "UINT32_MAX without overflow",
+    "[render-frame-capture]") {
+    using ar::rhi::CommandContext;
+    constexpr std::uint32_t kMax = (std::numeric_limits<std::uint32_t>::max)();
+    CHECK(CommandContext::computeDispatchGroupCount(0u, 8u) == 0u);
+    CHECK(CommandContext::computeDispatchGroupCount(16u, 0u) == 0u);
+    CHECK(CommandContext::computeDispatchGroupCount(0u, 0u) == 0u);
+    CHECK(CommandContext::computeDispatchGroupCount(1u, 1u) == 1u);
+    CHECK(CommandContext::computeDispatchGroupCount(1u, 8u) == 1u);
+    CHECK(CommandContext::computeDispatchGroupCount(8u, 8u) == 1u);
+    CHECK(CommandContext::computeDispatchGroupCount(17u, 8u) == 3u);
+    CHECK(CommandContext::computeDispatchGroupCount(9u, 8u) == 2u);
+    CHECK(CommandContext::computeDispatchGroupCount(kMax, 1u) == kMax);
+    CHECK(CommandContext::computeDispatchGroupCount(kMax, 8u) == (kMax / 8u) + 1u);
+    CHECK(CommandContext::computeDispatchGroupCount(kMax, kMax) == 1u);
 }
 
 } // namespace

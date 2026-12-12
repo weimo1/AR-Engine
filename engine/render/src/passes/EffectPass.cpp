@@ -18,10 +18,11 @@ FullscreenEffectPass::prepare(PassPrepareContext& ctx, std::optional<rhi::Format
                 core::ErrorStage::Validation,
                 std::string(name()) + "::prepare requires a valid output color format"});
     }
-    if (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid()) {
-        m_samplers = *ctx.sharedSamplers();
-    }
+    const SharedSamplerSlots candidateSamplers =
+        (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid()) ? *ctx.sharedSamplers()
+                                                                           : SharedSamplerSlots{};
     if (m_pipeline.valid() && m_preparedFormat == fmt) {
+        m_samplers = candidateSamplers;
         return {};
     }
 
@@ -37,14 +38,16 @@ FullscreenEffectPass::prepare(PassPrepareContext& ctx, std::optional<rhi::Format
     }
     m_pipeline = *pso;
     m_preparedFormat = fmt;
+    m_samplers = candidateSamplers;
     return {};
 }
 
 std::expected<void, core::Error> ComputeEffectPass::prepare(PassPrepareContext& ctx) {
-    if (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid()) {
-        m_samplers = *ctx.sharedSamplers();
-    }
+    const SharedSamplerSlots candidateSamplers =
+        (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid()) ? *ctx.sharedSamplers()
+                                                                           : SharedSamplerSlots{};
     if (m_pipeline.valid()) {
+        m_samplers = candidateSamplers;
         return {};
     }
 
@@ -61,6 +64,7 @@ std::expected<void, core::Error> ComputeEffectPass::prepare(PassPrepareContext& 
         return std::unexpected(std::move(pso.error()));
     }
     m_pipeline = *pso;
+    m_samplers = candidateSamplers;
     return {};
 }
 

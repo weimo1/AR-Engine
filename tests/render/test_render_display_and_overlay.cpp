@@ -1007,3 +1007,95 @@ TEST_CASE(
     }
     harness.closeAndCheckClean();
 }
+
+TEST_CASE(
+    "FxaaPass sampler ownership transitions cleanly across explicit, shared, release, and "
+    "standalone modes and ComputeContext rejects zero workgroup dimensions",
+    "[render-display-and-overlay-set-heap-parity]") {
+    auto harness =
+        P4bHarness::open("p03-p11-sampler-and-dispatch", rhi::BindingBackendPreference::Auto);
+    rhi::Device& dev = *harness.device;
+
+    render::PassPrepareContext prep(dev);
+    REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+    render::SharedSamplers sharedSamplers;
+    REQUIRE(sharedSamplers.prepare(prep).has_value());
+    render::PassPrepareContext sharedPrep = prep.withSharedSamplers(sharedSamplers.slots());
+
+    // Register an explicit standalone sampler A to test explicit -> shared -> release ->
+    // standalone.
+    auto explicitReg =
+        dev.binding().registerSampler(dev.samplers().preset(rhi::SamplerPreset::LinearClamp));
+    REQUIRE(explicitReg.has_value());
+    const std::uint32_t slotA = explicitReg->shaderIndex;
+    const std::uint32_t slotB = sharedSamplers.slots().linearClamp;
+    REQUIRE(slotA != 0u);
+    REQUIRE(slotB != 0u);
+    REQUIRE(slotA != slotB);
+
+    render::FxaaPass fxaa;
+    // 1. Explicit slot A.
+    REQUIRE(fxaa.prepare(prep, rhi::Format::Rgba8Unorm, slotA).has_value());
+    CHECK(fxaa.linearSamplerSlot() == slotA);
+
+    // 2. Switch to context-shared slot B: stale explicit override A must be cleared.
+    REQUIRE(fxaa.prepare(sharedPrep, rhi::Format::Rgba8Unorm).has_value());
+    CHECK(fxaa.linearSamplerSlot() == slotB);
+
+    // 3. Invalid prepare attempt (slot 0 or Undefined format) must preserve valid state B.
+    CHECK_FALSE(fxaa.prepare(sharedPrep, rhi::Format::Rgba8Unorm, 0u).has_value());
+    CHECK_FALSE(fxaa.prepare(sharedPrep, rhi::Format::Undefined).has_value());
+    CHECK(fxaa.isPrepared());
+    CHECK(fxaa.linearSamplerSlot() == slotB);
+
+    // 4. Release clears cached slots cleanly (and does not unregister borrowed A or B).
+    fxaa.release(dev.binding());
+    CHECK_FALSE(fxaa.isPrepared());
+    CHECK(fxaa.linearSamplerSlot() == 0u);
+    CHECK(dev.binding().resolve(explicitReg->handle).has_value());
+
+    // 5. Standalone mode C registers its own sampler, then switching back to shared B retires C.
+    REQUIRE(fxaa.prepare(prep, rhi::Format::Rgba8Unorm).has_value());
+    const std::uint32_t slotC = fxaa.linearSamplerSlot();
+    CHECK(slotC != 0u);
+    CHECK(slotC != slotA);
+    CHECK(slotC != slotB);
+
+    REQUIRE(fxaa.prepare(sharedPrep, rhi::Format::Rgba8Unorm).has_value());
+    CHECK(fxaa.linearSamplerSlot() == slotB);
+
+    // Double release is a safe no-op.
+    fxaa.release(dev.binding());
+    fxaa.release(dev.binding());
+
+    // P1.1: ComputeContext::dispatchThreads reports an error on zero workgroup size instead of
+    // dividing by zero.
+    {
+        auto cmdRes = dev.createCommandContext(rhi::QueueType::Graphics);
+        REQUIRE(cmdRes.has_value());
+        core::FrameLinearArena arena(64u * 1024u);
+        render::TransientBindingCache cache;
+        auto slot = dev.beginFrame();
+        REQUIRE(slot.has_value());
+        render::RenderGraph graph;
+        graph.reset(arena);
+        struct Empty {};
+        graph.addComputePass<Empty>(
+            "InvalidZeroGroupDispatch",
+            [](render::ComputePassBuilder& b, Empty&) { b.markSideEffect(); },
+            [](render::ComputeContext& ctx, const Empty&) {
+                ctx.dispatchThreads(17u, 9u, 1u, 0u, 8u, 1u);
+            });
+        REQUIRE(graph.compile().has_value());
+        const auto execRes = graph.executeAndSubmit(dev, **cmdRes, cache);
+        REQUIRE_FALSE(execRes.has_value());
+        CHECK(execRes.error().category == core::ErrorCategory::InvalidArguments);
+        dev.endFrame(rhi::SyncPoint{});
+        cache.clear(dev.binding());
+    }
+
+    dev.binding().unregister(explicitReg->handle);
+    sharedSamplers.release(dev.binding());
+    harness.closeAndCheckClean();
+}

@@ -11,32 +11,68 @@ std::expected<void, core::Error> FxaaPass::prepare(
     PassPrepareContext& ctx,
     rhi::Format outputFormat,
     std::optional<std::uint32_t> sharedLinearSamplerSlot) {
-    m_format = outputFormat;
-    if (sharedLinearSamplerSlot.has_value()) {
-        if (*sharedLinearSamplerSlot == 0u) {
-            return std::unexpected(
-                core::Error{
-                    core::ErrorCategory::InvalidArguments,
-                    core::ErrorStage::Validation,
-                    "FxaaPass shared sampler slot must be non-zero"});
-        }
-        if (m_ownedSampler.valid()) {
-            ctx.binding().unregister(m_ownedSampler);
-            m_ownedSampler = {};
-        }
-        m_samplerSlotOverride = *sharedLinearSamplerSlot;
-    } else if (
-        (ctx.sharedSamplers() == nullptr || !ctx.sharedSamplers()->valid()) &&
-        !m_ownedSampler.valid()) {
+    if (outputFormat == rhi::Format::Undefined) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "FxaaPass::prepare requires a valid output color format"});
+    }
+    if (sharedLinearSamplerSlot.has_value() && *sharedLinearSamplerSlot == 0u) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "FxaaPass shared sampler slot must be non-zero"});
+    }
+
+    // Build candidate sampler state first so mid-prepare failure preserves the prior valid state.
+    const bool useExplicit = sharedLinearSamplerSlot.has_value();
+    const bool useContextShared =
+        !useExplicit && ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid();
+
+    rhi::BindlessHandle newlyRegisteredOwned{};
+    std::uint32_t candidateOverride = 0u;
+    bool keepExistingOwned = false;
+
+    if (useExplicit) {
+        candidateOverride = *sharedLinearSamplerSlot;
+    } else if (useContextShared) {
+        candidateOverride = 0u;
+    } else if (m_ownedSampler.valid()) {
+        keepExistingOwned = true;
+        candidateOverride = m_samplerSlotOverride;
+    } else {
         auto reg =
             ctx.binding().registerSampler(ctx.samplers().preset(rhi::SamplerPreset::LinearClamp));
         if (!reg) {
             return std::unexpected(std::move(reg.error()));
         }
-        m_ownedSampler = reg->handle;
-        m_samplerSlotOverride = reg->shaderIndex;
+        newlyRegisteredOwned = reg->handle;
+        candidateOverride = reg->shaderIndex;
     }
-    return FullscreenEffectPass::prepare(ctx, outputFormat);
+
+    auto basePrepared = FullscreenEffectPass::prepare(ctx, outputFormat);
+    if (!basePrepared) {
+        if (newlyRegisteredOwned.valid()) {
+            ctx.binding().unregister(newlyRegisteredOwned);
+        }
+        return std::unexpected(std::move(basePrepared.error()));
+    }
+
+    // Commit: unregister superseded owned sampler only after base prepare succeeds.
+    if (!keepExistingOwned && m_ownedSampler.valid()) {
+        if (ctx.binding().resolve(m_ownedSampler).has_value()) {
+            ctx.binding().unregister(m_ownedSampler);
+        }
+        m_ownedSampler = {};
+    }
+    if (newlyRegisteredOwned.valid()) {
+        m_ownedSampler = newlyRegisteredOwned;
+    }
+    m_samplerSlotOverride = candidateOverride;
+    m_format = outputFormat;
+    return {};
 }
 
 namespace {

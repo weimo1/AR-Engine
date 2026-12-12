@@ -168,6 +168,16 @@ public:
         std::uint32_t maxDrawCount,
         std::uint32_t stride);
 
+    // Overflow-safe ceiling division for thread-to-workgroup dispatch conversion.
+    // Returns 0 when either threads or groupSize is 0.
+    [[nodiscard]] static constexpr std::uint32_t
+    computeDispatchGroupCount(std::uint32_t threads, std::uint32_t groupSize) noexcept {
+        if (threads == 0u || groupSize == 0u) {
+            return 0u;
+        }
+        return (threads / groupSize) + ((threads % groupSize) != 0u ? 1u : 0u);
+    }
+
     void dispatch(
         std::uint32_t groupCountX, std::uint32_t groupCountY = 1u, std::uint32_t groupCountZ = 1u);
     void dispatchThreads(

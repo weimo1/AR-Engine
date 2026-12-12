@@ -324,9 +324,9 @@ public:
         std::uint32_t groupSizeX,
         std::uint32_t groupSizeY,
         const TPush& push) {
-        const std::uint32_t gx = (width + groupSizeX - 1u) / groupSizeX;
-        const std::uint32_t gy = (height + groupSizeY - 1u) / groupSizeY;
-        dispatch(gx, gy, 1u, push);
+        m_ctx.bindPipeline(m_pso);
+        m_ctx.pushConstants(push);
+        m_ctx.dispatchThreads(width, height, 1u, groupSizeX, groupSizeY, 1u);
     }
 
 private:

@@ -808,12 +808,13 @@ void CommandContext::dispatchThreads(
     AR_ASSERT(
         groupSizeX > 0u && groupSizeY > 0u && groupSizeZ > 0u,
         "dispatchThreads requires positive workgroup dimensions");
-    if (width == 0u || height == 0u || depth == 0u) {
+    if (groupSizeX == 0u || groupSizeY == 0u || groupSizeZ == 0u || width == 0u || height == 0u ||
+        depth == 0u) {
         return;
     }
-    const std::uint32_t gx = (width + groupSizeX - 1u) / groupSizeX;
-    const std::uint32_t gy = (height + groupSizeY - 1u) / groupSizeY;
-    const std::uint32_t gz = (depth + groupSizeZ - 1u) / groupSizeZ;
+    const std::uint32_t gx = computeDispatchGroupCount(width, groupSizeX);
+    const std::uint32_t gy = computeDispatchGroupCount(height, groupSizeY);
+    const std::uint32_t gz = computeDispatchGroupCount(depth, groupSizeZ);
     dispatch(gx, gy, gz);
 }
 

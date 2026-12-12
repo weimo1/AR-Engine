@@ -629,9 +629,19 @@ void ComputeContext::dispatchThreads(
     std::uint32_t groupSizeX,
     std::uint32_t groupSizeY,
     std::uint32_t groupSizeZ) {
-    if (!m_exec->recordError.has_value()) {
-        m_exec->cmd->dispatchThreads(width, height, depth, groupSizeX, groupSizeY, groupSizeZ);
+    if (m_exec->recordError.has_value()) {
+        return;
     }
+    if (groupSizeX == 0u || groupSizeY == 0u || groupSizeZ == 0u) {
+        m_exec->failRecord(
+            core::ErrorCategory::InvalidArguments,
+            "ComputeContext::dispatchThreads requires positive workgroup dimensions");
+        return;
+    }
+    if (width == 0u || height == 0u || depth == 0u) {
+        return;
+    }
+    m_exec->cmd->dispatchThreads(width, height, depth, groupSizeX, groupSizeY, groupSizeZ);
 }
 
 void ComputeContext::dispatchIndirect(RgIndirectBuffer buffer, std::uint64_t offset) {

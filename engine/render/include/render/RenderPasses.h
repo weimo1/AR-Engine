@@ -131,6 +131,9 @@ public:
     [[nodiscard]] bool isPrepared() const noexcept {
         return prepared();
     }
+    [[nodiscard]] std::uint32_t linearSamplerSlot() const noexcept {
+        return m_samplerSlotOverride != 0u ? m_samplerSlotOverride : preparedSamplers().linearClamp;
+    }
 
 private:
     rhi::Format m_format = rhi::Format::Undefined;
