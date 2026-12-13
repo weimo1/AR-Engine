@@ -73,8 +73,30 @@ bool isSrgbFormat(rhi::Format format) noexcept {
     return format == rhi::Format::Rgba8Srgb || format == rhi::Format::Bgra8Srgb;
 }
 
-render::DebugViewMode toRenderDebugView(rhi::DebugViewMode mode) noexcept {
-    return static_cast<render::DebugViewMode>(static_cast<std::uint32_t>(mode));
+std::expected<render::DebugViewMode, core::Error>
+toRenderDebugView(rhi::DebugViewMode mode) noexcept {
+    switch (mode) {
+    case rhi::DebugViewMode::Final:
+        return render::DebugViewMode::Final;
+    case rhi::DebugViewMode::BaseColor:
+        return render::DebugViewMode::BaseColor;
+    case rhi::DebugViewMode::ViewNormal:
+        return render::DebugViewMode::ViewNormal;
+    case rhi::DebugViewMode::MetallicRoughness:
+        return render::DebugViewMode::MetallicRoughness;
+    case rhi::DebugViewMode::MainDepth:
+        return render::DebugViewMode::MainDepth;
+    case rhi::DebugViewMode::ShadowDepth:
+        return render::DebugViewMode::ShadowDepth;
+    case rhi::DebugViewMode::Emissive:
+        return render::DebugViewMode::Emissive;
+    case rhi::DebugViewMode::AmbientOcclusion:
+        return render::DebugViewMode::AmbientOcclusion;
+    }
+    return std::unexpected(makeError(
+        core::ErrorCategory::InvalidArguments,
+        core::ErrorStage::Validation,
+        "unknown DebugViewMode value"));
 }
 
 std::filesystem::path resolveShaderDirectory(const std::filesystem::path& configured) {
@@ -305,7 +327,11 @@ struct RuntimeRenderer::Impl {
             view.config.exposureEV = params.exposureEV;
             view.config.postProcess = params.postProcess;
             view.config.transparencyMode = params.transparencyMode;
-            view.config.debugView = toRenderDebugView(params.debugView);
+            const auto debugView = toRenderDebugView(params.debugView);
+            if (!debugView) {
+                return std::unexpected(debugView.error());
+            }
+            view.config.debugView = *debugView;
 
             auto out = render::appendSceneView(*renderer, *device, view, work.viewWork);
             if (!out) {
@@ -377,7 +403,11 @@ struct RuntimeRenderer::Impl {
             view.config.exposureEV = params.exposureEV;
             view.config.postProcess = params.postProcess;
             view.config.transparencyMode = params.transparencyMode;
-            view.config.debugView = toRenderDebugView(params.debugView);
+            const auto debugView = toRenderDebugView(params.debugView);
+            if (!debugView) {
+                return std::unexpected(debugView.error());
+            }
+            view.config.debugView = *debugView;
 
             auto out = render::appendSceneView(
                 *renderer, *device, view, work.viewWork, std::move(*overlayInputs));

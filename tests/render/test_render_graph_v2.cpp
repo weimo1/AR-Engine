@@ -6484,3 +6484,93 @@ TEST_CASE(
     bindings.clear(device.binding());
     harness.closeAndVerifyClean();
 }
+
+TEST_CASE(
+    "SharedSamplers tracks bindingEpoch across rebuilds and FXAA/Bloom reject stale epochs",
+    "[render-graph-gpu-exec-and-rollback]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "samplers-epoch-heap"
+                                                           : "samplers-epoch-set",
+            backend);
+        auto& device = *harness.device;
+        render::PassPrepareContext baseCtx(device);
+        REQUIRE(baseCtx.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers shared;
+        REQUIRE(shared.prepare(baseCtx).has_value());
+        REQUIRE(shared.valid());
+        const std::uint64_t epoch1 = shared.bindingEpoch();
+        REQUIRE(epoch1 != 0u);
+        const render::SharedSamplerSlots slots1 = shared.slots();
+
+        // Repeated prepare is idempotent: preserves slots and epoch without duplicate registration.
+        REQUIRE(shared.prepare(baseCtx).has_value());
+        CHECK(shared.bindingEpoch() == epoch1);
+        CHECK(shared.slots().linearClamp == slots1.linearClamp);
+
+        render::PassPrepareContext sharedCtx1 = baseCtx.withSharedSamplers(shared.slots());
+        render::FxaaPass fxaa;
+        render::BloomPass bloom;
+        REQUIRE(fxaa.prepare(sharedCtx1, rhi::Format::Rgba8Unorm).has_value());
+        REQUIRE(bloom.prepare(sharedCtx1).has_value());
+
+        // Rebuild shared samplers -> strictly newer bindingEpoch; repeated release is idempotent.
+        shared.release(device.binding());
+        shared.release(device.binding());
+        CHECK_FALSE(shared.valid());
+        CHECK(shared.bindingEpoch() == 0u);
+        REQUIRE(shared.prepare(baseCtx).has_value());
+        const std::uint64_t epoch2 = shared.bindingEpoch();
+        CHECK(epoch2 > epoch1);
+
+        // Using epoch2 blackboard against passes still prepared on epoch1 must fail cleanly
+        // without mutating blackboard outputs.
+        core::FrameLinearArena arena(64u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        graph.reset(arena);
+        render::RgTextureDesc hdrDesc{};
+        hdrDesc.width = 16u;
+        hdrDesc.height = 16u;
+        hdrDesc.format = rhi::Format::Rgba16Float;
+        render::RgTextureDesc ldrDesc{};
+        ldrDesc.width = 16u;
+        ldrDesc.height = 16u;
+        ldrDesc.format = rhi::Format::Rgba8Unorm;
+
+        render::FrameBlackboard staleBb{};
+        staleBb.samplers = shared.slots(); // epoch2 != epoch1
+        staleBb.post.hdrSceneColor = graph.createTexture("EpochHdr", hdrDesc);
+        staleBb.post.ldrTonemapped = graph.createTexture("EpochLdr", ldrDesc);
+        const render::RgTexture fxaaTarget = graph.createTexture("EpochOut", ldrDesc);
+
+        render::PostProcessSettings pp{};
+        pp.bloomEnabled = true;
+        pp.bloomIntensity = 0.5F;
+        const auto bloomRejected = bloom.addToGraph(graph, staleBb, pp);
+        REQUIRE_FALSE(bloomRejected.has_value());
+        CHECK(bloomRejected.error().category == core::ErrorCategory::InvalidState);
+        CHECK_FALSE(staleBb.post.bloom.valid());
+
+        const render::RgTexture ldrBefore = staleBb.post.ldrTonemapped;
+        const auto fxaaRejected = fxaa.addToGraph(graph, staleBb, fxaaTarget);
+        REQUIRE_FALSE(fxaaRejected.has_value());
+        CHECK(fxaaRejected.error().category == core::ErrorCategory::InvalidState);
+        CHECK(staleBb.post.ldrTonemapped == ldrBefore);
+
+        // Re-preparing passes against epoch2 restores normal registration.
+        render::PassPrepareContext sharedCtx2 = baseCtx.withSharedSamplers(shared.slots());
+        REQUIRE(fxaa.prepare(sharedCtx2, rhi::Format::Rgba8Unorm).has_value());
+        REQUIRE(bloom.prepare(sharedCtx2).has_value());
+        REQUIRE(bloom.addToGraph(graph, staleBb, pp).has_value());
+        CHECK(staleBb.post.bloom.valid());
+        REQUIRE(fxaa.addToGraph(graph, staleBb, fxaaTarget).has_value());
+
+        graph.clear();
+        bloom.release(device.binding());
+        fxaa.release(device.binding());
+        shared.release(device.binding());
+        harness.closeAndVerifyClean();
+    }
+}

@@ -76,6 +76,7 @@ private:
     rhi::PipelineHandle m_upPipeline{};
     rhi::BindlessHandle m_linearSamplerBinding{};
     std::uint32_t m_linearSamplerSlot = 0u;
+    std::uint64_t m_bindingEpoch = 0u;
 };
 
 struct FxaaSettings {

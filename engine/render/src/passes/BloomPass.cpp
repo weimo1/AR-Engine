@@ -23,11 +23,10 @@ BloomPass::computeMipCount(rhi::Extent2D hdrExtent, std::uint32_t requestedMips)
 
 std::expected<void, core::Error>
 BloomPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedLinearSamplerSlot) {
-    if (!sharedLinearSamplerSlot.has_value() && ctx.sharedSamplers() != nullptr &&
-        ctx.sharedSamplers()->valid()) {
-        sharedLinearSamplerSlot = ctx.sharedSamplers()->linearClamp;
-    }
-    if (sharedLinearSamplerSlot.has_value() && *sharedLinearSamplerSlot == 0u) {
+    const bool useExplicit = sharedLinearSamplerSlot.has_value();
+    const bool useContextShared =
+        !useExplicit && ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid();
+    if (useExplicit && *sharedLinearSamplerSlot == 0u) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidArguments,
@@ -35,13 +34,20 @@ BloomPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedL
                 "BloomPass shared sampler slot must be non-zero"});
     }
 
-    if (sharedLinearSamplerSlot.has_value()) {
-        if (m_linearSamplerBinding.valid()) {
-            ctx.binding().unregister(m_linearSamplerBinding);
-            m_linearSamplerBinding = {};
-        }
-        m_linearSamplerSlot = *sharedLinearSamplerSlot;
-    } else if (!m_linearSamplerBinding.valid()) {
+    rhi::BindlessHandle newlyRegisteredOwned{};
+    std::uint32_t candidateSlot = 0u;
+    std::uint64_t candidateEpoch = 0u;
+    bool keepExistingOwned = false;
+
+    if (useExplicit) {
+        candidateSlot = *sharedLinearSamplerSlot;
+    } else if (useContextShared) {
+        candidateSlot = ctx.sharedSamplers()->linearClamp;
+        candidateEpoch = ctx.sharedSamplers()->bindingEpoch;
+    } else if (m_linearSamplerBinding.valid()) {
+        keepExistingOwned = true;
+        candidateSlot = m_linearSamplerSlot;
+    } else {
         const rhi::SamplerHandle linearSampler =
             ctx.samplers().preset(rhi::SamplerPreset::LinearClamp);
         if (!linearSampler.valid()) {
@@ -55,40 +61,59 @@ BloomPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedL
         if (!reg) {
             return std::unexpected(std::move(reg.error()));
         }
-        m_linearSamplerBinding = reg->handle;
-        m_linearSamplerSlot = reg->shaderIndex;
+        newlyRegisteredOwned = reg->handle;
+        candidateSlot = reg->shaderIndex;
     }
 
-    if (m_downPipeline.valid() && m_upPipeline.valid()) {
-        return {};
+    rhi::PipelineHandle candidateDown = m_downPipeline;
+    rhi::PipelineHandle candidateUp = m_upPipeline;
+    if (!candidateDown.valid() || !candidateUp.valid()) {
+        auto downPso = prepareFullscreenPipeline(
+            ctx,
+            FullscreenPipelineDesc{"render_bloom.frag", rhi::Format::Rgba16Float, {}, "BloomDownPSO"});
+        if (!downPso) {
+            if (newlyRegisteredOwned.valid()) {
+                ctx.binding().unregister(newlyRegisteredOwned);
+            }
+            return std::unexpected(std::move(downPso.error()));
+        }
+
+        rhi::BlendState additive{};
+        additive.enable = true;
+        additive.srcColor = rhi::BlendFactor::One;
+        additive.dstColor = rhi::BlendFactor::One;
+        additive.colorOp = rhi::BlendOp::Add;
+        additive.srcAlpha = rhi::BlendFactor::One;
+        additive.dstAlpha = rhi::BlendFactor::One;
+        additive.alphaOp = rhi::BlendOp::Add;
+
+        auto upPso = prepareFullscreenPipeline(
+            ctx,
+            FullscreenPipelineDesc{
+                "render_bloom.frag", rhi::Format::Rgba16Float, additive, "BloomUpPSO"});
+        if (!upPso) {
+            if (newlyRegisteredOwned.valid()) {
+                ctx.binding().unregister(newlyRegisteredOwned);
+            }
+            return std::unexpected(std::move(upPso.error()));
+        }
+        candidateDown = *downPso;
+        candidateUp = *upPso;
     }
 
-    auto downPso = prepareFullscreenPipeline(
-        ctx,
-        FullscreenPipelineDesc{"render_bloom.frag", rhi::Format::Rgba16Float, {}, "BloomDownPSO"});
-    if (!downPso) {
-        return std::unexpected(std::move(downPso.error()));
+    if (!keepExistingOwned && m_linearSamplerBinding.valid()) {
+        if (ctx.binding().resolve(m_linearSamplerBinding).has_value()) {
+            ctx.binding().unregister(m_linearSamplerBinding);
+        }
+        m_linearSamplerBinding = {};
     }
-
-    rhi::BlendState additive{};
-    additive.enable = true;
-    additive.srcColor = rhi::BlendFactor::One;
-    additive.dstColor = rhi::BlendFactor::One;
-    additive.colorOp = rhi::BlendOp::Add;
-    additive.srcAlpha = rhi::BlendFactor::One;
-    additive.dstAlpha = rhi::BlendFactor::One;
-    additive.alphaOp = rhi::BlendOp::Add;
-
-    auto upPso = prepareFullscreenPipeline(
-        ctx,
-        FullscreenPipelineDesc{
-            "render_bloom.frag", rhi::Format::Rgba16Float, additive, "BloomUpPSO"});
-    if (!upPso) {
-        return std::unexpected(std::move(upPso.error()));
+    if (newlyRegisteredOwned.valid()) {
+        m_linearSamplerBinding = newlyRegisteredOwned;
     }
-
-    m_downPipeline = *downPso;
-    m_upPipeline = *upPso;
+    m_linearSamplerSlot = candidateSlot;
+    m_bindingEpoch = candidateEpoch;
+    m_downPipeline = candidateDown;
+    m_upPipeline = candidateUp;
     return {};
 }
 
@@ -224,11 +249,24 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
             }));
     }
 
+    if (graph.hasSetupError()) {
+        return std::unexpected(*graph.setupError());
+    }
     return BloomPassOutputs{bloomTex, mipCount};
 }
 
 std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
     RenderGraph& graph, FrameBlackboard& bb, const PostProcessSettings& settings) const {
+    if (m_bindingEpoch != 0u && bb.samplers.bindingEpoch != 0u &&
+        bb.samplers.bindingEpoch != m_bindingEpoch) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "BloomPass rejected stale SharedSamplerSlots bindingEpoch " +
+                    std::to_string(bb.samplers.bindingEpoch) + " (expected " +
+                    std::to_string(m_bindingEpoch) + ")"});
+    }
     auto out = addToGraph(graph, bb.post.hdrSceneColor, settings);
     if (out) {
         bb.post.bloom = out->bloom;
@@ -244,6 +282,7 @@ void BloomPass::release(rhi::BindingSystem& binding) noexcept {
         m_linearSamplerBinding = {};
     }
     m_linearSamplerSlot = 0u;
+    m_bindingEpoch = 0u;
     m_downPipeline = {};
     m_upPipeline = {};
 }

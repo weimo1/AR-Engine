@@ -1,4 +1,7 @@
 #include <array>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <type_traits>
 #include <catch2/catch_test_macros.hpp>
 #include "render/ScenePasses.h"
@@ -390,4 +393,72 @@ TEST_CASE(
     CHECK(graphA.compile().has_value());
     graphA.clear();
     graphB.clear();
+}
+
+TEST_CASE(
+    "Source include boundaries keep RHI and Render strictly unidirectional",
+    "[render-gbuffer-input-validation]") {
+    namespace fs = std::filesystem;
+    const fs::path repoRoot = fs::path(__FILE__).parent_path().parent_path().parent_path();
+    const fs::path rhiDir = repoRoot / "engine" / "rhi";
+    const fs::path renderDir = repoRoot / "engine" / "render";
+    REQUIRE(fs::is_directory(rhiDir));
+    REQUIRE(fs::is_directory(renderDir));
+
+    auto scanForbiddenIncludes =
+        [](const fs::path& root, const std::vector<std::string_view>& forbiddenPrefixes) {
+            std::vector<std::string> violations;
+            for (const auto& entry : fs::recursive_directory_iterator(root)) {
+                if (!entry.is_regular_file()) {
+                    continue;
+                }
+                const auto ext = entry.path().extension().string();
+                if (ext != ".h" && ext != ".hpp" && ext != ".cpp") {
+                    continue;
+                }
+                std::ifstream in(entry.path());
+                REQUIRE(in.is_open());
+                std::string line;
+                std::size_t lineNo = 0u;
+                while (std::getline(in, line)) {
+                    ++lineNo;
+                    const std::size_t first = line.find_first_not_of(" \t");
+                    if (first == std::string::npos || line.compare(first, 8u, "#include") != 0) {
+                        continue;
+                    }
+                    const std::size_t openPos = line.find_first_of("\"<", first + 8u);
+                    if (openPos == std::string::npos) {
+                        continue;
+                    }
+                    const char closeCh = (line[openPos] == '"') ? '"' : '>';
+                    const std::size_t closePos = line.find(closeCh, openPos + 1u);
+                    if (closePos == std::string::npos) {
+                        continue;
+                    }
+                    const std::string_view target(
+                        line.data() + openPos + 1u, closePos - openPos - 1u);
+                    for (const auto prefix : forbiddenPrefixes) {
+                        if (target.starts_with(prefix) || target == prefix) {
+                            violations.push_back(
+                                entry.path().generic_string() + ":" + std::to_string(lineNo) +
+                                " includes forbidden '" + std::string(target) + "'");
+                        }
+                    }
+                }
+            }
+            return violations;
+        };
+
+    // RHI must never include render, scene, runtime, editor, or ImGui headers.
+    const auto rhiViolations = scanForbiddenIncludes(
+        rhiDir, {"render/", "scene/", "runtime/", "editor/", "imgui", "ImGuizmo"});
+    INFO((rhiViolations.empty() ? std::string("clean") : rhiViolations.front()));
+    CHECK(rhiViolations.empty());
+
+    // Render must never include Vulkan/volk headers or upper layers (scene/runtime/editor/ImGui).
+    const auto renderViolations = scanForbiddenIncludes(
+        renderDir,
+        {"vulkan/", "volk", "vk_mem_alloc", "scene/", "runtime/", "editor/", "imgui", "ImGuizmo"});
+    INFO((renderViolations.empty() ? std::string("clean") : renderViolations.front()));
+    CHECK(renderViolations.empty());
 }

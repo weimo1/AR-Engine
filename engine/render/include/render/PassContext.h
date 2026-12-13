@@ -38,6 +38,7 @@ struct SharedSamplerSlots {
     std::uint32_t linearClamp = 0u;
     std::uint32_t linearMipClamp = 0u;
     std::uint32_t shadowComparison = 0u;
+    std::uint64_t bindingEpoch = 0u;
 
     [[nodiscard]] constexpr bool valid() const noexcept {
         return pointRepeat != 0u && linearClamp != 0u && linearMipClamp != 0u &&
@@ -61,6 +62,9 @@ public:
     }
     [[nodiscard]] bool valid() const noexcept {
         return m_slots.valid();
+    }
+    [[nodiscard]] std::uint64_t bindingEpoch() const noexcept {
+        return m_slots.bindingEpoch;
     }
 
 private:

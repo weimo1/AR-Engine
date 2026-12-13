@@ -1,8 +1,22 @@
 #include "render/PassContext.h"
 
 #include <array>
+#include <atomic>
 
 namespace ar::render {
+namespace {
+
+std::atomic<std::uint64_t> g_nextSharedSamplerEpoch{1u};
+
+[[nodiscard]] std::uint64_t allocateSharedSamplerEpoch() noexcept {
+    std::uint64_t epoch = g_nextSharedSamplerEpoch.fetch_add(1u, std::memory_order_relaxed);
+    if (epoch == 0u) {
+        epoch = g_nextSharedSamplerEpoch.fetch_add(1u, std::memory_order_relaxed);
+    }
+    return epoch;
+}
+
+} // namespace
 
 std::expected<void, core::Error> SharedSamplers::prepare(PassPrepareContext& ctx) {
     if (m_slots.valid()) {
@@ -75,6 +89,7 @@ std::expected<void, core::Error> SharedSamplers::prepare(PassPrepareContext& ctx
     m_linearClamp = staged.m_linearClamp;
     m_linearMipClamp = staged.m_linearMipClamp;
     m_shadowComparison = staged.m_shadowComparison;
+    staged.m_slots.bindingEpoch = allocateSharedSamplerEpoch();
     m_slots = staged.m_slots;
     return {};
 }
