@@ -300,7 +300,8 @@ private:
 struct OitAccumInputs {
     RgTexture depth{};
     SceneGeometryInputs geometry{};
-    // Borrows immutable visible Blend draw commands until graph execution finishes (unsorted).
+    // Synchronously frozen into RenderGraph frame arena during addToGraph(); callers may mutate or
+    // destroy their backing container immediately after addToGraph() returns.
     std::span<const TransparentDraw> draws{};
     RgBuffer light{};
     RgBuffer localLights{};

@@ -6574,3 +6574,345 @@ TEST_CASE(
         harness.closeAndVerifyClean();
     }
 }
+
+TEST_CASE(
+    "TransparentForward and OitAccumulation share TransparentBindings validation boundaries",
+    "[render-graph-gpu-exec-and-rollback]") {
+    auto harness = RgGpuHarness::open(
+        "transparent-bindings-validation", rhi::BindingBackendPreference::Auto);
+    auto& device = *harness.device;
+    render::PassPrepareContext baseCtx(device);
+    REQUIRE(baseCtx.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+    render::SharedSamplers shared;
+    REQUIRE(shared.prepare(baseCtx).has_value());
+    render::PassPrepareContext sharedCtx = baseCtx.withSharedSamplers(shared.slots());
+
+    render::TransparentForwardPass sortedPass;
+    REQUIRE(sortedPass.prepare(sharedCtx).has_value());
+
+    render::OitAccumulationPass oitPass;
+    const bool oitSupported = render::evaluateOitSupport(device.caps()).supported;
+    if (oitSupported) {
+        REQUIRE(oitPass.prepare(sharedCtx).has_value());
+    }
+
+    core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+    render::RenderGraph graph;
+
+    auto buildBaseline = [&]() {
+        arena.reset();
+        graph.reset(arena);
+
+        render::RgTextureDesc hdrDesc{};
+        hdrDesc.width = 16u;
+        hdrDesc.height = 16u;
+        hdrDesc.format = rhi::Format::Rgba16Float;
+
+        render::RgTextureDesc depthDesc{};
+        depthDesc.width = 16u;
+        depthDesc.height = 16u;
+        depthDesc.format = rhi::Format::D32Sfloat;
+
+        render::RgTextureDesc cubeDesc{};
+        cubeDesc.type = rhi::ImageType::ImageCube;
+        cubeDesc.width = 8u;
+        cubeDesc.height = 8u;
+        cubeDesc.arrayLayers = 6u;
+        cubeDesc.format = rhi::Format::Rgba16Float;
+
+        render::RgTextureDesc lutDesc{};
+        lutDesc.width = 8u;
+        lutDesc.height = 8u;
+        lutDesc.format = rhi::Format::Rg16Float;
+
+        render::TransparentForwardInputs base{};
+        base.hdr = graph.createTexture("BaseHdr", hdrDesc);
+        base.depth = graph.createTexture("BaseDepth", depthDesc);
+        base.geometry.vertices =
+            graph.createBuffer("Verts", render::RgBufferDesc{3u * sizeof(render::PackedStaticVertex)});
+        base.geometry.indices =
+            graph.createBuffer("Idxs", render::RgBufferDesc{3u * sizeof(std::uint32_t)});
+        base.geometry.instances =
+            graph.createBuffer("Insts", render::RgBufferDesc{3u * sizeof(gpu::InstanceGpu)});
+        base.geometry.materials =
+            graph.createBuffer("Mats", render::RgBufferDesc{3u * sizeof(gpu::MaterialGpu)});
+        base.geometry.frame = graph.createBuffer("Frame", render::RgBufferDesc{sizeof(gpu::FrameGpu)});
+        base.geometry.materialTextures =
+            graph.importBindlessGroup("MatTextures", device.images(), {});
+        base.geometry.vertexCount = 3u;
+        base.geometry.indexCount = 3u;
+        base.geometry.instanceCount = 3u;
+        base.geometry.materialCount = 3u;
+        base.light = graph.createBuffer("Light", render::RgBufferDesc{sizeof(gpu::LightGpu)});
+        base.localLights = graph.createBuffer(
+            "LocalLights",
+            render::RgBufferDesc{std::uint64_t{gpu::kMaxLocalLights} * sizeof(gpu::LocalLightGpu)});
+        base.shadow = graph.createTexture("Shadow", depthDesc);
+        base.environment = render::LightingEnvironmentInputs{
+            graph.createTexture("Irradiance", cubeDesc),
+            graph.createTexture("Specular", cubeDesc),
+            graph.createTexture("BrdfLut", lutDesc),
+            0.25F};
+        return base;
+    };
+
+    const std::array<render::TransparentDraw, 3> mixedDraws{{
+        {render::SceneDrawCommand{3u, 1u, 0u, 0, 0u}, 0u, 3.0F, render::TransparentPipelineKind::SingleSidedCcw},
+        {render::SceneDrawCommand{3u, 1u, 0u, 0, 1u}, 1u, 2.0F, render::TransparentPipelineKind::SingleSidedCw},
+        {render::SceneDrawCommand{3u, 1u, 0u, 0, 2u}, 2u, 1.0F, render::TransparentPipelineKind::DoubleSided},
+    }};
+
+    auto makeOitInputs = [](const render::TransparentForwardInputs& src) {
+        render::OitAccumInputs out{};
+        out.depth = src.depth;
+        out.geometry = src.geometry;
+        out.draws = src.sortedDraws;
+        out.light = src.light;
+        out.localLights = src.localLights;
+        out.localLightCount = src.localLightCount;
+        out.shadow = src.shadow;
+        out.environment = src.environment;
+        out.receiverDepthBias = src.receiverDepthBias;
+        out.pcfRadiusTexels = src.pcfRadiusTexels;
+        return out;
+    };
+
+    // 1. Empty draw list skips pass registration cleanly (OIT creates no transient targets).
+    {
+        auto in = buildBaseline();
+        in.sortedDraws = {};
+        auto sortedRes = sortedPass.addToGraph(graph, in);
+        REQUIRE(sortedRes.has_value());
+        CHECK(*sortedRes == in.hdr);
+        if (oitSupported) {
+            auto oitRes = oitPass.addToGraph(graph, makeOitInputs(in));
+            REQUIRE(oitRes.has_value());
+            CHECK_FALSE(oitRes->accum.valid());
+            CHECK_FALSE(oitRes->revealage.valid());
+        }
+    }
+
+    // 2. Valid boundary combinations: 0 local lights, max local lights, shadow/IBL absent, mixed double-sided.
+    for (int variant = 0; variant < 4; ++variant) {
+        auto in = buildBaseline();
+        in.sortedDraws = mixedDraws;
+        if (variant == 0) {
+            in.localLightCount = 0u;
+            in.localLights = {};
+        } else if (variant == 1) {
+            in.localLightCount = gpu::kMaxLocalLights;
+        } else if (variant == 2) {
+            in.shadow = std::nullopt;
+            in.environment = std::nullopt;
+        } else {
+            in.shadow = std::nullopt;
+        }
+        REQUIRE(sortedPass.addToGraph(graph, in).has_value());
+        if (oitSupported) {
+            auto oitRes = oitPass.addToGraph(graph, makeOitInputs(in));
+            REQUIRE(oitRes.has_value());
+            CHECK(oitRes->accum.valid());
+            CHECK(oitRes->revealage.valid());
+        }
+    }
+
+    // 3. Invalid inputs must be rejected by both Sorted and OIT via shared validateTransparent().
+    auto checkBothReject = [&](auto&& mutator) {
+        auto in = buildBaseline();
+        in.sortedDraws = mixedDraws;
+        mutator(in);
+        CHECK_FALSE(sortedPass.addToGraph(graph, in).has_value());
+        if (oitSupported) {
+            CHECK_FALSE(oitPass.addToGraph(graph, makeOitInputs(in)).has_value());
+        }
+    };
+
+    checkBothReject([](auto& in) { in.localLightCount = gpu::kMaxLocalLights + 1u; });
+    checkBothReject([&](auto& in) {
+        in.localLightCount = 2u;
+        in.localLights = graph.createBuffer("TinyLights", render::RgBufferDesc{sizeof(gpu::LocalLightGpu)});
+    });
+    checkBothReject([](auto& in) { in.shadow = in.hdr; }); // non-D32Sfloat shadow
+    checkBothReject([](auto& in) { in.environment->irradiance = in.hdr; }); // non-cube IBL
+    checkBothReject([](auto& in) { in.environment->brdf = in.depth; }); // depth format LUT
+    checkBothReject([](auto& in) {
+        in.environment->rotationRadians = std::numeric_limits<float>::quiet_NaN();
+    });
+    checkBothReject([](auto& in) { in.receiverDepthBias = -0.01F; });
+    checkBothReject([](auto& in) { in.pcfRadiusTexels = std::numeric_limits<float>::infinity(); });
+
+    const std::array<render::TransparentDraw, 1> outOfRangeIndex{{
+        {render::SceneDrawCommand{4u, 1u, 0u, 0, 0u}, 0u, 1.0F, render::TransparentPipelineKind::DoubleSided},
+    }};
+    checkBothReject([&](auto& in) { in.sortedDraws = outOfRangeIndex; });
+
+    const std::array<render::TransparentDraw, 1> outOfRangeInstance{{
+        {render::SceneDrawCommand{3u, 1u, 0u, 0, 3u}, 0u, 1.0F, render::TransparentPipelineKind::SingleSidedCcw},
+    }};
+    checkBothReject([&](auto& in) { in.sortedDraws = outOfRangeInstance; });
+
+    graph.clear();
+    if (oitSupported) {
+        oitPass.release(device.binding());
+    }
+    sortedPass.release(device.binding());
+    shared.release(device.binding());
+    harness.closeAndVerifyClean();
+}
+
+TEST_CASE(
+    "Single FullscreenEffectPass instance supports two distinct same-frame registrations without "
+    "overwriting PassData or mutating blackboard on failure",
+    "[render-graph-gpu-exec-and-rollback]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "shaderlab-multi-heap"
+                                                           : "shaderlab-multi-set",
+            backend);
+        auto& device = *harness.device;
+        render::PassPrepareContext baseCtx(device);
+        REQUIRE(baseCtx.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers shared;
+        REQUIRE(shared.prepare(baseCtx).has_value());
+        render::PassPrepareContext sharedCtx = baseCtx.withSharedSamplers(shared.slots());
+
+        render::ShaderLabPass labPass;
+        REQUIRE(labPass.prepare(sharedCtx).has_value());
+
+        constexpr std::uint32_t kWidth = 4u;
+        constexpr std::uint32_t kHeight = 4u;
+        constexpr std::size_t kPixelCount = kWidth * kHeight;
+        constexpr std::size_t kByteSize = kPixelCount * 4u * sizeof(std::uint16_t);
+
+        auto rbA = device.buffers().create(
+            {kByteSize, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        auto rbB = device.buffers().create(
+            {kByteSize, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(rbA);
+        REQUIRE(rbB);
+
+        core::FrameLinearArena arena(128u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto command = device.createCommandContext();
+        REQUIRE(command);
+
+        REQUIRE(device.beginFrame());
+        arena.reset();
+        graph.reset(arena);
+
+        render::RgTextureDesc hdrDesc{};
+        hdrDesc.width = kWidth;
+        hdrDesc.height = kHeight;
+        hdrDesc.format = rhi::Format::Rgba16Float;
+
+        render::RgTexture srcA = graph.createTexture("LabSrcA", hdrDesc);
+        render::RgTexture srcB = graph.createTexture("LabSrcB", hdrDesc);
+        const render::RgTexture dstA = graph.createTexture("LabDstA", hdrDesc);
+        const render::RgTexture dstB = graph.createTexture("LabDstB", hdrDesc);
+
+        // Clear srcA = (0.8, 0.2, 0.1, 1.0) and srcB = (0.1, 0.6, 0.9, 1.0).
+        struct ClearData {};
+        graph.addRasterPass<ClearData>(
+            "ClearLabSources",
+            [&](render::RasterPassBuilder& b, ClearData&) {
+                srcA = b.writeColor(
+                    0u, srcA, rhi::LoadOp::Clear, rhi::StoreOp::Store,
+                    rhi::ClearColorValue{{0.8F, 0.2F, 0.1F, 1.0F}});
+                srcB = b.writeColor(
+                    1u, srcB, rhi::LoadOp::Clear, rhi::StoreOp::Store,
+                    rhi::ClearColorValue{{0.1F, 0.6F, 0.9F, 1.0F}});
+            },
+            [](render::RasterContext&, const ClearData&) {});
+
+        // Registration 1: bright-side 2.0x gain (threshold 0.0 -> all pixels take bright branch).
+        render::ShaderLabParams paramsA{};
+        paramsA.enabled = true;
+        paramsA.values = {0.0F, 2.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+        auto outA = labPass.addToGraph(graph, srcA, dstA, paramsA, shared.slots());
+        REQUIRE(outA.has_value());
+
+        // Registration 2 on the SAME pass instance in the SAME frame: dim-side 0.5x scale.
+        render::ShaderLabParams paramsB{};
+        paramsB.enabled = true;
+        paramsB.values = {10.0F, 1.0F, 0.5F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+        auto outB = labPass.addToGraph(graph, srcB, dstB, paramsB, shared.slots());
+        REQUIRE(outB.has_value());
+
+        auto importRbA = graph.importBuffer(
+            "LabRbA", device.buffers(), *rbA, {},
+            render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+        auto importRbB = graph.importBuffer(
+            "LabRbB", device.buffers(), *rbB, {},
+            render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+        struct CopyPair {
+            render::RgTransferTexture texA, texB;
+            render::RgTransferBuffer bufA, bufB;
+        };
+        graph.addTransferPass<CopyPair>(
+            "ReadLabOutputs",
+            [&](render::TransferPassBuilder& b, CopyPair& d) {
+                d.texA = b.readTexture(*outA);
+                d.texB = b.readTexture(*outB);
+                d.bufA = b.writeBuffer(importRbA).token;
+                d.bufB = b.writeBuffer(importRbB).token;
+            },
+            [](render::TransferContext& ctx, const CopyPair& d) {
+                const rhi::BufferImageCopyRegion region{
+                    0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {kWidth, kHeight, 1u}};
+                ctx.copyImageToBuffer(d.texA, d.bufA, std::span{&region, 1u});
+                ctx.copyImageToBuffer(d.texB, d.bufB, std::span{&region, 1u});
+            });
+
+        REQUIRE(graph.compile().has_value());
+        auto sp = graph.executeAndSubmit(device, **command, cache);
+        REQUIRE(sp.has_value());
+        device.endFrame(*sp);
+        REQUIRE(device.queues().wait(*sp).has_value());
+
+        auto readPixel0 = [&](rhi::BufferHandle buf) {
+            REQUIRE(device.buffers().invalidate(buf).has_value());
+            std::array<std::uint16_t, 4> halfs{};
+            REQUIRE(device.buffers().read(buf, 0u, std::as_writable_bytes(std::span{halfs})).has_value());
+            return std::array<float, 4>{
+                render::halfToFloat(halfs[0]),
+                render::halfToFloat(halfs[1]),
+                render::halfToFloat(halfs[2]),
+                render::halfToFloat(halfs[3])};
+        };
+
+        const auto pxA = readPixel0(*rbA);
+        const auto pxB = readPixel0(*rbB);
+        CHECK(std::fabs(pxA[0] - 1.6F) < 0.01F);
+        CHECK(std::fabs(pxA[1] - 0.4F) < 0.01F);
+        CHECK(std::fabs(pxA[2] - 0.2F) < 0.01F);
+        CHECK(std::fabs(pxB[0] - 0.05F) < 0.01F);
+        CHECK(std::fabs(pxB[1] - 0.30F) < 0.01F);
+        CHECK(std::fabs(pxB[2] - 0.45F) < 0.01F);
+
+        // Verify blackboard remains untouched on registration failure (stale sampler epoch).
+        arena.reset();
+        graph.reset(arena);
+        render::FrameBlackboard bb{};
+        bb.samplers = shared.slots();
+        bb.samplers.bindingEpoch += 1u; // stale epoch mismatch
+        bb.post.hdrSceneColor = graph.createTexture("UnchangedHdr", hdrDesc);
+        const render::RgTexture before = bb.post.hdrSceneColor;
+        const auto failed = labPass.addToGraph(graph, bb, paramsA);
+        REQUIRE_FALSE(failed.has_value());
+        CHECK(bb.post.hdrSceneColor == before);
+
+        graph.clear();
+        cache.clear(device.binding());
+        command->reset();
+        REQUIRE(device.buffers().destroy(*rbA).has_value());
+        REQUIRE(device.buffers().destroy(*rbB).has_value());
+        labPass.release();
+        shared.release(device.binding());
+        shared.release(device.binding()); // idempotent release without double unregister
+        harness.closeAndVerifyClean();
+    }
+}

@@ -6,10 +6,8 @@
 #include <optional>
 #include <tuple>
 
-#include "FrameGpu.h"
-#include "LightGpu.h"
-#include "MaterialGpu.h"
 #include "PushConstants.h"
+#include "passes/TransparentBindings.h"
 #include "render/StaticSceneDrawData.h"
 
 namespace ar::render {
@@ -236,62 +234,19 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
         return OitAccumOutputs{};
     }
 
-    const auto hasBytes = [&](RgBuffer buffer, std::uint64_t bytes) {
-        const auto size = graph.bufferSize(buffer);
-        return size && *size >= bytes;
-    };
-    const auto& geom = inputs.geometry;
-    if (geom.instanceCount == 0u || geom.vertexCount == 0u || geom.indexCount == 0u ||
-        geom.materialCount == 0u ||
-        !hasBytes(geom.vertices, std::uint64_t{geom.vertexCount} * sizeof(PackedStaticVertex)) ||
-        !hasBytes(geom.indices, std::uint64_t{geom.indexCount} * sizeof(std::uint32_t)) ||
-        !hasBytes(geom.instances, std::uint64_t{geom.instanceCount} * sizeof(gpu::InstanceGpu)) ||
-        !hasBytes(geom.materials, std::uint64_t{geom.materialCount} * sizeof(gpu::MaterialGpu)) ||
-        !hasBytes(geom.frame, sizeof(gpu::FrameGpu)) || !geom.materialTextures.valid() ||
-        !hasBytes(inputs.light, sizeof(gpu::LightGpu)) ||
-        inputs.localLightCount > gpu::kMaxLocalLights || !std::isfinite(inputs.receiverDepthBias) ||
-        inputs.receiverDepthBias < 0.F || !std::isfinite(inputs.pcfRadiusTexels) ||
-        inputs.pcfRadiusTexels < 0.F) {
-        return invalid("OitAccumulationPass geometry, frame, or light parameters are invalid");
-    }
-    if (inputs.localLightCount > 0u &&
-        !hasBytes(
-            inputs.localLights,
-            std::uint64_t{inputs.localLightCount} * sizeof(gpu::LocalLightGpu))) {
-        return invalid("OitAccumulationPass localLights buffer is missing or too small");
-    }
-    for (const auto& draw : inputs.draws) {
-        const auto kindIdx = static_cast<std::size_t>(draw.pipeline);
-        if (kindIdx >= m_pipelines.size() || draw.command.firstIndex > geom.indexCount ||
-            draw.command.indexCount > geom.indexCount - draw.command.firstIndex ||
-            draw.command.firstInstance > geom.instanceCount ||
-            draw.command.instanceCount > geom.instanceCount - draw.command.firstInstance) {
-            return invalid("OitAccumulationPass draw range or pipeline kind is invalid");
-        }
-    }
-    if (inputs.shadow) {
-        const auto d = graph.textureDesc(*inputs.shadow);
-        if (!d || d->type != rhi::ImageType::Image2D || d->format != rhi::Format::D32Sfloat ||
-            d->arrayLayers != 1u || d->samples != rhi::SampleCount::Count1) {
-            return invalid("OitAccumulationPass invalid shadow texture");
-        }
-    }
-    if (inputs.environment) {
-        if (!std::isfinite(inputs.environment->rotationRadians)) {
-            return invalid("OitAccumulationPass invalid environment rotation");
-        }
-        for (auto texture : {inputs.environment->irradiance, inputs.environment->specular}) {
-            const auto d = graph.textureDesc(texture);
-            if (!d || d->type != rhi::ImageType::ImageCube || d->arrayLayers != 6u ||
-                d->samples != rhi::SampleCount::Count1 || rhi::isDepthFormat(d->format)) {
-                return invalid("OitAccumulationPass requires environment cubes");
-            }
-        }
-        const auto lut = graph.textureDesc(inputs.environment->brdf);
-        if (!lut || lut->type != rhi::ImageType::Image2D || lut->arrayLayers != 1u ||
-            lut->samples != rhi::SampleCount::Count1 || rhi::isDepthFormat(lut->format)) {
-            return invalid("OitAccumulationPass invalid BRDF LUT");
-        }
+    const TransparentSource source{
+        inputs.geometry,
+        inputs.draws,
+        inputs.light,
+        inputs.localLights,
+        inputs.localLightCount,
+        inputs.shadow,
+        inputs.environment,
+        inputs.receiverDepthBias,
+        inputs.pcfRadiusTexels};
+    if (auto valid = validateTransparent(graph, source, m_pipelines.size(), "OitAccumulationPass");
+        !valid) {
+        return std::unexpected(std::move(valid.error()));
     }
 
     auto frozenDraws = graph.copyToFrame(inputs.draws, "OitAccumulation");
@@ -312,51 +267,17 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
     const RgTexture revealTarget = graph.createTexture("OitRevealage", revealDesc);
 
     struct PassData {
-        RgVertexBuffer vertices;
-        RgIndexBuffer indices;
-        RgBufferRead instances;
-        RgBufferRead materials;
-        RgBufferRead frame;
-        RgBufferRead light;
-        RgBufferRead localLights;
-        RgSampledTexture shadowDepth;
-        RgSampledTexture irradiance;
-        RgSampledTexture specular;
-        RgSampledTexture brdfLut;
+        TransparentBindings bindings;
         FrameArray<TransparentDraw> draws;
     };
 
     OitAccumOutputs outputs{};
     const auto pipelines = m_pipelines;
-    const auto samplers = m_samplerSlots;
-    const std::uint32_t localLightCount = inputs.localLightCount;
-    const bool hasShadow = inputs.shadow.has_value();
-    const bool hasEnvironment = inputs.environment.has_value();
-    const float depthBias = inputs.receiverDepthBias;
-    const float pcfRadius = inputs.pcfRadiusTexels;
-    const float envRotation = hasEnvironment ? inputs.environment->rotationRadians : 0.F;
+    const TransparentSamplers samplers{m_samplerSlots[0], m_samplerSlots[1], m_samplerSlots[2]};
     const std::uint16_t passId = graph.addRasterPass<PassData>(
         "OitAccumulation",
         [&](RasterPassBuilder& b, PassData& d) {
-            d.vertices = b.useVertexBuffer(geom.vertices);
-            d.indices = b.useIndexBuffer(geom.indices);
-            d.instances = b.readBuffer(geom.instances, rhi::ShaderStage::Vertex);
-            d.materials = b.readBuffer(geom.materials, rhi::ShaderStage::Fragment);
-            d.frame =
-                b.readBuffer(geom.frame, rhi::ShaderStage::Vertex | rhi::ShaderStage::Fragment);
-            b.readBindlessGroup(geom.materialTextures);
-            d.light = b.readBuffer(inputs.light, rhi::ShaderStage::Fragment);
-            if (localLightCount > 0u) {
-                d.localLights = b.readBuffer(inputs.localLights, rhi::ShaderStage::Fragment);
-            }
-            if (hasShadow) {
-                d.shadowDepth = b.readTexture(*inputs.shadow, rhi::ImageAspect::Depth);
-            }
-            if (hasEnvironment) {
-                d.irradiance = b.readTexture(inputs.environment->irradiance);
-                d.specular = b.readTexture(inputs.environment->specular);
-                d.brdfLut = b.readTexture(inputs.environment->brdf);
-            }
+            d.bindings = declareTransparent(b, source);
             d.draws = *frozenDraws;
             // Read-only Reverse-Z depth test via StoreOp::None + DepthStencilReadOnly layout.
             static_cast<void>(b.readDepthAttachment(inputs.depth));
@@ -373,37 +294,8 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
                 rhi::StoreOp::Store,
                 rhi::ClearColorValue{{1.F, 1.F, 1.F, 1.F}});
         },
-        [pipelines,
-         samplers,
-         localLightCount,
-         hasShadow,
-         hasEnvironment,
-         depthBias,
-         pcfRadius,
-         envRotation](RasterContext& ctx, const PassData& d) {
-            gpu::RenderTransparentPushParams push{};
-            push.instancesSlot = ctx.bufferSlot(d.instances);
-            push.materialsSlot = ctx.bufferSlot(d.materials);
-            push.frameSlot = ctx.bufferSlot(d.frame);
-            push.lightSlot = ctx.bufferSlot(d.light);
-            push.localLightCount = localLightCount;
-            push.localLightsSlot = localLightCount > 0u ? ctx.bufferSlot(d.localLights) : 0u;
-            push.materialSampler = samplers[0];
-            push.linearSampler = samplers[1];
-            push.shadowSampler = samplers[2];
-            push.depthBias = depthBias;
-            push.pcfRadius = pcfRadius;
-            if (hasShadow) {
-                push.flags |= 1u;
-                push.shadowSlot = ctx.sampledSlot(d.shadowDepth);
-            }
-            if (hasEnvironment) {
-                push.flags |= 2u;
-                push.irradianceSlot = ctx.sampledSlot(d.irradiance);
-                push.specularSlot = ctx.sampledSlot(d.specular);
-                push.brdfSlot = ctx.sampledSlot(d.brdfLut);
-                push.environmentRotation = envRotation;
-            }
+        [pipelines, samplers](RasterContext& ctx, const PassData& d) {
+            const auto push = resolveTransparent(ctx, d.bindings, samplers);
 
             const auto area = ctx.renderArea();
             ctx.setViewport(
@@ -414,8 +306,8 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
                     -static_cast<float>(area.extent.height),
                     0.F,
                     1.F});
-            ctx.bindVertexBuffer(0u, d.vertices);
-            ctx.bindIndexBuffer(d.indices);
+            ctx.bindVertexBuffer(0u, d.bindings.vertices);
+            ctx.bindIndexBuffer(d.bindings.indices);
 
             std::optional<TransparentPipelineKind> activeKind;
             for (const auto& draw : ctx.readArray(d.draws)) {
