@@ -854,3 +854,92 @@ TEST_CASE(
     REQUIRE_FALSE(commands.flush(env).anyFailed);
     CHECK(backend.nodes.at(lightId).light->intensity == 90.F);
 }
+
+TEST_CASE(
+    "CompoundCommand rejects null children, rolls back exact applied indices, and preserves "
+    "rollback errors",
+    "[editor-material-transactions][command-service]") {
+    struct StubCmd final : ar::app::IEditorCommand {
+        std::string name;
+        bool failExec = false;
+        bool failUndo = false;
+        std::vector<std::string>* log = nullptr;
+
+        std::string_view label() const noexcept override {
+            return name;
+        }
+        std::uint64_t sceneGeneration() const noexcept override {
+            return 1u;
+        }
+        std::expected<void, ar::core::Error> execute(ar::app::CommandEnv&) override {
+            if (log != nullptr) {
+                log->push_back("exec:" + name);
+            }
+            if (failExec) {
+                return std::unexpected(ar::core::Error{
+                    ar::core::ErrorCategory::OutputFailed,
+                    ar::core::ErrorStage::Output,
+                    "exec failed in " + name});
+            }
+            return {};
+        }
+        std::expected<void, ar::core::Error> undo(ar::app::CommandEnv&) override {
+            if (log != nullptr) {
+                log->push_back("undo:" + name);
+            }
+            if (failUndo) {
+                return std::unexpected(ar::core::Error{
+                    ar::core::ErrorCategory::OutputFailed,
+                    ar::core::ErrorStage::Output,
+                    "undo failed in " + name});
+            }
+            return {};
+        }
+    };
+
+    InMemoryCommandBackend backend{};
+    ar::app::EditorSelection selection{};
+    ar::app::CommandEnv env{backend, selection, {}};
+
+    // 1. Null child is rejected upfront without executing any sibling command.
+    {
+        std::vector<std::string> log;
+        std::vector<std::unique_ptr<ar::app::IEditorCommand>> children;
+        children.push_back(nullptr);
+        auto cmdA = std::make_unique<StubCmd>();
+        cmdA->name = "A";
+        cmdA->log = &log;
+        children.push_back(std::move(cmdA));
+        ar::app::CompoundCommand compound("NullChild", 1u, std::move(children));
+        auto res = compound.execute(env);
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().category == ar::core::ErrorCategory::InvalidArguments);
+        CHECK(log.empty());
+    }
+
+    // 2. Second child fails -> first child is rolled back in reverse order; rollback failure is
+    // preserved alongside the primary error.
+    {
+        std::vector<std::string> log;
+        std::vector<std::unique_ptr<ar::app::IEditorCommand>> children;
+        auto cmdA = std::make_unique<StubCmd>();
+        cmdA->name = "A";
+        cmdA->failUndo = true;
+        cmdA->log = &log;
+        auto cmdB = std::make_unique<StubCmd>();
+        cmdB->name = "B";
+        cmdB->failExec = true;
+        cmdB->log = &log;
+        children.push_back(std::move(cmdA));
+        children.push_back(std::move(cmdB));
+        ar::app::CompoundCommand compound("FailWithRollbackError", 1u, std::move(children));
+        auto res = compound.execute(env);
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().message.find("exec failed in B") != std::string::npos);
+        CHECK(res.error().message.find("undo failed in A") != std::string::npos);
+        REQUIRE(log.size() == 3u);
+        CHECK(log[0] == "exec:A");
+        CHECK(log[1] == "exec:B");
+        CHECK(log[2] == "undo:A");
+    }
+}

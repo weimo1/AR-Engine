@@ -277,11 +277,18 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
         auto loaded = ar::runtime::loadObservationSettings(loadTarget, sceneRef);
         if (!loaded) {
             shell.setStatus(false, loaded.error().message);
-        } else if (auto applied = session.applyObservationSettings(*loaded); !applied) {
-            shell.setStatus(false, applied.error().message);
         } else {
-            static_cast<void>(camera.reset(loaded->camera));
-            shell.setStatus(true, "Loaded: " + pathToUtf8(loadTarget.filename()));
+            const std::uint64_t revBefore = session.sceneContentRevision();
+            if (auto applied = session.applyObservationSettings(*loaded); !applied) {
+                shell.setStatus(false, applied.error().message);
+            } else {
+                if (session.hasActiveStaticScene() &&
+                    session.sceneContentRevision() != revBefore) {
+                    shell.markSceneDirty();
+                }
+                static_cast<void>(camera.reset(loaded->camera));
+                shell.setStatus(true, "Loaded: " + pathToUtf8(loadTarget.filename()));
+            }
         }
     }
 

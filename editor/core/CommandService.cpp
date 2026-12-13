@@ -107,21 +107,38 @@ CompoundCommand::CompoundCommand(
       m_children(std::move(children)) {}
 
 std::expected<void, core::Error> CompoundCommand::execute(CommandEnv& env) {
-    std::size_t applied = 0u;
-    for (auto& child : m_children) {
+    for (const auto& child : m_children) {
         if (!child) {
-            continue;
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidArguments,
+                    core::ErrorStage::Validation,
+                    "CompoundCommand cannot contain null child commands"});
         }
-        auto ok = child->execute(env);
+    }
+    std::vector<std::size_t> appliedIndices;
+    appliedIndices.reserve(m_children.size());
+    for (std::size_t idx = 0u; idx < m_children.size(); ++idx) {
+        auto ok = m_children[idx]->execute(env);
         if (!ok) {
-            for (std::size_t i = applied; i > 0u; --i) {
-                if (m_children[i - 1u]) {
-                    static_cast<void>(m_children[i - 1u]->undo(env));
+            std::string rollbackErrors;
+            for (std::size_t rev = appliedIndices.size(); rev > 0u; --rev) {
+                const std::size_t undoIdx = appliedIndices[rev - 1u];
+                if (auto undone = m_children[undoIdx]->undo(env); !undone) {
+                    if (!rollbackErrors.empty()) {
+                        rollbackErrors.append("; ");
+                    }
+                    rollbackErrors.append(undone.error().message);
                 }
+            }
+            if (!rollbackErrors.empty()) {
+                core::Error combined = ok.error();
+                combined.message += " (rollback failed: " + rollbackErrors + ")";
+                return std::unexpected(std::move(combined));
             }
             return std::unexpected(ok.error());
         }
-        ++applied;
+        appliedIndices.push_back(idx);
     }
     return {};
 }

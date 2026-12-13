@@ -1978,17 +1978,19 @@ StaticSceneSession::applyDirectionalLight(
     if (previous.has_value() && *previous == light) {
         return DirectionalLightWriteOutcome::Unchanged;
     }
+    // Prepare candidate input snapshot BEFORE mutating authoritative scene so allocation failure
+    // cannot split scene, input snapshot, and contentRevision.
+    std::shared_ptr<render::StaticRenderInput> candidateInput;
+    if (m_state->active->input != nullptr) {
+        candidateInput = std::make_shared<render::StaticRenderInput>(*m_state->active->input);
+        candidateInput->directionalLight = render::DirectionalLight{
+            light.direction, light.color, light.intensity, light.castShadows};
+    }
     if (auto ok = m_state->active->scene.setDirectionalLight(light); !ok) {
         return std::unexpected(sceneError(std::move(ok.error())));
     }
-    if (m_state->active->input != nullptr) {
-        // Publish a shallow StaticRenderInput copy with the updated directionalLight (meshes and
-        // textures remain shared_ptr-aliased, zero heavy geometry/texture copying) so any full
-        // rebuild reading input() sees the authoritative light.
-        auto updatedInput = std::make_shared<render::StaticRenderInput>(*m_state->active->input);
-        updatedInput->directionalLight = render::DirectionalLight{
-            light.direction, light.color, light.intensity, light.castShadows};
-        m_state->active->input = std::move(updatedInput);
+    if (candidateInput != nullptr) {
+        m_state->active->input = std::move(candidateInput);
     }
     ++m_state->contentRevision;
     return DirectionalLightWriteOutcome::Updated;
