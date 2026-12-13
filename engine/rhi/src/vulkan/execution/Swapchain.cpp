@@ -70,6 +70,13 @@ std::expected<std::unique_ptr<Swapchain>, core::Error> Swapchain::Impl::create(
             core::ErrorStage::Validation,
             "SwapchainDesc::window must contain a valid native window handle"));
     }
+    if (!vulkan.caps().supportsSwapchainMaintenance1) {
+        return std::unexpected(swapError(
+            core::ErrorCategory::RequestedApiUnsupported,
+            core::ErrorStage::Capability,
+            "Swapchain requires VK_KHR_swapchain_maintenance1 (Present Fence) for safe "
+            "render-finished semaphore reuse"));
+    }
     const auto& idisp = vulkan.instanceDispatch();
     const auto& tbl = vulkan.table();
     if (idisp.getInstanceProcAddr == nullptr || idisp.destroySurfaceKHR == nullptr ||
@@ -556,7 +563,7 @@ std::expected<SwapchainAcquireResult, core::Error> Swapchain::acquireNextImage()
 
     auto& fs = m_impl->frameSyncs[m_impl->currentSyncIndex];
     const auto& tbl = m_impl->vulkan->table();
-    if (fs.presentPending && m_impl->vulkan->caps().supportsSwapchainMaintenance1) {
+    if (fs.presentPending) {
         VkResult waitRes = tbl.vkWaitForFences(
             m_impl->vulkan->vkDevice(), 1u, &fs.presentFence, VK_TRUE, UINT64_MAX);
         if (waitRes != VK_SUCCESS) {
@@ -568,7 +575,8 @@ std::expected<SwapchainAcquireResult, core::Error> Swapchain::acquireNextImage()
         }
         static_cast<void>(tbl.vkResetFences(m_impl->vulkan->vkDevice(), 1u, &fs.presentFence));
         fs.presentPending = false;
-    } else if (fs.lastSubmit.valid()) {
+    }
+    if (fs.lastSubmit.valid()) {
         if (auto waited = m_impl->queues->wait(fs.lastSubmit); !waited) {
             return std::unexpected(std::move(waited.error()));
         }

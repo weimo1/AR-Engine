@@ -738,6 +738,7 @@ TEST_CASE(
         REQUIRE((*swapchain)->extent().height > 0u);
 
         // Live images & views MUST NOT grow across resizes!
+        REQUIRE(device->caps().supportsSwapchainMaintenance1);
         REQUIRE(device->images().liveImageCount() == baselineImages + (*swapchain)->imageCount());
         REQUIRE(device->images().liveViewCount() == baselineViews + (*swapchain)->imageCount());
 

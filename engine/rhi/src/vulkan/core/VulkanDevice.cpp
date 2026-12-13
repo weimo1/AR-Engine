@@ -335,6 +335,22 @@ std::expected<PhysicalCandidate, core::Error> inspectPhysicalDevice(
         }
     }
 
+    if (desc.enableSwapchain) {
+        if (!hasExtensionName(cand.extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+            return std::unexpected(makeDeviceError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                "windowed presentation requires VK_KHR_swapchain device extension"));
+        }
+        if (!hasSwapMaint1Ext || cand.swapMaint1Features.swapchainMaintenance1 != VK_TRUE) {
+            return std::unexpected(makeDeviceError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                "windowed presentation requires VK_KHR_swapchain_maintenance1 "
+                "(swapchainMaintenance1 feature) for safe render-finished semaphore reuse"));
+        }
+    }
+
     if (desc.bindingBackend == BindingBackendPreference::DescriptorHeap14 &&
         !cand.hasHeapCandidate) {
         return std::unexpected(makeDeviceError(
