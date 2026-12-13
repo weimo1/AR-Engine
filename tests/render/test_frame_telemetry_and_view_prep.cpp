@@ -467,8 +467,63 @@ TEST_CASE(
     gpu1069.submittedFrame = 1069u;
     gpu1069.totalGpuMs = 2.25;
     telemetry.ingestGpuTiming(gpu1069);
+    CHECK(telemetry.latestFrameProfile().submittedFrame == 1069u);
     CHECK(telemetry.latestFrameProfile().presentedFrame.has_value());
     CHECK(telemetry.latestFrameProfile().droppedFrameCount == telemetry.droppedFrameCount());
+
+    // 5. Late GPU frame evicted beyond the 64-frame bounded cache must be rejected without
+    // overwriting latestFrameProfile/latestGpuTimings or re-enqueuing stale entries.
+    (void)telemetry.takeCompletedFrameProfiles();
+    (void)telemetry.takeCompletedGpuTimings();
+    const std::uint64_t droppedBeforeLate = telemetry.droppedFrameCount();
+    const std::uint64_t latestPresentedBefore = *telemetry.latestFrameProfile().presentedFrame;
+    ar::rhi::GpuTimingFrame lateEvicted{};
+    lateEvicted.available = true;
+    lateEvicted.submittedFrame = 1000u; // evicted when 1000..1069 exceeded 64-frame window
+    lateEvicted.totalGpuMs = 9.99;
+    telemetry.ingestGpuTiming(lateEvicted);
+    CHECK(telemetry.droppedFrameCount() == droppedBeforeLate + 1u);
+    CHECK_FALSE(telemetry.lastLateDropReason().empty());
+    CHECK(telemetry.latestFrameProfile().submittedFrame == 1069u);
+    CHECK(telemetry.latestFrameProfile().presentedFrame == latestPresentedBefore);
+    CHECK(telemetry.latestGpuTimings().totalGpuMs == Catch::Approx(2.25));
+    CHECK(telemetry.takeCompletedFrameProfiles().empty());
+    CHECK(telemetry.takeCompletedGpuTimings().empty());
+
+    // 6. After 65+ further ingestions evict earlier IDs from m_ingestedFrames, re-ingesting an
+    // evicted older frame (e.g. 101) is still rejected by the eviction watermark.
+    for (std::uint64_t f = 2000u; f < 2070u; ++f) {
+        ar::rhi::GpuTimingFrame g{};
+        g.available = true;
+        g.submittedFrame = f;
+        g.totalGpuMs = 1.5;
+        telemetry.ingestGpuTiming(g);
+    }
+    (void)telemetry.takeCompletedFrameProfiles();
+    (void)telemetry.takeCompletedGpuTimings();
+    const std::uint64_t droppedBeforeReplay = telemetry.droppedFrameCount();
+    telemetry.ingestGpuTiming(gpu101); // previously ingested, now evicted from 64-entry deque
+    CHECK(telemetry.droppedFrameCount() == droppedBeforeReplay + 1u);
+    CHECK(telemetry.latestFrameProfile().submittedFrame == 2069u);
+    CHECK(telemetry.takeCompletedFrameProfiles().empty());
+    CHECK(telemetry.takeCompletedGpuTimings().empty());
+
+    // 7. When no valid GPU profile exists yet, rejecting an evicted late frame surfaces an
+    // explicit unavailableReason rather than spoofing zero or accepting stale data.
+    ar::render::FrameTelemetry freshTelemetry{};
+    for (std::uint64_t f = 1u; f <= 70u; ++f) {
+        freshTelemetry.recordPresentedFrame(f, 0u, cpu);
+    }
+    ar::rhi::GpuTimingFrame lateFirst{};
+    lateFirst.available = true;
+    lateFirst.submittedFrame = 1u;
+    lateFirst.totalGpuMs = 4.0;
+    freshTelemetry.ingestGpuTiming(lateFirst);
+    CHECK_FALSE(freshTelemetry.latestFrameProfile().available);
+    CHECK_FALSE(freshTelemetry.latestFrameProfile().unavailableReason.empty());
+    CHECK_FALSE(freshTelemetry.latestGpuTimings().available);
+    CHECK_FALSE(freshTelemetry.latestGpuTimings().unavailableReason.empty());
+    CHECK(freshTelemetry.takeCompletedFrameProfiles().empty());
 }
 
 } // namespace

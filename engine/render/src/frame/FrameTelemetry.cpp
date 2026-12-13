@@ -256,7 +256,9 @@ bool FrameTelemetry::hasIngestedFrame(std::uint64_t submittedFrame) const noexce
 void FrameTelemetry::recordIngestedFrame(std::uint64_t submittedFrame) {
     m_ingestedFrames.push_back(submittedFrame);
     while (m_ingestedFrames.size() > kMaxCachedFrames) {
+        const std::uint64_t evicted = m_ingestedFrames.front();
         m_ingestedFrames.pop_front();
+        m_evictedSubmittedWatermark = std::max(m_evictedSubmittedWatermark, evicted);
     }
 }
 
@@ -273,8 +275,23 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
     if (raw.submittedFrame == 0u || hasIngestedFrame(raw.submittedFrame)) {
         return;
     }
+    // Reject late frames whose submittedFrame has already been evicted from the bounded cache
+    // window: never overwrite m_latestProfile/m_latestGpu or enqueue stale/duplicate entries.
+    if (raw.submittedFrame <= m_evictedSubmittedWatermark) {
+        ++m_droppedFrameCount;
+        m_lastLateDropReason = "late GPU timing frame #" + std::to_string(raw.submittedFrame) +
+                               " evicted beyond bounded cache watermark #" +
+                               std::to_string(m_evictedSubmittedWatermark);
+        m_latestProfile.droppedFrameCount = m_droppedFrameCount;
+        if (!m_latestProfile.available) {
+            m_latestProfile.unavailableReason = m_lastLateDropReason;
+        }
+        if (!m_latestGpu.available) {
+            m_latestGpu.unavailableReason = m_lastLateDropReason;
+        }
+        return;
+    }
     recordIngestedFrame(raw.submittedFrame);
-    m_latestRawGpu = raw;
 
     // If GPU timing arrived before the slot was recycled by onSlotReady(), harvest the exact slot
     // belonging to this now-completed submittedFrame before correlating.
@@ -312,8 +329,13 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
     FrameProfile profile = buildFrameProfile(
         raw, presentationFrameNumber, visibleCount, drawCount, overflowed, m_droppedFrameCount);
     rhi::GpuFrameTimings mapped = mapGpuTimingFromProfile(profile);
-    m_latestProfile = profile;
-    m_latestGpu = mapped;
+    const bool advancesLatest =
+        !m_latestProfile.available || raw.submittedFrame >= m_latestProfile.submittedFrame;
+    if (advancesLatest) {
+        m_latestRawGpu = raw;
+        m_latestProfile = profile;
+        m_latestGpu = mapped;
+    }
     m_completedGpu.push_back(std::move(mapped));
     if (m_completedProfiles.size() >= kMaxCachedFrames) {
         m_completedProfiles.erase(m_completedProfiles.begin());
@@ -344,6 +366,7 @@ void FrameTelemetry::pruneMaps() noexcept {
                 oldest = it;
             }
         }
+        m_evictedSubmittedWatermark = std::max(m_evictedSubmittedWatermark, oldest->first);
         m_pendingMetaByFrame.erase(oldest);
         ++m_droppedFrameCount;
     }
@@ -354,6 +377,7 @@ void FrameTelemetry::pruneMaps() noexcept {
                 oldest = it;
             }
         }
+        m_evictedSubmittedWatermark = std::max(m_evictedSubmittedWatermark, oldest->first);
         m_slotCountsByFrame.erase(oldest);
         ++m_droppedFrameCount;
     }
@@ -375,6 +399,8 @@ void FrameTelemetry::release(rhi::Device& device) noexcept {
     m_ingestedFrames.clear();
     m_completedProfiles.clear();
     m_latestProfile = {};
+    m_evictedSubmittedWatermark = 0u;
+    m_lastLateDropReason.clear();
 }
 
 } // namespace ar::render

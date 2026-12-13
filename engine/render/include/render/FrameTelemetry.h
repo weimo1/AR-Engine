@@ -125,6 +125,9 @@ public:
     [[nodiscard]] std::uint64_t droppedFrameCount() const noexcept {
         return m_droppedFrameCount;
     }
+    [[nodiscard]] const std::string& lastLateDropReason() const noexcept {
+        return m_lastLateDropReason;
+    }
 
     void release(rhi::Device& device) noexcept;
 
@@ -161,7 +164,9 @@ private:
     std::unordered_map<std::uint64_t, FrameMeta> m_pendingMetaByFrame;
     std::unordered_map<std::uint64_t, HarvestedSlotCounts> m_slotCountsByFrame;
     std::deque<std::uint64_t> m_ingestedFrames;
+    std::uint64_t m_evictedSubmittedWatermark = 0u;
     std::uint64_t m_droppedFrameCount = 0u;
+    std::string m_lastLateDropReason;
 };
 
 } // namespace ar::render
