@@ -12,6 +12,9 @@
 #include <string>
 
 #include "render/DirectionalShadow.h"
+#include "RuntimeTestHooks.h"
+#include "SceneCoordinator.h"
+#include "core/JobSystem.h"
 
 namespace {
 
@@ -196,4 +199,248 @@ TEST_CASE(
         REQUIRE_FALSE(wrongVer.has_value());
         CHECK(wrongVer.error().message.find("99") != std::string::npos);
     }
+}
+
+TEST_CASE(
+    "SceneCoordinator directional lighting publication enforces active scene, generation, "
+    "revision, reentrancy, and atomic source-write failure rollback",
+    "[runtime-observation-settings]") {
+    using ar::core::ErrorCategory;
+    using ar::core::ErrorStage;
+    using ar::render::DirectionalLight;
+    using ar::runtime::detail::LightingIntent;
+    using ar::runtime::detail::PreparedLighting;
+    using ar::runtime::detail::PreparedObservation;
+    using ar::runtime::detail::SceneCoordinator;
+    using ar::runtime::detail::ScenePublication;
+
+    const fs::path showroomDir = fs::path(AR_SHOWROOM_DEPLOYED_DIR);
+    const fs::path scenePath = showroomDir / "scene.json";
+    const fs::path assetRoot = showroomDir / "assets";
+    REQUIRE(fs::is_regular_file(scenePath));
+    REQUIRE(fs::is_directory(assetRoot));
+
+    auto jobs = ar::core::JobSystem::create({});
+    REQUIRE(jobs.has_value());
+
+    SceneCoordinator coordinator;
+    coordinator.initialize(assetRoot, true, jobs->get());
+    REQUIRE(coordinator.hasSession());
+    CHECK_FALSE(coordinator.hasActiveScene());
+    CHECK(coordinator.generation() == 0u);
+    CHECK(coordinator.contentRevision() == 0u);
+
+    auto makeCandidate = [&](const DirectionalLight& raw,
+                             std::uint64_t expectedGen,
+                             std::uint64_t expectedRev,
+                             bool shadowsEnabled = true) -> PreparedLighting {
+        auto eff = ar::render::resolveDirectionalLight(raw, shadowsEnabled);
+        REQUIRE(eff.has_value());
+        PreparedLighting cand{};
+        cand.expectedGeneration = expectedGen;
+        cand.expectedContentRevision = expectedRev;
+        cand.source.direction = eff->directionWorld;
+        cand.source.color = eff->color;
+        cand.source.intensity = eff->intensity;
+        cand.source.castShadows = eff->castShadows;
+        cand.effective = *eff;
+        cand.state.directionWorld = eff->directionWorld;
+        cand.state.color = eff->color;
+        cand.state.intensity = eff->intensity;
+        cand.state.shadowEnabled = eff->castShadows;
+        return cand;
+    };
+
+    // 1. Without an active scene: EditScene is rejected; Preview succeeds without advancing
+    // contentRevision, and is superseded once a scene is opened.
+    const DirectionalLight previewLight{{-1.F, -2.F, -2.F}, {0.9F, 0.8F, 0.7F}, 5.5F, false};
+    {
+        const auto cand = makeCandidate(previewLight, 0u, 0u, false);
+        const auto editRejected = coordinator.publishLighting(cand, LightingIntent::EditScene);
+        REQUIRE_FALSE(editRejected.has_value());
+        CHECK(editRejected.error().category == ErrorCategory::InvalidState);
+        CHECK_FALSE(coordinator.published().light.has_value());
+        CHECK(coordinator.contentRevision() == 0u);
+
+        const auto previewOk = coordinator.publishLighting(cand, LightingIntent::Preview);
+        REQUIRE(previewOk.has_value());
+        CHECK_FALSE(*previewOk);
+        REQUIRE(coordinator.published().light.has_value());
+        CHECK(coordinator.published().light->intensity == Catch::Approx(5.5F));
+        CHECK(coordinator.contentRevision() == 0u);
+    }
+
+    // Helper to open showroom into SceneCoordinator synchronously.
+    auto openScene = [&](const fs::path& src) {
+        const auto req = coordinator.requestOpen(src, false);
+        REQUIRE(req.has_value());
+        bool opened = false;
+        while (!opened) {
+            auto polled = coordinator.pollOpen(
+                [&](const ar::render::StaticRenderInput& input,
+                    const ar::render::StaticSceneDelta*,
+                    bool,
+                    bool) -> std::expected<ScenePublication, ar::core::Error> {
+                    ScenePublication pub{};
+                    pub.camera = input.camera;
+                    pub.bounds = ar::render::SceneWorldBounds{};
+                    const DirectionalLight initLight =
+                        input.directionalLight.value_or(ar::render::defaultDirectionalLight());
+                    auto eff = ar::render::resolveDirectionalLight(initLight, true);
+                    REQUIRE(eff.has_value());
+                    pub.light = *eff;
+                    pub.lighting.directionWorld = eff->directionWorld;
+                    pub.lighting.color = eff->color;
+                    pub.lighting.intensity = eff->intensity;
+                    pub.lighting.shadowEnabled = eff->castShadows;
+                    pub.instanceCount = static_cast<std::uint32_t>(input.draws.size());
+                    return pub;
+                });
+            REQUIRE(polled.has_value());
+            opened = *polled;
+        }
+    };
+
+    openScene(scenePath);
+    REQUIRE(coordinator.hasActiveScene());
+    const std::uint64_t gen1 = coordinator.generation();
+    REQUIRE(gen1 >= 1u);
+    CHECK(coordinator.contentRevision() == 1u);
+    const std::uint64_t outlineBefore = coordinator.outlineBuildCount();
+
+    // 2. Persistent EditScene writes normalized direction to StaticScene, advances contentRevision
+    // once, leaves outline untouched, and survives save/reopen. Repeating identical light does not
+    // advance contentRevision.
+    const DirectionalLight nonUnitLight{{-3.F, -4.F, 0.F}, {1.0F, 0.9F, 0.75F}, 8.25F, true};
+    {
+        const auto cand = makeCandidate(nonUnitLight, gen1, coordinator.contentRevision(), true);
+        const auto changed = coordinator.publishLighting(cand, LightingIntent::EditScene);
+        REQUIRE(changed.has_value());
+        CHECK(*changed);
+        CHECK(coordinator.contentRevision() == 2u);
+        CHECK(coordinator.outlineBuildCount() == outlineBefore);
+        REQUIRE(coordinator.published().light.has_value());
+        CHECK(coordinator.published().light->directionWorld[0] == Catch::Approx(-0.6F));
+        CHECK(coordinator.published().light->directionWorld[1] == Catch::Approx(-0.8F));
+
+        // Repeat identical normalized value -> unchanged, contentRevision stays 2.
+        const auto repeatCand =
+            makeCandidate(nonUnitLight, gen1, coordinator.contentRevision(), true);
+        const auto unchanged = coordinator.publishLighting(repeatCand, LightingIntent::EditScene);
+        REQUIRE(unchanged.has_value());
+        CHECK_FALSE(*unchanged);
+        CHECK(coordinator.contentRevision() == 2u);
+    }
+
+    TempDir temp(testOutputRoot());
+    const fs::path savedPath = temp.path / "lighting_saved.json";
+    REQUIRE(coordinator.save(savedPath).has_value());
+    {
+        auto reloaded = ar::scene::StaticScene::load(savedPath);
+        REQUIRE(reloaded.has_value());
+        REQUIRE(reloaded->directionalLight().has_value());
+        CHECK(reloaded->directionalLight()->direction[0] == Catch::Approx(-0.6F));
+        CHECK(reloaded->directionalLight()->direction[1] == Catch::Approx(-0.8F));
+        CHECK(reloaded->directionalLight()->intensity == Catch::Approx(8.25F));
+        CHECK(reloaded->directionalLight()->castShadows);
+    }
+
+    // 3. Controlled source-write failure leaves published light, camera, and contentRevision
+    // untouched and reports Output stage + sceneGeneration; immediate retry succeeds.
+    const DirectionalLight nextLight{{0.F, -1.F, 0.F}, {0.5F, 0.7F, 1.0F}, 3.25F, false};
+    {
+        const auto prevPublished = coordinator.published();
+        const std::uint64_t revBefore = coordinator.contentRevision();
+
+        ar::runtime::detail::failNextDirectionalLightWriteForTesting("injected write failure");
+        const auto failCand = makeCandidate(nextLight, gen1, revBefore, true);
+        const auto failed = coordinator.publishLighting(failCand, LightingIntent::EditScene);
+        REQUIRE_FALSE(failed.has_value());
+        CHECK(failed.error().category == ErrorCategory::OutputFailed);
+        CHECK(failed.error().stage == ErrorStage::Output);
+        CHECK(
+            failed.error().message.find("sceneGeneration=" + std::to_string(gen1)) !=
+            std::string::npos);
+        CHECK(coordinator.contentRevision() == revBefore);
+        REQUIRE(coordinator.published().light.has_value());
+        CHECK(coordinator.published().light->intensity ==
+              Catch::Approx(prevPublished.light->intensity));
+        CHECK(coordinator.published().lighting.shadowEnabled ==
+              prevPublished.lighting.shadowEnabled);
+
+        // Observation batch failure also leaves published camera untouched.
+        PreparedObservation obsCand{};
+        obsCand.camera = *prevPublished.camera;
+        obsCand.camera.position[0] += 5.0F;
+        obsCand.lighting = failCand;
+        ar::runtime::detail::failNextDirectionalLightWriteForTesting("injected obs write failure");
+        const auto obsFailed = coordinator.publishObservation(obsCand, LightingIntent::EditScene);
+        REQUIRE_FALSE(obsFailed.has_value());
+        CHECK(obsFailed.error().stage == ErrorStage::Output);
+        CHECK(coordinator.published().camera->position[0] ==
+              Catch::Approx(prevPublished.camera->position[0]));
+        CHECK(coordinator.contentRevision() == revBefore);
+
+        // Immediate retry succeeds atomically for both camera and lighting.
+        const auto obsOk = coordinator.publishObservation(obsCand, LightingIntent::EditScene);
+        REQUIRE(obsOk.has_value());
+        CHECK(*obsOk);
+        CHECK(coordinator.contentRevision() == revBefore + 1u);
+        CHECK(coordinator.published().camera->position[0] ==
+              Catch::Approx(prevPublished.camera->position[0] + 5.0F));
+        CHECK(coordinator.published().light->intensity == Catch::Approx(3.25F));
+        CHECK_FALSE(coordinator.published().light->castShadows);
+    }
+
+    // 4. Reentrant lighting publication during PrepareRender is rejected without corrupting state.
+    {
+        REQUIRE_FALSE(coordinator.outline().nodes.empty());
+        const std::uint64_t firstNodeId = coordinator.outline().nodes.front().id;
+        const auto nodeDetails = coordinator.findNode(firstNodeId);
+        REQUIRE(nodeDetails.has_value());
+        const auto lightBefore = *coordinator.published().light;
+        const std::uint64_t revBefore = coordinator.contentRevision();
+
+        bool reenterEditRejected = false;
+        bool reenterPreviewRejected = false;
+        const ar::scene::Transform movedTransform{
+            {nodeDetails->position[0] + 0.25F, nodeDetails->position[1], nodeDetails->position[2]},
+            nodeDetails->rotation,
+            nodeDetails->scale};
+        const auto editRes = coordinator.editGeometry(
+            ar::runtime::detail::SetNodeTransform{firstNodeId, movedTransform},
+            [&](const ar::render::StaticRenderInput&,
+                const ar::render::StaticSceneDelta*,
+                bool,
+                bool) -> std::expected<ScenePublication, ar::core::Error> {
+                const auto reCand = makeCandidate(nonUnitLight, gen1, revBefore, true);
+                const auto r1 = coordinator.publishLighting(reCand, LightingIntent::EditScene);
+                const auto r2 = coordinator.publishLighting(reCand, LightingIntent::Preview);
+                reenterEditRejected =
+                    !r1.has_value() && r1.error().category == ErrorCategory::InvalidState;
+                reenterPreviewRejected =
+                    !r2.has_value() && r2.error().category == ErrorCategory::InvalidState;
+                return coordinator.published();
+            });
+        REQUIRE(editRes.has_value());
+        CHECK(reenterEditRejected);
+        CHECK(reenterPreviewRejected);
+        CHECK(coordinator.published().light->intensity == Catch::Approx(lightBefore.intensity));
+    }
+
+    // 5. After switching/reopening scene, stale generation edits are rejected cleanly.
+    openScene(scenePath);
+    const std::uint64_t gen2 = coordinator.generation();
+    REQUIRE(gen2 == gen1 + 1u);
+    CHECK(coordinator.contentRevision() == 1u);
+    {
+        const auto staleCand = makeCandidate(nextLight, gen1, 1u, true);
+        const auto staleRejected =
+            coordinator.publishLighting(staleCand, LightingIntent::EditScene);
+        REQUIRE_FALSE(staleRejected.has_value());
+        CHECK(staleRejected.error().category == ErrorCategory::InvalidState);
+        CHECK(coordinator.contentRevision() == 1u);
+    }
+
+    coordinator.closeAssetRequests();
 }

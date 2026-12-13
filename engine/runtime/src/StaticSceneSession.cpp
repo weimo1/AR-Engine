@@ -1,6 +1,7 @@
 #include "runtime/StaticSceneSession.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -12,6 +13,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+#include "RuntimeTestHooks.h"
 #include "SceneAssetLoader.h"
 #include "assets/StaticAssetCache.h"
 #include "core/JobSystem.h"
@@ -19,6 +21,18 @@
 #include "scene/StaticScene.h"
 
 namespace ar::runtime {
+#if defined(AR_ENABLE_TEST_HOOKS)
+namespace {
+std::atomic<const char*> gFailNextDirectionalLightWriteMessage{nullptr};
+} // namespace
+
+namespace detail {
+void failNextDirectionalLightWriteForTesting(const char* message) noexcept {
+    gFailNextDirectionalLightWriteMessage.store(message, std::memory_order_release);
+}
+} // namespace detail
+#endif
+
 namespace {
 
 using detail::sceneError;
@@ -293,6 +307,7 @@ struct StaticSceneSession::State {
     std::unique_ptr<Active> active;
     std::uint64_t sceneGeneration = 0u;
     std::uint64_t revision = 0u;
+    std::uint64_t contentRevision = 0u;
     std::uint64_t outlineRevision = 0u;
     SceneOutline cachedOutline{};
     std::uint64_t outlineBuildCount = 0u;
@@ -727,6 +742,7 @@ std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
     m_state->extractionNodeCount = allNodes.size();
     ++m_state->sceneGeneration;
     m_state->revision = 1u;
+    m_state->contentRevision = 1u;
     m_state->outlineRevision = 1u;
     m_state->rebuildOutline();
     return {};
@@ -759,6 +775,14 @@ std::uint64_t StaticSceneSession::sceneGeneration() const noexcept {
 
 std::uint64_t StaticSceneSession::revision() const noexcept {
     return m_state->revision;
+}
+
+std::uint64_t StaticSceneSession::contentRevision() const noexcept {
+    return m_state->contentRevision;
+}
+
+bool StaticSceneSession::isPublishing() const noexcept {
+    return m_state->publishing;
 }
 
 const render::StaticSceneDelta* StaticSceneSession::pendingRenderDelta() const noexcept {
@@ -959,6 +983,7 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeTransform(
         return {};
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     return {};
 }
 
@@ -1012,6 +1037,7 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
         return {};
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return {};
@@ -1054,6 +1080,7 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeVisibility(
         return {};
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return {};
@@ -1243,6 +1270,7 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
         return std::unexpected(accepted.error());
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     return *findNodeMaterial(request.objectId);
 }
 
@@ -1295,6 +1323,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::updateNode
         return std::unexpected(std::move(accepted.error()));
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return *findSceneNode(request.objectId);
@@ -1360,6 +1389,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnLight
         *undoSnapshot = std::move(*preparedUndo);
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return *findSceneNode(newId);
@@ -1474,6 +1504,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnMeshN
         *undoSnapshot = std::move(*preparedUndo);
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return *findSceneNode(newId);
@@ -1496,6 +1527,7 @@ StaticSceneSession::renameNode(std::uint64_t id, std::string name) {
         static_cast<void>(active.scene.acknowledgeChanges(*batch));
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return *findSceneNode(id);
@@ -1616,6 +1648,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::duplicateN
         *undoSnapshot = std::move(*preparedUndo);
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return *findSceneNode(newId);
@@ -1713,6 +1746,7 @@ StaticSceneSession::removeNode(std::uint64_t id, const PrepareRender& prepareRen
     }
     active.input = std::move(candidate);
     ++m_state->revision;
+    ++m_state->contentRevision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return {};
@@ -1864,19 +1898,98 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
         return std::unexpected(std::move(accepted.error()));
     }
     ++m_state->revision;
+    ++m_state->contentRevision;
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return *findSceneNode(snapshot.rootId);
 }
 
-std::expected<void, StaticSceneError>
-StaticSceneSession::setDirectionalLight(const scene::DirectionalLight& light) {
+std::expected<DirectionalLightWriteOutcome, StaticSceneError>
+StaticSceneSession::applyDirectionalLight(
+    const scene::DirectionalLight& light,
+    std::optional<std::uint64_t> expectedGeneration,
+    std::optional<std::uint64_t> expectedContentRevision) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
     if (!m_state->active) {
         return std::unexpected(
             StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
     }
+    if (expectedGeneration.has_value() && *expectedGeneration != m_state->sceneGeneration) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                m_state->active->source,
+                "directional light edit targets stale scene generation " +
+                    std::to_string(*expectedGeneration) + " (current " +
+                    std::to_string(m_state->sceneGeneration) + ")"});
+    }
+    if (expectedContentRevision.has_value() &&
+        *expectedContentRevision != m_state->contentRevision) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                m_state->active->source,
+                "directional light edit targets stale content revision " +
+                    std::to_string(*expectedContentRevision) + " (current " +
+                    std::to_string(m_state->contentRevision) + ")"});
+    }
+
+    const auto finiteVec = [](const std::array<float, 3>& v) noexcept {
+        return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+    };
+    if (!finiteVec(light.direction) || !finiteVec(light.color) || !std::isfinite(light.intensity)) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                m_state->active->source,
+                "directional light contains NaN/Inf"});
+    }
+    const float lenSq = light.direction[0] * light.direction[0] +
+                        light.direction[1] * light.direction[1] +
+                        light.direction[2] * light.direction[2];
+    if (lenSq < 1e-8F) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                m_state->active->source,
+                "directional light direction cannot be zero"});
+    }
+    if (light.color[0] < 0.F || light.color[1] < 0.F || light.color[2] < 0.F ||
+        light.intensity < 0.F) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                m_state->active->source,
+                "directional light color and intensity must be non-negative"});
+    }
+
+#if defined(AR_ENABLE_TEST_HOOKS)
+    if (const char* forced =
+            gFailNextDirectionalLightWriteMessage.exchange(nullptr, std::memory_order_acq_rel);
+        forced != nullptr) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Save, m_state->active->source, forced});
+    }
+#endif
+
+    const auto previous = m_state->active->scene.directionalLight();
+    if (previous.has_value() && *previous == light) {
+        return DirectionalLightWriteOutcome::Unchanged;
+    }
     if (auto ok = m_state->active->scene.setDirectionalLight(light); !ok) {
         return std::unexpected(sceneError(std::move(ok.error())));
+    }
+    ++m_state->contentRevision;
+    return DirectionalLightWriteOutcome::Updated;
+}
+
+std::expected<void, StaticSceneError>
+StaticSceneSession::setDirectionalLight(const scene::DirectionalLight& light) {
+    auto res = applyDirectionalLight(light);
+    if (!res) {
+        return std::unexpected(std::move(res.error()));
     }
     return {};
 }

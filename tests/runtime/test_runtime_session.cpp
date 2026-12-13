@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "RenderTestHooks.h"
+#include "RuntimeTestHooks.h"
 #include "TestingHooks.h"
 #include "core/BuildInfo.h"
 #include "core/Diagnostics.h"
@@ -2694,7 +2695,16 @@ TEST_CASE(
         auto session = runtime::RuntimeSession::start(config);
         INFO(describeStart(session));
         REQUIRE(session.has_value());
+
+        // Pre-open lighting preview succeeds without claiming persistent scene content change.
+        CHECK_FALSE((*session)->hasActiveStaticScene());
+        CHECK((*session)->sceneContentRevision() == 0u);
+        REQUIRE((*session)->setDirectionalLight(lightD1NoShadow));
+        CHECK((*session)->sceneContentRevision() == 0u);
+
         REQUIRE((*session)->openStaticScene(scenePath));
+        CHECK((*session)->hasActiveStaticScene());
+        CHECK((*session)->sceneContentRevision() == 1u);
         CHECK((*session)->staticSceneUploadCount() == 1);
 
         const auto rejectedCast = (*session)->setDirectionalLight(lightD1);
@@ -3514,6 +3524,32 @@ TEST_CASE(
         REQUIRE((*session)->setDebugView(rhi::DebugViewMode::BaseColor));
         const auto reloaded = runtime::loadObservationSettings(presetPath, "showroom/scene.json");
         REQUIRE(reloaded.has_value());
+        // Inject source-write failure on applyObservationSettings: camera, exposure, light, and
+        // debug view must remain intact before retry succeeds.
+        {
+            const auto prevCam = (*session)->activeCamera();
+            const auto prevLight = (*session)->activeDirectionalLight();
+            const float prevEv = (*session)->activeExposureEV();
+            const auto prevView = (*session)->activeDebugView();
+            const std::uint64_t prevRev = (*session)->sceneContentRevision();
+            runtime::detail::failNextDirectionalLightWriteForTesting(
+                "injected preset light write failure");
+            const auto failedPreset = (*session)->applyObservationSettings(*reloaded);
+            REQUIRE_FALSE(failedPreset.has_value());
+            CHECK(failedPreset.error().category == core::ErrorCategory::OutputFailed);
+            CHECK(failedPreset.error().stage == core::ErrorStage::Output);
+            CHECK((*session)->activeExposureEV() == Catch::Approx(prevEv));
+            CHECK((*session)->activeDebugView() == prevView);
+            CHECK((*session)->sceneContentRevision() == prevRev);
+            REQUIRE(prevCam.has_value());
+            REQUIRE((*session)->activeCamera().has_value());
+            CHECK((*session)->activeCamera()->position == prevCam->position);
+            REQUIRE(prevLight.has_value());
+            REQUIRE((*session)->activeDirectionalLight().has_value());
+            CHECK((*session)->activeDirectionalLight()->intensity ==
+                  Catch::Approx(prevLight->intensity));
+        }
+
         REQUIRE((*session)->applyObservationSettings(*reloaded));
         present(out.afterPresetRestore);
         const bool presetRestoredExact = (out.afterPresetRestore.rgba == out.brightFinal.rgba);
@@ -3524,11 +3560,33 @@ TEST_CASE(
         const auto quad = makeOverlayQuad(320.F, 180.F);
         present(out.withOverlay, &quad);
 
-        // Disabling shadows rejects ShadowDepth view, falls back to Final, and renders cleanly.
+        // Disabling shadows under injected source-write failure must NOT switch ShadowDepth view,
+        // mutate activeDirectionalLight, bump contentRevision, or emit a success log; retry then
+        // succeeds and falls back to Final.
         REQUIRE((*session)->setDebugView(rhi::DebugViewMode::ShadowDepth));
         auto noShadow = ar::render::defaultDirectionalLight();
         noShadow.castShadows = false;
+        {
+            const auto lightBefore = (*session)->activeDirectionalLight();
+            const std::uint64_t revBefore = (*session)->sceneContentRevision();
+            runtime::detail::failNextDirectionalLightWriteForTesting(
+                "injected directional light write failure");
+            const auto failedLight = (*session)->setDirectionalLight(noShadow);
+            REQUIRE_FALSE(failedLight.has_value());
+            CHECK(failedLight.error().category == core::ErrorCategory::OutputFailed);
+            CHECK(failedLight.error().stage == core::ErrorStage::Output);
+            CHECK((*session)->activeDebugView() == rhi::DebugViewMode::ShadowDepth);
+            CHECK((*session)->sceneContentRevision() == revBefore);
+            REQUIRE(lightBefore.has_value());
+            REQUIRE((*session)->activeDirectionalLight().has_value());
+            CHECK((*session)->activeDirectionalLight()->castShadows == lightBefore->castShadows);
+        }
+        const std::uint64_t revBeforeNoShadow = (*session)->sceneContentRevision();
         REQUIRE((*session)->setDirectionalLight(noShadow));
+        CHECK((*session)->sceneContentRevision() == revBeforeNoShadow + 1u);
+        // Repeating identical directional light must not bump contentRevision.
+        REQUIRE((*session)->setDirectionalLight(noShadow));
+        CHECK((*session)->sceneContentRevision() == revBeforeNoShadow + 1u);
         CHECK((*session)->activeDebugView() == rhi::DebugViewMode::Final);
         CHECK_FALSE((*session)->setDebugView(rhi::DebugViewMode::ShadowDepth).has_value());
         rhi::FrameScreenshot afterNoShadow;
@@ -3547,12 +3605,19 @@ TEST_CASE(
 
         std::ifstream events(runRoot / runId / "events.jsonl");
         REQUIRE(events);
+        std::size_t directionalLightLogCount = 0u;
         for (std::string line; std::getline(events, line);) {
             const auto entry = Json::parse(line);
             const auto id = entry.at("event_id").get<std::string>();
             INFO(entry.value("message", std::string{}));
             CHECK(id != "rhi.validation.error");
+            if (id == "rhi.lighting.directional") {
+                ++directionalLightLogCount;
+            }
         }
+        // 1 initial log from openStaticScene + 2 successful setDirectionalLight calls = 3;
+        // the injected failure must not emit a success log.
+        CHECK(directionalLightLogCount == 3u);
         return out;
     };
 

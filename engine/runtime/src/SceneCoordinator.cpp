@@ -12,6 +12,22 @@ core::Error sceneError(const StaticSceneError& error) {
         std::string(path.begin(), path.end()) + ": " + error.message,
         std::nullopt};
 }
+
+core::Error lightingPublishError(
+    const StaticSceneError& error, std::uint64_t sceneGen) {
+    const core::ErrorCategory category =
+        error.stage == StaticSceneStage::Save ? core::ErrorCategory::OutputFailed
+                                              : core::ErrorCategory::InvalidArguments;
+    const core::ErrorStage stage =
+        error.stage == StaticSceneStage::Save ? core::ErrorStage::Output
+                                              : core::ErrorStage::Validation;
+    const auto path = error.source.u8string();
+    std::string prefix = "sceneGeneration=" + std::to_string(sceneGen);
+    if (!path.empty()) {
+        prefix += " (" + std::string(path.begin(), path.end()) + ")";
+    }
+    return {category, stage, prefix + ": " + error.message, std::nullopt};
+}
 } // namespace
 void SceneCoordinator::initialize(
     const std::filesystem::path& root, bool opaqueMaterials, core::JobSystem* jobs) {
@@ -407,32 +423,77 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::restoreSubtreeSna
     }
     return *result;
 }
-void SceneCoordinator::acceptLighting(
-    const render::EffectiveDirectionalLight& light,
-    const rhi::DirectionalLightingState& state) noexcept {
-    m_published.light = light;
-    m_published.lighting = state;
-    if (m_session) {
-        scene::DirectionalLight sceneLight{};
-        sceneLight.direction = light.directionWorld;
-        sceneLight.color = light.color;
-        sceneLight.intensity = light.intensity;
-        sceneLight.castShadows = light.castShadows;
-        static_cast<void>(m_session->setDirectionalLight(sceneLight));
+std::expected<bool, core::Error>
+SceneCoordinator::publishLighting(const PreparedLighting& candidate, LightingIntent intent) {
+    if (m_publishingLighting || (m_session && m_session->isPublishing())) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "sceneGeneration=" + std::to_string(generation()) +
+                    ": directional light publication cannot re-enter an active scene publication"});
     }
+    struct PublishGuard {
+        bool& active;
+        ~PublishGuard() noexcept {
+            active = false;
+        }
+    } guard{m_publishingLighting};
+    m_publishingLighting = true;
+
+    const std::uint64_t currentGen = generation();
+    if (candidate.expectedGeneration != currentGen) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "directional light publication targets stale sceneGeneration=" +
+                    std::to_string(candidate.expectedGeneration) + " (current " +
+                    std::to_string(currentGen) + ")"});
+    }
+
+    bool contentChanged = false;
+    if (intent == LightingIntent::EditScene) {
+        if (!hasActiveScene()) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidState,
+                    core::ErrorStage::Validation,
+                    "sceneGeneration=" + std::to_string(currentGen) +
+                        ": cannot persist directional light without an active scene"});
+        }
+        auto written = m_session->applyDirectionalLight(
+            candidate.source, candidate.expectedGeneration, candidate.expectedContentRevision);
+        if (!written) {
+            return std::unexpected(lightingPublishError(written.error(), currentGen));
+        }
+        contentChanged = (*written == DirectionalLightWriteOutcome::Updated);
+    }
+
+    // No-fail swap only after persistent source validation and write have succeeded.
+    m_published.light = candidate.effective;
+    m_published.lighting = candidate.state;
+    return contentChanged;
 }
-void SceneCoordinator::acceptObservation(
-    const render::StaticCamera& camera,
-    const render::EffectiveDirectionalLight& light,
-    const rhi::DirectionalLightingState& state) noexcept {
-    m_published.camera = camera;
-    acceptLighting(light, state);
+
+std::expected<bool, core::Error>
+SceneCoordinator::publishObservation(const PreparedObservation& candidate, LightingIntent intent) {
+    auto changed = publishLighting(candidate.lighting, intent);
+    if (!changed) {
+        return std::unexpected(std::move(changed.error()));
+    }
+    // No-fail camera swap paired with the already-validated lighting publication.
+    m_published.camera = candidate.camera;
+    return *changed;
 }
 std::shared_ptr<const render::StaticRenderInput> SceneCoordinator::input() const {
     return m_session ? m_session->input() : nullptr;
 }
 std::uint64_t SceneCoordinator::generation() const noexcept {
     return m_session ? m_session->sceneGeneration() : 0;
+}
+std::uint64_t SceneCoordinator::contentRevision() const noexcept {
+    return m_session ? m_session->contentRevision() : 0u;
 }
 const SceneOutline& SceneCoordinator::outline() const noexcept {
     static const SceneOutline empty;

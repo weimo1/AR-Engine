@@ -133,6 +133,8 @@ public:
     [[nodiscard]] render::WorldUploadStats lastWorldUpdateStats() const noexcept;
     [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
     [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
+    [[nodiscard]] std::uint64_t sceneContentRevision() const noexcept;
+    [[nodiscard]] bool hasActiveStaticScene() const noexcept;
     [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const;
     [[nodiscard]] std::optional<MaterialSnapshot> findNodeMaterial(std::uint64_t id) const;
     [[nodiscard]] std::optional<std::uint64_t>

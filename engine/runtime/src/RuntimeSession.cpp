@@ -673,19 +673,39 @@ RuntimeSession::setDirectionalLight(const render::DirectionalLight& light) {
             core::ErrorStage::Capability,
             "no active render backend"));
     }
-    if (m_impl->diagnostics) {
-        static_cast<void>(m_impl->diagnostics->emit(
-            {core::LogLevel::Info,
-             "rhi",
-             "rhi.lighting.directional",
-             state->shadowEnabled ? "directional lighting updated (shadows=on)"
-                                  : "directional lighting updated (shadows=off)",
-             std::nullopt}));
+
+    detail::PreparedLighting candidate{};
+    candidate.expectedGeneration = m_impl->scenes.generation();
+    candidate.expectedContentRevision = m_impl->scenes.contentRevision();
+    candidate.source.direction = effective->directionWorld;
+    candidate.source.color = effective->color;
+    candidate.source.intensity = effective->intensity;
+    candidate.source.castShadows = effective->castShadows;
+    candidate.effective = *effective;
+    candidate.state = *state;
+
+    const detail::LightingIntent intent = m_impl->scenes.hasActiveScene()
+                                              ? detail::LightingIntent::EditScene
+                                              : detail::LightingIntent::Preview;
+    auto published = m_impl->scenes.publishLighting(candidate, intent);
+    if (!published) {
+        return std::unexpected(std::move(published.error()));
     }
-    m_impl->scenes.acceptLighting(*effective, *state);
+
     if (!effective->castShadows &&
         m_impl->frames.settings().debugView == rhi::DebugViewMode::ShadowDepth) {
         m_impl->frames.acceptDebugView(rhi::DebugViewMode::Final);
+    }
+    if (m_impl->diagnostics) {
+        const char* message =
+            intent == detail::LightingIntent::Preview
+                ? (state->shadowEnabled
+                       ? "directional lighting preview updated (shadows=on, no active scene)"
+                       : "directional lighting preview updated (shadows=off, no active scene)")
+                : (state->shadowEnabled ? "directional lighting updated (shadows=on)"
+                                        : "directional lighting updated (shadows=off)");
+        static_cast<void>(m_impl->diagnostics->emit(
+            {core::LogLevel::Info, "rhi", "rhi.lighting.directional", message, std::nullopt}));
     }
     return {};
 }
@@ -898,7 +918,25 @@ RuntimeSession::applyObservationSettings(const ObservationSettings& settings) {
             core::ErrorStage::Validation,
             "unsupported debug view mode"));
     }
-    m_impl->scenes.acceptObservation(settings.camera, *effective, *lightingState);
+
+    detail::PreparedObservation candidate{};
+    candidate.camera = settings.camera;
+    candidate.lighting.expectedGeneration = m_impl->scenes.generation();
+    candidate.lighting.expectedContentRevision = m_impl->scenes.contentRevision();
+    candidate.lighting.source.direction = effective->directionWorld;
+    candidate.lighting.source.color = effective->color;
+    candidate.lighting.source.intensity = effective->intensity;
+    candidate.lighting.source.castShadows = effective->castShadows;
+    candidate.lighting.effective = *effective;
+    candidate.lighting.state = *lightingState;
+
+    const detail::LightingIntent intent = m_impl->scenes.hasActiveScene()
+                                              ? detail::LightingIntent::EditScene
+                                              : detail::LightingIntent::Preview;
+    auto published = m_impl->scenes.publishObservation(candidate, intent);
+    if (!published) {
+        return std::unexpected(std::move(published.error()));
+    }
     m_impl->frames.acceptExposure(settings.exposureEV);
     m_impl->frames.acceptDebugView(settings.viewMode);
     return {};
@@ -1076,6 +1114,17 @@ std::uint64_t RuntimeSession::sceneOutlineBuildCount() const noexcept {
         return 0u;
     }
     return m_impl->scenes.outlineBuildCount();
+}
+
+std::uint64_t RuntimeSession::sceneContentRevision() const noexcept {
+    if (m_impl->closed || !m_impl->scenes.hasSession()) {
+        return 0u;
+    }
+    return m_impl->scenes.contentRevision();
+}
+
+bool RuntimeSession::hasActiveStaticScene() const noexcept {
+    return !m_impl->closed && m_impl->scenes.hasActiveScene();
 }
 
 std::optional<SceneNodeDetails> RuntimeSession::findSceneNode(std::uint64_t id) const {

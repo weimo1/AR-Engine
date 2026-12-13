@@ -22,6 +22,11 @@ struct PreparedSceneAssets;
 
 enum class StaticSceneStage { Read, Parse, Validate, Asset, Save };
 
+enum class DirectionalLightWriteOutcome : std::uint8_t {
+    Unchanged = 0u,
+    Updated = 1u,
+};
+
 struct StaticSceneError {
     StaticSceneStage stage;
     std::filesystem::path source;
@@ -55,6 +60,11 @@ public:
     [[nodiscard]] const scene::StaticScene* scene() const noexcept;
     [[nodiscard]] std::uint64_t sceneGeneration() const noexcept;
     [[nodiscard]] std::uint64_t revision() const noexcept;
+    // Monotonic persistent content revision (starts at 1 on open, 0 when no active scene).
+    // Advances on every accepted persistent scene edit including directional light changes,
+    // without altering geometry snapshot revision() semantics.
+    [[nodiscard]] std::uint64_t contentRevision() const noexcept;
+    [[nodiscard]] bool isPublishing() const noexcept;
     // Nodes examined by the last accepted extraction, not total CPU work or GPU bytes.
     [[nodiscard]] std::uint64_t lastExtractionNodeCount() const noexcept;
     [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
@@ -110,6 +120,11 @@ public:
         const SceneSubtreeSnapshot& snapshot, const PrepareRender& prepareRender = {});
     [[nodiscard]] std::expected<void, StaticSceneError>
     setDirectionalLight(const scene::DirectionalLight& light);
+    [[nodiscard]] std::expected<DirectionalLightWriteOutcome, StaticSceneError>
+    applyDirectionalLight(
+        const scene::DirectionalLight& light,
+        std::optional<std::uint64_t> expectedGeneration = std::nullopt,
+        std::optional<std::uint64_t> expectedContentRevision = std::nullopt);
 
 private:
     std::expected<void, StaticSceneError>

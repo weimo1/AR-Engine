@@ -6,6 +6,24 @@
 #include "core/Error.h"
 
 namespace ar::runtime::detail {
+enum class LightingIntent : std::uint8_t {
+    EditScene = 0u,
+    Preview = 1u,
+};
+
+struct PreparedLighting {
+    std::uint64_t expectedGeneration = 0u;
+    std::uint64_t expectedContentRevision = 0u;
+    scene::DirectionalLight source{};
+    render::EffectiveDirectionalLight effective{};
+    rhi::DirectionalLightingState state{};
+};
+
+struct PreparedObservation {
+    render::StaticCamera camera{};
+    PreparedLighting lighting{};
+};
+
 struct ScenePublication {
     std::optional<render::StaticCamera> camera;
     std::optional<render::SceneWorldBounds> bounds;
@@ -74,6 +92,9 @@ public:
     [[nodiscard]] bool hasSession() const noexcept {
         return m_session != nullptr;
     }
+    [[nodiscard]] bool hasActiveScene() const noexcept {
+        return m_session != nullptr && m_session->scene() != nullptr;
+    }
     [[nodiscard]] bool hasPendingOpen() const noexcept;
     [[nodiscard]] const std::optional<core::Error>& lastError() const noexcept {
         return m_error;
@@ -83,6 +104,7 @@ public:
     }
     [[nodiscard]] std::shared_ptr<const render::StaticRenderInput> input() const;
     [[nodiscard]] std::uint64_t generation() const noexcept;
+    [[nodiscard]] std::uint64_t contentRevision() const noexcept;
     [[nodiscard]] const SceneOutline& outline() const noexcept;
     [[nodiscard]] std::uint64_t outlineBuildCount() const noexcept;
     [[nodiscard]] std::optional<SceneNodeDetails> findNode(std::uint64_t) const;
@@ -94,13 +116,15 @@ public:
     void acceptCamera(const render::StaticCamera& camera) noexcept {
         m_published.camera = camera;
     }
-    void acceptLighting(
-        const render::EffectiveDirectionalLight& light,
-        const rhi::DirectionalLightingState& state) noexcept;
-    void acceptObservation(
-        const render::StaticCamera&,
-        const render::EffectiveDirectionalLight&,
-        const rhi::DirectionalLightingState&) noexcept;
+    // Publishes validated directional lighting. EditScene requires an active scene and commits
+    // source write BEFORE mutating m_published; Preview updates published state without mutating
+    // persistent scene data or contentRevision. Returns true when persistent content changed.
+    [[nodiscard]] std::expected<bool, core::Error>
+    publishLighting(const PreparedLighting& candidate, LightingIntent intent);
+    // Publishes camera + directional lighting atomically under the same EditScene / Preview rules;
+    // on failure neither camera nor lighting is mutated.
+    [[nodiscard]] std::expected<bool, core::Error>
+    publishObservation(const PreparedObservation& candidate, LightingIntent intent);
     void initializeLighting(const rhi::DirectionalLightingState& state) noexcept {
         m_published.lighting = state;
     }
@@ -109,6 +133,7 @@ private:
     std::unique_ptr<StaticSceneSession> m_session;
     std::filesystem::path m_pendingSource;
     bool m_verifyRollback = false;
+    bool m_publishingLighting = false;
     std::optional<core::Error> m_error;
     ScenePublication m_published;
 };
