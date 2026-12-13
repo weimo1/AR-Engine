@@ -1070,7 +1070,7 @@ rhi::GpuFrameTimings RuntimeSession::latestGpuTimings() const noexcept {
     return m_impl->modern->latestGpuTimings();
 }
 
-render::FrameProfile RuntimeSession::latestFrameProfile() const noexcept {
+render::FrameProfile RuntimeSession::latestFrameProfile() const {
     if (m_impl->closed || !m_impl->modern) {
         render::FrameProfile unavailable{};
         unavailable.unavailableReason = "no active render session";

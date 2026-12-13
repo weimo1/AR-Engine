@@ -335,6 +335,35 @@ TEST_CASE(
     TempDir temp(testOutputRoot());
     const fs::path savedPath = temp.path / "lighting_saved.json";
     REQUIRE(coordinator.save(savedPath).has_value());
+
+    // Editing geometry after directional light update must receive the updated directionalLight
+    // in StaticRenderInput (never reverting to the pre-edit light snapshot).
+    if (!coordinator.outline().nodes.empty()) {
+        const auto targetId = coordinator.outline().nodes.front().id;
+        const auto details = coordinator.findNode(targetId);
+        REQUIRE(details.has_value());
+        std::optional<ar::render::DirectionalLight> seenInputLight;
+        const ar::runtime::detail::SetNodeTransform edit{
+            targetId,
+            ar::scene::Transform{
+                {details->position[0] + 0.1F, details->position[1], details->position[2]},
+                details->rotation,
+                details->scale}};
+        auto edited = coordinator.editGeometry(
+            edit,
+            [&](const ar::render::StaticRenderInput& input,
+                const ar::render::StaticSceneDelta*,
+                bool,
+                bool) -> std::expected<ScenePublication, ar::core::Error> {
+                seenInputLight = input.directionalLight;
+                return coordinator.published();
+            });
+        REQUIRE(edited.has_value());
+        REQUIRE(seenInputLight.has_value());
+        CHECK(seenInputLight->direction[0] == Catch::Approx(-0.6F));
+        CHECK(seenInputLight->direction[1] == Catch::Approx(-0.8F));
+        CHECK(seenInputLight->intensity == Catch::Approx(8.25F));
+    }
     {
         auto reloaded = ar::scene::StaticScene::load(savedPath);
         REQUIRE(reloaded.has_value());

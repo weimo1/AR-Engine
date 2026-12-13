@@ -806,7 +806,7 @@ TEST_CASE(
     core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
     render::RenderGraph graph;
 
-    auto buildAndCompileFrame = [&]() {
+    auto buildAndCompileFrame = [&]() -> std::expected<render::RgCompileStats, core::Error> {
         arena.reset();
         graph.reset(arena);
 
@@ -904,6 +904,24 @@ TEST_CASE(
             [largeCapture](render::RasterContext&, const LightD&) {
                 static_cast<void>(largeCapture[0]);
             });
+
+        // Exercise RenderGraph::copyToFrame() (empty, non-empty, named, repeated) inside the
+        // zero-heap-allocation steady-state loop.
+        const std::array<render::SceneDrawCommand, 2> steadyDraws{{
+            render::SceneDrawCommand{3u, 1u, 0u, 0, 0u},
+            render::SceneDrawCommand{6u, 1u, 3u, 0, 1u},
+        }};
+        const auto emptyCopy = graph.copyToFrame<render::SceneDrawCommand>({}, "SteadyEmpty");
+        const auto drawsCopyA =
+            graph.copyToFrame<render::SceneDrawCommand>(steadyDraws, "SteadyGBuffer");
+        const auto drawsCopyB =
+            graph.copyToFrame<render::SceneDrawCommand>(steadyDraws, "SteadyShadow");
+        if (!emptyCopy.has_value() || !drawsCopyA.has_value() || !drawsCopyB.has_value()) {
+            return std::unexpected(core::Error{
+                core::ErrorCategory::OutputFailed,
+                core::ErrorStage::Output,
+                "copyToFrame failed in steady-state test"});
+        }
 
         graph.addRasterPass<DispD>(
             core::NameId::fromLiteral("Display"),
@@ -6558,6 +6576,15 @@ TEST_CASE(
         REQUIRE_FALSE(fxaaRejected.has_value());
         CHECK(fxaaRejected.error().category == core::ErrorCategory::InvalidState);
         CHECK(staleBb.post.ldrTonemapped == ldrBefore);
+
+        // Zero-epoch / released blackboard samplers must also be rejected (not bypassed).
+        render::FrameBlackboard zeroEpochBb = staleBb;
+        zeroEpochBb.samplers.bindingEpoch = 0u;
+        CHECK_FALSE(bloom.addToGraph(graph, zeroEpochBb, pp).has_value());
+        CHECK_FALSE(fxaa.addToGraph(graph, zeroEpochBb, fxaaTarget).has_value());
+        zeroEpochBb.samplers = {}; // released empty slots
+        CHECK_FALSE(bloom.addToGraph(graph, zeroEpochBb, pp).has_value());
+        CHECK_FALSE(fxaa.addToGraph(graph, zeroEpochBb, fxaaTarget).has_value());
 
         // Re-preparing passes against epoch2 restores normal registration.
         render::PassPrepareContext sharedCtx2 = baseCtx.withSharedSamplers(shared.slots());

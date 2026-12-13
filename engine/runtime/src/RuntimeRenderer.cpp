@@ -829,7 +829,10 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     Impl::FrameWorkState work{};
 
     // Stage 1: Validate overlay/surface, negotiate swapchain resize, and build initial camera.
-    auto surfaceStatus = m_impl->validateSurface(params, work);
+    auto surfaceStatus = [&]() {
+        AR_PROFILE_SCOPE_N("RuntimeRenderer.ValidateSurface");
+        return m_impl->validateSurface(params, work);
+    }();
     if (!surfaceStatus) {
         return std::unexpected(surfaceStatus.error());
     }
@@ -865,12 +868,18 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     } worldGuard{*m_impl->world};
 
     const std::uint32_t slotIdx = slotInfo->slotIndex;
-    if (auto prepared = m_impl->prepareViewAndWorld(params, slotIdx, work); !prepared) {
-        return std::unexpected(prepared.error());
+    {
+        AR_PROFILE_SCOPE_N("RuntimeRenderer.PrepareViewAndWorld");
+        if (auto prepared = m_impl->prepareViewAndWorld(params, slotIdx, work); !prepared) {
+            return std::unexpected(prepared.error());
+        }
     }
 
     // Stage 3: Acquire swapchain output image.
-    auto acquired = m_impl->swapchain->acquireNextImage();
+    auto acquired = [&]() {
+        AR_PROFILE_SCOPE_N("RuntimeRenderer.AcquireNextImage");
+        return m_impl->swapchain->acquireNextImage();
+    }();
     if (!acquired) {
         return std::unexpected(acquired.error());
     }
@@ -958,7 +967,10 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     m_impl->frameCapture.onSubmitted(work.captureTicket, *submitted);
 
     // Stage 5: Present to swapchain & collect frame telemetry / capture output.
-    auto presented = m_impl->swapchain->present(acquired->imageIndex);
+    auto presented = [&]() {
+        AR_PROFILE_SCOPE_N("RuntimeRenderer.Present");
+        return m_impl->swapchain->present(acquired->imageIndex);
+    }();
     const auto cpuEnd = std::chrono::steady_clock::now();
     if (!presented) {
         m_impl->frameCapture.discardSubmitted(*m_impl->device, work.captureTicket);
@@ -1181,7 +1193,7 @@ rhi::GpuFrameTimings RuntimeRenderer::latestGpuTimings() const noexcept {
     return m_impl->frameTelemetry.latestGpuTimings();
 }
 
-render::FrameProfile RuntimeRenderer::latestFrameProfile() const noexcept {
+render::FrameProfile RuntimeRenderer::latestFrameProfile() const {
     return m_impl->frameTelemetry.latestFrameProfile();
 }
 

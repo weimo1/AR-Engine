@@ -649,17 +649,31 @@ void* RenderGraph::allocateArenaRaw(std::size_t bytes, std::size_t alignment) {
     return mem;
 }
 
+namespace {
+
+[[nodiscard]] std::string formatFrameCopyPrefix(std::string_view ownerLabel) {
+    if (ownerLabel.empty()) {
+        return "RenderGraph::copyToFrame";
+    }
+    std::string prefix;
+    prefix.reserve(26u + ownerLabel.size());
+    prefix.append("RenderGraph::copyToFrame(");
+    prefix.append(ownerLabel);
+    prefix.push_back(')');
+    return prefix;
+}
+
+} // namespace
+
 std::expected<void, core::Error>
 RenderGraph::validateCopyToFrameState(std::string_view ownerLabel) {
-    const std::string prefix = ownerLabel.empty()
-                                   ? std::string("RenderGraph::copyToFrame")
-                                   : ("RenderGraph::copyToFrame(" + std::string(ownerLabel) + ")");
     if (m_state == nullptr || m_state->arena == nullptr) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
-                prefix + " called on a graph that is not reset/registrable"});
+                formatFrameCopyPrefix(ownerLabel) +
+                    " called on a graph that is not reset/registrable"});
     }
     if (m_state->setupError.has_value()) {
         return std::unexpected(*m_state->setupError);
@@ -669,14 +683,11 @@ RenderGraph::validateCopyToFrameState(std::string_view ownerLabel) {
 
 core::Error RenderGraph::recordFrameCopyOverflow(
     std::string_view ownerLabel, std::size_t count, std::size_t elemBytes) {
-    const std::string prefix = ownerLabel.empty()
-                                   ? std::string("RenderGraph::copyToFrame")
-                                   : ("RenderGraph::copyToFrame(" + std::string(ownerLabel) + ")");
     core::Error err{
         core::ErrorCategory::InvalidArguments,
         core::ErrorStage::Validation,
-        prefix + " byte size overflow (" + std::to_string(count) + " * " +
-            std::to_string(elemBytes) + " bytes)"};
+        formatFrameCopyPrefix(ownerLabel) + " byte size overflow (" + std::to_string(count) +
+            " * " + std::to_string(elemBytes) + " bytes)"};
     if (m_state != nullptr) {
         m_state->recordSetupError(err.category, err.message, err.stage);
     }
@@ -685,23 +696,21 @@ core::Error RenderGraph::recordFrameCopyOverflow(
 
 std::expected<void*, core::Error> RenderGraph::allocateFrameCopyBytes(
     std::size_t bytes, std::size_t alignment, std::string_view ownerLabel) {
-    const std::string prefix = ownerLabel.empty()
-                                   ? std::string("RenderGraph::copyToFrame")
-                                   : ("RenderGraph::copyToFrame(" + std::string(ownerLabel) + ")");
     if (m_state == nullptr || m_state->arena == nullptr) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
-                prefix + " called on a graph that is not reset/registrable"});
+                formatFrameCopyPrefix(ownerLabel) +
+                    " called on a graph that is not reset/registrable"});
     }
     void* mem = m_state->arena->tryAllocate(bytes, alignment);
     if (mem == nullptr) {
         core::Error err{
             core::ErrorCategory::OutputFailed,
             core::ErrorStage::Output,
-            prefix + " frame arena exhausted while requesting " + std::to_string(bytes) +
-                " bytes"};
+            formatFrameCopyPrefix(ownerLabel) + " frame arena exhausted while requesting " +
+                std::to_string(bytes) + " bytes"};
         m_state->recordSetupError(err.category, err.message, err.stage);
         return std::unexpected(std::move(err));
     }

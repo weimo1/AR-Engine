@@ -13,6 +13,7 @@
 #include "FrameGpu.h"
 #include "RenderTestHooks.h"
 #include "core/Memory.h"
+#include "core/Profile.h"
 
 namespace ar::render {
 
@@ -415,12 +416,18 @@ Renderer::endFrame(rhi::Swapchain* swapchain, std::span<const rhi::QueueWait> wa
     if (!m_impl->active || m_impl->closed) {
         return stateError("Renderer has no active frame");
     }
-    if (auto compiled = m_impl->graph.compile(); !compiled) {
-        cancelFrame();
-        return std::unexpected(compiled.error());
+    {
+        AR_PROFILE_SCOPE_N("Renderer.GraphCompile");
+        if (auto compiled = m_impl->graph.compile(); !compiled) {
+            cancelFrame();
+            return std::unexpected(compiled.error());
+        }
     }
-    auto submitted = m_impl->graph.executeAndSubmit(
-        m_impl->device, *m_impl->current->command, m_impl->bindings, waits, swapchain);
+    auto submitted = [&]() {
+        AR_PROFILE_SCOPE_N("Renderer.RecordAndSubmit");
+        return m_impl->graph.executeAndSubmit(
+            m_impl->device, *m_impl->current->command, m_impl->bindings, waits, swapchain);
+    }();
     if (!submitted) {
         cancelFrame();
         return std::unexpected(submitted.error());

@@ -257,13 +257,12 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
 
 std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
     RenderGraph& graph, FrameBlackboard& bb, const PostProcessSettings& settings) const {
-    if (m_bindingEpoch != 0u && bb.samplers.bindingEpoch != 0u &&
-        bb.samplers.bindingEpoch != m_bindingEpoch) {
+    if (m_bindingEpoch != 0u && bb.samplers.bindingEpoch != m_bindingEpoch) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
-                "BloomPass rejected stale SharedSamplerSlots bindingEpoch " +
+                "BloomPass rejected stale or zero SharedSamplerSlots bindingEpoch " +
                     std::to_string(bb.samplers.bindingEpoch) + " (expected " +
                     std::to_string(m_bindingEpoch) + ")"});
     }

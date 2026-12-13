@@ -524,6 +524,61 @@ TEST_CASE(
     CHECK_FALSE(freshTelemetry.latestGpuTimings().available);
     CHECK_FALSE(freshTelemetry.latestGpuTimings().unavailableReason.empty());
     CHECK(freshTelemetry.takeCompletedFrameProfiles().empty());
+
+    // 8. Long-running ingestion (10,000 frames) without draining completed queues stays strictly
+    // bounded, counts normal ring history overwrites separately from true drops, and never mis-
+    // evicts a still-pending older frame when a newer frame arrives out of order.
+    {
+        ar::render::FrameTelemetry longRun{};
+        for (std::uint64_t f = 1u; f <= 10000u; ++f) {
+            longRun.recordPresentedFrame(f, 0u, cpu);
+            ar::rhi::GpuTimingFrame g{};
+            g.available = true;
+            g.submittedFrame = f;
+            g.totalGpuMs = 1.25;
+            g.passes = {{ar::core::NameId{}, "GBuffer", 1.25}};
+            longRun.ingestGpuTiming(g);
+        }
+        CHECK(longRun.pendingCompletedGpuCount() <= 256u);
+        CHECK(longRun.pendingCompletedProfileCount() <= 256u);
+        CHECK(longRun.droppedFrameCount() == 0u);
+        CHECK(longRun.historyOverwrites() == 10000u - 256u);
+        CHECK(longRun.latestFrameProfile().submittedFrame == 10000u);
+        CHECK(longRun.latestFrameProfile().historyOverwrites == longRun.historyOverwrites());
+    }
+
+    // 9. Out-of-order arrival of a larger submittedFrame (e.g. 200) followed by 64 sequential
+    // frames (100..163) evicts the smallest submittedFrames (100..) rather than 200, so frame 199
+    // (still pending) is NOT falsely rejected by the eviction watermark.
+    {
+        ar::render::FrameTelemetry ooo{};
+        ooo.recordPresentedFrame(199u, 0u, cpu);
+        ooo.recordPresentedFrame(200u, 1u, cpu);
+        ar::rhi::GpuTimingFrame g200{};
+        g200.available = true;
+        g200.submittedFrame = 200u;
+        g200.totalGpuMs = 2.0;
+        ooo.ingestGpuTiming(g200);
+        for (std::uint64_t f = 100u; f < 164u; ++f) {
+            ar::rhi::GpuTimingFrame g{};
+            g.available = true;
+            g.submittedFrame = f;
+            g.totalGpuMs = 1.0;
+            ooo.ingestGpuTiming(g);
+        }
+        ar::rhi::GpuTimingFrame g199{};
+        g199.available = true;
+        g199.submittedFrame = 199u;
+        g199.totalGpuMs = 1.8;
+        ooo.ingestGpuTiming(g199);
+        CHECK(ooo.droppedFrameCount() == 0u);
+        // Latest remains 200 (monotonic), while 199 still correlated and entered completed queue.
+        CHECK(ooo.latestFrameProfile().submittedFrame == 200u);
+        const auto done = ooo.takeCompletedFrameProfiles();
+        REQUIRE_FALSE(done.empty());
+        CHECK(done.back().submittedFrame == 199u);
+        CHECK(done.back().presentedFrame == 1u);
+    }
 }
 
 } // namespace

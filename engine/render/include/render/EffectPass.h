@@ -161,13 +161,15 @@ protected:
         if (graph.hasSetupError()) {
             return std::unexpected(*graph.setupError());
         }
-        if (m_samplers.bindingEpoch != 0u && frameSamplers.bindingEpoch != 0u &&
-            frameSamplers.bindingEpoch != m_samplers.bindingEpoch) {
+        if (m_samplers.bindingEpoch != 0u &&
+            ((frameSamplers.bindingEpoch != 0u &&
+              frameSamplers.bindingEpoch != m_samplers.bindingEpoch) ||
+             (frameSamplers.valid() && frameSamplers.bindingEpoch == 0u))) {
             return std::unexpected(
                 core::Error{
                     core::ErrorCategory::InvalidState,
                     core::ErrorStage::Validation,
-                    std::string(name()) + " rejected stale SharedSamplerSlots bindingEpoch " +
+                    std::string(name()) + " rejected stale or untagged SharedSamplerSlots epoch " +
                         std::to_string(frameSamplers.bindingEpoch) + " (expected " +
                         std::to_string(m_samplers.bindingEpoch) + ")"});
         }
@@ -361,13 +363,15 @@ protected:
         if (graph.hasSetupError()) {
             return std::unexpected(*graph.setupError());
         }
-        if (m_samplers.bindingEpoch != 0u && frameSamplers.bindingEpoch != 0u &&
-            frameSamplers.bindingEpoch != m_samplers.bindingEpoch) {
+        if (m_samplers.bindingEpoch != 0u &&
+            ((frameSamplers.bindingEpoch != 0u &&
+              frameSamplers.bindingEpoch != m_samplers.bindingEpoch) ||
+             (frameSamplers.valid() && frameSamplers.bindingEpoch == 0u))) {
             return std::unexpected(
                 core::Error{
                     core::ErrorCategory::InvalidState,
                     core::ErrorStage::Validation,
-                    std::string(name()) + " rejected stale SharedSamplerSlots bindingEpoch " +
+                    std::string(name()) + " rejected stale or untagged SharedSamplerSlots epoch " +
                         std::to_string(frameSamplers.bindingEpoch) + " (expected " +
                         std::to_string(m_samplers.bindingEpoch) + ")"});
         }

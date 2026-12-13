@@ -1981,6 +1981,15 @@ StaticSceneSession::applyDirectionalLight(
     if (auto ok = m_state->active->scene.setDirectionalLight(light); !ok) {
         return std::unexpected(sceneError(std::move(ok.error())));
     }
+    if (m_state->active->input != nullptr) {
+        // Publish a shallow StaticRenderInput copy with the updated directionalLight (meshes and
+        // textures remain shared_ptr-aliased, zero heavy geometry/texture copying) so any full
+        // rebuild reading input() sees the authoritative light.
+        auto updatedInput = std::make_shared<render::StaticRenderInput>(*m_state->active->input);
+        updatedInput->directionalLight = render::DirectionalLight{
+            light.direction, light.color, light.intensity, light.castShadows};
+        m_state->active->input = std::move(updatedInput);
+    }
     ++m_state->contentRevision;
     return DirectionalLightWriteOutcome::Updated;
 }

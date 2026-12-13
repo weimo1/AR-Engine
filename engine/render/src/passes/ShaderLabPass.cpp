@@ -83,6 +83,14 @@ std::expected<RgTexture, core::Error> ShaderLabPass::addToGraph(
     if (!params.enabled) {
         return bb.post.hdrSceneColor;
     }
+    if (preparedSamplers().bindingEpoch != 0u &&
+        bb.samplers.bindingEpoch != preparedSamplers().bindingEpoch) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "ShaderLabPass rejected stale or zero SharedSamplerSlots bindingEpoch"});
+    }
     const auto srcDesc = graph.textureDesc(bb.post.hdrSceneColor);
     if (!srcDesc || srcDesc->width == 0u || srcDesc->height == 0u) {
         return std::unexpected(

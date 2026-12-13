@@ -142,6 +142,14 @@ std::expected<RgTexture, core::Error> FxaaPass::addToGraph(
 
 std::expected<RgTexture, core::Error> FxaaPass::addToGraph(
     RenderGraph& graph, FrameBlackboard& bb, RgTexture outputTarget, FxaaSettings settings) const {
+    if (preparedSamplers().bindingEpoch != 0u &&
+        bb.samplers.bindingEpoch != preparedSamplers().bindingEpoch) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "FxaaPass rejected stale or zero SharedSamplerSlots bindingEpoch"});
+    }
     auto out = addToGraph(graph, bb.post.ldrTonemapped, outputTarget, settings, bb.samplers);
     if (!out) {
         return std::unexpected(std::move(out.error()));

@@ -11,6 +11,7 @@ namespace ar::render {
 namespace {
 
 constexpr std::size_t kMaxCachedFrames = 64u;
+constexpr std::size_t kMaxCompletedQueueFrames = 256u;
 
 [[nodiscard]] core::Error
 makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::string message) {
@@ -23,7 +24,8 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
     const std::optional<std::uint32_t>& visibleCount,
     const std::optional<std::uint32_t>& drawCount,
     bool overflowed,
-    std::uint64_t droppedFrameCount) {
+    std::uint64_t droppedFrameCount,
+    std::uint64_t historyOverwrites) {
     FrameProfile profile{};
     profile.submittedFrame = raw.submittedFrame;
     profile.presentedFrame = presentationFrameNumber;
@@ -33,6 +35,7 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
     profile.available = raw.available;
     profile.unavailableReason = raw.unavailableReason;
     profile.droppedFrameCount = droppedFrameCount;
+    profile.historyOverwrites = historyOverwrites;
 
     if (!raw.available) {
         return profile;
@@ -256,8 +259,12 @@ bool FrameTelemetry::hasIngestedFrame(std::uint64_t submittedFrame) const noexce
 void FrameTelemetry::recordIngestedFrame(std::uint64_t submittedFrame) {
     m_ingestedFrames.push_back(submittedFrame);
     while (m_ingestedFrames.size() > kMaxCachedFrames) {
-        const std::uint64_t evicted = m_ingestedFrames.front();
-        m_ingestedFrames.pop_front();
+        // Evict the smallest submittedFrame rather than arrival-order front() so out-of-order
+        // arrival of a newer frame never prematurely advances the eviction watermark past still-
+        // pending older frames.
+        const auto minIt = std::ranges::min_element(m_ingestedFrames);
+        const std::uint64_t evicted = *minIt;
+        m_ingestedFrames.erase(minIt);
         m_evictedSubmittedWatermark = std::max(m_evictedSubmittedWatermark, evicted);
     }
 }
@@ -327,7 +334,13 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
     }
 
     FrameProfile profile = buildFrameProfile(
-        raw, presentationFrameNumber, visibleCount, drawCount, overflowed, m_droppedFrameCount);
+        raw,
+        presentationFrameNumber,
+        visibleCount,
+        drawCount,
+        overflowed,
+        m_droppedFrameCount,
+        m_historyOverwrites);
     rhi::GpuFrameTimings mapped = mapGpuTimingFromProfile(profile);
     const bool advancesLatest =
         !m_latestProfile.available || raw.submittedFrame >= m_latestProfile.submittedFrame;
@@ -336,25 +349,36 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
         m_latestProfile = profile;
         m_latestGpu = mapped;
     }
+    if (m_completedGpu.size() >= kMaxCompletedQueueFrames) {
+        m_completedGpu.pop_front();
+    }
     m_completedGpu.push_back(std::move(mapped));
-    if (m_completedProfiles.size() >= kMaxCachedFrames) {
-        m_completedProfiles.erase(m_completedProfiles.begin());
-        ++m_droppedFrameCount;
-        profile.droppedFrameCount = m_droppedFrameCount;
-        m_latestProfile.droppedFrameCount = m_droppedFrameCount;
+    if (m_completedProfiles.size() >= kMaxCompletedQueueFrames) {
+        m_completedProfiles.pop_front();
+        ++m_historyOverwrites;
+        profile.historyOverwrites = m_historyOverwrites;
+        m_latestProfile.historyOverwrites = m_historyOverwrites;
     }
     m_completedProfiles.push_back(std::move(profile));
 }
 
 std::vector<rhi::GpuFrameTimings> FrameTelemetry::takeCompletedGpuTimings() {
     std::vector<rhi::GpuFrameTimings> out;
-    out.swap(m_completedGpu);
+    out.reserve(m_completedGpu.size());
+    for (auto& entry : m_completedGpu) {
+        out.push_back(std::move(entry));
+    }
+    m_completedGpu.clear();
     return out;
 }
 
 std::vector<FrameProfile> FrameTelemetry::takeCompletedFrameProfiles() {
     std::vector<FrameProfile> out;
-    out.swap(m_completedProfiles);
+    out.reserve(m_completedProfiles.size());
+    for (auto& entry : m_completedProfiles) {
+        out.push_back(std::move(entry));
+    }
+    m_completedProfiles.clear();
     return out;
 }
 
@@ -397,9 +421,16 @@ void FrameTelemetry::release(rhi::Device& device) noexcept {
     m_pendingMetaByFrame.clear();
     m_slotCountsByFrame.clear();
     m_ingestedFrames.clear();
+    m_completedGpu.clear();
     m_completedProfiles.clear();
+    m_presentedFrameCounter = 0u;
+    m_lastCpu = {};
+    m_latestGpu = {};
+    m_latestRawGpu = {};
     m_latestProfile = {};
     m_evictedSubmittedWatermark = 0u;
+    m_droppedFrameCount = 0u;
+    m_historyOverwrites = 0u;
     m_lastLateDropReason.clear();
 }
 

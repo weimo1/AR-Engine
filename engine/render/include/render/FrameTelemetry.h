@@ -42,7 +42,10 @@ struct FrameProfile {
     bool overflowed = false;
     bool available = false;
     std::string unavailableReason;
+    // True drops from bounded metadata/slot eviction or late out-of-window samples.
     std::uint64_t droppedFrameCount = 0u;
+    // Normal ring-buffer history overwrites when no batch collector drains completed queues.
+    std::uint64_t historyOverwrites = 0u;
 };
 
 struct CpuFrameTimingInput {
@@ -125,6 +128,15 @@ public:
     [[nodiscard]] std::uint64_t droppedFrameCount() const noexcept {
         return m_droppedFrameCount;
     }
+    [[nodiscard]] std::uint64_t historyOverwrites() const noexcept {
+        return m_historyOverwrites;
+    }
+    [[nodiscard]] std::size_t pendingCompletedGpuCount() const noexcept {
+        return m_completedGpu.size();
+    }
+    [[nodiscard]] std::size_t pendingCompletedProfileCount() const noexcept {
+        return m_completedProfiles.size();
+    }
     [[nodiscard]] const std::string& lastLateDropReason() const noexcept {
         return m_lastLateDropReason;
     }
@@ -159,13 +171,14 @@ private:
     rhi::GpuFrameTimings m_latestGpu{};
     rhi::GpuTimingFrame m_latestRawGpu{};
     FrameProfile m_latestProfile{};
-    std::vector<rhi::GpuFrameTimings> m_completedGpu;
-    std::vector<FrameProfile> m_completedProfiles;
+    std::deque<rhi::GpuFrameTimings> m_completedGpu;
+    std::deque<FrameProfile> m_completedProfiles;
     std::unordered_map<std::uint64_t, FrameMeta> m_pendingMetaByFrame;
     std::unordered_map<std::uint64_t, HarvestedSlotCounts> m_slotCountsByFrame;
     std::deque<std::uint64_t> m_ingestedFrames;
     std::uint64_t m_evictedSubmittedWatermark = 0u;
     std::uint64_t m_droppedFrameCount = 0u;
+    std::uint64_t m_historyOverwrites = 0u;
     std::string m_lastLateDropReason;
 };
 
