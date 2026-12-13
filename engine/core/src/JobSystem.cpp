@@ -68,6 +68,7 @@ struct JobNode {
     DependencyFailurePolicy failurePolicy = DependencyFailurePolicy::PropagateFailure;
     CancelToken cancel;
     const char* debugName = nullptr;
+    std::atomic<bool> holdsLaneSlot{false};
     std::move_only_function<std::expected<void, Error>(const CancelToken&)> body;
 };
 
@@ -149,6 +150,7 @@ struct JobSystem::Impl {
         std::condition_variable cv;
         std::deque<std::shared_ptr<detail::JobNode>> queue;
         std::vector<std::thread> workers;
+        std::size_t reservedPending = 0u;
         bool stopping = false;
     };
 
@@ -163,8 +165,19 @@ struct JobSystem::Impl {
         return lane == JobLane::Background ? bgLane : frameLane;
     }
 
-    bool isSyncMode() const noexcept {
-        return frameWorkers == 0u && bgWorkers == 0u;
+    bool isLaneSync(JobLane lane) const noexcept {
+        return lane == JobLane::Background ? (bgWorkers == 0u) : (frameWorkers == 0u);
+    }
+
+    void releaseLaneSlot(const std::shared_ptr<detail::JobNode>& node) noexcept {
+        if (node == nullptr || !node->holdsLaneSlot.exchange(false, std::memory_order_acq_rel)) {
+            return;
+        }
+        LaneQueue& target = laneFor(node->lane);
+        std::scoped_lock lock(target.mutex);
+        if (target.reservedPending > 0u) {
+            --target.reservedPending;
+        }
     }
 
     void completeNode(
@@ -217,6 +230,7 @@ struct JobSystem::Impl {
     }
 
     void executeNode(const std::shared_ptr<detail::JobNode>& node) {
+        releaseLaneSlot(node);
         if (node->failurePolicy == DependencyFailurePolicy::PropagateFailure) {
             if (node->dependencyFailed.load(std::memory_order_acquire)) {
                 std::optional<Error> propagated;
@@ -297,7 +311,7 @@ struct JobSystem::Impl {
             return;
         }
 
-        if (isSyncMode()) {
+        if (isLaneSync(node->lane)) {
             executeNode(node);
             return;
         }
@@ -314,6 +328,7 @@ struct JobSystem::Impl {
         if (enqueued) {
             target.cv.notify_one();
         } else {
+            releaseLaneSlot(node);
             completeNode(
                 node,
                 JobStatus::Cancelled,
@@ -379,6 +394,7 @@ struct JobSystem::Impl {
 
         auto cancelUnstarted = [this](std::deque<std::shared_ptr<detail::JobNode>>& queue) {
             for (auto& node : queue) {
+                releaseLaneSlot(node);
                 try {
                     completeNode(
                         node,
@@ -497,8 +513,11 @@ std::expected<JobToken, Error> JobSystem::submitErased(
             "JobSystem is not accepting new jobs"));
     }
 
-    // Backpressure check on target lane queue (only when async).
-    if (!m_impl->isSyncMode() && desc.prerequisites.empty()) {
+    // Atomically reserve a bounded pending slot on the target lane (including jobs with
+    // prerequisites) so concurrent submissions and mass dependency releases never exceed
+    // maxQueuedJobs.
+    bool reservedSlot = false;
+    if (!m_impl->isLaneSync(desc.lane)) {
         Impl::LaneQueue& lane = m_impl->laneFor(desc.lane);
         std::scoped_lock lock(lane.mutex);
         if (lane.stopping || !m_impl->accepting.load(std::memory_order_acquire)) {
@@ -507,12 +526,14 @@ std::expected<JobToken, Error> JobSystem::submitErased(
                 ErrorStage::Validation,
                 "JobSystem is no longer accepting new jobs"));
         }
-        if (lane.queue.size() >= m_impl->config.maxQueuedJobs) {
+        if (lane.reservedPending >= m_impl->config.maxQueuedJobs) {
             return std::unexpected(makeJobError(
                 ErrorCategory::InvalidState,
                 ErrorStage::Validation,
                 "JobSystem pending queue capacity exhausted"));
         }
+        ++lane.reservedPending;
+        reservedSlot = true;
     }
 
     auto node = std::make_shared<detail::JobNode>();
@@ -520,6 +541,7 @@ std::expected<JobToken, Error> JobSystem::submitErased(
     node->failurePolicy = desc.failurePolicy;
     node->cancel = desc.cancel;
     node->debugName = desc.debugName;
+    node->holdsLaneSlot.store(reservedSlot, std::memory_order_release);
     node->body = std::move(body);
 
     // +1 guards the node from firing before all prerequisites finish attaching.
@@ -592,7 +614,7 @@ void JobSystem::wait(const JobToken& token) {
     if (!token.valid() || m_impl == nullptr) {
         return;
     }
-    if (token.lane() != JobLane::Frame || m_impl->isSyncMode()) {
+    if (token.lane() != JobLane::Frame || m_impl->isLaneSync(JobLane::Frame)) {
         token.waitBlocking();
         return;
     }

@@ -496,3 +496,164 @@ TEST_CASE("Void task copies also share a single result claim", "[core-job-system
     CHECK_FALSE(copy.tryTake().has_value());
     CHECK(copy.token().done());
 }
+
+TEST_CASE(
+    "JobSystem executes zero-worker Frame lane inline even with Background workers and enforces "
+    "atomic capacity backpressure across threads and dependencies",
+    "[core-job-system-v2]") {
+    using namespace ar::core;
+
+    // 1. Frame 0, Background 0 -> deterministic inline sync execution on both lanes.
+    {
+        JobSystemConfig cfg{};
+        cfg.workerCount = 0u;
+        cfg.backgroundWorkerCount = 0u;
+        auto created = JobSystem::create(cfg);
+        REQUIRE(created.has_value());
+        auto& jobs = **created;
+        int ran = 0;
+        auto h = jobs.submit([&](const CancelToken&) { ran += 1; });
+        REQUIRE(h.has_value());
+        CHECK(h->done());
+        CHECK(ran == 1);
+    }
+
+    // 2. Frame 0, Background 1 -> legacy submit() and prerequisite-gated Frame tasks never hang.
+    {
+        JobSystemConfig cfg{};
+        cfg.workerCount = 0u;
+        cfg.backgroundWorkerCount = 1u;
+        auto created = JobSystem::create(cfg);
+        REQUIRE(created.has_value());
+        auto& jobs = **created;
+
+        std::atomic<int> frameRan{0};
+        auto legacy = jobs.submit([&](const CancelToken&) { frameRan.fetch_add(1); });
+        REQUIRE(legacy.has_value());
+        legacy->wait();
+        CHECK(legacy->status() == JobStatus::Succeeded);
+        CHECK(frameRan.load() == 1);
+
+        // Background prerequisite -> Frame dependent executes inline when prerequisite finishes.
+        JobSubmitDesc bgDesc{};
+        bgDesc.lane = JobLane::Background;
+        auto bgTask = jobs.submitTask<int>(
+            bgDesc, [](const CancelToken&) -> std::expected<int, Error> { return 99; });
+        REQUIRE(bgTask.has_value());
+
+        const std::array prereqs{bgTask->token()};
+        JobSubmitDesc frameDepDesc{};
+        frameDepDesc.lane = JobLane::Frame;
+        frameDepDesc.prerequisites = prereqs;
+        auto frameDep = jobs.submitTask<int>(
+            frameDepDesc, [&](const CancelToken&) -> std::expected<int, Error> {
+                frameRan.fetch_add(10);
+                return 100;
+            });
+        REQUIRE(frameDep.has_value());
+        auto res = frameDep->waitAndTake(jobs);
+        CHECK(res.status == JobStatus::Succeeded);
+        REQUIRE(res.result.has_value());
+        CHECK(*res.result == 100);
+        CHECK(frameRan.load() == 11);
+    }
+
+    // 3. Multi-threaded concurrent submit strictly enforces maxQueuedJobs backpressure.
+    {
+        JobSystemConfig cfg{};
+        cfg.workerCount = 1u;
+        cfg.backgroundWorkerCount = 0u;
+        cfg.maxQueuedJobs = 4u;
+        auto created = JobSystem::create(cfg);
+        REQUIRE(created.has_value());
+        auto& jobs = **created;
+
+        std::binary_semaphore workerEntered{0};
+        std::binary_semaphore releaseWorker{0};
+        auto blocker = jobs.submit([&](const CancelToken&) {
+            workerEntered.release();
+            releaseWorker.acquire();
+        });
+        REQUIRE(blocker.has_value());
+        REQUIRE(workerEntered.try_acquire_for(std::chrono::seconds(5)));
+
+        // Worker is blocked running `blocker` (its slot was released on dequeue), so up to
+        // maxQueuedJobs (4) concurrent submissions may be accepted while the rest must be rejected.
+        std::atomic<std::size_t> accepted{0u};
+        std::atomic<std::size_t> rejected{0u};
+        std::barrier start{4};
+        std::vector<std::jthread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&]() {
+                start.arrive_and_wait();
+                for (int k = 0; k < 5; ++k) {
+                    auto h = jobs.submit([](const CancelToken&) {});
+                    if (h.has_value()) {
+                        accepted.fetch_add(1u);
+                    } else {
+                        rejected.fetch_add(1u);
+                    }
+                }
+            });
+        }
+        threads.clear();
+        CHECK(accepted.load() == 4u);
+        CHECK(rejected.load() == 16u);
+        releaseWorker.release();
+        jobs.shutdown();
+    }
+
+    // 4. Prerequisite-gated jobs also obey maxQueuedJobs and release slots cleanly after completion.
+    {
+        JobSystemConfig cfg{};
+        cfg.workerCount = 1u;
+        cfg.backgroundWorkerCount = 1u;
+        cfg.maxQueuedJobs = 3u;
+        auto created = JobSystem::create(cfg);
+        REQUIRE(created.has_value());
+        auto& jobs = **created;
+
+        std::binary_semaphore bgEntered{0};
+        std::binary_semaphore bgRelease{0};
+        JobSubmitDesc bgDesc{};
+        bgDesc.lane = JobLane::Background;
+        auto gate = jobs.submitTask<void>(
+            bgDesc, [&](const CancelToken&) -> std::expected<void, Error> {
+                bgEntered.release();
+                bgRelease.acquire();
+                return {};
+            });
+        REQUIRE(gate.has_value());
+        REQUIRE(bgEntered.try_acquire_for(std::chrono::seconds(5)));
+
+        const std::array prereqs{gate->token()};
+        JobSubmitDesc depDesc{};
+        depDesc.lane = JobLane::Frame;
+        depDesc.prerequisites = prereqs;
+
+        std::vector<TaskHandle<int>> acceptedDeps;
+        std::size_t rejectedDeps = 0u;
+        for (int i = 0; i < 6; ++i) {
+            auto dep = jobs.submitTask<int>(
+                depDesc, [i](const CancelToken&) -> std::expected<int, Error> { return i; });
+            if (dep.has_value()) {
+                acceptedDeps.push_back(std::move(*dep));
+            } else {
+                ++rejectedDeps;
+            }
+        }
+        CHECK(acceptedDeps.size() == 3u);
+        CHECK(rejectedDeps == 3u);
+
+        bgRelease.release();
+        for (auto& dep : acceptedDeps) {
+            CHECK(dep.waitAndTake(jobs).status == JobStatus::Succeeded);
+        }
+
+        // After completion, reserved slots are fully released and new submissions succeed.
+        auto after = jobs.submit([](const CancelToken&) {});
+        REQUIRE(after.has_value());
+        after->wait();
+        CHECK(after->status() == JobStatus::Succeeded);
+    }
+}
