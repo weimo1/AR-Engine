@@ -1,5 +1,6 @@
 #pragma once
 
+#include "render/FrameTelemetry.h"
 #include "rhi/Capabilities.h"
 #include "rhi/EnvironmentUpload.h"
 #include "rhi/FrameOutput.h"
@@ -12,6 +13,8 @@
 namespace ar::runtime {
 // Public presentation values used by RuntimeSession clients. These are exact aliases,
 // not copied DTOs or a separate ABI; resource ownership stays in the existing renderer.
+using render::FrameProfile;
+using render::PassSample;
 using rhi::computeViewportRenderExtent;
 using rhi::CpuFrameTimings;
 using rhi::DebugViewMode;

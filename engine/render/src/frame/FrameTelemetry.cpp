@@ -1,6 +1,8 @@
 #include "render/FrameTelemetry.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -15,53 +17,99 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
     return core::Error{category, stage, std::move(message), std::nullopt};
 }
 
-[[nodiscard]] rhi::GpuFrameTimings mapGpuTimingFrame(
+[[nodiscard]] FrameProfile buildFrameProfile(
     const rhi::GpuTimingFrame& raw,
     const std::optional<std::uint64_t>& presentationFrameNumber,
     const std::optional<std::uint32_t>& visibleCount,
     const std::optional<std::uint32_t>& drawCount,
-    bool overflowed) {
-    rhi::GpuFrameTimings out{};
-    out.frameNumber = presentationFrameNumber.value_or(raw.submittedFrame);
-    out.available = raw.available;
-    out.unavailableReason = raw.unavailableReason;
-    out.visibleCount = visibleCount;
-    out.drawCount = drawCount;
-    out.overflowed = overflowed;
+    bool overflowed,
+    std::uint64_t droppedFrameCount) {
+    FrameProfile profile{};
+    profile.submittedFrame = raw.submittedFrame;
+    profile.presentedFrame = presentationFrameNumber;
+    profile.visibleCount = visibleCount;
+    profile.drawCount = drawCount;
+    profile.overflowed = overflowed;
+    profile.available = raw.available;
+    profile.unavailableReason = raw.unavailableReason;
+    profile.droppedFrameCount = droppedFrameCount;
 
     if (!raw.available) {
+        return profile;
+    }
+
+    profile.passes.reserve(raw.passes.size());
+    for (const auto& pass : raw.passes) {
+        const std::string label = pass.debugName.empty() ? std::string("UnnamedPass") : pass.debugName;
+        std::uint32_t occurrence = 0u;
+        for (const auto& existing : profile.passes) {
+            if (existing.label == label && existing.viewId == 0u) {
+                ++occurrence;
+            }
+        }
+        PassSample sample{};
+        sample.name = pass.passName;
+        sample.viewId = 0u;
+        sample.occurrence = occurrence;
+        sample.label = label;
+        if (std::isfinite(pass.durationMs) && pass.durationMs >= 0.0) {
+            sample.gpuMs = pass.durationMs;
+        }
+        profile.passes.push_back(std::move(sample));
+    }
+
+    if (std::isfinite(raw.totalGpuMs) && raw.totalGpuMs >= 0.0) {
+        profile.gpuTotalMs = raw.totalGpuMs;
+    }
+    return profile;
+}
+
+[[nodiscard]] rhi::GpuFrameTimings mapGpuTimingFromProfile(const FrameProfile& profile) {
+    rhi::GpuFrameTimings out{};
+    out.frameNumber = profile.presentedFrame.value_or(profile.submittedFrame);
+    out.available = profile.available;
+    out.unavailableReason = profile.unavailableReason;
+    out.visibleCount = profile.visibleCount;
+    out.drawCount = profile.drawCount;
+    out.overflowed = profile.overflowed;
+
+    if (!profile.available) {
         return out;
     }
     const auto accumulate = [](std::optional<double>& dst, double value) {
         dst = dst.value_or(0.0) + value;
     };
-    for (const auto& pass : raw.passes) {
-        const std::string_view name = pass.debugName;
+    for (const auto& pass : profile.passes) {
+        if (!pass.gpuMs.has_value()) {
+            continue;
+        }
+        const std::string_view name = pass.label;
+        const double ms = *pass.gpuMs;
         if (name == "CullClear" || name == "GpuCull" || name == "SceneGpuCull") {
-            accumulate(out.cullMs, pass.durationMs);
+            accumulate(out.cullMs, ms);
         } else if (name == "Shadow" || name == "DirectionalShadow") {
-            accumulate(out.shadowMs, pass.durationMs);
+            accumulate(out.shadowMs, ms);
         } else if (name == "GBuffer") {
-            accumulate(out.geometryMs, pass.durationMs);
+            accumulate(out.geometryMs, ms);
         } else if (name == "DeferredLighting") {
-            accumulate(out.lightingMs, pass.durationMs);
+            accumulate(out.lightingMs, ms);
         } else if (name == "Skybox") {
-            accumulate(out.skyboxMs, pass.durationMs);
+            accumulate(out.skyboxMs, ms);
         } else if (name == "TransparentForward") {
-            accumulate(out.transparentMs, pass.durationMs);
+            accumulate(out.transparentMs, ms);
         } else if (name == "OitAccumulation") {
-            accumulate(out.oitAccumMs, pass.durationMs);
-            accumulate(out.transparentMs, pass.durationMs);
+            accumulate(out.oitAccumMs, ms);
+            accumulate(out.transparentMs, ms);
         } else if (name == "OitComposite") {
-            accumulate(out.oitCompositeMs, pass.durationMs);
-            accumulate(out.transparentMs, pass.durationMs);
+            accumulate(out.oitCompositeMs, ms);
+            accumulate(out.transparentMs, ms);
         } else if (name == "DisplayPass" || name == "Display") {
-            accumulate(out.displayMs, pass.durationMs);
+            accumulate(out.displayMs, ms);
         } else if (name == "OverlayPass" || name == "Overlay") {
-            accumulate(out.overlayMs, pass.durationMs);
+            accumulate(out.overlayMs, ms);
         }
     }
-    out.totalGpuMs = raw.totalGpuMs;
+    out.totalGpuMs = profile.gpuTotalMs;
     return out;
 }
 
@@ -201,17 +249,31 @@ void FrameTelemetry::recordHarvestedSlotCountsForFrame(
     pruneMaps();
 }
 
+bool FrameTelemetry::hasIngestedFrame(std::uint64_t submittedFrame) const noexcept {
+    return std::ranges::find(m_ingestedFrames, submittedFrame) != m_ingestedFrames.end();
+}
+
+void FrameTelemetry::recordIngestedFrame(std::uint64_t submittedFrame) {
+    m_ingestedFrames.push_back(submittedFrame);
+    while (m_ingestedFrames.size() > kMaxCachedFrames) {
+        m_ingestedFrames.pop_front();
+    }
+}
+
 void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device* device) {
     if (!raw.available) {
         if (!m_latestGpu.available && !raw.unavailableReason.empty()) {
             m_latestGpu.unavailableReason = raw.unavailableReason;
         }
+        if (!m_latestProfile.available && !raw.unavailableReason.empty()) {
+            m_latestProfile.unavailableReason = raw.unavailableReason;
+        }
         return;
     }
-    if (raw.submittedFrame == 0u || raw.submittedFrame == m_lastHarvestedSubmittedFrame) {
+    if (raw.submittedFrame == 0u || hasIngestedFrame(raw.submittedFrame)) {
         return;
     }
-    m_lastHarvestedSubmittedFrame = raw.submittedFrame;
+    recordIngestedFrame(raw.submittedFrame);
     m_latestRawGpu = raw;
 
     // If GPU timing arrived before the slot was recycled by onSlotReady(), harvest the exact slot
@@ -247,15 +309,30 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
         m_slotCountsByFrame.erase(countsIt);
     }
 
-    rhi::GpuFrameTimings mapped =
-        mapGpuTimingFrame(raw, presentationFrameNumber, visibleCount, drawCount, overflowed);
+    FrameProfile profile = buildFrameProfile(
+        raw, presentationFrameNumber, visibleCount, drawCount, overflowed, m_droppedFrameCount);
+    rhi::GpuFrameTimings mapped = mapGpuTimingFromProfile(profile);
+    m_latestProfile = profile;
     m_latestGpu = mapped;
     m_completedGpu.push_back(std::move(mapped));
+    if (m_completedProfiles.size() >= kMaxCachedFrames) {
+        m_completedProfiles.erase(m_completedProfiles.begin());
+        ++m_droppedFrameCount;
+        profile.droppedFrameCount = m_droppedFrameCount;
+        m_latestProfile.droppedFrameCount = m_droppedFrameCount;
+    }
+    m_completedProfiles.push_back(std::move(profile));
 }
 
 std::vector<rhi::GpuFrameTimings> FrameTelemetry::takeCompletedGpuTimings() {
     std::vector<rhi::GpuFrameTimings> out;
     out.swap(m_completedGpu);
+    return out;
+}
+
+std::vector<FrameProfile> FrameTelemetry::takeCompletedFrameProfiles() {
+    std::vector<FrameProfile> out;
+    out.swap(m_completedProfiles);
     return out;
 }
 
@@ -268,6 +345,7 @@ void FrameTelemetry::pruneMaps() noexcept {
             }
         }
         m_pendingMetaByFrame.erase(oldest);
+        ++m_droppedFrameCount;
     }
     while (m_slotCountsByFrame.size() > kMaxCachedFrames) {
         auto oldest = m_slotCountsByFrame.begin();
@@ -277,6 +355,7 @@ void FrameTelemetry::pruneMaps() noexcept {
             }
         }
         m_slotCountsByFrame.erase(oldest);
+        ++m_droppedFrameCount;
     }
 }
 
@@ -293,6 +372,9 @@ void FrameTelemetry::release(rhi::Device& device) noexcept {
     m_slots.clear();
     m_pendingMetaByFrame.clear();
     m_slotCountsByFrame.clear();
+    m_ingestedFrames.clear();
+    m_completedProfiles.clear();
+    m_latestProfile = {};
 }
 
 } // namespace ar::render

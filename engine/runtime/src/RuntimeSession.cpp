@@ -1070,6 +1070,15 @@ rhi::GpuFrameTimings RuntimeSession::latestGpuTimings() const noexcept {
     return m_impl->modern->latestGpuTimings();
 }
 
+render::FrameProfile RuntimeSession::latestFrameProfile() const noexcept {
+    if (m_impl->closed || !m_impl->modern) {
+        render::FrameProfile unavailable{};
+        unavailable.unavailableReason = "no active render session";
+        return unavailable;
+    }
+    return m_impl->modern->latestFrameProfile();
+}
+
 std::vector<rhi::GpuFrameTimings> RuntimeSession::takeCompletedGpuTimings() {
     if (m_impl->closed || !m_impl->modern) {
         return {};

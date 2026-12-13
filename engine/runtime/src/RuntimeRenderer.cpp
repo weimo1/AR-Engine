@@ -1181,6 +1181,10 @@ rhi::GpuFrameTimings RuntimeRenderer::latestGpuTimings() const noexcept {
     return m_impl->frameTelemetry.latestGpuTimings();
 }
 
+render::FrameProfile RuntimeRenderer::latestFrameProfile() const noexcept {
+    return m_impl->frameTelemetry.latestFrameProfile();
+}
+
 std::vector<rhi::GpuFrameTimings> RuntimeRenderer::takeCompletedGpuTimings() {
     if (!m_impl->closed && m_impl->renderer) {
         m_impl->frameTelemetry.ingestGpuTiming(

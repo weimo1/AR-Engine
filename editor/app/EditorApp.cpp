@@ -210,6 +210,7 @@ ar::app::EditorFrameInput buildEditorFrameInput(
     editorInput.cpuTimings = session.lastCpuTimings();
     editorInput.appFrameMs = lastCpuFrameMs;
     editorInput.gpuTimings = session.latestGpuTimings();
+    editorInput.frameProfile = session.latestFrameProfile();
     editorInput.activeCamera = session.activeCamera().value_or(freeCamera.camera());
     editorInput.activeExposureEV = session.activeExposureEV();
     editorInput.activePostProcess = session.activePostProcess();

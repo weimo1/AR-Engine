@@ -58,6 +58,7 @@ struct EditorFrameInput {
     runtime::CpuFrameTimings cpuTimings{};
     double appFrameMs = 0.0;
     runtime::GpuFrameTimings gpuTimings{};
+    runtime::FrameProfile frameProfile{};
     render::StaticCamera activeCamera{};
     float activeExposureEV = 0.F;
     render::PostProcessSettings activePostProcess{};

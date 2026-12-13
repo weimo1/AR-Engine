@@ -363,4 +363,112 @@ TEST_CASE(
     CHECK(stats.transparentVisibleCount == 0u);
 }
 
+TEST_CASE(
+    "FrameTelemetry builds dynamic FrameProfile for unknown passes, repeated occurrences, "
+    "missing samples, out-of-order arrival, unpresented frames, and bounded cache eviction",
+    "[render-frame-telemetry-and-view-prep]") {
+    ar::render::FrameTelemetry telemetry{};
+
+    // 1. Unavailable frame preserves explicit reason without spoofing zero.
+    {
+        ar::rhi::GpuTimingFrame unavail{};
+        unavail.available = false;
+        unavail.unavailableReason = "timestamps disabled";
+        telemetry.ingestGpuTiming(unavail);
+        CHECK_FALSE(telemetry.latestFrameProfile().available);
+        CHECK(telemetry.latestFrameProfile().unavailableReason == "timestamps disabled");
+        CHECK_FALSE(telemetry.latestFrameProfile().gpuTotalMs.has_value());
+    }
+
+    // 2. Unknown pass + duplicate pass names + partial missing timestamp (NaN).
+    ar::render::CpuFrameTimingInput cpu{};
+    cpu.recordSubmitMs = 1.0;
+    cpu.totalCpuMs = 2.0;
+    telemetry.recordPresentedFrame(100u, 0u, cpu);
+    telemetry.recordPresentedFrame(101u, 1u, cpu);
+
+    // Out-of-order: frame 101 arrives before frame 100.
+    ar::rhi::GpuTimingFrame gpu101{};
+    gpu101.available = true;
+    gpu101.submittedFrame = 101u;
+    gpu101.totalGpuMs = 5.25;
+    gpu101.passes = {
+        {ar::core::NameId{}, "GBuffer", 1.1},
+        {ar::core::NameId{}, "BloomDownsample", 0.3},
+        {ar::core::NameId{}, "BloomDownsample", 0.2},
+        {ar::core::NameId{}, "BloomDownsample", 0.1},
+        {ar::core::NameId{}, "FutureGTAO", 0.9},
+        {ar::core::NameId{}, "PartialMissing", std::numeric_limits<double>::quiet_NaN()},
+    };
+    telemetry.ingestGpuTiming(gpu101);
+
+    const auto& p101 = telemetry.latestFrameProfile();
+    REQUIRE(p101.available);
+    CHECK(p101.submittedFrame == 101u);
+    REQUIRE(p101.presentedFrame.has_value());
+    CHECK(*p101.presentedFrame == 2u);
+    REQUIRE(p101.gpuTotalMs.has_value());
+    CHECK(*p101.gpuTotalMs == Catch::Approx(5.25));
+    REQUIRE(p101.passes.size() == 6u);
+    CHECK(p101.passes[1].label == "BloomDownsample");
+    CHECK(p101.passes[1].occurrence == 0u);
+    CHECK(p101.passes[2].label == "BloomDownsample");
+    CHECK(p101.passes[2].occurrence == 1u);
+    CHECK(p101.passes[3].label == "BloomDownsample");
+    CHECK(p101.passes[3].occurrence == 2u);
+    CHECK(p101.passes[4].label == "FutureGTAO");
+    REQUIRE(p101.passes[4].gpuMs.has_value());
+    CHECK(*p101.passes[4].gpuMs == Catch::Approx(0.9));
+    CHECK(p101.passes[5].label == "PartialMissing");
+    CHECK_FALSE(p101.passes[5].gpuMs.has_value()); // NaN never spoofs 0.0
+
+    // Legacy fixed GpuFrameTimings remains compatible from the same profile.
+    CHECK(telemetry.latestGpuTimings().frameNumber == 2u);
+    CHECK(telemetry.latestGpuTimings().geometryMs == Catch::Approx(1.1));
+    CHECK(telemetry.latestGpuTimings().totalGpuMs == Catch::Approx(5.25));
+
+    // Frame 100 arrives next and correlates to presentedFrame #1; duplicate 101 is ignored.
+    ar::rhi::GpuTimingFrame gpu100{};
+    gpu100.available = true;
+    gpu100.submittedFrame = 100u;
+    gpu100.totalGpuMs = 3.0;
+    telemetry.ingestGpuTiming(gpu100);
+    telemetry.ingestGpuTiming(gpu101); // duplicate after interleaved frame 100 must be ignored
+
+    auto profiles = telemetry.takeCompletedFrameProfiles();
+    REQUIRE(profiles.size() == 2u);
+    CHECK(profiles[0].submittedFrame == 101u);
+    CHECK(profiles[0].presentedFrame == 2u);
+    CHECK(profiles[1].submittedFrame == 100u);
+    CHECK(profiles[1].presentedFrame == 1u);
+
+    // 3. Unpresented frame (no recordPresentedFrame) keeps presentedFrame == std::nullopt.
+    ar::rhi::GpuTimingFrame unpresented{};
+    unpresented.available = true;
+    unpresented.submittedFrame = 500u;
+    unpresented.totalGpuMs = 1.75;
+    unpresented.passes = {{ar::core::NameId{}, "OffscreenPass", 1.75}};
+    telemetry.ingestGpuTiming(unpresented);
+    CHECK(telemetry.latestFrameProfile().submittedFrame == 500u);
+    CHECK_FALSE(telemetry.latestFrameProfile().presentedFrame.has_value());
+    REQUIRE(telemetry.latestFrameProfile().passes.size() == 1u);
+    CHECK(telemetry.latestFrameProfile().passes[0].label == "OffscreenPass");
+
+    // 4. Bounded cache eviction (> 64 pending frames) increments droppedFrameCount cleanly.
+    const std::uint64_t droppedBefore = telemetry.droppedFrameCount();
+    for (std::uint64_t f = 1000u; f < 1070u; ++f) {
+        telemetry.recordPresentedFrame(f, 0u, cpu);
+    }
+    CHECK(telemetry.droppedFrameCount() >= droppedBefore + 6u);
+
+    // Latest frame (1069) still correlates cleanly after earlier frames were evicted.
+    ar::rhi::GpuTimingFrame gpu1069{};
+    gpu1069.available = true;
+    gpu1069.submittedFrame = 1069u;
+    gpu1069.totalGpuMs = 2.25;
+    telemetry.ingestGpuTiming(gpu1069);
+    CHECK(telemetry.latestFrameProfile().presentedFrame.has_value());
+    CHECK(telemetry.latestFrameProfile().droppedFrameCount == telemetry.droppedFrameCount());
+}
+
 } // namespace

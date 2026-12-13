@@ -1,5 +1,7 @@
 #include "editor/ui/panels/RendererInfoPanel.h"
 
+#include <cstdio>
+#include <optional>
 #include <string>
 
 #if defined(_MSC_VER)
@@ -38,9 +40,18 @@ void RendererInfoPanel::onDraw(
             ImGui::TextDisabled("Viewport:  inactive / collapsed");
         }
 
+        const auto formatOptMs = [](const std::optional<double>& value) -> std::string {
+            if (!value.has_value()) {
+                return "N/A";
+            }
+            char buf[32]{};
+            std::snprintf(buf, sizeof(buf), "%.3f ms", *value);
+            return std::string(buf);
+        };
+
         ImGui::SeparatorText("CPU / GPU Timings");
         ImGui::Text(
-            "App Frame: %.2f ms (RHI %.2f | Submit %.2f)",
+            "App Frame: %.2f ms (RHI %.2f | Rec+Sub+Pres %.2f)",
             input.appFrameMs,
             input.cpuTimings.totalCpuMs,
             input.cpuTimings.recordSubmitMs);
@@ -48,22 +59,51 @@ void RendererInfoPanel::onDraw(
             ImGui::Text("  CPU Cull: %.3f ms", *input.cpuTimings.cullMs);
         }
         if (input.cpuTimings.transparentInstanceCount > 0u) {
+            const std::string cullStr = formatOptMs(input.cpuTimings.transparentCullMs);
             if (input.cpuTimings.transparentSortMs) {
                 ImGui::Text(
-                    "  Transp:   cull %.3f | sort %.3f ms (%u/%u vis)",
-                    input.cpuTimings.transparentCullMs.value_or(0.0),
+                    "  Transp:   cull %s | sort %.3f ms (%u/%u vis)",
+                    cullStr.c_str(),
                     *input.cpuTimings.transparentSortMs,
                     input.cpuTimings.transparentDrawCount,
                     input.cpuTimings.transparentInstanceCount);
             } else {
                 ImGui::Text(
-                    "  Transp:   cull %.3f | sort skipped (%u/%u vis)",
-                    input.cpuTimings.transparentCullMs.value_or(0.0),
+                    "  Transp:   cull %s | sort N/A (%u/%u vis)",
+                    cullStr.c_str(),
                     input.cpuTimings.transparentDrawCount,
                     input.cpuTimings.transparentInstanceCount);
             }
         }
-        if (input.gpuTimings.available && input.gpuTimings.totalGpuMs) {
+        if (input.frameProfile.available) {
+            const std::string totalStr = formatOptMs(input.frameProfile.gpuTotalMs);
+            if (input.frameProfile.presentedFrame.has_value()) {
+                ImGui::Text(
+                    "GPU Total (Sub #%llu / Pres #%llu): %s",
+                    static_cast<unsigned long long>(input.frameProfile.submittedFrame),
+                    static_cast<unsigned long long>(*input.frameProfile.presentedFrame),
+                    totalStr.c_str());
+            } else {
+                ImGui::Text(
+                    "GPU Total (Sub #%llu / Pres N/A): %s",
+                    static_cast<unsigned long long>(input.frameProfile.submittedFrame),
+                    totalStr.c_str());
+            }
+            if (input.frameProfile.droppedFrameCount > 0u) {
+                ImGui::TextDisabled(
+                    "  Telemetry evicted frames: %llu",
+                    static_cast<unsigned long long>(input.frameProfile.droppedFrameCount));
+            }
+            for (const auto& pass : input.frameProfile.passes) {
+                const std::string passMs = formatOptMs(pass.gpuMs);
+                if (pass.occurrence > 0u) {
+                    ImGui::Text(
+                        "  %-20s #%u  %s", pass.label.c_str(), pass.occurrence, passMs.c_str());
+                } else {
+                    ImGui::Text("  %-22s %s", pass.label.c_str(), passMs.c_str());
+                }
+            }
+        } else if (input.gpuTimings.available && input.gpuTimings.totalGpuMs) {
             ImGui::Text(
                 "GPU Total (#%llu): %.3f ms",
                 static_cast<unsigned long long>(input.gpuTimings.frameNumber),
@@ -85,11 +125,13 @@ void RendererInfoPanel::onDraw(
             }
             if (input.gpuTimings.transparentMs) {
                 if (input.gpuTimings.oitAccumMs || input.gpuTimings.oitCompositeMs) {
+                    const std::string accumStr = formatOptMs(input.gpuTimings.oitAccumMs);
+                    const std::string compStr = formatOptMs(input.gpuTimings.oitCompositeMs);
                     ImGui::Text(
-                        "  Transp:   %.3f ms (OIT %.3f + %.3f)",
+                        "  Transp:   %.3f ms (OIT %s + %s)",
                         *input.gpuTimings.transparentMs,
-                        input.gpuTimings.oitAccumMs.value_or(0.0),
-                        input.gpuTimings.oitCompositeMs.value_or(0.0));
+                        accumStr.c_str(),
+                        compStr.c_str());
                 } else {
                     ImGui::Text("  Transp:   %.3f ms", *input.gpuTimings.transparentMs);
                 }
@@ -101,11 +143,11 @@ void RendererInfoPanel::onDraw(
                 ImGui::Text("  Overlay:  %.3f ms", *input.gpuTimings.overlayMs);
             }
         } else {
+            const std::string& reason = !input.frameProfile.unavailableReason.empty()
+                                            ? input.frameProfile.unavailableReason
+                                            : input.gpuTimings.unavailableReason;
             ImGui::TextDisabled(
-                "GPU: unavailable (%s)",
-                input.gpuTimings.unavailableReason.empty()
-                    ? "pending"
-                    : input.gpuTimings.unavailableReason.c_str());
+                "GPU: unavailable (%s)", reason.empty() ? "pending" : reason.c_str());
         }
 
         ImGui::PlotLines(

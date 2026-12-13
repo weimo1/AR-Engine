@@ -144,11 +144,26 @@ void SceneViewPanel::onDraw(
                 float cardH = compactCard ? 54.F : 46.F;
 
                 struct NamedPassMs {
-                    const char* name;
+                    std::string name;
                     double ms;
                 };
                 std::vector<NamedPassMs> topPasses;
-                if (expanded && input.gpuTimings.available) {
+                if (expanded && input.frameProfile.available && !input.frameProfile.passes.empty()) {
+                    for (const auto& pass : input.frameProfile.passes) {
+                        if (pass.gpuMs.has_value() && std::isfinite(*pass.gpuMs)) {
+                            std::string label = pass.label;
+                            if (pass.occurrence > 0u) {
+                                label += " #" + std::to_string(pass.occurrence);
+                            }
+                            topPasses.push_back(NamedPassMs{std::move(label), *pass.gpuMs});
+                        }
+                    }
+                    std::ranges::sort(
+                        topPasses, [](const auto& a, const auto& b) { return a.ms > b.ms; });
+                    if (topPasses.size() > 3u) {
+                        topPasses.resize(3u);
+                    }
+                } else if (expanded && input.gpuTimings.available) {
                     const auto pushIf = [&](const char* name, const std::optional<double>& value) {
                         if (value.has_value() && std::isfinite(*value)) {
                             topPasses.push_back(NamedPassMs{name, *value});
@@ -276,7 +291,11 @@ void SceneViewPanel::onDraw(
                         for (const auto& pass : topPasses) {
                             char passLine[128]{};
                             std::snprintf(
-                                passLine, sizeof(passLine), "%.2f ms  %s", pass.ms, pass.name);
+                                passLine,
+                                sizeof(passLine),
+                                "%.2f ms  %s",
+                                pass.ms,
+                                pass.name.c_str());
                             dl->AddText(
                                 ImVec2(cardMin.x + 8.F, passY),
                                 IM_COL32(212, 224, 240, 235),

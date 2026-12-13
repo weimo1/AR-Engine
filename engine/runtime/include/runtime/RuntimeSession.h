@@ -111,6 +111,7 @@ public:
     [[nodiscard]] rhi::PresentMode activePresentMode() const noexcept;
     [[nodiscard]] rhi::CpuFrameTimings lastCpuTimings() const noexcept;
     [[nodiscard]] rhi::GpuFrameTimings latestGpuTimings() const noexcept;
+    [[nodiscard]] render::FrameProfile latestFrameProfile() const noexcept;
     [[nodiscard]] std::vector<rhi::GpuFrameTimings> takeCompletedGpuTimings();
     [[nodiscard]] std::expected<std::vector<rhi::GpuFrameTimings>, core::Error>
     drainCompletedGpuTimings();
