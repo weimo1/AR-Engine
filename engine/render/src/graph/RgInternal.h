@@ -184,7 +184,9 @@ struct RgGraphState {
     core::FrameLinearArena* arena = nullptr;
     std::optional<core::ArenaMemoryResource> arenaResource;
     RgArenaDestructorNode* dtorHead = nullptr;
+    std::uint64_t instanceId = 0u;
     std::uint32_t graphGen = 0u;
+    std::size_t frameCopiedBytes = 0u;
     bool compiled = false;
 
     std::optional<core::Error> setupError;
@@ -211,7 +213,10 @@ struct RgGraphState {
 
     void destroyArenaObjects() noexcept;
     void rebindToArena(core::FrameLinearArena& newArena);
-    void recordSetupError(core::ErrorCategory category, std::string message);
+    void recordSetupError(
+        core::ErrorCategory category,
+        std::string message,
+        core::ErrorStage stage = core::ErrorStage::Validation);
     [[nodiscard]] std::string_view internLabel(std::string_view label);
 
     [[nodiscard]] rhi::SubresourceRange

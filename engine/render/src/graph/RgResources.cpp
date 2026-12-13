@@ -1,7 +1,9 @@
 #include "graph/RgInternal.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <string>
 #include <utility>
 
 #include "core/Assert.h"
@@ -11,6 +13,16 @@ namespace ar::render {
 namespace detail {
 
 namespace {
+
+std::atomic<std::uint64_t> g_nextRgGraphInstanceId{1u};
+
+[[nodiscard]] std::uint64_t allocateGraphInstanceId() noexcept {
+    std::uint64_t id = g_nextRgGraphInstanceId.fetch_add(1u, std::memory_order_relaxed);
+    if (id == 0u) {
+        id = g_nextRgGraphInstanceId.fetch_add(1u, std::memory_order_relaxed);
+    }
+    return id;
+}
 
 template <typename T>
 void rebindPmrVector(std::pmr::vector<T>& vec, std::pmr::memory_resource* mr, std::size_t reserve) {
@@ -151,32 +163,35 @@ void RgGraphState::rebindToArena(core::FrameLinearArena& newArena) {
     if (graphGen == 0u) {
         ++graphGen;
     }
+    frameCopiedBytes = 0u;
     compiled = false;
     setupError.reset();
     stats = {};
 
     std::pmr::memory_resource* mr = &*arenaResource;
-    rebindPmrVector(textures, mr, 32u);
-    rebindPmrVector(buffers, mr, 32u);
-    rebindPmrVector(initialSubresourceStates, mr, 64u);
-    rebindPmrVector(reuseSubresourceScopes, mr, 64u);
-    rebindPmrVector(bindlessGroups, mr, 8u);
-    rebindPmrVector(bindlessGroupTextures, mr, 32u);
-    rebindPmrVector(passes, mr, 24u);
-    rebindPmrVector(textureAccesses, mr, 96u);
-    rebindPmrVector(bufferAccesses, mr, 64u);
-    rebindPmrVector(bindlessReads, mr, 16u);
-    rebindPmrVector(explicitDeps, mr, 16u);
-    rebindPmrVector(alivePassOrder, mr, 24u);
-    rebindPmrVector(passImageBarriers, mr, 64u);
-    rebindPmrVector(passBufferBarriers, mr, 32u);
-    rebindPmrVector(epilogueImageBarriers, mr, 8u);
-    rebindPmrVector(epilogueBufferBarriers, mr, 8u);
+    const bool preReserve = newArena.maxBytes() == 0u;
+    rebindPmrVector(textures, mr, preReserve ? 32u : 0u);
+    rebindPmrVector(buffers, mr, preReserve ? 32u : 0u);
+    rebindPmrVector(initialSubresourceStates, mr, preReserve ? 64u : 0u);
+    rebindPmrVector(reuseSubresourceScopes, mr, preReserve ? 64u : 0u);
+    rebindPmrVector(bindlessGroups, mr, preReserve ? 8u : 0u);
+    rebindPmrVector(bindlessGroupTextures, mr, preReserve ? 32u : 0u);
+    rebindPmrVector(passes, mr, preReserve ? 24u : 0u);
+    rebindPmrVector(textureAccesses, mr, preReserve ? 96u : 0u);
+    rebindPmrVector(bufferAccesses, mr, preReserve ? 64u : 0u);
+    rebindPmrVector(bindlessReads, mr, preReserve ? 16u : 0u);
+    rebindPmrVector(explicitDeps, mr, preReserve ? 16u : 0u);
+    rebindPmrVector(alivePassOrder, mr, preReserve ? 24u : 0u);
+    rebindPmrVector(passImageBarriers, mr, preReserve ? 64u : 0u);
+    rebindPmrVector(passBufferBarriers, mr, preReserve ? 32u : 0u);
+    rebindPmrVector(epilogueImageBarriers, mr, preReserve ? 8u : 0u);
+    rebindPmrVector(epilogueBufferBarriers, mr, preReserve ? 8u : 0u);
 }
 
-void RgGraphState::recordSetupError(core::ErrorCategory category, std::string message) {
+void RgGraphState::recordSetupError(
+    core::ErrorCategory category, std::string message, core::ErrorStage stage) {
     if (!setupError.has_value()) {
-        setupError = core::Error{category, core::ErrorStage::Validation, std::move(message)};
+        setupError = core::Error{category, stage, std::move(message)};
     }
 }
 
@@ -227,7 +242,9 @@ bool RgGraphState::isValidBindlessGroup(RgBindlessGroup handle) const noexcept {
 // RenderGraph resource creation, import, pass registration & inspection
 // ============================================================================
 
-RenderGraph::RenderGraph() : m_state(std::make_unique<detail::RgGraphState>()) {}
+RenderGraph::RenderGraph() : m_state(std::make_unique<detail::RgGraphState>()) {
+    m_state->instanceId = detail::allocateGraphInstanceId();
+}
 
 RenderGraph::~RenderGraph() {
     if (m_state != nullptr) {
@@ -266,6 +283,7 @@ void RenderGraph::clear() noexcept {
     m_state->compiled = false;
     m_state->setupError.reset();
     m_state->stats = {};
+    m_state->frameCopiedBytes = 0u;
     m_state->arena = nullptr;
     if (++m_state->graphGen == 0u) {
         ++m_state->graphGen;
@@ -273,7 +291,18 @@ void RenderGraph::clear() noexcept {
 }
 
 std::uint32_t RenderGraph::generation() const noexcept {
-    return m_state->graphGen;
+    return m_state != nullptr ? m_state->graphGen : 0u;
+}
+
+RgGraphIdentity RenderGraph::identity() const noexcept {
+    if (m_state == nullptr || m_state->arena == nullptr) {
+        return {};
+    }
+    return RgGraphIdentity{m_state->instanceId, m_state->graphGen};
+}
+
+std::size_t RenderGraph::frameCopiedBytes() const noexcept {
+    return m_state != nullptr ? m_state->frameCopiedBytes : 0u;
 }
 
 bool RenderGraph::hasSetupError() const noexcept {
@@ -601,13 +630,83 @@ void RenderGraph::addDependency(std::uint16_t producerPass, std::uint16_t consum
 }
 
 void* RenderGraph::allocateArenaRaw(std::size_t bytes, std::size_t alignment) {
-    if (m_state->arena == nullptr) {
-        m_state->recordSetupError(
-            core::ErrorCategory::InvalidState,
-            "RenderGraph::addPass called before RenderGraph::reset()");
+    if (m_state == nullptr || m_state->arena == nullptr) {
+        if (m_state != nullptr) {
+            m_state->recordSetupError(
+                core::ErrorCategory::InvalidState,
+                "RenderGraph::addPass called before RenderGraph::reset()");
+        }
         return nullptr;
     }
-    return m_state->arena->allocate(bytes, alignment);
+    void* mem = m_state->arena->tryAllocate(bytes, alignment);
+    if (mem == nullptr) {
+        m_state->recordSetupError(
+            core::ErrorCategory::OutputFailed,
+            "RenderGraph frame arena exhausted while allocating " + std::to_string(bytes) +
+                " bytes for pass storage",
+            core::ErrorStage::Output);
+    }
+    return mem;
+}
+
+std::expected<void, core::Error>
+RenderGraph::validateCopyToFrameState(std::string_view ownerLabel) {
+    const std::string prefix = ownerLabel.empty()
+                                   ? std::string("RenderGraph::copyToFrame")
+                                   : ("RenderGraph::copyToFrame(" + std::string(ownerLabel) + ")");
+    if (m_state == nullptr || m_state->arena == nullptr) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                prefix + " called on a graph that is not reset/registrable"});
+    }
+    if (m_state->setupError.has_value()) {
+        return std::unexpected(*m_state->setupError);
+    }
+    return {};
+}
+
+core::Error RenderGraph::recordFrameCopyOverflow(
+    std::string_view ownerLabel, std::size_t count, std::size_t elemBytes) {
+    const std::string prefix = ownerLabel.empty()
+                                   ? std::string("RenderGraph::copyToFrame")
+                                   : ("RenderGraph::copyToFrame(" + std::string(ownerLabel) + ")");
+    core::Error err{
+        core::ErrorCategory::InvalidArguments,
+        core::ErrorStage::Validation,
+        prefix + " byte size overflow (" + std::to_string(count) + " * " +
+            std::to_string(elemBytes) + " bytes)"};
+    if (m_state != nullptr) {
+        m_state->recordSetupError(err.category, err.message, err.stage);
+    }
+    return err;
+}
+
+std::expected<void*, core::Error> RenderGraph::allocateFrameCopyBytes(
+    std::size_t bytes, std::size_t alignment, std::string_view ownerLabel) {
+    const std::string prefix = ownerLabel.empty()
+                                   ? std::string("RenderGraph::copyToFrame")
+                                   : ("RenderGraph::copyToFrame(" + std::string(ownerLabel) + ")");
+    if (m_state == nullptr || m_state->arena == nullptr) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                prefix + " called on a graph that is not reset/registrable"});
+    }
+    void* mem = m_state->arena->tryAllocate(bytes, alignment);
+    if (mem == nullptr) {
+        core::Error err{
+            core::ErrorCategory::OutputFailed,
+            core::ErrorStage::Output,
+            prefix + " frame arena exhausted while requesting " + std::to_string(bytes) +
+                " bytes"};
+        m_state->recordSetupError(err.category, err.message, err.stage);
+        return std::unexpected(std::move(err));
+    }
+    m_state->frameCopiedBytes += bytes;
+    return mem;
 }
 
 void RenderGraph::registerArenaDestructor(void* obj, ArenaDestroyFn dtor) {

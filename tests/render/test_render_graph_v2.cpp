@@ -1733,7 +1733,11 @@ TEST_CASE(
         const auto reference = render::cpuCullReference(instances, frame.viewProj, 3u);
         REQUIRE(reference.commands.size() == 2u);
 
-        const auto capture = [&](bool indirect, std::uint32_t capacity, bool sentinel) {
+        const auto capture = [&](bool indirect,
+                                 std::uint32_t capacity,
+                                 bool sentinel,
+                                 bool mutateAndDestroyDirectSource = false,
+                                 bool emptyDirect = false) {
             REQUIRE(device.beginFrame().has_value());
             arena.reset();
             graph.reset(arena);
@@ -1752,8 +1756,10 @@ TEST_CASE(
             geometry.instanceCount = 3u;
             geometry.materialCount = 2u;
             geometry.directDraws =
-                sentinel ? std::span{sentinelCommands}.first(1u)
-                         : std::span<const render::SceneDrawCommand>{reference.commands};
+                emptyDirect ? std::span<const render::SceneDrawCommand>{}
+                            : (sentinel
+                                   ? std::span{sentinelCommands}.first(1u)
+                                   : std::span<const render::SceneDrawCommand>{reference.commands});
             geometry.capacity = capacity;
             if (indirect && sentinel) {
                 geometry.indirect = render::GpuCullOutputs{
@@ -1784,8 +1790,30 @@ TEST_CASE(
             invalid.indirect.reset();
             invalid.directDraws = badDraw;
             CHECK_FALSE(pass.addToGraph(graph, invalid, {width, width}).has_value());
-            const auto output = pass.addToGraph(graph, geometry, {width, width});
+            std::expected<render::GBufferOutputs, core::Error> output = std::unexpected(
+                core::Error{core::ErrorCategory::InternalError, core::ErrorStage::Validation, ""});
+            if (mutateAndDestroyDirectSource && !indirect) {
+                {
+                    std::vector<render::SceneDrawCommand> ephemeralDraws(
+                        geometry.directDraws.begin(), geometry.directDraws.end());
+                    geometry.directDraws = ephemeralDraws;
+                    output = pass.addToGraph(graph, geometry, {width, width});
+                    // Overwrite and destroy the caller's container immediately after addToGraph()
+                    // to prove GBufferPass froze its direct draw commands into the graph arena.
+                    for (auto& cmd : ephemeralDraws) {
+                        cmd = render::SceneDrawCommand{999u, 99u, 999u, 99, 99u};
+                    }
+                    ephemeralDraws.clear();
+                    ephemeralDraws.shrink_to_fit();
+                }
+                geometry.directDraws = {};
+            } else {
+                output = pass.addToGraph(graph, geometry, {width, width});
+            }
             REQUIRE(output.has_value());
+            if (!indirect && emptyDirect) {
+                CHECK(graph.frameCopiedBytes() == 0u);
+            }
             const auto readback = graph.importBuffer(
                 "Readback",
                 device.buffers(),
@@ -1837,9 +1865,43 @@ TEST_CASE(
         };
 
         const auto direct = capture(false, 3u, false);
+        CHECK(capture(false, 3u, false, true, false) == direct);
         CHECK(capture(true, 3u, false) == direct);
         CHECK(capture(true, 2u, true) == capture(false, 2u, true));
         const auto empty = capture(true, 0u, false);
+        CHECK(capture(false, 0u, false, false, true) == empty);
+        // Tiny-arena allocation failure on GBuffer Direct rejects addToGraph without compiling or
+        // submitting, and recovers cleanly after clear/reset.
+        {
+            arena.reset();
+            graph.reset(arena);
+            render::SceneGeometryInputs geometry{};
+            geometry.vertices = graph.importBuffer("Vertices", device.buffers(), vb, hostWrite);
+            geometry.indices = graph.importBuffer("Indices", device.buffers(), ib, hostWrite);
+            geometry.instances =
+                graph.importBuffer("Instances", device.buffers(), instancesBuffer, hostWrite);
+            geometry.materials =
+                graph.importBuffer("Materials", device.buffers(), materialsBuffer, hostWrite);
+            geometry.frame = graph.importBuffer("Frame", device.buffers(), frameBuffer, hostWrite);
+            geometry.materialTextures =
+                graph.importBindlessGroup("MaterialTextures", device.images(), textures);
+            geometry.vertexCount = 3u;
+            geometry.indexCount = 3u;
+            geometry.instanceCount = 3u;
+            geometry.materialCount = 2u;
+            geometry.directDraws = reference.commands;
+            arena.setMaxBytes(arena.usedBytes() + sizeof(render::SceneDrawCommand));
+            const auto failed = pass.addToGraph(graph, geometry, {width, width});
+            REQUIRE_FALSE(failed.has_value());
+            CHECK(failed.error().category == core::ErrorCategory::OutputFailed);
+            CHECK(failed.error().message.find("GBuffer") != std::string::npos);
+            CHECK(graph.hasSetupError());
+            CHECK_FALSE(graph.compile().has_value());
+            graph.clear();
+            arena.setMaxBytes(0u);
+            arena.reset();
+            CHECK(capture(false, 3u, false, true, false) == direct);
+        }
         // baseColor/normal/material and depth clear to zero; emissiveAo clears to (0, 0, 0, 1).
         const auto zeroRange = [&](std::size_t begin, std::size_t end) {
             return std::ranges::all_of(
@@ -5058,11 +5120,6 @@ TEST_CASE(
                 pipeInputs.shadowView.pcfRadiusTexels = 0.F;
                 std::memcpy(pipeInputs.shadowView.lightViewProj.data(), &shadowViewProj, 64u);
             }
-            if (worldFrame->transparentCount > 0u) {
-                pipeInputs.transparentGeometry = geom.transparent;
-                pipeInputs.transparentDraws = sorted.draws;
-            }
-
             render::ViewDesc view{};
             view.camera = cam;
             view.renderExtent = {kSize, kSize};
@@ -5079,7 +5136,25 @@ TEST_CASE(
             view.config.postProcess.bloomEnabled = false;
             view.config.postProcess.fxaaEnabled = false;
 
-            auto out = (*renderer)->renderView(view, pipeInputs);
+            std::expected<render::RenderPipelineOutputs, core::Error> out = std::unexpected(
+                core::Error{core::ErrorCategory::InternalError, core::ErrorStage::Validation, ""});
+            if (worldFrame->transparentCount > 0u) {
+                std::vector<render::TransparentDraw> ephemeralDraws = sorted.draws;
+                pipeInputs.transparentGeometry = geom.transparent;
+                pipeInputs.transparentDraws = ephemeralDraws;
+                out = (*renderer)->renderView(view, pipeInputs);
+                // Mutate and destroy caller's vector right after renderView() before endFrame()
+                // to verify TransparentForwardPass froze the sorted draw commands into the graph.
+                for (auto& d : ephemeralDraws) {
+                    d.command = render::SceneDrawCommand{999u, 99u, 999u, 99, 99u};
+                    d.pipeline = render::TransparentPipelineKind::DoubleSided;
+                }
+                ephemeralDraws.clear();
+                ephemeralDraws.shrink_to_fit();
+                pipeInputs.transparentDraws = {};
+            } else {
+                out = (*renderer)->renderView(view, pipeInputs);
+            }
             INFO((out ? "rendered" : out.error().message));
             REQUIRE(out);
 
@@ -5639,11 +5714,6 @@ TEST_CASE(
             render::RenderPipelineInputs pipeInputs{};
             pipeInputs.geometry = geom.main;
             pipeInputs.light = graph.importBuffer("OitDirLight", dev.buffers(), *lightBuf, host);
-            if (worldFrame->transparentCount > 0u) {
-                pipeInputs.transparentGeometry = geom.transparent;
-                pipeInputs.transparentDraws = sorted.draws;
-            }
-
             render::ViewDesc view{};
             view.camera = cam;
             view.renderExtent = {kSize, kSize};
@@ -5661,7 +5731,25 @@ TEST_CASE(
             view.config.postProcess.bloomEnabled = false;
             view.config.postProcess.fxaaEnabled = false;
 
-            auto out = (*renderer)->renderView(view, pipeInputs);
+            std::expected<render::RenderPipelineOutputs, core::Error> out = std::unexpected(
+                core::Error{core::ErrorCategory::InternalError, core::ErrorStage::Validation, ""});
+            if (worldFrame->transparentCount > 0u) {
+                std::vector<render::TransparentDraw> ephemeralDraws = sorted.draws;
+                pipeInputs.transparentGeometry = geom.transparent;
+                pipeInputs.transparentDraws = ephemeralDraws;
+                out = (*renderer)->renderView(view, pipeInputs);
+                // Mutate and destroy caller's vector right after renderView() before endFrame()
+                // to verify OitAccumulationPass froze its draw commands into the graph arena.
+                for (auto& d : ephemeralDraws) {
+                    d.command = render::SceneDrawCommand{999u, 99u, 999u, 99, 99u};
+                    d.pipeline = render::TransparentPipelineKind::DoubleSided;
+                }
+                ephemeralDraws.clear();
+                ephemeralDraws.shrink_to_fit();
+                pipeInputs.transparentDraws = {};
+            } else {
+                out = (*renderer)->renderView(view, pipeInputs);
+            }
             INFO((out ? "rendered" : out.error().message));
             REQUIRE(out);
 
@@ -6183,4 +6271,216 @@ TEST_CASE(
         REQUIRE(dev.buffers().destroy(*rb));
         h.closeAndVerifyClean();
     }
+}
+
+TEST_CASE(
+    "RenderGraph FrameArray preserves mutated source slices across passes and rejects wrong-graph, "
+    "uninitialized, or stale reads",
+    "[render-graph-gpu-exec-and-rollback]") {
+    auto harness = RgGpuHarness::open("rg-frame-array-gpu", rhi::BindingBackendPreference::Auto);
+    auto& device = *harness.device;
+    auto cmd = device.createCommandContext(rhi::QueueType::Graphics);
+    REQUIRE(cmd.has_value());
+
+    render::TransientBindingCache bindings;
+    core::FrameLinearArena arenaA(64u * 1024u, core::MemoryTag::RenderWorld);
+    core::FrameLinearArena arenaB(64u * 1024u, core::MemoryTag::RenderWorld);
+    render::RenderGraph graphA;
+    render::RenderGraph graphB;
+
+    const auto makeColorDesc = []() {
+        render::RgTextureDesc d{};
+        d.width = 4u;
+        d.height = 4u;
+        d.format = rhi::Format::Rgba8Unorm;
+        return d;
+    };
+
+    // 1. Two passes in the same graph share one caller-owned scratch vector that is overwritten
+    // between registrations and destroyed before execute(). Also verifies legal empty FrameArray.
+    {
+        REQUIRE(device.beginFrame().has_value());
+        arenaA.reset();
+        graphA.reset(arenaA);
+
+        std::vector<render::SceneDrawCommand> observedA;
+        std::vector<render::SceneDrawCommand> observedB;
+        bool observedEmptyValid = false;
+
+        render::FrameArray<render::SceneDrawCommand> frozenA{};
+        render::FrameArray<render::SceneDrawCommand> frozenB{};
+        render::FrameArray<render::SceneDrawCommand> frozenEmpty{};
+        {
+            std::vector<render::SceneDrawCommand> scratch{
+                render::SceneDrawCommand{3u, 1u, 0u, 0, 10u},
+                render::SceneDrawCommand{6u, 2u, 3u, 1, 11u}};
+            auto resA = graphA.copyToFrame<render::SceneDrawCommand>(scratch, "PassA");
+            REQUIRE(resA);
+            frozenA = *resA;
+
+            // Overwrite scratch in place before registering PassB.
+            scratch.assign(
+                {render::SceneDrawCommand{9u, 1u, 6u, 2, 20u},
+                 render::SceneDrawCommand{12u, 3u, 15u, -1, 21u},
+                 render::SceneDrawCommand{15u, 1u, 27u, 0, 22u}});
+            auto resB = graphA.copyToFrame<render::SceneDrawCommand>(scratch, "PassB");
+            REQUIRE(resB);
+            frozenB = *resB;
+
+            // Overwrite and destroy scratch before execution.
+            for (auto& c : scratch) {
+                c = render::SceneDrawCommand{777u, 77u, 777u, 77, 77u};
+            }
+            scratch.clear();
+            scratch.shrink_to_fit();
+
+            auto resEmpty = graphA.copyToFrame<render::SceneDrawCommand>({}, "EmptyPass");
+            REQUIRE(resEmpty);
+            frozenEmpty = *resEmpty;
+        }
+
+        const auto texA = graphA.createTexture("FrameArrA", makeColorDesc());
+        const auto texB = graphA.createTexture("FrameArrB", makeColorDesc());
+        struct ReadData {
+            render::FrameArray<render::SceneDrawCommand> draws;
+            render::FrameArray<render::SceneDrawCommand> emptyDraws;
+        };
+        static_cast<void>(graphA.addRasterPass<ReadData>(
+            "ReadPassA",
+            [&](render::RasterPassBuilder& b, ReadData& d) {
+                b.markSideEffect();
+                d.draws = frozenA;
+                d.emptyDraws = frozenEmpty;
+                static_cast<void>(b.writeColor(0u, texA));
+            },
+            [&](render::RasterContext& ctx, const ReadData& d) {
+                const auto span = ctx.readArray(d.draws);
+                observedA.assign(span.begin(), span.end());
+                const auto emptySpan = ctx.readArray(d.emptyDraws);
+                observedEmptyValid = emptySpan.empty();
+            }));
+        static_cast<void>(graphA.addRasterPass<ReadData>(
+            "ReadPassB",
+            [&](render::RasterPassBuilder& b, ReadData& d) {
+                b.markSideEffect();
+                d.draws = frozenB;
+                static_cast<void>(b.writeColor(0u, texB));
+            },
+            [&](render::RasterContext& ctx, const ReadData& d) {
+                const auto span = ctx.readArray(d.draws);
+                observedB.assign(span.begin(), span.end());
+            }));
+
+        const auto stats = graphA.compile();
+        REQUIRE(stats);
+        CHECK(stats->frameCopiedBytes == 5u * sizeof(render::SceneDrawCommand));
+
+        auto sp = graphA.executeAndSubmit(device, **cmd, bindings);
+        REQUIRE(sp);
+        device.endFrame(*sp);
+        REQUIRE(device.queues().wait(*sp));
+
+        REQUIRE(observedA.size() == 2u);
+        CHECK(observedA[0].indexCount == 3u);
+        CHECK(observedA[0].firstInstance == 10u);
+        CHECK(observedA[1].indexCount == 6u);
+        CHECK(observedA[1].firstInstance == 11u);
+        REQUIRE(observedB.size() == 3u);
+        CHECK(observedB[0].indexCount == 9u);
+        CHECK(observedB[0].firstInstance == 20u);
+        CHECK(observedB[2].indexCount == 15u);
+        CHECK(observedB[2].firstInstance == 22u);
+        CHECK(observedEmptyValid);
+    }
+
+    // 2. Reject default-constructed (uninitialized), cross-graph (same generation!), and stale
+    // (post-reset) FrameArrays during execution without submitting.
+    const auto expectRejectedRead = [&](render::RenderGraph& g,
+                                        core::FrameLinearArena& ar,
+                                        render::FrameArray<render::SceneDrawCommand> badArr,
+                                        const char* passName) {
+        ar.reset();
+        g.reset(ar);
+        const auto tex = g.createTexture("RejectTarget", makeColorDesc());
+        struct BadData {
+            render::FrameArray<render::SceneDrawCommand> draws;
+        };
+        bool returnedEmpty = false;
+        static_cast<void>(g.addRasterPass<BadData>(
+            passName,
+            [&](render::RasterPassBuilder& b, BadData& d) {
+                b.markSideEffect();
+                d.draws = badArr;
+                static_cast<void>(b.writeColor(0u, tex));
+            },
+            [&](render::RasterContext& ctx, const BadData& d) {
+                returnedEmpty = ctx.readArray(d.draws).empty();
+            }));
+        REQUIRE(g.compile().has_value());
+        const auto submitted = g.executeAndSubmit(device, **cmd, bindings);
+        REQUIRE_FALSE(submitted.has_value());
+        CHECK(submitted.error().category == core::ErrorCategory::InvalidArguments);
+        CHECK(returnedEmpty);
+        g.clear();
+    };
+
+    // 2a. Uninitialized default-constructed FrameArray.
+    expectRejectedRead(graphA, arenaA, render::FrameArray<render::SceneDrawCommand>{}, "UninitArr");
+
+    // 2b. Cross-graph FrameArray when BOTH independent graphs share the exact same generation!
+    {
+        render::RenderGraph freshA;
+        render::RenderGraph freshB;
+        arenaA.reset();
+        freshA.reset(arenaA);
+        const std::array<render::SceneDrawCommand, 1> one{
+            render::SceneDrawCommand{3u, 1u, 0u, 0, 0u}};
+        auto fromA = freshA.copyToFrame<render::SceneDrawCommand>(one, "FromA");
+        REQUIRE(fromA);
+
+        arenaB.reset();
+        freshB.reset(arenaB);
+        REQUIRE(freshA.generation() == freshB.generation());
+        REQUIRE(fromA->owner().generation == freshB.generation());
+        CHECK(fromA->owner().instanceId != freshB.identity().instanceId);
+
+        const auto tex = freshB.createTexture("CrossGraphTarget", makeColorDesc());
+        struct CrossData {
+            render::FrameArray<render::SceneDrawCommand> draws;
+        };
+        bool emptyOnError = false;
+        static_cast<void>(freshB.addRasterPass<CrossData>(
+            "CrossGraphPass",
+            [&](render::RasterPassBuilder& b, CrossData& d) {
+                b.markSideEffect();
+                d.draws = *fromA;
+                static_cast<void>(b.writeColor(0u, tex));
+            },
+            [&](render::RasterContext& ctx, const CrossData& d) {
+                emptyOnError = ctx.readArray(d.draws).empty();
+            }));
+        REQUIRE(freshB.compile().has_value());
+        const auto res = freshB.executeAndSubmit(device, **cmd, bindings);
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().category == core::ErrorCategory::InvalidArguments);
+        CHECK(emptyOnError);
+        freshB.clear();
+        freshA.clear();
+    }
+
+    // 2c. Stale FrameArray from an earlier generation of the same graph after reset().
+    {
+        arenaA.reset();
+        graphA.reset(arenaA);
+        const std::array<render::SceneDrawCommand, 1> one{
+            render::SceneDrawCommand{3u, 1u, 0u, 0, 0u}};
+        auto staleFromPrevGen = graphA.copyToFrame<render::SceneDrawCommand>(one, "PrevGen");
+        REQUIRE(staleFromPrevGen);
+        expectRejectedRead(graphA, arenaA, *staleFromPrevGen, "StaleGenArr");
+    }
+
+    graphA.clear();
+    graphB.clear();
+    bindings.clear(device.binding());
+    harness.closeAndVerifyClean();
 }

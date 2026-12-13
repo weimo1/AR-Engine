@@ -1133,6 +1133,7 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
     stats.epilogueImageBarrierCount = static_cast<std::uint32_t>(st.epilogueImageBarriers.size());
     stats.epilogueBufferBarrierCount = static_cast<std::uint32_t>(st.epilogueBufferBarriers.size());
     stats.arenaBytesUsed = st.arena->usedBytes();
+    stats.frameCopiedBytes = st.frameCopiedBytes;
 
     st.stats = stats;
     st.compiled = true;

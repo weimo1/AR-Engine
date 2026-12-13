@@ -201,6 +201,24 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
     }
 
     const bool hasOpaqueDraws = casters.instanceCount != 0u;
+    const bool opaqueIsIndirect = casters.indirect.has_value();
+    const bool maskIsIndirect = hasMaskCasters && maskCasters->indirect.has_value();
+    FrameArray<SceneDrawCommand> frozenOpaqueDraws{};
+    if (hasOpaqueDraws && !opaqueIsIndirect) {
+        auto copied = graph.copyToFrame(casters.directDraws, "Shadow");
+        if (!copied) {
+            return std::unexpected(std::move(copied.error()));
+        }
+        frozenOpaqueDraws = *copied;
+    }
+    FrameArray<SceneDrawCommand> frozenMaskDraws{};
+    if (hasMaskCasters && !maskIsIndirect) {
+        auto copied = graph.copyToFrame(maskCasters->directDraws, "ShadowMask");
+        if (!copied) {
+            return std::unexpected(std::move(copied.error()));
+        }
+        frozenMaskDraws = *copied;
+    }
     RgTextureDesc desc{};
     desc.width = light.resolution;
     desc.height = light.resolution;
@@ -211,30 +229,51 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
         RgIndexBuffer indices{};
         RgBufferRead instances{};
         RgIndirectBuffer commands{}, counts{};
+        FrameArray<SceneDrawCommand> directDraws{};
 
         RgVertexBuffer maskVertices{};
         RgIndexBuffer maskIndices{};
         RgBufferRead maskInstances{};
         RgBufferRead maskMaterials{};
         RgIndirectBuffer maskCommands{}, maskCounts{};
+        FrameArray<SceneDrawCommand> maskDirectDraws{};
     };
+    struct GroupDrawConfig {
+        bool isIndirect = false;
+        bool batchedKnownIndirect = false;
+        std::uint32_t capacity = 0u;
+        std::uint32_t indirectDrawCount = 0u;
+    };
+    const GroupDrawConfig opaqueConfig{
+        opaqueIsIndirect,
+        opaqueBatchedKnownIndirect,
+        casters.capacity,
+        casters.indirectDrawCount.value_or(0u)};
+    const GroupDrawConfig maskConfig{
+        maskIsIndirect,
+        maskBatchedKnownIndirect,
+        hasMaskCasters ? maskCasters->capacity : 0u,
+        hasMaskCasters ? maskCasters->indirectDrawCount.value_or(0u) : 0u};
     RgTexture output{};
     const auto depthPipeline = m_pipeline;
     const auto maskPipeline = m_alphaMaskPipeline;
     const auto samplerSlot = m_samplerSlot;
     const auto maxIndirectDraws = m_maxIndirectDraws;
-    graph.addRasterPass<Data>(
+    const auto lightViewProj = light.lightViewProj;
+    const std::uint16_t passId = graph.addRasterPass<Data>(
         "Shadow",
         [&](RasterPassBuilder& builder, Data& data) {
             if (hasOpaqueDraws) {
                 data.vertices = builder.useVertexBuffer(casters.vertices);
                 data.indices = builder.useIndexBuffer(casters.indices);
                 data.instances = builder.readBuffer(casters.instances, rhi::ShaderStage::Vertex);
-                if (casters.indirect) {
+                if (opaqueIsIndirect) {
                     data.commands = builder.useIndirectBuffer(casters.indirect->commands);
                     if (!opaqueBatchedKnownIndirect) {
                         data.counts = builder.useIndirectBuffer(casters.indirect->counts);
                     }
+                } else {
+                    data.directDraws = frozenOpaqueDraws;
                 }
             }
             if (hasMaskCasters) {
@@ -248,11 +287,13 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 data.maskInstances = builder.readBuffer(mask.instances, rhi::ShaderStage::Vertex);
                 data.maskMaterials = builder.readBuffer(mask.materials, rhi::ShaderStage::Fragment);
                 builder.readBindlessGroup(mask.materialTextures);
-                if (mask.indirect) {
+                if (maskIsIndirect) {
                     data.maskCommands = builder.useIndirectBuffer(mask.indirect->commands);
                     if (!maskBatchedKnownIndirect) {
                         data.maskCounts = builder.useIndirectBuffer(mask.indirect->counts);
                     }
+                } else {
+                    data.maskDirectDraws = frozenMaskDraws;
                 }
             }
             output = builder.writeDepth(
@@ -264,14 +305,12 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
         [depthPipeline,
          maskPipeline,
          samplerSlot,
-         casters,
-         maskCasters,
-         light,
+         lightViewProj,
          maxIndirectDraws,
          hasOpaqueDraws,
          hasMaskCasters,
-         opaqueBatchedKnownIndirect,
-         maskBatchedKnownIndirect](RasterContext& context, const Data& data) {
+         opaqueConfig,
+         maskConfig](RasterContext& context, const Data& data) {
             // Standard-Z light projection uses a positive viewport, matching the consumer's
             // lightNdc.xy * 0.5 + 0.5. Main-view negative-height viewport is independent.
             const auto area = context.renderArea();
@@ -283,13 +322,13 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                  0.F,
                  1.F});
 
-            const auto recordDraws = [&](const SceneGeometryInputs& group,
-                                         bool batchedKnownIndirect,
+            const auto recordDraws = [&](const GroupDrawConfig& config,
                                          RgIndirectBuffer commands,
-                                         RgIndirectBuffer counts) {
-                if (group.indirect) {
-                    if (batchedKnownIndirect) {
-                        const std::uint32_t total = *group.indirectDrawCount;
+                                         RgIndirectBuffer counts,
+                                         const FrameArray<SceneDrawCommand>& directDraws) {
+                if (config.isIndirect) {
+                    if (config.batchedKnownIndirect) {
+                        const std::uint32_t total = config.indirectDrawCount;
                         std::uint32_t offset = 0u;
                         while (offset < total) {
                             const std::uint32_t chunk =
@@ -301,12 +340,12 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                                 sizeof(SceneDrawCommand));
                             offset += chunk;
                         }
-                    } else if (group.capacity != 0u) {
+                    } else if (config.capacity != 0u) {
                         context.drawIndexedIndirectCount(
-                            commands, 0u, counts, 4u, group.capacity, sizeof(SceneDrawCommand));
+                            commands, 0u, counts, 4u, config.capacity, sizeof(SceneDrawCommand));
                     }
                 } else {
-                    for (const auto& draw : group.directDraws) {
+                    for (const auto& draw : context.readArray(directDraws)) {
                         context.drawIndexed(
                             draw.indexCount,
                             draw.instanceCount,
@@ -320,7 +359,7 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
             // 1. Pure depth-only pipeline for opaque shadow casters (no FS, zero alpha sampling).
             if (hasOpaqueDraws) {
                 gpu::RenderShadowPushParams push{};
-                std::copy_n(light.lightViewProj.begin(), 16, &push.lightViewProj[0][0]);
+                std::copy_n(lightViewProj.begin(), 16, &push.lightViewProj[0][0]);
                 push.instancesSlot = context.bufferSlot(data.instances);
                 push.materialsSlot = 0u;
                 push.samplerSlot = 0u;
@@ -328,14 +367,14 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 context.bindVertexBuffer(0u, data.vertices);
                 context.bindIndexBuffer(data.indices);
                 context.pushConstants(push);
-                recordDraws(casters, opaqueBatchedKnownIndirect, data.commands, data.counts);
+                recordDraws(opaqueConfig, data.commands, data.counts, data.directDraws);
             }
 
             // 2. Cutout depth pipeline for Alpha-Mask shadow casters (position + UV + alpha
             // discard).
             if (hasMaskCasters) {
                 gpu::RenderShadowPushParams push{};
-                std::copy_n(light.lightViewProj.begin(), 16, &push.lightViewProj[0][0]);
+                std::copy_n(lightViewProj.begin(), 16, &push.lightViewProj[0][0]);
                 push.instancesSlot = context.bufferSlot(data.maskInstances);
                 push.materialsSlot = context.bufferSlot(data.maskMaterials);
                 push.samplerSlot = samplerSlot;
@@ -343,10 +382,19 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 context.bindVertexBuffer(0u, data.maskVertices);
                 context.bindIndexBuffer(data.maskIndices);
                 context.pushConstants(push);
-                recordDraws(
-                    *maskCasters, maskBatchedKnownIndirect, data.maskCommands, data.maskCounts);
+                recordDraws(maskConfig, data.maskCommands, data.maskCounts, data.maskDirectDraws);
             }
         });
+    if (graph.hasSetupError()) {
+        return std::unexpected(*graph.setupError());
+    }
+    if (passId == kInvalidRgResourceId) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "ShadowPass failed to register raster pass in RenderGraph"});
+    }
     return output;
 }
 

@@ -60,9 +60,12 @@ MemoryTagSnapshot MemoryTracker::snapshot(MemoryTag tag) noexcept {
         counter.peak.load(std::memory_order_relaxed)};
 }
 
-FrameLinearArena::FrameLinearArena(std::size_t pageBytes, MemoryTag tag)
-    : m_pageBytes((std::max)(pageBytes, kCacheLineSize)), m_tag(tag) {
-    m_residentPages.push_back(allocateRawPage(m_pageBytes, kCacheLineSize));
+FrameLinearArena::FrameLinearArena(std::size_t pageBytes, MemoryTag tag, std::size_t maxBytes)
+    : m_pageBytes((std::max)(pageBytes, kCacheLineSize)), m_maxBytes(maxBytes), m_tag(tag) {
+    const std::size_t initialPageBytes =
+        m_maxBytes != 0u ? (std::min)(m_pageBytes, (std::max)(m_maxBytes, kCacheLineSize))
+                         : m_pageBytes;
+    m_residentPages.push_back(allocateRawPage(initialPageBytes, kCacheLineSize));
 }
 
 FrameLinearArena::~FrameLinearArena() {
@@ -97,42 +100,58 @@ void FrameLinearArena::freeRawPage(Page& page) noexcept {
     page.offset = 0u;
 }
 
-void* FrameLinearArena::allocate(std::size_t bytes, std::size_t alignment) {
+void* FrameLinearArena::tryAllocate(std::size_t bytes, std::size_t alignment) noexcept {
     m_ownerGuard.assertOwnerThread();
 
     const std::size_t allocBytes = bytes == 0u ? 1u : bytes;
     const std::size_t effAlign =
         isPowerOfTwoSize(alignment) ? alignment : alignof(std::max_align_t);
 
-    if (allocBytes > m_pageBytes || effAlign > kCacheLineSize) {
-        m_oversizedPages.reserve(m_oversizedPages.size() + 1u);
-        Page oversized = allocateRawPage(allocBytes, effAlign);
-        oversized.offset = allocBytes;
-        m_usedBytes += allocBytes;
-        void* ptr = oversized.data;
-        m_oversizedPages.push_back(oversized);
-        return ptr;
+    if (m_maxBytes != 0u && (m_usedBytes > m_maxBytes || allocBytes > m_maxBytes - m_usedBytes)) {
+        return nullptr;
     }
 
-    while (m_activePageIndex < m_residentPages.size()) {
-        Page& page = m_residentPages[m_activePageIndex];
-        const std::size_t alignedOffset = alignUpSize(page.offset, effAlign);
-        if (alignedOffset >= page.offset && alignedOffset <= page.capacity &&
-            allocBytes <= page.capacity - alignedOffset) {
-            page.offset = alignedOffset + allocBytes;
+    try {
+        if (allocBytes > m_pageBytes || effAlign > kCacheLineSize) {
+            m_oversizedPages.reserve(m_oversizedPages.size() + 1u);
+            Page oversized = allocateRawPage(allocBytes, effAlign);
+            oversized.offset = allocBytes;
             m_usedBytes += allocBytes;
-            return page.data + alignedOffset;
+            void* ptr = oversized.data;
+            m_oversizedPages.push_back(oversized);
+            return ptr;
         }
-        ++m_activePageIndex;
-    }
 
-    m_residentPages.reserve(m_residentPages.size() + 1u);
-    m_residentPages.push_back(allocateRawPage(m_pageBytes, kCacheLineSize));
-    Page& fresh = m_residentPages[m_activePageIndex];
-    const std::size_t alignedOffset = alignUpSize(fresh.offset, effAlign);
-    fresh.offset = alignedOffset + allocBytes;
-    m_usedBytes += allocBytes;
-    return fresh.data + alignedOffset;
+        while (m_activePageIndex < m_residentPages.size()) {
+            Page& page = m_residentPages[m_activePageIndex];
+            const std::size_t alignedOffset = alignUpSize(page.offset, effAlign);
+            if (alignedOffset >= page.offset && alignedOffset <= page.capacity &&
+                allocBytes <= page.capacity - alignedOffset) {
+                page.offset = alignedOffset + allocBytes;
+                m_usedBytes += allocBytes;
+                return page.data + alignedOffset;
+            }
+            ++m_activePageIndex;
+        }
+
+        m_residentPages.reserve(m_residentPages.size() + 1u);
+        m_residentPages.push_back(allocateRawPage(m_pageBytes, kCacheLineSize));
+        Page& fresh = m_residentPages[m_activePageIndex];
+        const std::size_t alignedOffset = alignUpSize(fresh.offset, effAlign);
+        fresh.offset = alignedOffset + allocBytes;
+        m_usedBytes += allocBytes;
+        return fresh.data + alignedOffset;
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+void* FrameLinearArena::allocate(std::size_t bytes, std::size_t alignment) {
+    void* ptr = tryAllocate(bytes, alignment);
+    if (ptr == nullptr) {
+        throw std::bad_alloc{};
+    }
+    return ptr;
 }
 
 void FrameLinearArena::reset() noexcept {

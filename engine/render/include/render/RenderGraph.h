@@ -2,11 +2,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -122,8 +125,50 @@ public:
     void clear() noexcept;
 
     [[nodiscard]] std::uint32_t generation() const noexcept;
+    [[nodiscard]] RgGraphIdentity identity() const noexcept;
+    [[nodiscard]] std::size_t frameCopiedBytes() const noexcept;
     [[nodiscard]] bool hasSetupError() const noexcept;
     [[nodiscard]] const std::optional<core::Error>& setupError() const noexcept;
+
+    [[nodiscard]] static constexpr std::optional<std::size_t>
+    checkedCopyByteCount(std::size_t elementCount, std::size_t elementBytes) noexcept {
+        if (elementBytes == 0u || elementCount == 0u) {
+            return std::size_t{0u};
+        }
+        if (elementCount > (std::numeric_limits<std::size_t>::max)() / elementBytes) {
+            return std::nullopt;
+        }
+        return elementCount * elementBytes;
+    }
+
+    // Copies a whitelisted self-contained CPU slice into the bound frame arena and binds it to
+    // this graph instance + generation. Empty inputs do not allocate arena bytes but still bind to
+    // this graph identity. Allocation/overflow failure records setupError so the failed graph
+    // cannot be compiled or submitted.
+    template <typename T>
+        requires kIsFrameCopyable<T>
+    [[nodiscard]] std::expected<FrameArray<T>, core::Error>
+    copyToFrame(std::span<const T> source, std::string_view ownerLabel = {}) {
+        if (auto stateOk = validateCopyToFrameState(ownerLabel); !stateOk) {
+            return std::unexpected(std::move(stateOk.error()));
+        }
+        const RgGraphIdentity owner = identity();
+        if (source.empty()) {
+            return FrameArray<T>{std::span<const T>{}, owner};
+        }
+        const auto byteCount = checkedCopyByteCount(source.size(), sizeof(T));
+        if (!byteCount.has_value()) {
+            return std::unexpected(
+                recordFrameCopyOverflow(ownerLabel, source.size(), sizeof(T)));
+        }
+        auto mem = allocateFrameCopyBytes(*byteCount, alignof(T), ownerLabel);
+        if (!mem) {
+            return std::unexpected(std::move(mem.error()));
+        }
+        std::memcpy(*mem, source.data(), *byteCount);
+        return FrameArray<T>{
+            std::span<const T>{static_cast<const T*>(*mem), source.size()}, owner};
+    }
 
     // Metadata for input-range validation without exposing a physical resource or access token.
     [[nodiscard]] std::optional<std::uint64_t> bufferSize(RgBuffer buffer) const noexcept;
@@ -255,6 +300,12 @@ private:
     using ArenaDestroyFn = void (*)(void* obj) noexcept;
 
     [[nodiscard]] void* allocateArenaRaw(std::size_t bytes, std::size_t alignment);
+    [[nodiscard]] std::expected<void, core::Error>
+    validateCopyToFrameState(std::string_view ownerLabel);
+    [[nodiscard]] core::Error recordFrameCopyOverflow(
+        std::string_view ownerLabel, std::size_t count, std::size_t elemBytes);
+    [[nodiscard]] std::expected<void*, core::Error>
+    allocateFrameCopyBytes(std::size_t bytes, std::size_t alignment, std::string_view ownerLabel);
     void registerArenaDestructor(void* obj, ArenaDestroyFn dtor);
     [[nodiscard]] std::uint16_t beginPassEntry(
         RgName name,

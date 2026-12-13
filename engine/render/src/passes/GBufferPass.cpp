@@ -154,6 +154,14 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
             }
         }
     }
+    FrameArray<SceneDrawCommand> frozenDirectDraws{};
+    if (!inputs.indirect) {
+        auto copied = graph.copyToFrame(inputs.directDraws, "GBuffer");
+        if (!copied) {
+            return std::unexpected(std::move(copied.error()));
+        }
+        frozenDirectDraws = *copied;
+    }
     const auto texture = [&](const char* name, rhi::Format format) {
         RgTextureDesc desc{};
         desc.width = extent.width;
@@ -172,12 +180,16 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
         RgIndexBuffer indices;
         RgBufferRead instances, materials, frame;
         RgIndirectBuffer commands, counts;
+        FrameArray<SceneDrawCommand> directDraws;
     };
     GBufferOutputs written{};
     const auto pipeline = m_pipeline;
     const auto samplerSlot = m_samplerSlot;
     const auto maxIndirectDraws = m_maxIndirectDraws;
-    static_cast<void>(graph.addRasterPass<Data>(
+    const bool isIndirect = inputs.indirect.has_value();
+    const std::uint32_t indirectCapacity = inputs.capacity;
+    const std::uint32_t indirectDrawCount = inputs.indirectDrawCount.value_or(0u);
+    const std::uint16_t passId = graph.addRasterPass<Data>(
         "GBuffer",
         [&](RasterPassBuilder& builder, Data& data) {
             data.vertices = builder.useVertexBuffer(inputs.vertices);
@@ -186,11 +198,13 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
             data.materials = builder.readBuffer(inputs.materials, rhi::ShaderStage::Fragment);
             data.frame = builder.readBuffer(inputs.frame, rhi::ShaderStage::Vertex);
             builder.readBindlessGroup(inputs.materialTextures);
-            if (inputs.indirect) {
+            if (isIndirect) {
                 data.commands = builder.useIndirectBuffer(inputs.indirect->commands);
                 if (!batchedKnownIndirect) {
                     data.counts = builder.useIndirectBuffer(inputs.indirect->counts);
                 }
+            } else {
+                data.directDraws = frozenDirectDraws;
             }
             written.baseColor = builder.writeColor(
                 0u,
@@ -218,8 +232,13 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
                 rhi::ClearColorValue{{0.F, 0.F, 0.F, 1.F}});
             written.depth = builder.writeDepth(targets.depth);
         },
-        [pipeline, samplerSlot, inputs, maxIndirectDraws, batchedKnownIndirect](
-            RasterContext& ctx, const Data& data) {
+        [pipeline,
+         samplerSlot,
+         maxIndirectDraws,
+         isIndirect,
+         batchedKnownIndirect,
+         indirectCapacity,
+         indirectDrawCount](RasterContext& ctx, const Data& data) {
             gpu::RenderGeometryPushParams push{};
             push.instancesSlot = ctx.bufferSlot(data.instances);
             push.materialsSlot = ctx.bufferSlot(data.materials);
@@ -240,9 +259,9 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
             ctx.bindVertexBuffer(0u, data.vertices);
             ctx.bindIndexBuffer(data.indices);
             ctx.pushConstants(push);
-            if (inputs.indirect) {
+            if (isIndirect) {
                 if (batchedKnownIndirect) {
-                    const std::uint32_t total = *inputs.indirectDrawCount;
+                    const std::uint32_t total = indirectDrawCount;
                     std::uint32_t offset = 0u;
                     while (offset < total) {
                         const std::uint32_t chunk = (std::min)(maxIndirectDraws, total - offset);
@@ -253,17 +272,17 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
                             sizeof(SceneDrawCommand));
                         offset += chunk;
                     }
-                } else if (inputs.capacity != 0u) {
+                } else if (indirectCapacity != 0u) {
                     ctx.drawIndexedIndirectCount(
                         data.commands,
                         0u,
                         data.counts,
                         4u,
-                        inputs.capacity,
+                        indirectCapacity,
                         sizeof(SceneDrawCommand));
                 }
             } else {
-                for (const auto& draw : inputs.directDraws) {
+                for (const auto& draw : ctx.readArray(data.directDraws)) {
                     ctx.drawIndexed(
                         draw.indexCount,
                         draw.instanceCount,
@@ -272,7 +291,17 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
                         draw.firstInstance);
                 }
             }
-        }));
+        });
+    if (graph.hasSetupError()) {
+        return std::unexpected(*graph.setupError());
+    }
+    if (passId == kInvalidRgResourceId) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "GBufferPass failed to register raster pass in RenderGraph"});
+    }
     return written;
 }
 

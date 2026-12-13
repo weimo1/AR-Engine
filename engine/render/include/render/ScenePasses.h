@@ -25,6 +25,7 @@ struct SceneDrawCommand {
     std::uint32_t firstInstance = 0u;
 };
 static_assert(sizeof(SceneDrawCommand) == 20u);
+template <> struct IsFrameCopyable<SceneDrawCommand> : std::true_type {};
 
 struct CpuCullResult {
     std::uint32_t visibleCount = 0u;
@@ -50,6 +51,7 @@ struct TransparentDraw {
     float viewDepth = 0.F;
     TransparentPipelineKind pipeline = TransparentPipelineKind::SingleSidedCcw;
 };
+template <> struct IsFrameCopyable<TransparentDraw> : std::true_type {};
 
 struct TransparentSortResult {
     std::vector<TransparentDraw> draws;
@@ -107,7 +109,8 @@ struct SceneGeometryInputs {
     std::uint32_t indexCount = 0u;
     std::uint32_t instanceCount = 0u;
     std::uint32_t materialCount = 0u;
-    // Borrows immutable CPU commands until graph execution finishes.
+    // Synchronously frozen into RenderGraph frame arena during addToGraph(); callers may mutate or
+    // destroy their backing container immediately after addToGraph() returns.
     std::span<const SceneDrawCommand> directDraws{};
     // When set, consumes emitted count at byte offset 4 (or batches drawIndexedIndirect when
     // indirectDrawCount exceeds maxDrawIndirectCount). Capacity is the command buffer limit.
@@ -247,7 +250,8 @@ struct TransparentForwardInputs {
     RgTexture hdr{};
     RgTexture depth{};
     SceneGeometryInputs geometry{};
-    // Borrows immutable CPU sorted draw commands until graph execution finishes.
+    // Synchronously frozen into RenderGraph frame arena during addToGraph(); callers may mutate or
+    // destroy their backing container immediately after addToGraph() returns.
     std::span<const TransparentDraw> sortedDraws{};
     RgBuffer light{};
     RgBuffer localLights{};

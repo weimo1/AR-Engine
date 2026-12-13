@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
+#include <type_traits>
 
 #include "core/BitFlags.h"
 #include "core/Uuid.h"
@@ -36,6 +38,71 @@ struct RgName {
 namespace detail {
 struct RgAccessTokenKey;
 } // namespace detail
+
+class RenderGraph;
+class RasterContext;
+class ComputeContext;
+class TransferContext;
+
+// Uniquely identifies one RenderGraph instance at a specific reset generation.
+// Prevents cross-graph leaks even when two independent RenderGraph instances share the same
+// generation counter.
+struct RgGraphIdentity {
+    std::uint64_t instanceId = 0u;
+    std::uint32_t generation = 0u;
+
+    [[nodiscard]] constexpr bool valid() const noexcept {
+        return instanceId != 0u && generation != 0u;
+    }
+
+    constexpr bool operator==(const RgGraphIdentity&) const noexcept = default;
+};
+
+// Explicit opt-in whitelist for self-contained trivially copyable CPU command/data structs that
+// contain no pointers, spans, string_views, or indirect borrows and are safe to freeze into the
+// RenderGraph frame arena via RenderGraph::copyToFrame().
+template <typename T> struct IsFrameCopyable : std::false_type {};
+
+template <typename T>
+inline constexpr bool kIsFrameCopyable =
+    IsFrameCopyable<std::remove_cv_t<T>>::value &&
+    std::is_trivially_copyable_v<std::remove_cv_t<T>> &&
+    std::is_trivially_destructible_v<std::remove_cv_t<T>> && !std::is_pointer_v<std::remove_cv_t<T>>;
+
+// Graph-owned frozen CPU slice backed by the frame linear arena.
+// Default-constructed instances carry an invalid owner and are rejected on readArray().
+// Legal empty slices produced via RenderGraph::copyToFrame() still carry the owning graph identity.
+template <typename T>
+    requires kIsFrameCopyable<T>
+class FrameArray {
+public:
+    constexpr FrameArray() noexcept = default;
+
+    [[nodiscard]] constexpr std::size_t size() const noexcept {
+        return m_values.size();
+    }
+    [[nodiscard]] constexpr bool empty() const noexcept {
+        return m_values.empty();
+    }
+    [[nodiscard]] constexpr bool valid() const noexcept {
+        return m_owner.valid();
+    }
+    [[nodiscard]] constexpr RgGraphIdentity owner() const noexcept {
+        return m_owner;
+    }
+
+private:
+    friend class RenderGraph;
+    friend class RasterContext;
+    friend class ComputeContext;
+    friend class TransferContext;
+
+    constexpr FrameArray(std::span<const T> values, RgGraphIdentity owner) noexcept
+        : m_values(values), m_owner(owner) {}
+
+    std::span<const T> m_values{};
+    RgGraphIdentity m_owner{};
+};
 
 // 8-byte SSA versioned virtual texture handle passed across passes.
 // Writing a texture produces a new RgTexture with incremented version; graphGen rejects stale
@@ -292,6 +359,7 @@ struct RgCompileStats {
     std::uint32_t epilogueImageBarrierCount = 0u;
     std::uint32_t epilogueBufferBarrierCount = 0u;
     std::size_t arenaBytesUsed = 0u;
+    std::size_t frameCopiedBytes = 0u;
 };
 
 } // namespace ar::render

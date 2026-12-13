@@ -266,3 +266,128 @@ TEST_CASE(
 static_assert(!std::is_copy_constructible_v<ar::render::TransparentForwardPass>);
 static_assert(!std::is_copy_constructible_v<ar::render::OitAccumulationPass>);
 static_assert(!std::is_copy_constructible_v<ar::render::OitCompositePass>);
+
+static_assert(ar::render::kIsFrameCopyable<ar::render::SceneDrawCommand>);
+static_assert(ar::render::kIsFrameCopyable<ar::render::TransparentDraw>);
+static_assert(!ar::render::kIsFrameCopyable<int*>);
+static_assert(!ar::render::kIsFrameCopyable<std::span<const ar::render::SceneDrawCommand>>);
+static_assert(!ar::render::kIsFrameCopyable<std::string_view>);
+static_assert(!ar::render::kIsFrameCopyable<ar::render::SceneGeometryInputs>);
+
+TEST_CASE(
+    "RenderGraph FrameArray enforces identity, overflow, arena budget, and clean recovery",
+    "[render-gbuffer-input-validation]") {
+    using ar::render::FrameArray;
+    using ar::render::RenderGraph;
+    using ar::render::SceneDrawCommand;
+
+    // Arenas must outlive any RenderGraph bound to them.
+    ar::core::FrameLinearArena arenaA(64u * 1024u, ar::core::MemoryTag::RenderWorld);
+    ar::core::FrameLinearArena arenaB(64u * 1024u, ar::core::MemoryTag::RenderWorld);
+    ar::core::FrameLinearArena tinyArena(64u, ar::core::MemoryTag::RenderWorld, 4096u);
+
+    // 1. Default-constructed FrameArray is invalid; unreset / cleared graphs reject copyToFrame.
+    const FrameArray<SceneDrawCommand> uninitialized{};
+    CHECK_FALSE(uninitialized.valid());
+    CHECK(uninitialized.empty());
+
+    RenderGraph graphA;
+    RenderGraph graphB;
+    CHECK_FALSE(graphA.identity().valid());
+    const std::array<SceneDrawCommand, 2> sampleDraws{
+        SceneDrawCommand{3u, 1u, 0u, 0, 0u}, SceneDrawCommand{6u, 2u, 3u, 1, 1u}};
+    {
+        const auto notReset = graphA.copyToFrame<SceneDrawCommand>(sampleDraws, "UnresetPass");
+        REQUIRE_FALSE(notReset);
+        CHECK(notReset.error().category == ar::core::ErrorCategory::InvalidState);
+    }
+
+    // 2. Two independent graphs at the SAME generation (gen == 1) carry distinct identities.
+    graphA.reset(arenaA);
+    graphB.reset(arenaB);
+    REQUIRE(graphA.generation() == graphB.generation());
+    REQUIRE(graphA.identity().valid());
+    REQUIRE(graphB.identity().valid());
+    CHECK(graphA.identity().instanceId != graphB.identity().instanceId);
+    CHECK(graphA.identity() != graphB.identity());
+
+    // 3. Legal empty slice allocates zero bytes yet binds to the owning graph identity.
+    const std::size_t bytesBeforeEmpty = arenaA.usedBytes();
+    const auto emptyFrozen =
+        graphA.copyToFrame<SceneDrawCommand>(std::span<const SceneDrawCommand>{}, "EmptyPass");
+    REQUIRE(emptyFrozen);
+    CHECK(emptyFrozen->valid());
+    CHECK(emptyFrozen->empty());
+    CHECK(emptyFrozen->owner() == graphA.identity());
+    CHECK(arenaA.usedBytes() == bytesBeforeEmpty);
+    CHECK(graphA.frameCopiedBytes() == 0u);
+
+    // 4. Normal copy updates frameCopiedBytes and survives clear/reset generation invalidation.
+    const auto copied = graphA.copyToFrame<SceneDrawCommand>(sampleDraws, "CopyPass");
+    REQUIRE(copied);
+    CHECK(copied->valid());
+    CHECK(copied->size() == sampleDraws.size());
+    CHECK(copied->owner() == graphA.identity());
+    CHECK(graphA.frameCopiedBytes() == sampleDraws.size() * sizeof(SceneDrawCommand));
+
+    const auto stats = graphA.compile();
+    REQUIRE(stats);
+    CHECK(stats->frameCopiedBytes == sampleDraws.size() * sizeof(SceneDrawCommand));
+    CHECK(stats->arenaBytesUsed >= stats->frameCopiedBytes);
+
+    graphA.clear();
+    CHECK_FALSE(graphA.identity().valid());
+    CHECK(graphA.frameCopiedBytes() == 0u);
+    {
+        const auto afterClear = graphA.copyToFrame<SceneDrawCommand>(sampleDraws, "AfterClear");
+        REQUIRE_FALSE(afterClear);
+        CHECK(afterClear.error().category == ar::core::ErrorCategory::InvalidState);
+    }
+
+    // 5. Multiplication overflow guard rejects count * sizeof(T) wraparound without UB.
+    {
+        const std::size_t maxSafeCount =
+            (std::numeric_limits<std::size_t>::max)() / sizeof(SceneDrawCommand);
+        const auto safeBytes =
+            RenderGraph::checkedCopyByteCount(maxSafeCount, sizeof(SceneDrawCommand));
+        REQUIRE(safeBytes.has_value());
+        CHECK(*safeBytes == maxSafeCount * sizeof(SceneDrawCommand));
+        CHECK_FALSE(
+            RenderGraph::checkedCopyByteCount(maxSafeCount + 1u, sizeof(SceneDrawCommand))
+                .has_value());
+        CHECK_FALSE(
+            RenderGraph::checkedCopyByteCount(
+                (std::numeric_limits<std::size_t>::max)(), sizeof(SceneDrawCommand))
+                .has_value());
+        const auto zeroBytes = RenderGraph::checkedCopyByteCount(0u, sizeof(SceneDrawCommand));
+        REQUIRE(zeroBytes.has_value());
+        CHECK(*zeroBytes == 0u);
+    }
+
+    // 6. Tiny arena budget exhaustion reports OutputFailed with pass name + requested bytes,
+    // prevents compilation/submission, and recovers cleanly after clear + reset.
+    graphA.reset(tinyArena);
+    tinyArena.setMaxBytes(tinyArena.usedBytes() + sizeof(SceneDrawCommand));
+    {
+        const auto oom = graphA.copyToFrame<SceneDrawCommand>(sampleDraws, "TinyBudgetPass");
+        REQUIRE_FALSE(oom);
+        CHECK(oom.error().category == ar::core::ErrorCategory::OutputFailed);
+        CHECK(oom.error().message.find("TinyBudgetPass") != std::string::npos);
+        CHECK(
+            oom.error().message.find(std::to_string(sampleDraws.size() * sizeof(SceneDrawCommand))) !=
+            std::string::npos);
+        CHECK(graphA.hasSetupError());
+        CHECK_FALSE(graphA.compile().has_value());
+    }
+
+    graphA.clear();
+    tinyArena.reset();
+    tinyArena.setMaxBytes(0u);
+    graphA.reset(tinyArena);
+    const auto recovered = graphA.copyToFrame<SceneDrawCommand>(sampleDraws, "RecoveredPass");
+    REQUIRE(recovered);
+    CHECK(recovered->size() == sampleDraws.size());
+    CHECK(graphA.compile().has_value());
+    graphA.clear();
+    graphB.clear();
+}

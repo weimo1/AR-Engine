@@ -49,13 +49,20 @@ public:
     static constexpr std::size_t kDefaultPageBytes = 256u * 1024u;
 
     explicit FrameLinearArena(
-        std::size_t pageBytes = kDefaultPageBytes, MemoryTag tag = MemoryTag::CoreArena);
+        std::size_t pageBytes = kDefaultPageBytes,
+        MemoryTag tag = MemoryTag::CoreArena,
+        std::size_t maxBytes = 0u);
     ~FrameLinearArena();
 
     FrameLinearArena(const FrameLinearArena&) = delete;
     FrameLinearArena& operator=(const FrameLinearArena&) = delete;
     FrameLinearArena(FrameLinearArena&&) = delete;
     FrameLinearArena& operator=(FrameLinearArena&&) = delete;
+
+    // Non-throwing linear allocation; returns nullptr when maxBytes budget or OS memory is
+    // exhausted without mutating existing allocations.
+    [[nodiscard]] void*
+    tryAllocate(std::size_t bytes, std::size_t alignment = alignof(std::max_align_t)) noexcept;
 
     [[nodiscard]] void*
     allocate(std::size_t bytes, std::size_t alignment = alignof(std::max_align_t));
@@ -93,6 +100,13 @@ public:
     [[nodiscard]] std::size_t capacityBytes() const noexcept {
         return m_capacityBytes;
     }
+    [[nodiscard]] std::size_t maxBytes() const noexcept {
+        return m_maxBytes;
+    }
+    void setMaxBytes(std::size_t maxBytes) noexcept {
+        m_ownerGuard.assertOwnerThread();
+        m_maxBytes = maxBytes;
+    }
     [[nodiscard]] std::uint64_t epoch() const noexcept {
         return m_epoch;
     }
@@ -109,6 +123,7 @@ private:
     void freeRawPage(Page& page) noexcept;
 
     std::size_t m_pageBytes = kDefaultPageBytes;
+    std::size_t m_maxBytes = 0u;
     MemoryTag m_tag = MemoryTag::CoreArena;
     std::vector<Page> m_residentPages;
     std::vector<Page> m_oversizedPages;

@@ -603,6 +603,20 @@ rhi::Extent2D RasterContext::renderExtent() const noexcept {
     return m_renderArea.extent;
 }
 
+bool RasterContext::validateFrameArrayOwner(RgGraphIdentity owner) {
+    if (m_exec == nullptr || m_exec->graph == nullptr) {
+        return false;
+    }
+    if (!owner.valid() || owner.instanceId != m_exec->graph->instanceId ||
+        owner.generation != m_exec->graph->graphGen) {
+        m_exec->failRecord(
+            core::ErrorCategory::InvalidArguments,
+            "RasterContext::readArray received an uninitialized, stale, or cross-graph FrameArray");
+        return false;
+    }
+    return true;
+}
+
 void ComputeContext::bindPipeline(rhi::PipelineHandle pipeline) {
     if (!m_exec->recordError.has_value()) {
         m_exec->cmd->bindPipeline(pipeline);
@@ -763,6 +777,21 @@ std::uint64_t ComputeContext::deviceAddress(RgBufferWrite token) {
     const auto* acc =
         m_exec->resolveBufferAccess(m_passIndex, token.accessIndex(), token.graphGen());
     return acc != nullptr ? m_exec->resolveBufferDeviceAddress(*acc) : 0u;
+}
+
+bool ComputeContext::validateFrameArrayOwner(RgGraphIdentity owner) {
+    if (m_exec == nullptr || m_exec->graph == nullptr) {
+        return false;
+    }
+    if (!owner.valid() || owner.instanceId != m_exec->graph->instanceId ||
+        owner.generation != m_exec->graph->graphGen) {
+        m_exec->failRecord(
+            core::ErrorCategory::InvalidArguments,
+            "ComputeContext::readArray received an uninitialized, stale, or cross-graph "
+            "FrameArray");
+        return false;
+    }
+    return true;
 }
 
 void TransferContext::copyBuffer(

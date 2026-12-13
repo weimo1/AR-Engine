@@ -244,6 +244,11 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
         }
     }
 
+    auto frozenDraws = graph.copyToFrame(inputs.sortedDraws, "TransparentForward");
+    if (!frozenDraws) {
+        return std::unexpected(std::move(frozenDraws.error()));
+    }
+
     struct PassData {
         RgVertexBuffer vertices;
         RgIndexBuffer indices;
@@ -256,12 +261,19 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
         RgSampledTexture irradiance;
         RgSampledTexture specular;
         RgSampledTexture brdfLut;
+        FrameArray<TransparentDraw> draws;
     };
 
     RgTexture output{};
     const auto pipelines = m_pipelines;
     const auto samplers = m_samplerSlots;
-    static_cast<void>(graph.addRasterPass<PassData>(
+    const std::uint32_t localLightCount = inputs.localLightCount;
+    const bool hasShadow = inputs.shadow.has_value();
+    const bool hasEnvironment = inputs.environment.has_value();
+    const float depthBias = inputs.receiverDepthBias;
+    const float pcfRadius = inputs.pcfRadiusTexels;
+    const float envRotation = hasEnvironment ? inputs.environment->rotationRadians : 0.F;
+    const std::uint16_t passId = graph.addRasterPass<PassData>(
         "TransparentForward",
         [&](RasterPassBuilder& b, PassData& d) {
             d.vertices = b.useVertexBuffer(geom.vertices);
@@ -272,44 +284,52 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
                 b.readBuffer(geom.frame, rhi::ShaderStage::Vertex | rhi::ShaderStage::Fragment);
             b.readBindlessGroup(geom.materialTextures);
             d.light = b.readBuffer(inputs.light, rhi::ShaderStage::Fragment);
-            if (inputs.localLightCount > 0u) {
+            if (localLightCount > 0u) {
                 d.localLights = b.readBuffer(inputs.localLights, rhi::ShaderStage::Fragment);
             }
-            if (inputs.shadow) {
+            if (hasShadow) {
                 d.shadowDepth = b.readTexture(*inputs.shadow, rhi::ImageAspect::Depth);
             }
-            if (inputs.environment) {
+            if (hasEnvironment) {
                 d.irradiance = b.readTexture(inputs.environment->irradiance);
                 d.specular = b.readTexture(inputs.environment->specular);
                 d.brdfLut = b.readTexture(inputs.environment->brdf);
             }
+            d.draws = *frozenDraws;
             // Read-only Reverse-Z depth test via StoreOp::None + DepthStencilReadOnly layout.
             static_cast<void>(b.readDepthAttachment(inputs.depth));
             output = b.writeColor(0u, inputs.hdr, rhi::LoadOp::Load, rhi::StoreOp::Store);
         },
-        [pipelines, samplers, inputs](RasterContext& ctx, const PassData& d) {
+        [pipelines,
+         samplers,
+         localLightCount,
+         hasShadow,
+         hasEnvironment,
+         depthBias,
+         pcfRadius,
+         envRotation](RasterContext& ctx, const PassData& d) {
             gpu::RenderTransparentPushParams push{};
             push.instancesSlot = ctx.bufferSlot(d.instances);
             push.materialsSlot = ctx.bufferSlot(d.materials);
             push.frameSlot = ctx.bufferSlot(d.frame);
             push.lightSlot = ctx.bufferSlot(d.light);
-            push.localLightCount = inputs.localLightCount;
-            push.localLightsSlot = inputs.localLightCount > 0u ? ctx.bufferSlot(d.localLights) : 0u;
+            push.localLightCount = localLightCount;
+            push.localLightsSlot = localLightCount > 0u ? ctx.bufferSlot(d.localLights) : 0u;
             push.materialSampler = samplers[0];
             push.linearSampler = samplers[1];
             push.shadowSampler = samplers[2];
-            push.depthBias = inputs.receiverDepthBias;
-            push.pcfRadius = inputs.pcfRadiusTexels;
-            if (inputs.shadow) {
+            push.depthBias = depthBias;
+            push.pcfRadius = pcfRadius;
+            if (hasShadow) {
                 push.flags |= 1u;
                 push.shadowSlot = ctx.sampledSlot(d.shadowDepth);
             }
-            if (inputs.environment) {
+            if (hasEnvironment) {
                 push.flags |= 2u;
                 push.irradianceSlot = ctx.sampledSlot(d.irradiance);
                 push.specularSlot = ctx.sampledSlot(d.specular);
                 push.brdfSlot = ctx.sampledSlot(d.brdfLut);
-                push.environmentRotation = inputs.environment->rotationRadians;
+                push.environmentRotation = envRotation;
             }
 
             const auto area = ctx.renderArea();
@@ -325,7 +345,7 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
             ctx.bindIndexBuffer(d.indices);
 
             std::optional<TransparentPipelineKind> activeKind;
-            for (const auto& draw : inputs.sortedDraws) {
+            for (const auto& draw : ctx.readArray(d.draws)) {
                 if (!activeKind || *activeKind != draw.pipeline) {
                     activeKind = draw.pipeline;
                     ctx.bindPipeline(pipelines[static_cast<std::size_t>(draw.pipeline)]);
@@ -338,7 +358,17 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
                     draw.command.vertexOffset,
                     draw.command.firstInstance);
             }
-        }));
+        });
+    if (graph.hasSetupError()) {
+        return std::unexpected(*graph.setupError());
+    }
+    if (passId == kInvalidRgResourceId) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "TransparentForwardPass failed to register raster pass in RenderGraph"});
+    }
     return output;
 }
 

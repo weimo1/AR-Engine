@@ -309,9 +309,20 @@ public:
     [[nodiscard]] rhi::Rect2D renderArea() const noexcept;
     [[nodiscard]] rhi::Extent2D renderExtent() const noexcept;
 
+    template <typename T>
+        requires kIsFrameCopyable<T>
+    [[nodiscard]] std::span<const T> readArray(const FrameArray<T>& data) {
+        if (!validateFrameArrayOwner(data.owner())) {
+            return {};
+        }
+        return data.m_values;
+    }
+
 private:
     friend class RenderGraph;
     friend struct detail::RgExecutionState;
+
+    [[nodiscard]] bool validateFrameArrayOwner(RgGraphIdentity owner);
 
     RasterContext(
         detail::RgExecutionState& exec, std::uint16_t passIndex, rhi::Rect2D renderArea) noexcept
@@ -357,9 +368,20 @@ public:
     [[nodiscard]] std::uint64_t deviceAddress(RgBufferRead token);
     [[nodiscard]] std::uint64_t deviceAddress(RgBufferWrite token);
 
+    template <typename T>
+        requires kIsFrameCopyable<T>
+    [[nodiscard]] std::span<const T> readArray(const FrameArray<T>& data) {
+        if (!validateFrameArrayOwner(data.owner())) {
+            return {};
+        }
+        return data.m_values;
+    }
+
 private:
     friend class RenderGraph;
     friend struct detail::RgExecutionState;
+
+    [[nodiscard]] bool validateFrameArrayOwner(RgGraphIdentity owner);
 
     ComputeContext(detail::RgExecutionState& exec, std::uint16_t passIndex) noexcept
         : m_exec(&exec), m_passIndex(passIndex) {}
