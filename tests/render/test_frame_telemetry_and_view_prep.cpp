@@ -7,6 +7,7 @@
 
 #include "render/FrameTelemetry.h"
 #include "render/ViewPreparation.h"
+#include "render/ViewWork.h"
 
 namespace {
 
@@ -224,6 +225,142 @@ TEST_CASE(
         }
         CHECK_FALSE(packLocalLights(tooMany).has_value());
     }
+}
+
+TEST_CASE(
+    "buildViewDrawLists matches CPU cull and transparent sorting contracts across modes",
+    "[render-frame-telemetry-and-view-prep]") {
+    using ar::gpu::InstanceGpu;
+    using ar::gpu::MaterialGpu;
+    using ar::render::buildCameraData;
+    using ar::render::buildViewDrawLists;
+    using ar::render::cpuCullReference;
+    using ar::render::cullAndSortTransparentDraws;
+    using ar::render::StaticCamera;
+    using ar::render::TransparencyMode;
+    using ar::render::ViewCpuStats;
+    using ar::render::ViewDrawLists;
+    using ar::render::ViewDrawListSources;
+    using ar::render::ViewWorkInput;
+
+    StaticCamera cam{};
+    cam.position = {0.F, 0.F, 5.F};
+    cam.orientation = {0.F, 0.F, 0.F, 1.F};
+    cam.verticalFovRadians = 1.0F;
+    cam.nearPlane = 0.1F;
+    cam.farPlane = 100.F;
+    const auto camData = buildCameraData(cam, {640u, 360u});
+    REQUIRE(camData.has_value());
+
+    auto makeInst = [](float x, float z, std::uint32_t matIdx, float scaleX = 1.F) {
+        InstanceGpu inst{};
+        inst.modelMatrix = glm::mat4{1.F};
+        inst.modelMatrix[0][0] = scaleX;
+        inst.modelMatrix[3] = {x, 0.F, z, 1.F};
+        inst.boundsMin = {-0.5F, -0.5F, -0.5F, 0.F};
+        inst.boundsMax = {0.5F, 0.5F, 0.5F, 0.F};
+        inst.indexCount = 36u;
+        inst.materialIndex = matIdx;
+        return inst;
+    };
+
+    MaterialGpu singleMat{};
+    singleMat.flagsAndMeta.x = 0u;
+    MaterialGpu doubleMat{};
+    doubleMat.flagsAndMeta.x = 1u;
+    const std::array<MaterialGpu, 2> materials{singleMat, doubleMat};
+
+    const std::array<InstanceGpu, 3> mainInsts{
+        makeInst(0.F, 0.F, 0u), makeInst(1.F, -1.F, 0u), makeInst(500.F, 0.F, 0u)};
+    const std::array<std::uint64_t, 3> mainIds{30u, 10u, 20u};
+    const std::array<InstanceGpu, 2> shadowInsts{
+        makeInst(0.F, 0.F, 0u), makeInst(0.5F, 0.F, 0u)};
+    const std::array<InstanceGpu, 1> maskShadowInsts{makeInst(-0.5F, 0.F, 1u)};
+    const std::array<InstanceGpu, 3> transInsts{
+        makeInst(0.F, 2.F, 0u, 1.F),   // near, SingleSidedCcw
+        makeInst(0.F, -3.F, 0u, -1.F), // far, mirrored -> SingleSidedCw
+        makeInst(0.F, 0.F, 1u, 1.F)};  // mid, DoubleSided
+    const std::array<std::uint64_t, 3> transIds{101u, 102u, 103u};
+
+    ViewDrawListSources sources{};
+    sources.mainInstances = mainInsts;
+    sources.mainObjectIds = mainIds;
+    sources.shadowCasters = shadowInsts;
+    sources.shadowMaskCasters = maskShadowInsts;
+    sources.transparentInstances = transInsts;
+    sources.transparentObjectIds = transIds;
+    sources.materials = materials;
+
+    ViewWorkInput input{};
+    input.camera = *camData;
+    input.lighting.shadowEnabled = true;
+    input.lighting.legacyViewSpace = false;
+    input.lighting.lightViewProj = {
+        1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 0.5F, 0.F, 0.F, 0.F, 0.5F, 1.F};
+    input.transparencyMode = TransparencyMode::SortedAlpha;
+    input.useGpuCull = false;
+    input.shadowsPipelineEnabled = true;
+    input.indirectCapacity = 16u;
+    input.sortMainDrawsByObjectId = true;
+
+    // 1. CPU Direct + Shadows + SortedAlpha matches reference order, objectId sort, and timings.
+    ViewDrawLists draws{};
+    ViewCpuStats stats{};
+    buildViewDrawLists(sources, input, draws, stats);
+
+    REQUIRE(stats.cpuCullMs.has_value());
+    REQUIRE(stats.visibleCount.has_value());
+    CHECK(*stats.visibleCount == 2u);
+    CHECK(draws.mainCpuDraws.size() == 2u);
+    // sortMainDrawsByObjectId orders ID 10 (instance 1) before ID 30 (instance 0).
+    CHECK(draws.mainCpuDraws[0].firstInstance == 1u);
+    CHECK(draws.mainCpuDraws[1].firstInstance == 0u);
+    CHECK(draws.shadowCpuDraws.size() == 2u);
+    CHECK(draws.shadowMaskCpuDraws.size() == 1u);
+
+    const auto refSorted = cullAndSortTransparentDraws(
+        transInsts, transIds, materials, camData->view, camData->viewProj, true);
+    REQUIRE(draws.transparentDraws.size() == refSorted.draws.size());
+    REQUIRE(stats.transparentCullMs.has_value());
+    REQUIRE(stats.transparentSortMs.has_value());
+    CHECK(stats.transparentTotalCount == 3u);
+    CHECK(stats.transparentVisibleCount == 3u);
+    for (std::size_t i = 0u; i < draws.transparentDraws.size(); ++i) {
+        CHECK(draws.transparentDraws[i].objectId == refSorted.draws[i].objectId);
+        CHECK(
+            draws.transparentDraws[i].command.firstInstance ==
+            refSorted.draws[i].command.firstInstance);
+        CHECK(draws.transparentDraws[i].pipeline == refSorted.draws[i].pipeline);
+    }
+
+    // 2. GPU Cull + WeightedBlendedOIT skips CPU main/shadow culling AND skips transparent sorting.
+    input.useGpuCull = true;
+    input.transparencyMode = TransparencyMode::WeightedBlendedOIT;
+    buildViewDrawLists(sources, input, draws, stats);
+    CHECK_FALSE(stats.cpuCullMs.has_value());
+    CHECK(draws.mainCpuDraws.empty());
+    CHECK(draws.shadowCpuDraws.empty());
+    CHECK(draws.shadowMaskCpuDraws.empty());
+    REQUIRE(stats.transparentCullMs.has_value());
+    CHECK_FALSE(stats.transparentSortMs.has_value());
+    REQUIRE(draws.transparentDraws.size() == 3u);
+    CHECK(draws.transparentDraws[0].objectId == 101u);
+    CHECK(draws.transparentDraws[1].objectId == 102u);
+    CHECK(draws.transparentDraws[2].objectId == 103u);
+
+    // 3. Empty scene / zero transparent / disabled shadows produces empty lists cleanly.
+    ViewDrawListSources emptySources{};
+    input.useGpuCull = false;
+    input.shadowsPipelineEnabled = false;
+    buildViewDrawLists(emptySources, input, draws, stats);
+    CHECK(draws.mainCpuDraws.empty());
+    CHECK(draws.shadowCpuDraws.empty());
+    CHECK(draws.shadowMaskCpuDraws.empty());
+    CHECK(draws.transparentDraws.empty());
+    CHECK_FALSE(stats.transparentCullMs.has_value());
+    CHECK_FALSE(stats.transparentSortMs.has_value());
+    CHECK(stats.transparentTotalCount == 0u);
+    CHECK(stats.transparentVisibleCount == 0u);
 }
 
 } // namespace

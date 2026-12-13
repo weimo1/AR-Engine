@@ -22,6 +22,7 @@
 #include "render/Renderer.h"
 #include "render/RenderWorld.h"
 #include "render/ViewPreparation.h"
+#include "render/ViewWork.h"
 #include "render/ViewportTargets.h"
 #include "rhi/Device.h"
 #include "rhi/Swapchain.h"
@@ -191,26 +192,9 @@ struct RuntimeRenderer::Impl {
     struct FrameWorkState {
         bool editorMode = false;
         bool renderScene = false;
-        bool useGpuCull = false;
-        bool enableShadows = false;
-        bool enableIbl = false;
-        bool enableSkybox = false;
         rhi::Extent2D preSceneExtent{};
         render::CameraData cameraData{};
-        std::shared_ptr<const render::EnvironmentResources> environment;
-        std::optional<double> cpuCullMs;
-        std::optional<std::uint32_t> cpuVisibleCount;
-        std::optional<std::uint32_t> cpuDrawCount;
-        bool cpuOverflowed = false;
-        std::vector<render::SceneDrawCommand> mainCpuDraws;
-        std::vector<render::SceneDrawCommand> shadowCpuDraws;
-        std::vector<render::SceneDrawCommand> shadowMaskCpuDraws;
-        std::vector<render::TransparentDraw> transparentDraws;
-        std::optional<double> transparentCullMs;
-        std::optional<double> transparentSortMs;
-        std::uint32_t transparentTotalCount = 0u;
-        std::uint32_t transparentVisibleCount = 0u;
-        std::optional<render::WorldFrame> worldFrame;
+        render::ViewWork viewWork{};
         std::optional<render::RenderPipelineOutputs> sceneOut;
         render::CaptureTicket captureTicket{};
         bool scheduledGpuCounts = false;
@@ -272,160 +256,45 @@ struct RuntimeRenderer::Impl {
         return std::optional<rhi::PresentStatus>{std::nullopt};
     }
 
-    void prepareCpuCull(
-        const FrameParams& params, const render::CameraData& camData, FrameWorkState& work) {
-        if (!work.useGpuCull) {
-            const auto cullStart = std::chrono::steady_clock::now();
-            const auto instances = world->instances(false);
-            const std::uint32_t cap =
-                (std::min)(indirectCapacity, static_cast<std::uint32_t>(instances.size()));
-            auto mainResult = render::cpuCullReference(instances, camData.viewProj, cap);
-            work.cpuVisibleCount = mainResult.visibleCount;
-            work.cpuDrawCount = static_cast<std::uint32_t>(mainResult.commands.size());
-            work.cpuOverflowed = (mainResult.visibleCount > cap);
-            work.mainCpuDraws = std::move(mainResult.commands);
-            if (!query.enableGBuffer && query.enableStaticScene) {
-                const auto ids = world->objectIds();
-                std::ranges::sort(
-                    work.mainCpuDraws, {}, [ids](const render::SceneDrawCommand& draw) {
-                        return ids[draw.firstInstance];
-                    });
-            }
-
-            if (work.enableShadows) {
-                glm::mat4 lightVp{1.F};
-                std::memcpy(&lightVp, params.lighting.lightViewProj.data(), sizeof(lightVp));
-                const auto casters = world->instances(true);
-                const std::uint32_t casterCap =
-                    (std::min)(indirectCapacity, static_cast<std::uint32_t>(casters.size()));
-                auto shadowResult = render::cpuCullReference(casters, lightVp, casterCap);
-                work.shadowCpuDraws = std::move(shadowResult.commands);
-                const auto maskCasters = world->maskShadowInstances();
-                if (!maskCasters.empty()) {
-                    const std::uint32_t maskCap =
-                        (std::min)(indirectCapacity,
-                                   static_cast<std::uint32_t>(maskCasters.size()));
-                    auto maskShadowResult = render::cpuCullReference(maskCasters, lightVp, maskCap);
-                    work.shadowMaskCpuDraws = std::move(maskShadowResult.commands);
-                } else {
-                    work.shadowMaskCpuDraws.clear();
-                }
-            }
-            const auto cullEnd = std::chrono::steady_clock::now();
-            work.cpuCullMs = std::chrono::duration<double, std::milli>(cullEnd - cullStart).count();
-        }
-        const auto transparentInstances = world->transparentInstances();
-        if (!transparentInstances.empty()) {
-            const bool sortFarToNear =
-                (params.transparencyMode == render::TransparencyMode::SortedAlpha);
-            auto sorted = render::cullAndSortTransparentDraws(
-                transparentInstances,
-                world->transparentObjectIds(),
-                world->materials(),
-                camData.view,
-                camData.viewProj,
-                sortFarToNear);
-            work.transparentCullMs = sorted.cullAndClassifyMs;
-            work.transparentSortMs = sorted.sortMs;
-            work.transparentTotalCount = sorted.totalCount;
-            work.transparentVisibleCount = sorted.visibleCount;
-            work.transparentDraws = std::move(sorted.draws);
-        } else {
-            work.transparentCullMs.reset();
-            work.transparentSortMs.reset();
-            work.transparentTotalCount = 0u;
-            work.transparentVisibleCount = 0u;
-            work.transparentDraws.clear();
-        }
+    [[nodiscard]] render::ViewWorkInput
+    makeViewWorkInput(const FrameParams& params, const render::CameraData& camData) const noexcept {
+        render::ViewWorkInput input{};
+        input.camera = camData;
+        input.lighting = params.lighting;
+        input.sky.renderSkybox = params.sky.renderSkybox;
+        input.sky.intensity = params.sky.intensity;
+        input.sky.rotationRadians = params.sky.rotationRadians;
+        input.transparencyMode = params.transparencyMode;
+        input.useGpuCull = (cullMode == rhi::StaticCullMode::GpuCompute);
+        input.shadowsPipelineEnabled = shadowsEnabled;
+        input.shadowResolution = shadowResolution;
+        input.indirectCapacity = indirectCapacity;
+        input.sortMainDrawsByObjectId = (!query.enableGBuffer && query.enableStaticScene);
+        return input;
     }
 
-    [[nodiscard]] render::RenderPipelineInputs
-    makeScenePipelineInputs(const FrameParams& params, const FrameWorkState& work) {
-        auto& graph = renderer->graph();
-        const render::RgBufferSyncState ready{
-            rhi::PipelineStage::AllCommands, rhi::AccessFlags::MemoryRead};
-        const auto importedGeom = work.worldFrame->import(
-            graph,
-            *device,
-            work.mainCpuDraws,
-            work.shadowCpuDraws,
-            indirectCapacity,
-            work.shadowMaskCpuDraws);
-
-        render::RenderPipelineInputs pipeInputs{};
-        pipeInputs.geometry = importedGeom.main;
-        pipeInputs.light =
-            graph.importBuffer("LightGpu", device->buffers(), work.worldFrame->light, ready);
-        if (work.worldFrame->localLightCount > 0u) {
-            pipeInputs.localLights = graph.importBuffer(
-                "LocalLightsGpu", device->buffers(), work.worldFrame->localLights, ready);
-            pipeInputs.localLightCount = work.worldFrame->localLightCount;
-        }
-        if (work.worldFrame->transparentCount > 0u) {
-            pipeInputs.transparentGeometry = importedGeom.transparent;
-            pipeInputs.transparentDraws = work.transparentDraws;
-        }
-        if (work.enableShadows) {
-            pipeInputs.shadowCasters = importedGeom.casters;
-            if (importedGeom.maskCasters.instanceCount != 0u) {
-                pipeInputs.shadowMaskCasters = importedGeom.maskCasters;
-            }
-            pipeInputs.shadowView.lightViewProj = params.lighting.lightViewProj;
-            pipeInputs.shadowView.resolution = shadowResolution;
-            pipeInputs.shadowView.normalBias = params.lighting.normalBias;
-            pipeInputs.shadowView.depthBias = params.lighting.depthBias;
-            pipeInputs.shadowView.pcfRadiusTexels = params.lighting.pcfRadiusTexels;
-        }
-        if (work.enableIbl) {
-            pipeInputs.environment =
-                work.worldFrame->environment->importLighting(graph, params.sky.rotationRadians);
-            pipeInputs.environmentIntensity = params.sky.intensity;
-            pipeInputs.environmentRotation = params.sky.rotationRadians;
-        }
-        if (work.enableSkybox) {
-            pipeInputs.skybox = work.worldFrame->environment->importSkybox(graph);
-        }
-        return pipeInputs;
-    }
-
-    // Stage 2 helper: harvest slot telemetry, prepare RenderWorld frame data, and (in
-    // EditorViewport mode) record the swapchain-independent 3D viewport prior to acquire.
+    // Stage 2 helper: harvest slot telemetry, prepare RenderWorld frame data via render::ViewWork,
+    // and (in EditorViewport mode) record the swapchain-independent 3D viewport prior to acquire.
     [[nodiscard]] std::expected<void, core::Error>
     prepareViewAndWorld(const FrameParams& params, std::uint32_t slotIdx, FrameWorkState& work) {
         frameTelemetry.onSlotReady(*device, slotIdx);
         frameTelemetry.ingestGpuTiming(renderer->lastGpuTimings(), device.get());
 
-        work.environment = world->environment();
-        work.useGpuCull = (cullMode == rhi::StaticCullMode::GpuCompute);
-        work.enableShadows =
-            shadowsEnabled && params.lighting.shadowEnabled && !params.lighting.legacyViewSpace;
-        work.enableIbl = (work.environment != nullptr);
-        work.enableSkybox = (work.environment != nullptr && params.sky.renderSkybox);
-
         if (!work.renderScene) {
             return {};
         }
 
-        prepareCpuCull(params, work.cameraData, work);
-        const std::uint32_t specMips = work.environment ? work.environment->specularMipCount() : 0u;
-        const render::PackedLightGpu packedLight =
-            render::packLightGpu(params.lighting, work.cameraData, params.sky.intensity, specMips);
-        if (auto waited = world->waitForSlot(slotIdx); !waited) {
-            return std::unexpected(waited.error());
+        const render::ViewWorkInput viewInput = makeViewWorkInput(params, work.cameraData);
+        if (auto prepared =
+                render::prepareViewWork(*world, *device, slotIdx, viewInput, work.viewWork);
+            !prepared) {
+            return std::unexpected(std::move(prepared.error()));
         }
-        auto completed = device->queues().refreshCompletedValues();
-        if (!completed) {
-            return std::unexpected(completed.error());
-        }
-        auto preparedWorld = world->prepareFrame(slotIdx, packedLight, *completed);
-        if (!preparedWorld) {
-            return std::unexpected(preparedWorld.error());
-        }
-        work.worldFrame.emplace(std::move(*preparedWorld));
-        lastWorldUpdate.mainInstanceBytes = work.worldFrame->uploaded.mainInstanceBytes;
-        lastWorldUpdate.shadowInstanceBytes = work.worldFrame->uploaded.shadowInstanceBytes;
-        lastWorldUpdate.materialBytes = work.worldFrame->uploaded.materialBytes;
-        lastWorldUpdate.lightBytes = work.worldFrame->uploaded.lightBytes;
+        lastWorldUpdate.mainInstanceBytes = work.viewWork.worldFrame->uploaded.mainInstanceBytes;
+        lastWorldUpdate.shadowInstanceBytes =
+            work.viewWork.worldFrame->uploaded.shadowInstanceBytes;
+        lastWorldUpdate.materialBytes = work.viewWork.worldFrame->uploaded.materialBytes;
+        lastWorldUpdate.lightBytes = work.viewWork.worldFrame->uploaded.lightBytes;
 
         if (work.editorMode) {
             render::ViewDesc view{};
@@ -433,19 +302,14 @@ struct RuntimeRenderer::Impl {
             view.camera = work.cameraData;
             view.renderExtent = work.preSceneExtent;
             view.output = viewportTargets.makeOutputTarget();
-            view.config.enableShadows = work.enableShadows;
-            view.config.enableIbl = work.enableIbl;
-            view.config.enableSkybox = work.enableSkybox;
-            view.config.enableGpuCull = work.useGpuCull;
             view.config.exposureEV = params.exposureEV;
             view.config.postProcess = params.postProcess;
             view.config.transparencyMode = params.transparencyMode;
             view.config.debugView = toRenderDebugView(params.debugView);
-            view.config.enableOverlay = false;
 
-            auto out = renderer->renderView(view, makeScenePipelineInputs(params, work));
+            auto out = render::appendSceneView(*renderer, *device, view, work.viewWork);
             if (!out) {
-                return std::unexpected(out.error());
+                return std::unexpected(std::move(out.error()));
             }
             work.sceneOut = *out;
         }
@@ -471,7 +335,9 @@ struct RuntimeRenderer::Impl {
             }
             work.cameraData = *cam;
             // Extent changes projection, not view; packLightGpu therefore remains byte-identical.
-            prepareCpuCull(params, work.cameraData, work);
+            const render::ViewWorkInput resizedInput = makeViewWorkInput(params, work.cameraData);
+            render::buildViewDrawLists(
+                *world, resizedInput, work.viewWork.draws, work.viewWork.cpu);
         }
 
         render::RgTexture finalSwapchainTex{};
@@ -502,29 +368,21 @@ struct RuntimeRenderer::Impl {
                 return std::unexpected(overlayInputs.error());
             }
 
-            render::RenderPipelineInputs pipeInputs = makeScenePipelineInputs(params, work);
             render::ViewDesc view{};
             view.viewId = 0u;
             view.camera = work.cameraData;
             view.renderExtent = sceneExtent;
             view.output = swapchainTarget;
             view.output.clearBeforeOverlay = false;
-            view.config.enableShadows = work.enableShadows;
-            view.config.enableIbl = work.enableIbl;
-            view.config.enableSkybox = work.enableSkybox;
-            view.config.enableGpuCull = work.useGpuCull;
             view.config.exposureEV = params.exposureEV;
             view.config.postProcess = params.postProcess;
             view.config.transparencyMode = params.transparencyMode;
             view.config.debugView = toRenderDebugView(params.debugView);
-            view.config.enableOverlay = overlayInputs->has_value();
-            if (overlayInputs->has_value()) {
-                pipeInputs.overlay = *(*overlayInputs);
-            }
 
-            auto out = renderer->renderView(view, std::move(pipeInputs));
+            auto out = render::appendSceneView(
+                *renderer, *device, view, work.viewWork, std::move(*overlayInputs));
             if (!out) {
-                return std::unexpected(out.error());
+                return std::unexpected(std::move(out.error()));
             }
             work.sceneOut = *out;
             finalSwapchainTex = work.sceneOut->color;
@@ -560,10 +418,10 @@ struct RuntimeRenderer::Impl {
             captureReq.camera = work.cameraData;
             captureReq.sceneOutputs = work.sceneOut.has_value() ? &(*work.sceneOut) : nullptr;
             captureReq.probeLayout = &probeLayout;
-            captureReq.scene = work.worldFrame ? work.worldFrame->scene : nullptr;
+            captureReq.scene = work.viewWork.worldFrame ? work.viewWork.worldFrame->scene : nullptr;
             captureReq.indirectCapacity = indirectCapacity;
-            if (!work.useGpuCull && work.cpuVisibleCount.has_value()) {
-                captureReq.cpuVisibleCountOverride = *work.cpuVisibleCount;
+            if (!work.viewWork.useGpuCull && work.viewWork.cpu.visibleCount.has_value()) {
+                captureReq.cpuVisibleCountOverride = *work.viewWork.cpu.visibleCount;
             }
 
             auto ticket = frameCapture.addToGraph(*device, graph, captureReq);
@@ -573,7 +431,7 @@ struct RuntimeRenderer::Impl {
             work.captureTicket = std::move(*ticket);
         }
 
-        if (work.useGpuCull && work.sceneOut && work.sceneOut->visible.has_value()) {
+        if (work.viewWork.useGpuCull && work.sceneOut && work.sceneOut->visible.has_value()) {
             auto scheduled = frameTelemetry.addIndirectCountsReadback(
                 *device, graph, slotIdx, work.sceneOut->visible->counts);
             if (!scheduled) {
@@ -607,17 +465,17 @@ struct RuntimeRenderer::Impl {
         // Note: recordSubmitMs preserves the established benchmark contract measuring both GPU
         // recording/submission and swapchain present wait (recordSubmitStart .. cpuEnd).
         render::CpuFrameTimingInput cpuTiming{};
-        cpuTiming.cullMs = work.cpuCullMs;
-        cpuTiming.transparentCullMs = work.transparentCullMs;
-        cpuTiming.transparentSortMs = work.transparentSortMs;
+        cpuTiming.cullMs = work.viewWork.cpu.cpuCullMs;
+        cpuTiming.transparentCullMs = work.viewWork.cpu.transparentCullMs;
+        cpuTiming.transparentSortMs = work.viewWork.cpu.transparentSortMs;
         cpuTiming.recordSubmitMs =
             std::chrono::duration<double, std::milli>(cpuEnd - recordSubmitStart).count();
         cpuTiming.totalCpuMs = std::chrono::duration<double, std::milli>(cpuEnd - cpuStart).count();
-        cpuTiming.visibleCount = work.cpuVisibleCount;
-        cpuTiming.drawCount = work.cpuDrawCount;
-        cpuTiming.transparentInstanceCount = work.transparentTotalCount;
-        cpuTiming.transparentDrawCount = work.transparentVisibleCount;
-        cpuTiming.overflowed = work.cpuOverflowed;
+        cpuTiming.visibleCount = work.viewWork.cpu.visibleCount;
+        cpuTiming.drawCount = work.viewWork.cpu.drawCount;
+        cpuTiming.transparentInstanceCount = work.viewWork.cpu.transparentTotalCount;
+        cpuTiming.transparentDrawCount = work.viewWork.cpu.transparentVisibleCount;
+        cpuTiming.overflowed = work.viewWork.cpu.overflowed;
         cpuTiming.scheduledGpuCountsReadback = work.scheduledGpuCounts;
         cpuTiming.indirectCapacity = indirectCapacity;
         frameTelemetry.recordPresentedFrame(frameIndex, slotIdx, cpuTiming);
