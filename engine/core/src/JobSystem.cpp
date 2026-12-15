@@ -45,8 +45,16 @@ namespace detail {
 
 #if defined(AR_ENABLE_TEST_HOOKS)
 static std::atomic<CompletionProbe> completionProbe{nullptr};
+static std::atomic<bool> failNextDependentAttach{false};
+static std::atomic<bool> failNextLaneEnqueue{false};
 void setCompletionProbeForTesting(CompletionProbe probe) noexcept {
     completionProbe.store(probe, std::memory_order_release);
+}
+void failNextDependentAttachForTesting() noexcept {
+    failNextDependentAttach.store(true, std::memory_order_release);
+}
+void failNextLaneEnqueueForTesting() noexcept {
+    failNextLaneEnqueue.store(true, std::memory_order_release);
 }
 #endif
 
@@ -318,15 +326,34 @@ struct JobSystem::Impl {
 
         LaneQueue& target = laneFor(node->lane);
         bool enqueued = false;
+        bool enqueueFailed = false;
         {
             std::scoped_lock lock(target.mutex);
             if (!target.stopping) {
-                target.queue.push_back(node);
-                enqueued = true;
+                try {
+#if defined(AR_ENABLE_TEST_HOOKS)
+                    if (detail::failNextLaneEnqueue.exchange(false, std::memory_order_acq_rel)) {
+                        throw std::bad_alloc();
+                    }
+#endif
+                    target.queue.push_back(node);
+                    enqueued = true;
+                } catch (...) {
+                    enqueueFailed = true;
+                }
             }
         }
         if (enqueued) {
             target.cv.notify_one();
+        } else if (enqueueFailed) {
+            releaseLaneSlot(node);
+            completeNode(
+                node,
+                JobStatus::Failed,
+                makeJobError(
+                    ErrorCategory::OutputFailed,
+                    ErrorStage::Validation,
+                    "JobSystem failed to enqueue ready job"));
         } else {
             releaseLaneSlot(node);
             completeNode(
@@ -551,52 +578,89 @@ std::expected<JobToken, Error> JobSystem::submitErased(
         slotGuard.active = true;
     }
 
-    auto node = std::make_shared<detail::JobNode>();
-    node->lane = desc.lane;
-    node->failurePolicy = desc.failurePolicy;
-    node->cancel = desc.cancel;
-    node->debugName = desc.debugName;
-    node->body = std::move(body);
+    std::shared_ptr<detail::JobNode> node;
+    try {
+        node = std::make_shared<detail::JobNode>();
+        node->lane = desc.lane;
+        node->failurePolicy = desc.failurePolicy;
+        node->cancel = desc.cancel;
+        node->debugName = desc.debugName;
+        node->body = std::move(body);
+
+        // +1 guards the node from firing before all prerequisites finish attaching.
+        node->unfinishedDeps.store(
+            static_cast<std::uint32_t>(desc.prerequisites.size() + 1u), std::memory_order_release);
+
+        std::vector<std::shared_ptr<detail::JobNode>> attachedPrereqs;
+        attachedPrereqs.reserve(desc.prerequisites.size());
+        try {
+            for (const JobToken& prereqToken : desc.prerequisites) {
+                if (!prereqToken.valid()) {
+                    node->unfinishedDeps.fetch_sub(1u, std::memory_order_acq_rel);
+                    continue;
+                }
+                const auto& prereq = prereqToken.m_node;
+                bool alreadyDone = false;
+                JobStatus prereqStatus = JobStatus::Pending;
+                std::optional<Error> prereqErr;
+                {
+                    std::scoped_lock lock(prereq->depMutex);
+                    if (!prereq->finalized) {
+#if defined(AR_ENABLE_TEST_HOOKS)
+                        if (detail::failNextDependentAttach.exchange(
+                                false, std::memory_order_acq_rel)) {
+                            throw std::bad_alloc();
+                        }
+#endif
+                        prereq->dependents.push_back(node);
+                        attachedPrereqs.push_back(prereq);
+                    } else {
+                        alreadyDone = true;
+                        prereqStatus = prereq->status.load(std::memory_order_acquire);
+                        prereqErr = prereq->error;
+                    }
+                }
+                if (alreadyDone) {
+                    if (prereqStatus == JobStatus::Failed) {
+                        node->dependencyFailed.store(true, std::memory_order_release);
+                        std::scoped_lock depLock(node->depMutex);
+                        if (!node->upstreamError.has_value()) {
+                            node->upstreamError = std::move(prereqErr);
+                        }
+                    } else if (prereqStatus == JobStatus::Cancelled) {
+                        node->dependencyCancelled.store(true, std::memory_order_release);
+                    }
+                    node->unfinishedDeps.fetch_sub(1u, std::memory_order_acq_rel);
+                }
+            }
+        } catch (...) {
+            // Detach node from any prerequisites already wired so completing them cannot retain or
+            // dispatch an aborted submission.
+            for (const auto& prereq : attachedPrereqs) {
+                std::scoped_lock lock(prereq->depMutex);
+                if (!prereq->finalized) {
+                    std::erase(prereq->dependents, node);
+                }
+            }
+            node->body = nullptr;
+            throw;
+        }
+    } catch (const std::exception& ex) {
+        return std::unexpected(makeJobError(
+            ErrorCategory::OutputFailed,
+            ErrorStage::Validation,
+            std::string("JobSystem failed to allocate job or attach dependencies: ") + ex.what()));
+    } catch (...) {
+        return std::unexpected(makeJobError(
+            ErrorCategory::OutputFailed,
+            ErrorStage::Validation,
+            "JobSystem failed to allocate job or attach dependencies"));
+    }
+
+    // Transfer lane slot ownership only after all fallible setup/dependency attachment succeeded.
     if (slotGuard.active) {
         node->holdsLaneSlot.store(true, std::memory_order_release);
         slotGuard.releaseOwnership();
-    }
-
-    // +1 guards the node from firing before all prerequisites finish attaching.
-    node->unfinishedDeps.store(
-        static_cast<std::uint32_t>(desc.prerequisites.size() + 1u), std::memory_order_release);
-
-    for (const JobToken& prereqToken : desc.prerequisites) {
-        if (!prereqToken.valid()) {
-            node->unfinishedDeps.fetch_sub(1u, std::memory_order_acq_rel);
-            continue;
-        }
-        const auto& prereq = prereqToken.m_node;
-        bool alreadyDone = false;
-        JobStatus prereqStatus = JobStatus::Pending;
-        std::optional<Error> prereqErr;
-        {
-            std::scoped_lock lock(prereq->depMutex);
-            if (!prereq->finalized) {
-                prereq->dependents.push_back(node);
-            } else {
-                alreadyDone = true;
-                prereqStatus = prereq->status.load(std::memory_order_acquire);
-                prereqErr = prereq->error;
-            }
-        }
-        if (alreadyDone) {
-            if (prereqStatus == JobStatus::Failed) {
-                node->dependencyFailed.store(true, std::memory_order_release);
-                std::scoped_lock depLock(node->depMutex);
-                if (!node->upstreamError.has_value()) {
-                    node->upstreamError = std::move(prereqErr);
-                }
-            } else if (prereqStatus == JobStatus::Cancelled) {
-                node->dependencyCancelled.store(true, std::memory_order_release);
-            }
-            node->unfinishedDeps.fetch_sub(1u, std::memory_order_acq_rel);
-        }
     }
 
     if (node->unfinishedDeps.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {

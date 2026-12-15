@@ -657,4 +657,99 @@ TEST_CASE(
         after->wait();
         CHECK(after->status() == JobStatus::Succeeded);
     }
+
+#if defined(AR_ENABLE_TEST_HOOKS)
+    // 5. Exception during prerequisite dependent attachment rolls back reservedPending and detaches
+    // previously wired prerequisites without leaking capacity.
+    {
+        JobSystemConfig cfg{};
+        cfg.workerCount = 1u;
+        cfg.backgroundWorkerCount = 1u;
+        cfg.maxQueuedJobs = 1u;
+        auto created = JobSystem::create(cfg);
+        REQUIRE(created.has_value());
+        auto& jobs = **created;
+
+        std::binary_semaphore bgEntered{0};
+        std::binary_semaphore bgRelease{0};
+        JobSubmitDesc bgDesc{};
+        bgDesc.lane = JobLane::Background;
+        auto gate = jobs.submitTask<void>(
+            bgDesc, [&](const CancelToken&) -> std::expected<void, Error> {
+                bgEntered.release();
+                bgRelease.acquire();
+                return {};
+            });
+        REQUIRE(gate.has_value());
+        REQUIRE(bgEntered.try_acquire_for(std::chrono::seconds(5)));
+
+        const std::array prereqs{gate->token()};
+        JobSubmitDesc depDesc{};
+        depDesc.lane = JobLane::Frame;
+        depDesc.prerequisites = prereqs;
+
+        detail::failNextDependentAttachForTesting();
+        auto failedAttach = jobs.submitTask<int>(
+            depDesc, [](const CancelToken&) -> std::expected<int, Error> { return 1; });
+        REQUIRE_FALSE(failedAttach.has_value());
+        CHECK(failedAttach.error().category == ErrorCategory::OutputFailed);
+
+        // The single Frame lane slot (maxQueuedJobs == 1) must have been rolled back cleanly.
+        auto retryDep = jobs.submitTask<int>(
+            depDesc, [](const CancelToken&) -> std::expected<int, Error> { return 77; });
+        REQUIRE(retryDep.has_value());
+
+        bgRelease.release();
+        auto res = retryDep->waitAndTake(jobs);
+        CHECK(res.status == JobStatus::Succeeded);
+        REQUIRE(res.result.has_value());
+        CHECK(*res.result == 77);
+    }
+
+    // 6. Allocation failure during worker-thread dispatchReadyNode enqueue completes the job as
+    // Failed without escaping the worker thread and releases the reserved lane slot.
+    {
+        JobSystemConfig cfg{};
+        cfg.workerCount = 1u;
+        cfg.backgroundWorkerCount = 1u;
+        cfg.maxQueuedJobs = 1u;
+        auto created = JobSystem::create(cfg);
+        REQUIRE(created.has_value());
+        auto& jobs = **created;
+
+        std::binary_semaphore bgEntered{0};
+        std::binary_semaphore bgRelease{0};
+        JobSubmitDesc bgDesc{};
+        bgDesc.lane = JobLane::Background;
+        auto gate = jobs.submitTask<void>(
+            bgDesc, [&](const CancelToken&) -> std::expected<void, Error> {
+                bgEntered.release();
+                bgRelease.acquire();
+                return {};
+            });
+        REQUIRE(gate.has_value());
+        REQUIRE(bgEntered.try_acquire_for(std::chrono::seconds(5)));
+
+        const std::array prereqs{gate->token()};
+        JobSubmitDesc depDesc{};
+        depDesc.lane = JobLane::Frame;
+        depDesc.prerequisites = prereqs;
+        auto dep = jobs.submitTask<int>(
+            depDesc, [](const CancelToken&) -> std::expected<int, Error> { return 1; });
+        REQUIRE(dep.has_value());
+
+        detail::failNextLaneEnqueueForTesting();
+        bgRelease.release();
+        auto failedRes = dep->waitAndTake(jobs);
+        CHECK(failedRes.status == JobStatus::Failed);
+        REQUIRE_FALSE(failedRes.result.has_value());
+        CHECK(failedRes.result.error().category == ErrorCategory::OutputFailed);
+
+        // Slot must be released so a full-capacity submission succeeds immediately afterward.
+        auto next = jobs.submit([](const CancelToken&) {});
+        REQUIRE(next.has_value());
+        next->wait();
+        CHECK(next->status() == JobStatus::Succeeded);
+    }
+#endif
 }
