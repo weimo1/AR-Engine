@@ -20,8 +20,8 @@ checkedByteSize(std::uint64_t count, std::uint64_t stride) noexcept {
     return count * stride;
 }
 
-[[nodiscard]] bool
-hasBytesChecked(const RenderGraph& graph, RgBuffer buffer, std::uint64_t count, std::uint64_t stride) {
+[[nodiscard]] bool hasBytesChecked(
+    const RenderGraph& graph, RgBuffer buffer, std::uint64_t count, std::uint64_t stride) {
     const auto required = checkedByteSize(count, stride);
     if (!required) {
         return false;
@@ -60,9 +60,9 @@ std::expected<void, core::Error> validateTransparent(
         !hasBytesChecked(graph, geom.frame, 1u, sizeof(gpu::FrameGpu)) ||
         !geom.materialTextures.valid() ||
         !hasBytesChecked(graph, source.light, 1u, sizeof(gpu::LightGpu)) ||
-        source.localLightCount > gpu::kMaxLocalLights ||
-        !std::isfinite(source.receiverDepthBias) || source.receiverDepthBias < 0.F ||
-        !std::isfinite(source.pcfRadiusTexels) || source.pcfRadiusTexels < 0.F) {
+        source.localLightCount > gpu::kMaxLocalLights || !std::isfinite(source.receiverDepthBias) ||
+        source.receiverDepthBias < 0.F || !std::isfinite(source.pcfRadiusTexels) ||
+        source.pcfRadiusTexels < 0.F) {
         return invalid("geometry, frame, or light parameters are invalid");
     }
 
@@ -149,9 +149,7 @@ declareTransparent(RasterPassBuilder& builder, const TransparentSource& source) 
 }
 
 gpu::RenderTransparentPushParams resolveTransparent(
-    RasterContext& ctx,
-    const TransparentBindings& bindings,
-    const TransparentSamplers& samplers) {
+    RasterContext& ctx, const TransparentBindings& bindings, const TransparentSamplers& samplers) {
     gpu::RenderTransparentPushParams push{};
     push.instancesSlot = ctx.bufferSlot(bindings.instances);
     push.materialsSlot = ctx.bufferSlot(bindings.materials);

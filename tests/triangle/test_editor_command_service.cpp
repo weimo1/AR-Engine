@@ -876,10 +876,11 @@ TEST_CASE(
                 log->push_back("exec:" + name);
             }
             if (failExec) {
-                return std::unexpected(ar::core::Error{
-                    ar::core::ErrorCategory::OutputFailed,
-                    ar::core::ErrorStage::Output,
-                    "exec failed in " + name});
+                return std::unexpected(
+                    ar::core::Error{
+                        ar::core::ErrorCategory::OutputFailed,
+                        ar::core::ErrorStage::Output,
+                        "exec failed in " + name});
             }
             return {};
         }
@@ -888,10 +889,11 @@ TEST_CASE(
                 log->push_back("undo:" + name);
             }
             if (failUndo) {
-                return std::unexpected(ar::core::Error{
-                    ar::core::ErrorCategory::OutputFailed,
-                    ar::core::ErrorStage::Output,
-                    "undo failed in " + name});
+                return std::unexpected(
+                    ar::core::Error{
+                        ar::core::ErrorCategory::OutputFailed,
+                        ar::core::ErrorStage::Output,
+                        "undo failed in " + name});
             }
             return {};
         }

@@ -148,7 +148,8 @@ void SceneViewPanel::onDraw(
                     double ms;
                 };
                 std::vector<NamedPassMs> topPasses;
-                if (expanded && input.frameProfile.available && !input.frameProfile.passes.empty()) {
+                if (expanded && input.frameProfile.available &&
+                    !input.frameProfile.passes.empty()) {
                     for (const auto& pass : input.frameProfile.passes) {
                         if (pass.gpuMs.has_value() && std::isfinite(*pass.gpuMs)) {
                             std::string label = pass.label;

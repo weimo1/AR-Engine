@@ -392,10 +392,11 @@ TEST_CASE(
             std::string::npos);
         CHECK(coordinator.contentRevision() == revBefore);
         REQUIRE(coordinator.published().light.has_value());
-        CHECK(coordinator.published().light->intensity ==
-              Catch::Approx(prevPublished.light->intensity));
-        CHECK(coordinator.published().lighting.shadowEnabled ==
-              prevPublished.lighting.shadowEnabled);
+        CHECK(
+            coordinator.published().light->intensity ==
+            Catch::Approx(prevPublished.light->intensity));
+        CHECK(
+            coordinator.published().lighting.shadowEnabled == prevPublished.lighting.shadowEnabled);
 
         // Observation batch failure also leaves published camera untouched.
         PreparedObservation obsCand{};
@@ -406,8 +407,9 @@ TEST_CASE(
         const auto obsFailed = coordinator.publishObservation(obsCand, LightingIntent::EditScene);
         REQUIRE_FALSE(obsFailed.has_value());
         CHECK(obsFailed.error().stage == ErrorStage::Output);
-        CHECK(coordinator.published().camera->position[0] ==
-              Catch::Approx(prevPublished.camera->position[0]));
+        CHECK(
+            coordinator.published().camera->position[0] ==
+            Catch::Approx(prevPublished.camera->position[0]));
         CHECK(coordinator.contentRevision() == revBefore);
 
         // Immediate retry succeeds atomically for both camera and lighting.
@@ -415,8 +417,9 @@ TEST_CASE(
         REQUIRE(obsOk.has_value());
         CHECK(*obsOk);
         CHECK(coordinator.contentRevision() == revBefore + 1u);
-        CHECK(coordinator.published().camera->position[0] ==
-              Catch::Approx(prevPublished.camera->position[0] + 5.0F));
+        CHECK(
+            coordinator.published().camera->position[0] ==
+            Catch::Approx(prevPublished.camera->position[0] + 5.0F));
         CHECK(coordinator.published().light->intensity == Catch::Approx(3.25F));
         CHECK_FALSE(coordinator.published().light->castShadows);
     }

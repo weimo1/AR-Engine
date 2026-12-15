@@ -377,7 +377,8 @@ TEST_CASE(
         CHECK(oom.error().category == ar::core::ErrorCategory::OutputFailed);
         CHECK(oom.error().message.find("TinyBudgetPass") != std::string::npos);
         CHECK(
-            oom.error().message.find(std::to_string(sampleDraws.size() * sizeof(SceneDrawCommand))) !=
+            oom.error().message.find(
+                std::to_string(sampleDraws.size() * sizeof(SceneDrawCommand))) !=
             std::string::npos);
         CHECK(graphA.hasSetupError());
         CHECK_FALSE(graphA.compile().has_value());
@@ -405,49 +406,48 @@ TEST_CASE(
     REQUIRE(fs::is_directory(rhiDir));
     REQUIRE(fs::is_directory(renderDir));
 
-    auto scanForbiddenIncludes =
-        [](const fs::path& root, const std::vector<std::string_view>& forbiddenPrefixes) {
-            std::vector<std::string> violations;
-            for (const auto& entry : fs::recursive_directory_iterator(root)) {
-                if (!entry.is_regular_file()) {
+    auto scanForbiddenIncludes = [](const fs::path& root,
+                                    const std::vector<std::string_view>& forbiddenPrefixes) {
+        std::vector<std::string> violations;
+        for (const auto& entry : fs::recursive_directory_iterator(root)) {
+            if (!entry.is_regular_file()) {
+                continue;
+            }
+            const auto ext = entry.path().extension().string();
+            if (ext != ".h" && ext != ".hpp" && ext != ".cpp") {
+                continue;
+            }
+            std::ifstream in(entry.path());
+            REQUIRE(in.is_open());
+            std::string line;
+            std::size_t lineNo = 0u;
+            while (std::getline(in, line)) {
+                ++lineNo;
+                const std::size_t first = line.find_first_not_of(" \t");
+                if (first == std::string::npos || line.compare(first, 8u, "#include") != 0) {
                     continue;
                 }
-                const auto ext = entry.path().extension().string();
-                if (ext != ".h" && ext != ".hpp" && ext != ".cpp") {
+                const std::size_t openPos = line.find_first_of("\"<", first + 8u);
+                if (openPos == std::string::npos) {
                     continue;
                 }
-                std::ifstream in(entry.path());
-                REQUIRE(in.is_open());
-                std::string line;
-                std::size_t lineNo = 0u;
-                while (std::getline(in, line)) {
-                    ++lineNo;
-                    const std::size_t first = line.find_first_not_of(" \t");
-                    if (first == std::string::npos || line.compare(first, 8u, "#include") != 0) {
-                        continue;
-                    }
-                    const std::size_t openPos = line.find_first_of("\"<", first + 8u);
-                    if (openPos == std::string::npos) {
-                        continue;
-                    }
-                    const char closeCh = (line[openPos] == '"') ? '"' : '>';
-                    const std::size_t closePos = line.find(closeCh, openPos + 1u);
-                    if (closePos == std::string::npos) {
-                        continue;
-                    }
-                    const std::string_view target(
-                        line.data() + openPos + 1u, closePos - openPos - 1u);
-                    for (const auto prefix : forbiddenPrefixes) {
-                        if (target.starts_with(prefix) || target == prefix) {
-                            violations.push_back(
-                                entry.path().generic_string() + ":" + std::to_string(lineNo) +
-                                " includes forbidden '" + std::string(target) + "'");
-                        }
+                const char closeCh = (line[openPos] == '"') ? '"' : '>';
+                const std::size_t closePos = line.find(closeCh, openPos + 1u);
+                if (closePos == std::string::npos) {
+                    continue;
+                }
+                const std::string_view target(line.data() + openPos + 1u, closePos - openPos - 1u);
+                for (const auto prefix : forbiddenPrefixes) {
+                    if (target.starts_with(prefix) || target == prefix) {
+                        violations.push_back(
+                            entry.path().generic_string() + ":" + std::to_string(lineNo) +
+                            " includes forbidden '" + std::string(target) + "'");
                     }
                 }
             }
-            return violations;
-        };
+        }
+        return violations;
+    };
 
     // RHI must never include render, scene, runtime, editor, or ImGui headers.
     const auto rhiViolations = scanForbiddenIncludes(

@@ -55,7 +55,8 @@ struct ViewCpuStats {
     std::uint32_t transparentVisibleCount = 0u;
 };
 
-// Pure-CPU instance/material span sources for deterministic unit testing and RenderWorld forwarding.
+// Pure-CPU instance/material span sources for deterministic unit testing and RenderWorld
+// forwarding.
 struct ViewDrawListSources {
     std::span<const gpu::InstanceGpu> mainInstances{};
     std::span<const std::uint64_t> mainObjectIds{};

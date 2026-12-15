@@ -3546,8 +3546,9 @@ TEST_CASE(
             CHECK((*session)->activeCamera()->position == prevCam->position);
             REQUIRE(prevLight.has_value());
             REQUIRE((*session)->activeDirectionalLight().has_value());
-            CHECK((*session)->activeDirectionalLight()->intensity ==
-                  Catch::Approx(prevLight->intensity));
+            CHECK(
+                (*session)->activeDirectionalLight()->intensity ==
+                Catch::Approx(prevLight->intensity));
         }
 
         REQUIRE((*session)->applyObservationSettings(*reloaded));

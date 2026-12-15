@@ -273,8 +273,7 @@ TEST_CASE(
     const std::array<InstanceGpu, 3> mainInsts{
         makeInst(0.F, 0.F, 0u), makeInst(1.F, -1.F, 0u), makeInst(500.F, 0.F, 0u)};
     const std::array<std::uint64_t, 3> mainIds{30u, 10u, 20u};
-    const std::array<InstanceGpu, 2> shadowInsts{
-        makeInst(0.F, 0.F, 0u), makeInst(0.5F, 0.F, 0u)};
+    const std::array<InstanceGpu, 2> shadowInsts{makeInst(0.F, 0.F, 0u), makeInst(0.5F, 0.F, 0u)};
     const std::array<InstanceGpu, 1> maskShadowInsts{makeInst(-0.5F, 0.F, 1u)};
     const std::array<InstanceGpu, 3> transInsts{
         makeInst(0.F, 2.F, 0u, 1.F),   // near, SingleSidedCcw

@@ -603,7 +603,8 @@ TEST_CASE(
         jobs.shutdown();
     }
 
-    // 4. Prerequisite-gated jobs also obey maxQueuedJobs and release slots cleanly after completion.
+    // 4. Prerequisite-gated jobs also obey maxQueuedJobs and release slots cleanly after
+    // completion.
     {
         JobSystemConfig cfg{};
         cfg.workerCount = 1u;
@@ -617,8 +618,8 @@ TEST_CASE(
         std::binary_semaphore bgRelease{0};
         JobSubmitDesc bgDesc{};
         bgDesc.lane = JobLane::Background;
-        auto gate = jobs.submitTask<void>(
-            bgDesc, [&](const CancelToken&) -> std::expected<void, Error> {
+        auto gate =
+            jobs.submitTask<void>(bgDesc, [&](const CancelToken&) -> std::expected<void, Error> {
                 bgEntered.release();
                 bgRelease.acquire();
                 return {};

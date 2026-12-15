@@ -64,10 +64,10 @@ struct RgGraphIdentity {
 template <typename T> struct IsFrameCopyable : std::false_type {};
 
 template <typename T>
-inline constexpr bool kIsFrameCopyable =
-    IsFrameCopyable<std::remove_cv_t<T>>::value &&
-    std::is_trivially_copyable_v<std::remove_cv_t<T>> &&
-    std::is_trivially_destructible_v<std::remove_cv_t<T>> && !std::is_pointer_v<std::remove_cv_t<T>>;
+inline constexpr bool kIsFrameCopyable = IsFrameCopyable<std::remove_cv_t<T>>::value &&
+                                         std::is_trivially_copyable_v<std::remove_cv_t<T>> &&
+                                         std::is_trivially_destructible_v<std::remove_cv_t<T>> &&
+                                         !std::is_pointer_v<std::remove_cv_t<T>>;
 
 // Graph-owned frozen CPU slice backed by the frame linear arena.
 // Default-constructed instances carry an invalid owner and are rejected on readArray().

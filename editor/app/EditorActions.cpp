@@ -282,8 +282,7 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
             if (auto applied = session.applyObservationSettings(*loaded); !applied) {
                 shell.setStatus(false, applied.error().message);
             } else {
-                if (session.hasActiveStaticScene() &&
-                    session.sceneContentRevision() != revBefore) {
+                if (session.hasActiveStaticScene() && session.sceneContentRevision() != revBefore) {
                     shell.markSceneDirty();
                 }
                 static_cast<void>(camera.reset(loaded->camera));

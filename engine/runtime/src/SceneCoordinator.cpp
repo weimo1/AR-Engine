@@ -13,14 +13,13 @@ core::Error sceneError(const StaticSceneError& error) {
         std::nullopt};
 }
 
-core::Error lightingPublishError(
-    const StaticSceneError& error, std::uint64_t sceneGen) {
-    const core::ErrorCategory category =
-        error.stage == StaticSceneStage::Save ? core::ErrorCategory::OutputFailed
-                                              : core::ErrorCategory::InvalidArguments;
-    const core::ErrorStage stage =
-        error.stage == StaticSceneStage::Save ? core::ErrorStage::Output
-                                              : core::ErrorStage::Validation;
+core::Error lightingPublishError(const StaticSceneError& error, std::uint64_t sceneGen) {
+    const core::ErrorCategory category = error.stage == StaticSceneStage::Save
+                                             ? core::ErrorCategory::OutputFailed
+                                             : core::ErrorCategory::InvalidArguments;
+    const core::ErrorStage stage = error.stage == StaticSceneStage::Save
+                                       ? core::ErrorStage::Output
+                                       : core::ErrorStage::Validation;
     const auto path = error.source.u8string();
     std::string prefix = "sceneGeneration=" + std::to_string(sceneGen);
     if (!path.empty()) {

@@ -70,7 +70,8 @@ BloomPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedL
     if (!candidateDown.valid() || !candidateUp.valid()) {
         auto downPso = prepareFullscreenPipeline(
             ctx,
-            FullscreenPipelineDesc{"render_bloom.frag", rhi::Format::Rgba16Float, {}, "BloomDownPSO"});
+            FullscreenPipelineDesc{
+                "render_bloom.frag", rhi::Format::Rgba16Float, {}, "BloomDownPSO"});
         if (!downPso) {
             if (newlyRegisteredOwned.valid()) {
                 ctx.binding().unregister(newlyRegisteredOwned);

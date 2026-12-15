@@ -43,7 +43,8 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
 
     profile.passes.reserve(raw.passes.size());
     for (const auto& pass : raw.passes) {
-        const std::string label = pass.debugName.empty() ? std::string("UnnamedPass") : pass.debugName;
+        const std::string label =
+            pass.debugName.empty() ? std::string("UnnamedPass") : pass.debugName;
         std::uint32_t occurrence = 0u;
         for (const auto& existing : profile.passes) {
             if (existing.label == label && existing.viewId == 0u) {

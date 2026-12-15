@@ -158,16 +158,14 @@ public:
         }
         const auto byteCount = checkedCopyByteCount(source.size(), sizeof(T));
         if (!byteCount.has_value()) {
-            return std::unexpected(
-                recordFrameCopyOverflow(ownerLabel, source.size(), sizeof(T)));
+            return std::unexpected(recordFrameCopyOverflow(ownerLabel, source.size(), sizeof(T)));
         }
         auto mem = allocateFrameCopyBytes(*byteCount, alignof(T), ownerLabel);
         if (!mem) {
             return std::unexpected(std::move(mem.error()));
         }
         std::memcpy(*mem, source.data(), *byteCount);
-        return FrameArray<T>{
-            std::span<const T>{static_cast<const T*>(*mem), source.size()}, owner};
+        return FrameArray<T>{std::span<const T>{static_cast<const T*>(*mem), source.size()}, owner};
     }
 
     // Metadata for input-range validation without exposing a physical resource or access token.
@@ -302,8 +300,8 @@ private:
     [[nodiscard]] void* allocateArenaRaw(std::size_t bytes, std::size_t alignment);
     [[nodiscard]] std::expected<void, core::Error>
     validateCopyToFrameState(std::string_view ownerLabel);
-    [[nodiscard]] core::Error recordFrameCopyOverflow(
-        std::string_view ownerLabel, std::size_t count, std::size_t elemBytes);
+    [[nodiscard]] core::Error
+    recordFrameCopyOverflow(std::string_view ownerLabel, std::size_t count, std::size_t elemBytes);
     [[nodiscard]] std::expected<void*, core::Error>
     allocateFrameCopyBytes(std::size_t bytes, std::size_t alignment, std::string_view ownerLabel);
     void registerArenaDestructor(void* obj, ArenaDestroyFn dtor);

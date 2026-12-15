@@ -917,10 +917,11 @@ TEST_CASE(
         const auto drawsCopyB =
             graph.copyToFrame<render::SceneDrawCommand>(steadyDraws, "SteadyShadow");
         if (!emptyCopy.has_value() || !drawsCopyA.has_value() || !drawsCopyB.has_value()) {
-            return std::unexpected(core::Error{
-                core::ErrorCategory::OutputFailed,
-                core::ErrorStage::Output,
-                "copyToFrame failed in steady-state test"});
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::OutputFailed,
+                    core::ErrorStage::Output,
+                    "copyToFrame failed in steady-state test"});
         }
 
         graph.addRasterPass<DispD>(
@@ -1774,10 +1775,10 @@ TEST_CASE(
             geometry.instanceCount = 3u;
             geometry.materialCount = 2u;
             geometry.directDraws =
-                emptyDirect ? std::span<const render::SceneDrawCommand>{}
-                            : (sentinel
-                                   ? std::span{sentinelCommands}.first(1u)
-                                   : std::span<const render::SceneDrawCommand>{reference.commands});
+                emptyDirect
+                    ? std::span<const render::SceneDrawCommand>{}
+                    : (sentinel ? std::span{sentinelCommands}.first(1u)
+                                : std::span<const render::SceneDrawCommand>{reference.commands});
             geometry.capacity = capacity;
             if (indirect && sentinel) {
                 geometry.indirect = render::GpuCullOutputs{
@@ -6605,8 +6606,8 @@ TEST_CASE(
 TEST_CASE(
     "TransparentForward and OitAccumulation share TransparentBindings validation boundaries",
     "[render-graph-gpu-exec-and-rollback]") {
-    auto harness = RgGpuHarness::open(
-        "transparent-bindings-validation", rhi::BindingBackendPreference::Auto);
+    auto harness =
+        RgGpuHarness::open("transparent-bindings-validation", rhi::BindingBackendPreference::Auto);
     auto& device = *harness.device;
     render::PassPrepareContext baseCtx(device);
     REQUIRE(baseCtx.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
@@ -6656,15 +6657,16 @@ TEST_CASE(
         render::TransparentForwardInputs base{};
         base.hdr = graph.createTexture("BaseHdr", hdrDesc);
         base.depth = graph.createTexture("BaseDepth", depthDesc);
-        base.geometry.vertices =
-            graph.createBuffer("Verts", render::RgBufferDesc{3u * sizeof(render::PackedStaticVertex)});
+        base.geometry.vertices = graph.createBuffer(
+            "Verts", render::RgBufferDesc{3u * sizeof(render::PackedStaticVertex)});
         base.geometry.indices =
             graph.createBuffer("Idxs", render::RgBufferDesc{3u * sizeof(std::uint32_t)});
         base.geometry.instances =
             graph.createBuffer("Insts", render::RgBufferDesc{3u * sizeof(gpu::InstanceGpu)});
         base.geometry.materials =
             graph.createBuffer("Mats", render::RgBufferDesc{3u * sizeof(gpu::MaterialGpu)});
-        base.geometry.frame = graph.createBuffer("Frame", render::RgBufferDesc{sizeof(gpu::FrameGpu)});
+        base.geometry.frame =
+            graph.createBuffer("Frame", render::RgBufferDesc{sizeof(gpu::FrameGpu)});
         base.geometry.materialTextures =
             graph.importBindlessGroup("MatTextures", device.images(), {});
         base.geometry.vertexCount = 3u;
@@ -6685,9 +6687,18 @@ TEST_CASE(
     };
 
     const std::array<render::TransparentDraw, 3> mixedDraws{{
-        {render::SceneDrawCommand{3u, 1u, 0u, 0, 0u}, 0u, 3.0F, render::TransparentPipelineKind::SingleSidedCcw},
-        {render::SceneDrawCommand{3u, 1u, 0u, 0, 1u}, 1u, 2.0F, render::TransparentPipelineKind::SingleSidedCw},
-        {render::SceneDrawCommand{3u, 1u, 0u, 0, 2u}, 2u, 1.0F, render::TransparentPipelineKind::DoubleSided},
+        {render::SceneDrawCommand{3u, 1u, 0u, 0, 0u},
+         0u,
+         3.0F,
+         render::TransparentPipelineKind::SingleSidedCcw},
+        {render::SceneDrawCommand{3u, 1u, 0u, 0, 1u},
+         1u,
+         2.0F,
+         render::TransparentPipelineKind::SingleSidedCw},
+        {render::SceneDrawCommand{3u, 1u, 0u, 0, 2u},
+         2u,
+         1.0F,
+         render::TransparentPipelineKind::DoubleSided},
     }};
 
     auto makeOitInputs = [](const render::TransparentForwardInputs& src) {
@@ -6720,7 +6731,8 @@ TEST_CASE(
         }
     }
 
-    // 2. Valid boundary combinations: 0 local lights, max local lights, shadow/IBL absent, mixed double-sided.
+    // 2. Valid boundary combinations: 0 local lights, max local lights, shadow/IBL absent, mixed
+    // double-sided.
     for (int variant = 0; variant < 4; ++variant) {
         auto in = buildBaseline();
         in.sortedDraws = mixedDraws;
@@ -6758,11 +6770,12 @@ TEST_CASE(
     checkBothReject([](auto& in) { in.localLightCount = gpu::kMaxLocalLights + 1u; });
     checkBothReject([&](auto& in) {
         in.localLightCount = 2u;
-        in.localLights = graph.createBuffer("TinyLights", render::RgBufferDesc{sizeof(gpu::LocalLightGpu)});
+        in.localLights =
+            graph.createBuffer("TinyLights", render::RgBufferDesc{sizeof(gpu::LocalLightGpu)});
     });
-    checkBothReject([](auto& in) { in.shadow = in.hdr; }); // non-D32Sfloat shadow
+    checkBothReject([](auto& in) { in.shadow = in.hdr; });                  // non-D32Sfloat shadow
     checkBothReject([](auto& in) { in.environment->irradiance = in.hdr; }); // non-cube IBL
-    checkBothReject([](auto& in) { in.environment->brdf = in.depth; }); // depth format LUT
+    checkBothReject([](auto& in) { in.environment->brdf = in.depth; });     // depth format LUT
     checkBothReject([](auto& in) {
         in.environment->rotationRadians = std::numeric_limits<float>::quiet_NaN();
     });
@@ -6770,12 +6783,18 @@ TEST_CASE(
     checkBothReject([](auto& in) { in.pcfRadiusTexels = std::numeric_limits<float>::infinity(); });
 
     const std::array<render::TransparentDraw, 1> outOfRangeIndex{{
-        {render::SceneDrawCommand{4u, 1u, 0u, 0, 0u}, 0u, 1.0F, render::TransparentPipelineKind::DoubleSided},
+        {render::SceneDrawCommand{4u, 1u, 0u, 0, 0u},
+         0u,
+         1.0F,
+         render::TransparentPipelineKind::DoubleSided},
     }};
     checkBothReject([&](auto& in) { in.sortedDraws = outOfRangeIndex; });
 
     const std::array<render::TransparentDraw, 1> outOfRangeInstance{{
-        {render::SceneDrawCommand{3u, 1u, 0u, 0, 3u}, 0u, 1.0F, render::TransparentPipelineKind::SingleSidedCcw},
+        {render::SceneDrawCommand{3u, 1u, 0u, 0, 3u},
+         0u,
+         1.0F,
+         render::TransparentPipelineKind::SingleSidedCcw},
     }};
     checkBothReject([&](auto& in) { in.sortedDraws = outOfRangeInstance; });
 
@@ -6847,10 +6866,16 @@ TEST_CASE(
             "ClearLabSources",
             [&](render::RasterPassBuilder& b, ClearData&) {
                 srcA = b.writeColor(
-                    0u, srcA, rhi::LoadOp::Clear, rhi::StoreOp::Store,
+                    0u,
+                    srcA,
+                    rhi::LoadOp::Clear,
+                    rhi::StoreOp::Store,
                     rhi::ClearColorValue{{0.8F, 0.2F, 0.1F, 1.0F}});
                 srcB = b.writeColor(
-                    1u, srcB, rhi::LoadOp::Clear, rhi::StoreOp::Store,
+                    1u,
+                    srcB,
+                    rhi::LoadOp::Clear,
+                    rhi::StoreOp::Store,
                     rhi::ClearColorValue{{0.1F, 0.6F, 0.9F, 1.0F}});
             },
             [](render::RasterContext&, const ClearData&) {});
@@ -6870,10 +6895,16 @@ TEST_CASE(
         REQUIRE(outB.has_value());
 
         auto importRbA = graph.importBuffer(
-            "LabRbA", device.buffers(), *rbA, {},
+            "LabRbA",
+            device.buffers(),
+            *rbA,
+            {},
             render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
         auto importRbB = graph.importBuffer(
-            "LabRbB", device.buffers(), *rbB, {},
+            "LabRbB",
+            device.buffers(),
+            *rbB,
+            {},
             render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
         struct CopyPair {
             render::RgTransferTexture texA, texB;
@@ -6889,7 +6920,15 @@ TEST_CASE(
             },
             [](render::TransferContext& ctx, const CopyPair& d) {
                 const rhi::BufferImageCopyRegion region{
-                    0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {kWidth, kHeight, 1u}};
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {kWidth, kHeight, 1u}};
                 ctx.copyImageToBuffer(d.texA, d.bufA, std::span{&region, 1u});
                 ctx.copyImageToBuffer(d.texB, d.bufB, std::span{&region, 1u});
             });
@@ -6903,7 +6942,9 @@ TEST_CASE(
         auto readPixel0 = [&](rhi::BufferHandle buf) {
             REQUIRE(device.buffers().invalidate(buf).has_value());
             std::array<std::uint16_t, 4> halfs{};
-            REQUIRE(device.buffers().read(buf, 0u, std::as_writable_bytes(std::span{halfs})).has_value());
+            REQUIRE(device.buffers()
+                        .read(buf, 0u, std::as_writable_bytes(std::span{halfs}))
+                        .has_value());
             return std::array<float, 4>{
                 render::halfToFloat(halfs[0]),
                 render::halfToFloat(halfs[1]),

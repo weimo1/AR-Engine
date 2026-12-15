@@ -71,8 +71,6 @@ struct TransparentBindings {
 declareTransparent(RasterPassBuilder& builder, const TransparentSource& source);
 
 [[nodiscard]] gpu::RenderTransparentPushParams resolveTransparent(
-    RasterContext& ctx,
-    const TransparentBindings& bindings,
-    const TransparentSamplers& samplers);
+    RasterContext& ctx, const TransparentBindings& bindings, const TransparentSamplers& samplers);
 
 } // namespace ar::render
