@@ -1,4 +1,5 @@
 #version 450
+#include "common/depth.glsl"
 #include "common/lighting.glsl"
 #include "shared/FrameGpu.h"
 #include "shared/PushConstants.h"
@@ -24,18 +25,17 @@ void main() {
     hdrColor = vec4(0.0, 0.0, 0.0, 1.0);
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float depth = arFetch2D(pc.params.depthSlot, pixel, 0).r;
-    if (depth == 0.0) {
+    if (arIsBackgroundDepth(depth)) {
         return;
     }
     FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
     LightGpu light = lightBuffers[nonuniformEXT(pc.params.lightSlot)].value;
-    vec2 extent = vec2(textureSize(gBindlessTex2D[nonuniformEXT(pc.params.depthSlot)], 0));
-    vec2 ndc = 2.0 * gl_FragCoord.xy / extent - 1.0;
-    vec4 world = frame.invViewProj * vec4(ndc.x, -ndc.y, depth, 1.0);
-    if (abs(world.w) <= 1e-8) {
+    ivec2 extent = textureSize(gBindlessTex2D[nonuniformEXT(pc.params.depthSlot)], 0);
+    vec2 uv = arPixelToUv(pixel, extent);
+    vec3 worldPos;
+    if (!arReconstructWorldPosition(uv, depth, frame.invViewProj, worldPos)) {
         return;
     }
-    vec3 worldPos = world.xyz / world.w;
     vec3 viewPos = (frame.view * vec4(worldPos, 1.0)).xyz;
     vec3 viewN = arFetch2D(pc.params.normalSlot, pixel, 0).xyz;
     float n2 = dot(viewN, viewN);

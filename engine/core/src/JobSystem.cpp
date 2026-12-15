@@ -514,9 +514,23 @@ std::expected<JobToken, Error> JobSystem::submitErased(
     }
 
     // Atomically reserve a bounded pending slot on the target lane (including jobs with
-    // prerequisites) so concurrent submissions and mass dependency releases never exceed
-    // maxQueuedJobs.
-    bool reservedSlot = false;
+    // prerequisites) with an RAII rollback guard so any allocation exception before node
+    // ownership transfer cannot leak reservedPending.
+    struct LaneSlotReservationGuard {
+        Impl::LaneQueue* lane = nullptr;
+        bool active = false;
+        void releaseOwnership() noexcept {
+            active = false;
+        }
+        ~LaneSlotReservationGuard() {
+            if (active && lane != nullptr) {
+                std::scoped_lock lock(lane->mutex);
+                if (lane->reservedPending > 0u) {
+                    --lane->reservedPending;
+                }
+            }
+        }
+    } slotGuard{};
     if (!m_impl->isLaneSync(desc.lane)) {
         Impl::LaneQueue& lane = m_impl->laneFor(desc.lane);
         std::scoped_lock lock(lane.mutex);
@@ -533,7 +547,8 @@ std::expected<JobToken, Error> JobSystem::submitErased(
                 "JobSystem pending queue capacity exhausted"));
         }
         ++lane.reservedPending;
-        reservedSlot = true;
+        slotGuard.lane = &lane;
+        slotGuard.active = true;
     }
 
     auto node = std::make_shared<detail::JobNode>();
@@ -541,8 +556,11 @@ std::expected<JobToken, Error> JobSystem::submitErased(
     node->failurePolicy = desc.failurePolicy;
     node->cancel = desc.cancel;
     node->debugName = desc.debugName;
-    node->holdsLaneSlot.store(reservedSlot, std::memory_order_release);
     node->body = std::move(body);
+    if (slotGuard.active) {
+        node->holdsLaneSlot.store(true, std::memory_order_release);
+        slotGuard.releaseOwnership();
+    }
 
     // +1 guards the node from firing before all prerequisites finish attaching.
     node->unfinishedDeps.store(
