@@ -1,12 +1,8 @@
-name: Engine CPU build and test
+name: Engine CI
 
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - 'openspec/**'
-      - 'TASK.md'
   pull_request:
   workflow_dispatch:
 
@@ -14,11 +10,78 @@ permissions:
   contents: read
 
 concurrency:
-  group: p0-cpu-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: engine-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  cpp-quality:
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Determine the tested range and Windows build scope
+        id: scope
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="${BEFORE:-HEAD^}"
+          # A new branch, unavailable force-push base or root commit gets a full check.
+          if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+            base=$(git hash-object -w -t tree --stdin </dev/null)
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          build=true
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            # Use the complete diff including both sides of renames and deleted files.
+            if git diff --quiet --no-renames "$base" HEAD -- . ':!docs/**' ':!openspec/**' ':!TASK.md'; then
+              build=false
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "Base: $base | Head: $GITHUB_SHA | Windows build: $build" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install the pinned formatter
+        run: |
+          python -m pip install --only-binary=:all: --no-deps clang-format==21.1.6
+      - name: Check changed C++ code
+        env:
+          BASE: ${{ steps.scope.outputs.base }}
+        run: python scripts/check_cpp_quality.py "$BASE"
+
+  workflow-checks:
+    name: workflow-checks
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.14.0'
+          cache: npm
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - name: Restore OpenSpec and OCR for offline tests
+        shell: pwsh
+        run: ./scripts/setup-workflow.ps1
+      - name: Validate documents, workflow tests and SDD
+        shell: pwsh
+        run: python scripts/workflow.py ci
+
   p0-cpu-build:
+    needs: [cpp-quality, workflow-checks]
+    if: needs.cpp-quality.outputs.build == 'true'
     name: p0-cpu-build
     runs-on: windows-2025-vs2026
     timeout-minutes: 45
@@ -27,7 +90,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
 
       - name: Install Python for the recorded scripts
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -62,17 +124,6 @@ jobs:
         shell: pwsh
         run: python scripts/p0_ci_preflight.py --expectations workflow/p0-toolchain-expectations.json --output build/logs/ci-preflight.json --log build/logs/ci-preflight.log --deps-root build/deps --github-env $env:GITHUB_ENV
 
-      - name: Upload preflight evidence when the toolchain is not the pinned one
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: p0-preflight-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            build/logs/ci-preflight.log
-            build/logs/ci-preflight.json
-          if-no-files-found: warn
-          retention-days: 30
-
       - name: Install pinned Vulkan SDK shader tools
         shell: pwsh
         run: |
@@ -95,6 +146,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "VULKAN_SDK=$sdk" -Encoding utf8
 
       - name: Restore vcpkg binary archives
+        id: vcpkg
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/ar-vcpkg-binaries
@@ -115,6 +167,12 @@ jobs:
         shell: pwsh
         run: |
           $summary = $env:GITHUB_STEP_SUMMARY
+          "Commit: $env:GITHUB_SHA | vcpkg cache hit: ${{ steps.vcpkg.outputs.cache-hit }} | CPU only (GPU tests excluded)" >> $summary
+          Get-ChildItem build/logs/p0-checks/ctest-*.xml -ErrorAction SilentlyContinue | ForEach-Object {
+            [xml]$junit = Get-Content -LiteralPath $_.FullName -Raw
+            $suite = $junit.testsuite
+            "$($_.BaseName) - tests: $($suite.tests), failures: $($suite.failures), skipped: $($suite.skipped)" >> $summary
+          }
           if (Test-Path build/logs/ci-preflight.log) {
             '## P0 CPU preflight' | Out-File -FilePath $summary -Append -Encoding utf8
             '```' | Out-File -FilePath $summary -Append -Encoding utf8
@@ -139,6 +197,7 @@ jobs:
         with:
           name: p0-cpu-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
+            build/logs/ci-preflight.*
             build/logs/p0-checks/**
             build/metadata/**
             build/identity/**
