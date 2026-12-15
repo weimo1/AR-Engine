@@ -684,6 +684,9 @@ set_tests_properties(render-transparent-forward-parity PROPERTIES LABELS gpu TIM
 add_test(NAME render-oit-weighted-blended-parity COMMAND ar_render_tests "[render-oit-weighted-blended-parity]")
 set_tests_properties(render-oit-weighted-blended-parity PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+add_test(NAME render-gtao-parity COMMAND ar_render_tests "[render-gtao-parity]")
+set_tests_properties(render-gtao-parity PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_test(NAME render-skybox-input-validation COMMAND ar_render_tests "[render-skybox-input-validation]")
 add_test(NAME render-skybox-background-parity COMMAND ar_render_tests "[render-skybox-background-parity]")

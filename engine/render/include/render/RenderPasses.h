@@ -178,6 +178,35 @@ public:
     addToGraph(RenderGraph& graph, FrameBlackboard& bb, const ShaderLabParams& params) const;
 };
 
+// Autonomous 2-stage Ground Truth Ambient Occlusion pass (E1c):
+//   Stage 1 (GtaoMain): spatial horizon-based GTAO in view space (R8Unorm).
+//   Stage 2 (GtaoBlur): 5x5 depth/normal-aware edge-preserving bilateral filter (R8Unorm).
+// Writes filtered AO to FrameBlackboard::post.screenSpaceAo; zero passes when disabled.
+class GtaoPass {
+public:
+    GtaoPass() = default;
+    ~GtaoPass() = default;
+
+    GtaoPass(const GtaoPass&) = delete;
+    GtaoPass& operator=(const GtaoPass&) = delete;
+
+    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
+
+    [[nodiscard]] std::expected<RgTexture, core::Error>
+    addToGraph(RenderGraph& graph, FrameBlackboard& bb, const PostProcessSettings& settings) const;
+
+    void release() noexcept;
+
+    [[nodiscard]] bool isPrepared() const noexcept {
+        return m_mainPipeline.valid() && m_blurPipeline.valid();
+    }
+
+private:
+    rhi::PipelineHandle m_mainPipeline{};
+    rhi::PipelineHandle m_blurPipeline{};
+    std::uint64_t m_bindingEpoch = 0u;
+};
+
 // Autonomous HDR->FilmACES->sRGB & 8-channel DebugView pass.
 // Declares ONLY the upstream inputs required by the active DebugViewMode so RenderGraph dead-pass
 // culling automatically prunes unused shadow/lighting/skybox passes.

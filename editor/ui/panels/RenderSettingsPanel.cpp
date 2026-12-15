@@ -174,6 +174,16 @@ void RenderSettingsPanel::onDraw(
                 pp.toneMapMode = static_cast<render::ToneMapMode>(tmIdx);
                 ppChanged = true;
             }
+            ppChanged |= ImGui::Checkbox("GTAO (Screen-Space AO)", &pp.gtaoEnabled);
+            if (pp.gtaoEnabled) {
+                ppChanged |= ImGui::SliderFloat(
+                    "GTAO Radius (m)", &pp.gtaoRadiusMeters, 0.1F, 4.0F, "%.2f m");
+                ppChanged |=
+                    ImGui::SliderFloat("GTAO Strength", &pp.gtaoStrength, 0.0F, 3.0F, "%.2f");
+                ppChanged |=
+                    ImGui::SliderFloat("GTAO Falloff", &pp.gtaoFalloff, 0.0F, 0.95F, "%.2f");
+                ppChanged |= ImGui::Checkbox("GTAO Debug View (Grayscale)", &pp.gtaoDebugVisualize);
+            }
             ppChanged |= ImGui::Checkbox("Bloom (HDR Multi-Mip)", &pp.bloomEnabled);
             if (pp.bloomEnabled) {
                 ppChanged |=

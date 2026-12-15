@@ -87,13 +87,18 @@ RgTexture DisplayPass::addToGraph(
     };
 
     const DebugViewMode mode = view.config.debugView;
+    const bool gtaoDebugVis = mode == DebugViewMode::Final &&
+                              view.config.postProcess.gtaoEnabled &&
+                              view.config.postProcess.gtaoStrength > 0.0F &&
+                              view.config.postProcess.gtaoDebugVisualize;
+    const DebugViewMode shaderViewMode = gtaoDebugVis ? DebugViewMode::BaseColor : mode;
     const bool encodeSrgb = !view.output.isSrgbFormat;
     const float exposureEV = view.config.exposureEV;
     const float nearPlane = view.camera.nearPlane;
     const float farPlane = view.camera.farPlane;
     const std::uint32_t toneMapMode =
         static_cast<std::uint32_t>(view.config.postProcess.toneMapMode);
-    const float bloomIntensity = (mode == DebugViewMode::Final &&
+    const float bloomIntensity = (!gtaoDebugVis && mode == DebugViewMode::Final &&
                                   view.config.postProcess.bloomEnabled && inputs.bloom.valid())
                                      ? view.config.postProcess.bloomIntensity
                                      : 0.0F;
@@ -112,6 +117,10 @@ RgTexture DisplayPass::addToGraph(
                 if (inputs.hdr.valid()) {
                     d.source = b.readTexture(inputs.hdr);
                     d.hasSource = true;
+                }
+                if (gtaoDebugVis && inputs.depth.valid()) {
+                    d.depth = b.readTexture(inputs.depth, rhi::ImageAspect::Depth);
+                    d.hasDepth = true;
                 }
                 if (bloomIntensity > 0.0F && inputs.bloom.valid()) {
                     d.bloom = b.readTexture(
@@ -178,7 +187,7 @@ RgTexture DisplayPass::addToGraph(
         },
         [pso,
          samplerSlot,
-         mode,
+         shaderViewMode,
          encodeSrgb,
          exposureEV,
          nearPlane,
@@ -192,7 +201,7 @@ RgTexture DisplayPass::addToGraph(
             params.depthImageSlot =
                 d.hasDepth ? ctx.sampledSlot(d.depth) : rhi::kBindlessDefaultSlot;
             params.samplerSlot = samplerSlot;
-            params.viewMode = static_cast<std::uint32_t>(mode);
+            params.viewMode = static_cast<std::uint32_t>(shaderViewMode);
             params.encodeSrgb = encodeSrgb ? 1u : 0u;
             params.exposureEV = exposureEV;
             params.cameraNear = nearPlane;

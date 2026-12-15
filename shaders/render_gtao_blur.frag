@@ -1,0 +1,84 @@
+#version 450
+// Depth- and normal-aware bilateral edge-preserving filter for GTAO.
+#include "common/depth.glsl"
+#include "common/effect_prelude.glsl"
+#include "shared/FrameGpu.h"
+#include "shared/PushConstants.h"
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(push_constant) uniform RenderGtaoBlurPush {
+    RenderGtaoBlurPushParams params;
+} pc;
+
+layout(location = 0) out float aoOut;
+
+void main() {
+    ivec2 extent = ivec2(int(max(pc.params.outputWidth, 1u)), int(max(pc.params.outputHeight, 1u)));
+    ivec2 pixel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), extent - ivec2(1));
+
+    float centerDepth = arFetch2D(pc.params.depthSlot, pixel, 0).r;
+    if (arIsBackgroundDepth(centerDepth)) {
+        aoOut = 1.0;
+        return;
+    }
+
+    FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
+    float nearPlane = max(frame.nearFarAndFlags.x, 1e-4);
+    float farPlane = max(frame.nearFarAndFlags.y, nearPlane + 1e-3);
+    float centerLinearZ = arLinearizeDepthReverseZ(centerDepth, nearPlane, farPlane);
+
+    vec3 centerNormal = arFetch2D(pc.params.normalSlot, pixel, 0).xyz;
+    float cnLenSq = dot(centerNormal, centerNormal);
+    bool hasCenterNormal = cnLenSq > 1e-8;
+    if (hasCenterNormal) {
+        centerNormal *= inversesqrt(cnLenSq);
+    }
+
+    float centerAo = arFetch2D(pc.params.rawAoSlot, pixel, 0).r;
+    float depthSigma = max(centerLinearZ * 0.04, 0.02);
+
+    float aoSum = centerAo;
+    float weightSum = 1.0;
+
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            ivec2 sPix = pixel + ivec2(dx, dy);
+            if (sPix.x < 0 || sPix.x >= extent.x || sPix.y < 0 || sPix.y >= extent.y) {
+                continue;
+            }
+            float sDepth = arFetch2D(pc.params.depthSlot, sPix, 0).r;
+            if (arIsBackgroundDepth(sDepth)) {
+                continue;
+            }
+            float sLinearZ = arLinearizeDepthReverseZ(sDepth, nearPlane, farPlane);
+            float depthDiff = abs(sLinearZ - centerLinearZ);
+            float wDepth = exp(-depthDiff / depthSigma);
+
+            float wNormal = 1.0;
+            if (hasCenterNormal) {
+                vec3 sNormal = arFetch2D(pc.params.normalSlot, sPix, 0).xyz;
+                float snLenSq = dot(sNormal, sNormal);
+                if (snLenSq > 1e-8) {
+                    sNormal *= inversesqrt(snLenSq);
+                    wNormal = pow(max(dot(centerNormal, sNormal), 0.0), 8.0);
+                }
+            }
+
+            float distSq = float(dx * dx + dy * dy);
+            float wSpatial = exp(-distSq * 0.18);
+            float w = wSpatial * wDepth * wNormal;
+            if (w > 1e-5) {
+                aoSum += arFetch2D(pc.params.rawAoSlot, sPix, 0).r * w;
+                weightSum += w;
+            }
+        }
+    }
+
+    aoOut = clamp(aoSum / max(weightSum, 1e-5), 0.0, 1.0);
+}

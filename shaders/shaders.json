@@ -538,6 +538,26 @@
       "defines": {},
       "extra_flags": [],
       "product": true
+    },
+    {
+      "id": "render_gtao.frag",
+      "source": "render_gtao.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
+    },
+    {
+      "id": "render_gtao_blur.frag",
+      "source": "render_gtao_blur.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
     }
   ]
 }

@@ -163,8 +163,10 @@ struct DeferredLightingInputs {
     std::uint32_t localLightCount = 0u;
     std::optional<RgTexture> shadow{};
     std::optional<LightingEnvironmentInputs> environment{};
+    std::optional<RgTexture> screenSpaceAo{};
     float receiverDepthBias = .0005F;
     float pcfRadiusTexels = 1.F;
+    bool debugVisualizeGtao = false;
 };
 // FrameGpu.view is a rigid camera transform; normal GBuffer values are in view space.
 // Graph owns HDR/texture bindings; call release before BindingSystem shutdown.
@@ -184,7 +186,8 @@ public:
         rhi::Extent2D extent,
         std::optional<LightingEnvironmentInputs> environment = std::nullopt,
         float receiverDepthBias = .0005F,
-        float pcfRadiusTexels = 1.F) const;
+        float pcfRadiusTexels = 1.F,
+        bool debugVisualizeGtao = false) const;
     void release(rhi::BindingSystem& binding) noexcept;
 
 private:

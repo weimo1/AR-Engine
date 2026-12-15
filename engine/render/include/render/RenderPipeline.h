@@ -106,6 +106,7 @@ private:
     OitCompositePass m_oitComposite;
     OitSupport m_oitSupport{};
     ShaderLabPass m_shaderLab;
+    GtaoPass m_gtao;
     BloomPass m_bloom;
     std::array<std::unique_ptr<FormatOutputs>, rhi::kFormatCount> m_outputs{};
     bool m_coreReady = false;

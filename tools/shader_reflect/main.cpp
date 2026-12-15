@@ -187,7 +187,7 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderLightingPushParams, depthBias),
          AR_FIELD(RenderLightingPushParams, pcfRadius),
          AR_FIELD(RenderLightingPushParams, environmentRotation),
-         AR_FIELD(RenderLightingPushParams, pad1)}};
+         AR_FIELD(RenderLightingPushParams, gtaoSlot)}};
     reg["RenderSkyboxPushParams"] = ExpectedDto{
         "RenderSkyboxPushParams",
         static_cast<std::uint32_t>(sizeof(RenderSkyboxPushParams)),
@@ -236,6 +236,32 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderOitCompositePushParams, revealageSlot),
          AR_FIELD(RenderOitCompositePushParams, pad0),
          AR_FIELD(RenderOitCompositePushParams, pad1)}};
+    reg["RenderGtaoPushParams"] = ExpectedDto{
+        "RenderGtaoPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderGtaoPushParams)),
+        {AR_FIELD(RenderGtaoPushParams, depthSlot),
+         AR_FIELD(RenderGtaoPushParams, normalSlot),
+         AR_FIELD(RenderGtaoPushParams, frameSlot),
+         AR_FIELD(RenderGtaoPushParams, outputWidth),
+         AR_FIELD(RenderGtaoPushParams, outputHeight),
+         AR_FIELD(RenderGtaoPushParams, radiusMeters),
+         AR_FIELD(RenderGtaoPushParams, strength),
+         AR_FIELD(RenderGtaoPushParams, falloff),
+         AR_FIELD(RenderGtaoPushParams, pad0),
+         AR_FIELD(RenderGtaoPushParams, pad1),
+         AR_FIELD(RenderGtaoPushParams, pad2),
+         AR_FIELD(RenderGtaoPushParams, pad3)}};
+    reg["RenderGtaoBlurPushParams"] = ExpectedDto{
+        "RenderGtaoBlurPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderGtaoBlurPushParams)),
+        {AR_FIELD(RenderGtaoBlurPushParams, rawAoSlot),
+         AR_FIELD(RenderGtaoBlurPushParams, depthSlot),
+         AR_FIELD(RenderGtaoBlurPushParams, normalSlot),
+         AR_FIELD(RenderGtaoBlurPushParams, frameSlot),
+         AR_FIELD(RenderGtaoBlurPushParams, outputWidth),
+         AR_FIELD(RenderGtaoBlurPushParams, outputHeight),
+         AR_FIELD(RenderGtaoBlurPushParams, pad0),
+         AR_FIELD(RenderGtaoBlurPushParams, pad1)}};
     return reg;
 }
 

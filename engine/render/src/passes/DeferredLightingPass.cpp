@@ -186,6 +186,7 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
         TextureInput irradiance{};
         TextureInput specular{};
         TextureInput brdfLut{};
+        TextureInput screenSpaceAo{};
     };
     const auto pipeline = m_pipeline;
     const auto samplers = m_samplerSlots;
@@ -209,6 +210,9 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
                 d.irradiance = b.readTexture(inputs.environment->irradiance);
                 d.specular = b.readTexture(inputs.environment->specular);
                 d.brdfLut = b.readTexture(inputs.environment->brdf);
+            }
+            if (inputs.screenSpaceAo) {
+                d.screenSpaceAo = b.readTexture(*inputs.screenSpaceAo);
             }
             output = b.writeColor(
                 0,
@@ -244,6 +248,13 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
                 push.brdfSlot = context.sampledSlot(d.brdfLut);
                 push.environmentRotation = inputs.environment->rotationRadians;
             }
+            if (inputs.screenSpaceAo) {
+                push.flags |= 4u;
+                push.gtaoSlot = context.sampledSlot(d.screenSpaceAo);
+                if (inputs.debugVisualizeGtao) {
+                    push.flags |= 8u;
+                }
+            }
             context.bindPipeline(pipeline);
             context.pushConstants(push);
             context.draw(3);
@@ -257,7 +268,8 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     rhi::Extent2D extent,
     std::optional<LightingEnvironmentInputs> environment,
     float receiverDepthBias,
-    float pcfRadiusTexels) const {
+    float pcfRadiusTexels,
+    bool debugVisualizeGtao) const {
     DeferredLightingInputs inputs{};
     inputs.gbuffer = bb.gbuffer;
     inputs.frame = bb.frameCameraUbo;
@@ -266,6 +278,10 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     inputs.localLightCount = bb.localLightCount;
     if (bb.shadow.directionalDepth.valid()) {
         inputs.shadow = bb.shadow.directionalDepth;
+    }
+    if (bb.post.screenSpaceAo.valid()) {
+        inputs.screenSpaceAo = bb.post.screenSpaceAo;
+        inputs.debugVisualizeGtao = debugVisualizeGtao;
     }
     inputs.environment = environment;
     inputs.receiverDepthBias = receiverDepthBias;

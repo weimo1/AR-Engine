@@ -53,9 +53,11 @@ std::expected<void, core::Error> RenderPipeline::prepareCore(PassPrepareContext&
           m_skybox.prepare(sharedCtx),
           m_transparentForward.prepare(sharedCtx),
           m_shaderLab.prepare(sharedCtx),
+          m_gtao.prepare(sharedCtx),
           m_bloom.prepare(sharedCtx)}) {
         if (!result) {
             m_bloom.release(context.binding());
+            m_gtao.release();
             m_shaderLab.release();
             m_transparentForward.release(context.binding());
             m_skybox.release(context.binding());
@@ -144,6 +146,7 @@ void RenderPipeline::release(rhi::BindingSystem& binding) noexcept {
         }
     }
     m_bloom.release(binding);
+    m_gtao.release();
     m_shaderLab.release();
     m_oitComposite.release();
     m_oitAccum.release(binding);
@@ -302,6 +305,19 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
     result.gbuffer = *gbuffer;
     bb.gbuffer = *gbuffer;
 
+    // Stage 3.5: Optional spatial GTAO + bilateral blur -> bb.post.screenSpaceAo.
+    // Disabled GTAO registers zero passes and allocates zero transient textures.
+    const bool runGtao = view.config.debugView == DebugViewMode::Final &&
+                         view.config.postProcess.gtaoEnabled &&
+                         view.config.postProcess.gtaoStrength > 0.0F;
+    if (runGtao) {
+        auto ao = m_gtao.addToGraph(graph, bb, view.config.postProcess);
+        if (!ao) {
+            return std::unexpected(std::move(ao.error()));
+        }
+    }
+    const bool gtaoDebugVis = runGtao && view.config.postProcess.gtaoDebugVisualize;
+
     // Stage 4: Deferred PBR + IBL + shadow lighting -> bb.post.hdrSceneColor.
     auto hdr = m_lighting.addToGraph(
         graph,
@@ -309,14 +325,15 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         view.renderExtent,
         view.config.enableIbl ? inputs.environment : std::nullopt,
         view.config.enableShadows ? inputs.shadowView.depthBias : 0.0005F,
-        view.config.enableShadows ? inputs.shadowView.pcfRadiusTexels : 1.0F);
+        view.config.enableShadows ? inputs.shadowView.pcfRadiusTexels : 1.0F,
+        gtaoDebugVis);
     if (!hdr) {
         return std::unexpected(hdr.error());
     }
     result.hdr = bb.post.hdrSceneColor;
 
     // Stage 5: Background skybox composited behind opaque geometry.
-    if (view.config.enableSkybox) {
+    if (view.config.enableSkybox && !gtaoDebugVis) {
         auto sky = m_skybox.addToGraph(
             graph, bb, *inputs.skybox, inputs.environmentIntensity, inputs.environmentRotation);
         if (!sky) {
@@ -326,12 +343,13 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
     }
 
     // Stage 5.5: Transparency (Sorted Forward or Weighted Blended OIT; skipped completely when
-    // visible Blend draws == 0, creating zero OIT transient attachments).
+    // visible Blend draws == 0 or GTAO debug visualization is active).
     result.usedTransparencyMode = view.config.transparencyMode;
     result.transparentInstanceCount =
         inputs.transparentGeometry ? inputs.transparentGeometry->instanceCount : 0u;
     result.transparentDrawCount = static_cast<std::uint32_t>(inputs.transparentDraws.size());
-    if (inputs.transparentGeometry.has_value() && !inputs.transparentDraws.empty()) {
+    if (!gtaoDebugVis && inputs.transparentGeometry.has_value() &&
+        !inputs.transparentDraws.empty()) {
         if (view.config.transparencyMode == TransparencyMode::WeightedBlendedOIT) {
             auto accum = m_oitAccum.addToGraph(
                 graph,
@@ -369,7 +387,7 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
     }
 
     // Stage 6: Optional Shader Lab HDR experiment pass (before Bloom; zero passes when disabled).
-    if (view.config.debugView == DebugViewMode::Final &&
+    if (!gtaoDebugVis && view.config.debugView == DebugViewMode::Final &&
         view.config.postProcess.shaderLab.enabled) {
         auto labOut = m_shaderLab.addToGraph(graph, bb, view.config.postProcess.shaderLab);
         if (!labOut) {
@@ -379,8 +397,8 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
     }
 
     // Stage 7: HDR multi-mip Bloom -> bb.post.bloom.
-    if (view.config.debugView == DebugViewMode::Final && view.config.postProcess.bloomEnabled &&
-        view.config.postProcess.bloomIntensity > 0.0F) {
+    if (!gtaoDebugVis && view.config.debugView == DebugViewMode::Final &&
+        view.config.postProcess.bloomEnabled && view.config.postProcess.bloomIntensity > 0.0F) {
         auto bloom = m_bloom.addToGraph(graph, bb, view.config.postProcess);
         if (!bloom) {
             return std::unexpected(bloom.error());
@@ -388,7 +406,8 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
     }
 
     // Stage 7 & 8: Tone-mapping / DebugView -> optional FXAA.
-    if (view.config.debugView == DebugViewMode::Final && view.config.postProcess.fxaaEnabled) {
+    if (!gtaoDebugVis && view.config.debugView == DebugViewMode::Final &&
+        view.config.postProcess.fxaaEnabled) {
         RgTextureDesc ldrDesc{};
         ldrDesc.type = rhi::ImageType::Image2D;
         ldrDesc.format = view.output.format;

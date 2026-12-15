@@ -72,6 +72,11 @@ struct PostProcessSettings {
     bool fxaaEnabled = false;
     ToneMapMode toneMapMode = ToneMapMode::ACES;
     ShaderLabParams shaderLab{};
+    bool gtaoEnabled = false;
+    float gtaoRadiusMeters = 0.75F;
+    float gtaoStrength = 1.0F;
+    float gtaoFalloff = 0.65F;
+    bool gtaoDebugVisualize = false;
 
     bool operator==(const PostProcessSettings&) const = default;
 };
@@ -86,7 +91,11 @@ struct PostProcessSettings {
            std::isfinite(s.bloomIntensity) && s.bloomIntensity >= 0.0F &&
            std::isfinite(s.bloomKnee) && s.bloomKnee >= 0.0F && s.bloomKnee <= 1.0F &&
            s.bloomMipCount >= 1u && s.bloomMipCount <= 8u &&
-           static_cast<std::uint32_t>(s.toneMapMode) < kToneMapModeCount;
+           static_cast<std::uint32_t>(s.toneMapMode) < kToneMapModeCount &&
+           std::isfinite(s.gtaoRadiusMeters) && s.gtaoRadiusMeters > 0.0F &&
+           s.gtaoRadiusMeters <= 16.0F && std::isfinite(s.gtaoStrength) &&
+           s.gtaoStrength >= 0.0F && s.gtaoStrength <= 4.0F && std::isfinite(s.gtaoFalloff) &&
+           s.gtaoFalloff >= 0.0F && s.gtaoFalloff <= 1.0F;
 }
 
 struct CameraData {

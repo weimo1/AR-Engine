@@ -26,6 +26,9 @@ void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float depth = arFetch2D(pc.params.depthSlot, pixel, 0).r;
     if (arIsBackgroundDepth(depth)) {
+        if ((pc.params.flags & 8u) != 0u) {
+            hdrColor = vec4(1.0, 1.0, 1.0, 1.0);
+        }
         return;
     }
     FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
@@ -51,8 +54,18 @@ void main() {
     vec2 material = arFetch2D(pc.params.materialSlot, pixel, 0).rg;
     vec4 ea = arFetch2D(pc.params.emissiveSlot, pixel, 0);
 
+    float screenSpaceAo = 1.0;
+    if ((pc.params.flags & 4u) != 0u) {
+        screenSpaceAo = clamp(arFetch2D(pc.params.gtaoSlot, pixel, 0).r, 0.0, 1.0);
+    }
+    if ((pc.params.flags & 8u) != 0u) {
+        hdrColor = vec4(vec3(screenSpaceAo), 1.0);
+        return;
+    }
+    float combinedAo = clamp(ea.a, 0.0, 1.0) * screenSpaceAo;
+
     ArSurface surface = arMakeSurface(
-        worldPos, worldNormal, worldViewDir, base, material.x, material.y, ea.rgb, ea.a);
+        worldPos, worldNormal, worldViewDir, base, material.x, material.y, ea.rgb, combinedAo);
 
     vec3 total = vec3(0.0);
     if ((pc.params.flags & 2u) != 0u) {
