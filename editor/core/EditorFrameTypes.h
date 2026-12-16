@@ -43,7 +43,18 @@ struct EditorFontBuildResult {
     EditorFontInfo info;
 };
 
+struct DemoScene {
+    const char* title;
+    const char* folder;
+};
+inline constexpr DemoScene demoScenes[] = {
+    {"Lake Showcase", "showcase"},
+    {"Sponza Atrium", "demos/sponza"},
+    {"Sculpture Studio", "demos/sculptures"},
+    {"GI Test Room", "demos/room"}};
+
 struct EditorFrameInput {
+    std::filesystem::path sceneLibraryRoot;
     float deltaSeconds = 1.0F / 60.F;
     runtime::FrameInputSnapshot windowInput{};
     runtime::ViewportSnapshot viewport{};
@@ -98,6 +109,7 @@ struct EditorNodeReparentRequest {
 };
 
 struct EditorFrameActions {
+    std::optional<std::filesystem::path> openScene;
     bool pureViewportMode = false;
     bool modeChanged = false;
     bool requestExit = false;

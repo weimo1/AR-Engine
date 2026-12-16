@@ -4,6 +4,7 @@
 #include "editor/core/DocumentService.h"
 #include "editor/core/EditorFrameTypes.h"
 #include "render/FreeCameraController.h"
+#include "runtime/PresentationTypes.h"
 
 #include <chrono>
 #include <expected>
@@ -13,7 +14,6 @@
 
 namespace ar::runtime {
 enum class FrameStatus;
-struct FrameScreenshot;
 class RuntimeSession;
 } // namespace ar::runtime
 
@@ -37,6 +37,12 @@ public:
     int run(const LaunchOptions& options, const AppPaths& paths, bool hasExplicitSceneArg);
 
 private:
+    int runScene(
+        const LaunchOptions& options,
+        const AppPaths& paths,
+        bool explicitScene,
+        std::optional<std::filesystem::path>& next,
+        bool& started);
     struct FrameLoopConfig {
         const LaunchOptions& options;
         const AppPaths& paths;
@@ -49,6 +55,7 @@ private:
     };
 
     struct FrameLoopState {
+        std::optional<std::filesystem::path> next;
         std::chrono::steady_clock::time_point lastFrameTime = std::chrono::steady_clock::now();
         double lastCpuFrameMs = 0.0;
         unsigned long long tickCount = 0u;

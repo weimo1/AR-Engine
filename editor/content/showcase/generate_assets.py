@@ -379,6 +379,82 @@ def build_white_png(out_dir: Path) -> None:
     (out_dir / "white.png").write_bytes(_encode_png_rgba(4, 4, rows))
 
 
+def build_lattice_textures(out_dir: Path, size: int = 256) -> None:
+    """Procedural bronze filigree Alpha-Mask screen (crisp solid bars + open diamond/circle cutouts)."""
+    albedo_rows: list[bytes] = []
+    heights: list[list[float]] = []
+    for y in range(size):
+        row = bytearray(size * 4)
+        hrow: list[float] = []
+        v = (y + 0.5) / size
+        for x in range(size):
+            u = (x + 0.5) / size
+            # Distance inside outer frame
+            border = min(u, 1.0 - u, v, 1.0 - v)
+            frame_sdf = 0.065 - border
+
+            # Diagonal diamond lattice (4x4 repeats)
+            du = (u * 4.0) % 1.0 - 0.5
+            dv = (v * 4.0) % 1.0 - 0.5
+            diag1 = abs(du + dv) * 0.70710678
+            diag2 = abs(du - dv) * 0.70710678
+            lattice_sdf = 0.075 - min(diag1, diag2)
+
+            # Central ornamental medallion ring + cross
+            cx = u - 0.5
+            cy = v - 0.5
+            rad = math.sqrt(cx * cx + cy * cy)
+            ring_sdf = 0.042 - abs(rad - 0.24)
+            inner_ring_sdf = 0.028 - abs(rad - 0.11)
+            cross_sdf = (0.026 - min(abs(cx), abs(cy))) if rad < 0.24 else -1.0
+
+            # Smooth signed-distance union (> 0 = solid bronze, < 0 = open cutout)
+            sdf = max(frame_sdf, lattice_sdf, ring_sdf, inner_ring_sdf, cross_sdf)
+            # Soft transition band so dragging Alpha Cutoff smoothly adjusts bar width & shadow holes
+            alpha_f = _clamp(0.5 + sdf * 22.0, 0.0, 1.0)
+
+            grain = _fbm2(u * 18.0 + 1.3, v * 18.0 - 2.1, 3)
+            shade = 0.76 + 0.28 * grain
+            # Warm architectural brushed bronze
+            r = 212.0 * shade
+            g = 166.0 * shade
+            b = 98.0 * shade
+            hval = _clamp(0.2 + alpha_f * 0.75 + 0.08 * grain, 0.0, 1.0)
+            off = x * 4
+            row[off] = int(_clamp(r, 0.0, 255.0))
+            row[off + 1] = int(_clamp(g, 0.0, 255.0))
+            row[off + 2] = int(_clamp(b, 0.0, 255.0))
+            row[off + 3] = int(_clamp(alpha_f * 255.0, 0.0, 255.0))
+            hrow.append(hval)
+        albedo_rows.append(bytes(row))
+        heights.append(hrow)
+    (out_dir / "lattice_albedo.png").write_bytes(_encode_png_rgba(size, size, albedo_rows))
+    (out_dir / "lattice_normal.png").write_bytes(_height_to_normal_png(heights, 2.6))
+
+
+def build_frosted_glass_texture(out_dir: Path, size: int = 256) -> None:
+    """Translucent architectural stained-glass texture with crisp frosted border and clear center."""
+    rows: list[bytes] = []
+    for y in range(size):
+        row = bytearray(size * 4)
+        v = (y + 0.5) / size
+        for x in range(size):
+            u = (x + 0.5) / size
+            edge = min(u, 1.0 - u, v, 1.0 - v)
+            # Frosted border rim around outer 7%, clear tinted glass inside with subtle diagonal bevel
+            rim = _clamp((0.075 - edge) / 0.035, 0.0, 1.0)
+            sheen = 0.5 + 0.5 * math.sin((u * 2.0 + v * 1.5) * math.pi)
+            alpha_f = _lerp(0.36 + 0.07 * sheen, 0.78, rim)
+            lum = _lerp(228.0 + 18.0 * sheen, 255.0, rim)
+            off = x * 4
+            row[off] = int(_clamp(lum, 0.0, 255.0))
+            row[off + 1] = int(_clamp(lum, 0.0, 255.0))
+            row[off + 2] = int(_clamp(lum, 0.0, 255.0))
+            row[off + 3] = int(_clamp(alpha_f * 255.0, 0.0, 255.0))
+        rows.append(bytes(row))
+    (out_dir / "glass_frosted_albedo.png").write_bytes(_encode_png_rgba(size, size, rows))
+
+
 # ---------------------------------------------------------------------------
 # Procedural glTF 2.0 Mesh Builders
 # ---------------------------------------------------------------------------
@@ -673,6 +749,44 @@ def _make_crystal():
     return positions, uvs, normals, indices
 
 
+def _make_panel(width: float = 1.0, height: float = 1.0):
+    """Centered vertical quad facing +Z for double-sided stained glass and Alpha Mask screens."""
+    hw = width * 0.5
+    hh = height * 0.5
+    positions = [(-hw, -hh, 0.0), (hw, -hh, 0.0), (hw, hh, 0.0), (-hw, hh, 0.0)]
+    uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    normals = [(0.0, 0.0, 1.0)] * 4
+    indices = [0, 1, 2, 0, 2, 3]
+    return positions, uvs, normals, indices
+
+
+def _make_open_cylinder(segs: int = 48, radius: float = 0.5, height: float = 1.0):
+    """Open-ended smooth cylindrical glass wall for museum vitrines (no opaque caps)."""
+    positions: list[tuple[float, float, float]] = []
+    uvs: list[tuple[float, float]] = []
+    normals: list[tuple[float, float, float]] = []
+    indices: list[int] = []
+    hh = height * 0.5
+    for i in range(segs + 1):
+        u = i / segs
+        ang = u * 2.0 * math.pi
+        ca = math.cos(ang)
+        sa = math.sin(ang)
+        positions.append((radius * ca, -hh, radius * sa))
+        uvs.append((u, 0.0))
+        normals.append((ca, 0.0, sa))
+        positions.append((radius * ca, hh, radius * sa))
+        uvs.append((u, 1.0))
+        normals.append((ca, 0.0, sa))
+    for i in range(segs):
+        b0 = i * 2
+        t0 = b0 + 1
+        b1 = b0 + 2
+        t1 = b0 + 3
+        indices.extend((b0, t0, b1, b1, t0, t1))
+    return positions, uvs, normals, indices
+
+
 def generate_all(output_dir: Path) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -684,6 +798,8 @@ def generate_all(output_dir: Path) -> None:
     build_marble_textures(output_dir)
     build_stone_textures(output_dir)
     build_wood_textures(output_dir)
+    build_lattice_textures(output_dir)
+    build_frosted_glass_texture(output_dir)
 
     # 3. Hero & Architectural glTF 2.0 Assets
     tk = _make_torus_knot()
@@ -872,6 +988,111 @@ def generate_all(output_dir: Path) -> None:
             },
             images=[{"uri": "white.png"}],
         )
+
+    # 5. E1b Alpha Mask Cutout Screen & Translucent Blend Glass Assets
+    panel = _make_panel()
+    _write_gltf_mesh(
+        output_dir,
+        "panel.bin",
+        "lattice_screen.gltf",
+        *panel,
+        material={
+            "name": "BronzeFiligreeLattice",
+            "alphaMode": "MASK",
+            "alphaCutoff": 0.5,
+            "doubleSided": True,
+            "pbrMetallicRoughness": {
+                "baseColorTexture": {"index": 0},
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "metallicFactor": 0.82,
+                "roughnessFactor": 0.28,
+            },
+            "normalTexture": {"index": 1, "scale": 0.85},
+        },
+        images=[{"uri": "lattice_albedo.png"}, {"uri": "lattice_normal.png"}],
+    )
+
+    glass_panel_specs = [
+        ("glass_panel_cyan.gltf", "StainedGlassCyan", [0.22, 0.82, 1.0, 0.92], [0.02, 0.08, 0.12]),
+        (
+            "glass_panel_magenta.gltf",
+            "StainedGlassMagenta",
+            [1.0, 0.28, 0.58, 0.92],
+            [0.10, 0.02, 0.06],
+        ),
+        (
+            "glass_panel_amber.gltf",
+            "StainedGlassAmber",
+            [1.0, 0.74, 0.22, 0.88],
+            [0.10, 0.06, 0.01],
+        ),
+    ]
+    for gltf_name, mat_name, color, emissive in glass_panel_specs:
+        _write_gltf_mesh(
+            output_dir,
+            "panel.bin",
+            gltf_name,
+            *panel,
+            material={
+                "name": mat_name,
+                "alphaMode": "BLEND",
+                "doubleSided": True,
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": {"index": 0},
+                    "baseColorFactor": color,
+                    "metallicFactor": 0.05,
+                    "roughnessFactor": 0.06,
+                },
+                "emissiveFactor": emissive,
+            },
+            images=[{"uri": "glass_frosted_albedo.png"}],
+        )
+
+    glass_orb_specs = [
+        ("glass_orb_aqua.gltf", "AquaCrystalGlass", [0.26, 0.88, 0.98, 0.34], [0.01, 0.05, 0.07]),
+        ("glass_orb_rose.gltf", "RoseCrystalGlass", [1.0, 0.36, 0.56, 0.38], [0.06, 0.01, 0.03]),
+    ]
+    for gltf_name, mat_name, color, emissive in glass_orb_specs:
+        _write_gltf_mesh(
+            output_dir,
+            "sphere_hi.bin",
+            gltf_name,
+            *sphere,
+            material={
+                "name": mat_name,
+                "alphaMode": "BLEND",
+                "doubleSided": False,
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": {"index": 0},
+                    "baseColorFactor": color,
+                    "metallicFactor": 0.04,
+                    "roughnessFactor": 0.05,
+                },
+                "emissiveFactor": emissive,
+            },
+            images=[{"uri": "white.png"}],
+        )
+
+    glass_cyl = _make_open_cylinder()
+    _write_gltf_mesh(
+        output_dir,
+        "glass_cylinder.bin",
+        "glass_cylinder_emerald.gltf",
+        *glass_cyl,
+        material={
+            "name": "EmeraldGlassVitrine",
+            "alphaMode": "BLEND",
+            "doubleSided": True,
+            "pbrMetallicRoughness": {
+                "baseColorTexture": {"index": 0},
+                "baseColorFactor": [0.20, 0.88, 0.68, 0.28],
+                "metallicFactor": 0.05,
+                "roughnessFactor": 0.06,
+            },
+            "emissiveFactor": [0.01, 0.04, 0.03],
+        },
+        images=[{"uri": "glass_frosted_albedo.png"}],
+    )
 
 
 def main() -> int:

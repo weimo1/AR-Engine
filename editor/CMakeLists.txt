@@ -104,6 +104,9 @@ set(editor_showcase_generated_assets
     "${editor_showcase_deploy_dir}/assets/stone_normal.png"
     "${editor_showcase_deploy_dir}/assets/wood_albedo.png"
     "${editor_showcase_deploy_dir}/assets/wood_normal.png"
+    "${editor_showcase_deploy_dir}/assets/lattice_albedo.png"
+    "${editor_showcase_deploy_dir}/assets/lattice_normal.png"
+    "${editor_showcase_deploy_dir}/assets/glass_frosted_albedo.png"
     "${editor_showcase_deploy_dir}/assets/hero_torus_knot.gltf"
     "${editor_showcase_deploy_dir}/assets/marble_floor.gltf"
     "${editor_showcase_deploy_dir}/assets/pedestal.gltf"
@@ -118,6 +121,13 @@ set(editor_showcase_generated_assets
     "${editor_showcase_deploy_dir}/assets/mat_ceramic_red.gltf"
     "${editor_showcase_deploy_dir}/assets/mat_jade.gltf"
     "${editor_showcase_deploy_dir}/assets/mat_obsidian.gltf"
+    "${editor_showcase_deploy_dir}/assets/lattice_screen.gltf"
+    "${editor_showcase_deploy_dir}/assets/glass_panel_cyan.gltf"
+    "${editor_showcase_deploy_dir}/assets/glass_panel_magenta.gltf"
+    "${editor_showcase_deploy_dir}/assets/glass_panel_amber.gltf"
+    "${editor_showcase_deploy_dir}/assets/glass_orb_aqua.gltf"
+    "${editor_showcase_deploy_dir}/assets/glass_orb_rose.gltf"
+    "${editor_showcase_deploy_dir}/assets/glass_cylinder_emerald.gltf"
 )
 add_custom_command(OUTPUT ${editor_showcase_generated_assets}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${editor_showcase_deploy_dir}/assets"

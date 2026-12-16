@@ -269,7 +269,7 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
         if (!frameInput->minimized && frameInput->framebufferSize.width > 0 &&
             frameInput->framebufferSize.height > 0) {
             // 2. BuildUi: construct narrow read-only snapshot and produce frame actions & overlay.
-            const EditorFrameInput editorInput = buildEditorFrameInput(
+            EditorFrameInput editorInput = buildEditorFrameInput(
                 session,
                 *editorShell,
                 *freeCamera,
@@ -281,6 +281,9 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
                 config.hasShowcaseSky,
                 config.presetDir,
                 config.assetDir);
+            if (!config.options.frames) {
+                editorInput.sceneLibraryRoot = config.paths.content;
+            }
             auto actions = editorShell->tick(editorInput);
 
             // 3. ApplyEdits: execute queued commands and document/panel actions before present.
@@ -299,6 +302,15 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
             }
             if (*actionResult) {
                 return StepOutcome{StepDisposition::ExitRequested, std::nullopt};
+            }
+
+            if (actions.openScene) {
+                if (editorShell->isSceneDirty() || editorShell->commands().hasActivePreview()) {
+                    editorShell->setStatus(false, "Save pending edits before switching scenes.");
+                } else {
+                    state.next = actions.openScene;
+                    return StepOutcome{StepDisposition::ExitRequested, std::nullopt};
+                }
             }
 
             // 4. UpdateView: sample camera input, handle Escape/cursor mode, and advance camera.
@@ -377,6 +389,38 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
 
 int ar::app::EditorApp::run(
     const LaunchOptions& launchOptions, const AppPaths& appPaths, bool hasExplicitSceneArg) {
+    auto current = launchOptions;
+    std::optional<LaunchOptions> previous;
+    bool previousExplicit = false;
+    for (;;) {
+        std::optional<std::filesystem::path> next;
+        bool started = false;
+        const int result = runScene(current, appPaths, hasExplicitSceneArg, next, started);
+        if (!started && result != 0 && previous) {
+            std::fputs("Scene startup failed. Reopening previous scene.\n", stderr);
+            current = std::move(*previous);
+            previous.reset();
+            hasExplicitSceneArg = previousExplicit;
+            continue;
+        }
+        if (result != 0 || !next) {
+            return result;
+        }
+        // runScene has already closed the workspace and released the old GPU resources.
+        previous = current;
+        previousExplicit = hasExplicitSceneArg;
+        current.scene = *next;
+        current.assetRoot = next->parent_path() / "assets";
+        hasExplicitSceneArg = true;
+    }
+}
+
+int ar::app::EditorApp::runScene(
+    const LaunchOptions& launchOptions,
+    const AppPaths& appPaths,
+    bool hasExplicitSceneArg,
+    std::optional<std::filesystem::path>& next,
+    bool& started) {
     const auto* options = &launchOptions;
     const auto* paths = &appPaths;
     const ar::app::StartupDisplayMode startupMode = ar::app::resolveStartupDisplayMode(*options);
@@ -466,8 +510,10 @@ int ar::app::EditorApp::run(
         // Use neutral Constant ambient while the real HDR skybox loads in interactive mode
         // (avoiding the rainbow RGB debug cube), while keeping Directional for automated showroom
         // tests.
-        const auto initialPreset = hasShowcaseSky ? ar::render::EnvironmentPreset::Constant
-                                                  : ar::render::EnvironmentPreset::Directional;
+        const bool demo = sceneFile->parent_path().parent_path() == paths->content / "demos";
+        const auto initialPreset = (hasShowcaseSky || demo)
+                                       ? ar::render::EnvironmentPreset::Constant
+                                       : ar::render::EnvironmentPreset::Directional;
         const auto packed =
             ar::render::packEnvironmentLighting(ar::render::bakeEnvironmentLighting(initialPreset));
         if (auto loaded = (*session)->replaceEnvironment(
@@ -544,6 +590,7 @@ int ar::app::EditorApp::run(
     }
     const FrameLoopConfig loopConfig{
         *options, *paths, document, *assetDir, presetDir, sceneRef, interactive, hasShowcaseSky};
+    started = true;
     FrameLoopState loopState{};
     ar::runtime::FrameScreenshot screenshot;
     std::optional<ar::core::Error> fatalError;
@@ -573,6 +620,7 @@ int ar::app::EditorApp::run(
     if (result.result != ar::core::ResultKind::Success) {
         return 1;
     }
+    next = loopState.next;
     if (options->frames && loopState.presentedFrames != *options->frames) {
         std::fputs("window closed before the requested frame count\n", stderr);
         return 1;

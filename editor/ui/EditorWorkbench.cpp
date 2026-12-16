@@ -167,6 +167,26 @@ void EditorWorkbench::drawDockHostAndMenuBar(
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("View")) {
+            if (!input.sceneLibraryRoot.empty() && ImGui::BeginMenu("Demo Scenes")) {
+                const bool busy = ctx.commands.isDirty() || ctx.commands.hasActivePreview();
+                if (busy) {
+                    ImGui::TextDisabled("Finish edits and save (Ctrl+S) before switching.");
+                }
+                for (const auto& entry : demoScenes) {
+                    const auto dir = input.sceneLibraryRoot / entry.folder;
+                    std::error_code ec;
+                    const bool ready = std::filesystem::is_regular_file(dir / "scene.json", ec) &&
+                                       std::filesystem::is_directory(dir / "assets", ec);
+                    if (ImGui::MenuItem(
+                            entry.title,
+                            ready ? nullptr : "Not installed",
+                            dir / "assets" == input.assetRoot,
+                            ready && !busy)) {
+                        actions.openScene = dir / "scene.json";
+                    }
+                }
+                ImGui::EndMenu();
+            }
             ImGui::MenuItem("Scene View", nullptr, &ctx.prefs.panels.sceneView);
             ImGui::MenuItem("Hierarchy", nullptr, &ctx.prefs.panels.hierarchy);
             ImGui::MenuItem("Inspector", nullptr, &ctx.prefs.panels.inspector);
