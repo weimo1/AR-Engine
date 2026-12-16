@@ -745,6 +745,9 @@ std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
     if (auto ack = ready->scene.acknowledgeChanges(*initialChanges); !ack) {
         return std::unexpected(sceneError(ack.error()));
     }
+    if (m_state->loader) {
+        m_state->loader->cancelAllMeshPrefetches();
+    }
     m_state->active = std::move(ready);
     m_state->extractionNodeCount = allNodes.size();
     ++m_state->sceneGeneration;
@@ -1514,6 +1517,148 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnMeshN
     ++m_state->outlineRevision;
     m_state->rebuildOutline();
     return *findSceneNode(newId);
+}
+
+std::expected<std::uint64_t, StaticSceneError>
+StaticSceneSession::requestMeshPrefetch(const std::filesystem::path& assetRef) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->active || !m_state->loader) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, assetRef, "there is no active scene"});
+    }
+    return m_state->loader->beginMeshPrefetch(assetRef, m_state->sceneGeneration);
+}
+
+std::expected<std::optional<SceneNodeDetails>, StaticSceneError>
+StaticSceneSession::pollSpawnMeshNode(
+    std::uint64_t prefetchId,
+    std::string name,
+    const scene::Transform& localTransform,
+    std::uint64_t parentId,
+    const PrepareRender& prepareRender,
+    SceneSubtreeSnapshot* undoSnapshot) {
+    if (m_state->publishing) {
+        return std::unexpected(m_state->busyError());
+    }
+    if (!m_state->active || !m_state->loader) {
+        return std::unexpected(
+            StaticSceneError{StaticSceneStage::Validate, {}, "there is no active scene"});
+    }
+    auto polled = m_state->loader->pollMeshPrefetch(prefetchId, m_state->sceneGeneration);
+    if (polled.state == detail::SceneAssetLoader::MeshPrefetchState::Pending) {
+        return std::optional<SceneNodeDetails>{std::nullopt};
+    }
+    if (polled.state != detail::SceneAssetLoader::MeshPrefetchState::Ready || !polled.loaded) {
+        return std::unexpected(
+            polled.error ? std::move(*polled.error)
+                         : StaticSceneError{
+                               StaticSceneStage::Validate,
+                               polled.reference,
+                               "unknown or cancelled mesh prefetch request"});
+    }
+
+    const auto& assetRef = polled.reference;
+    auto& active = *m_state->active;
+    scene::SceneNode node{};
+    node.id = 0u;
+    node.parentId = parentId;
+    node.name = name.empty() ? assetRef.stem().string() : std::move(name);
+    node.localTransform = localTransform;
+    node.mesh = scene::MeshRenderer{assetRef, true, true, std::nullopt};
+    auto addedId = active.scene.addNode(std::move(node));
+    if (!addedId) {
+        return std::unexpected(sceneError(std::move(addedId.error())));
+    }
+    const std::uint64_t newId = *addedId;
+
+    const auto keyU8 = assetRef.generic_u8string();
+    const std::string assetKeyUtf8(keyU8.begin(), keyU8.end());
+    std::uint32_t sharedMatId = 0u;
+    bool createdSharedMat = false;
+    const std::uint32_t prevNextMatId = active.nextMaterialId;
+    for (const auto& [matId, existingKey] : active.assetKeyBySharedMaterialId) {
+        if (existingKey == assetKeyUtf8) {
+            sharedMatId = matId;
+            break;
+        }
+    }
+    if (sharedMatId == 0u) {
+        sharedMatId = active.nextMaterialId++;
+        createdSharedMat = true;
+        const MaterialParameters assetDefaults =
+            materialParametersFromAsset(polled.loaded->mesh->material);
+        MaterialParameters resolvedShared = assetDefaults;
+        if (const auto sharedOv = active.scene.findSharedMaterialOverride(assetKeyUtf8)) {
+            resolvedShared = applySceneMaterialOverrides(resolvedShared, *sharedOv);
+        }
+        active.materialParamsById.emplace(sharedMatId, resolvedShared);
+        active.assetKeyBySharedMaterialId.emplace(sharedMatId, assetKeyUtf8);
+        active.assetDefaultParamsBySharedId.emplace(sharedMatId, assetDefaults);
+    }
+
+    active.meshByNodeId.emplace(newId, polled.loaded->mesh);
+    active.materialIdByNodeId.emplace(newId, sharedMatId);
+    active.sharedMaterialIdByNodeId.emplace(newId, sharedMatId);
+    active.isOverrideByNodeId.emplace(newId, false);
+    const auto [versionIt, insertedVersion] =
+        active.versions.try_emplace(keyU8, polled.loaded->version);
+    (void)versionIt;
+
+    const auto rollback = [&]() {
+        if (insertedVersion) {
+            active.versions.erase(keyU8);
+        }
+        active.isOverrideByNodeId.erase(newId);
+        active.sharedMaterialIdByNodeId.erase(newId);
+        active.materialIdByNodeId.erase(newId);
+        active.meshByNodeId.erase(newId);
+        if (createdSharedMat) {
+            active.assetDefaultParamsBySharedId.erase(sharedMatId);
+            active.assetKeyBySharedMaterialId.erase(sharedMatId);
+            active.materialParamsById.erase(sharedMatId);
+            active.nextMaterialId = prevNextMatId;
+        }
+        static_cast<void>(active.scene.removeNode(newId));
+    };
+
+    auto extracted = m_state->extractChanges();
+    if (!extracted) {
+        rollback();
+        return std::unexpected(std::move(extracted.error()));
+    }
+    std::optional<SceneSubtreeSnapshot> preparedUndo;
+    if (undoSnapshot) {
+        preparedUndo = captureSubtreeSnapshot(newId);
+        if (!preparedUndo) {
+            rollback();
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Validate,
+                    active.source,
+                    "cannot prepare undo snapshot before scene publication"});
+        }
+    }
+    auto accepted = m_state->accept(std::move(*extracted), prepareRender);
+    if (!accepted) {
+        rollback();
+        return std::unexpected(std::move(accepted.error()));
+    }
+    if (undoSnapshot) {
+        *undoSnapshot = std::move(*preparedUndo);
+    }
+    ++m_state->revision;
+    ++m_state->contentRevision;
+    ++m_state->outlineRevision;
+    m_state->rebuildOutline();
+    return std::optional<SceneNodeDetails>{*findSceneNode(newId)};
+}
+
+void StaticSceneSession::cancelMeshPrefetch(std::uint64_t prefetchId) {
+    if (m_state->loader) {
+        m_state->loader->cancelMeshPrefetch(prefetchId);
+    }
 }
 
 std::expected<SceneNodeDetails, StaticSceneError>

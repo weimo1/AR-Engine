@@ -112,6 +112,7 @@ void SceneAssetLoader::cancel() {
         release(*m_pending);
         m_pending.reset();
     }
+    cancelAllMeshPrefetches();
 }
 std::expected<void, StaticSceneError> SceneAssetLoader::schedule(Pending& candidate) {
     std::size_t inFlight = 0;
@@ -303,5 +304,115 @@ SceneAssetLoader::loadSingleMesh(const std::filesystem::path& reference) {
         }
         return LoadedMesh{std::move(mesh), std::move(version)};
     }
+}
+
+std::expected<std::uint64_t, StaticSceneError> SceneAssetLoader::beginMeshPrefetch(
+    const std::filesystem::path& reference, std::uint64_t sceneGeneration) {
+    if (reference.empty() || reference.is_absolute()) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Asset,
+                reference,
+                "mesh asset reference must be a relative path"});
+    }
+    if (m_nextPrefetchId == std::numeric_limits<std::uint64_t>::max()) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Validate, reference, "mesh prefetch request IDs exhausted"});
+    }
+    auto handle = m_requests->requestMesh(reference, assets::AssetSubscriber{0u, {}});
+    if (!handle) {
+        return std::unexpected(
+            StaticSceneError{
+                StaticSceneStage::Asset, handle.error().source, handle.error().message});
+    }
+    const std::uint64_t id = m_nextPrefetchId++;
+    m_prefetches.emplace(id, PendingPrefetch{reference, sceneGeneration, *handle});
+    return id;
+}
+
+SceneAssetLoader::MeshPrefetchPoll SceneAssetLoader::pollMeshPrefetch(
+    std::uint64_t requestId, std::uint64_t currentSceneGeneration) {
+    const auto it = m_prefetches.find(requestId);
+    if (it == m_prefetches.end()) {
+        return MeshPrefetchPoll{MeshPrefetchState::Unknown, {}, std::nullopt, std::nullopt};
+    }
+    if (it->second.sceneGeneration != currentSceneGeneration) {
+        auto ref = it->second.reference;
+        m_requests->release(it->second.handle);
+        m_prefetches.erase(it);
+        return MeshPrefetchPoll{
+            MeshPrefetchState::Stale,
+            ref,
+            std::nullopt,
+            StaticSceneError{
+                StaticSceneStage::Validate,
+                ref,
+                "mesh prefetch invalidated by scene generation change"}};
+    }
+
+    m_requests->pump({m_pending ? m_pending->attempt : 0u, {}});
+    auto snapshot = m_requests->snapshot(it->second.handle);
+    if (!snapshot) {
+        auto ref = it->second.reference;
+        m_requests->release(it->second.handle);
+        m_prefetches.erase(it);
+        return MeshPrefetchPoll{
+            MeshPrefetchState::Failed,
+            ref,
+            std::nullopt,
+            StaticSceneError{
+                StaticSceneStage::Asset, ref, "mesh prefetch snapshot unavailable"}};
+    }
+    if (snapshot->state == assets::AssetRequestState::Pending) {
+        return MeshPrefetchPoll{
+            MeshPrefetchState::Pending, it->second.reference, std::nullopt, std::nullopt};
+    }
+
+    auto ref = it->second.reference;
+    const auto handle = it->second.handle;
+    m_prefetches.erase(it);
+    m_requests->release(handle);
+
+    if (snapshot->state != assets::AssetRequestState::CpuReady || !snapshot->meshVersion) {
+        return MeshPrefetchPoll{
+            MeshPrefetchState::Failed,
+            ref,
+            std::nullopt,
+            StaticSceneError{
+                StaticSceneStage::Asset,
+                snapshot->error ? snapshot->error->source : ref,
+                snapshot->error ? snapshot->error->message : "mesh import failed"}};
+    }
+
+    auto version = std::move(snapshot->meshVersion);
+    auto& cached = m_cache[version->assets->mesh->id];
+    auto mesh = cached.version.lock() == version ? cached.mesh.lock() : nullptr;
+    if (!mesh) {
+        mesh = legacyMesh(*version->assets);
+        cached = Cached{version, mesh};
+    }
+    return MeshPrefetchPoll{
+        MeshPrefetchState::Ready,
+        std::move(ref),
+        LoadedMesh{std::move(mesh), std::move(version)},
+        std::nullopt};
+}
+
+void SceneAssetLoader::cancelMeshPrefetch(std::uint64_t requestId) {
+    const auto it = m_prefetches.find(requestId);
+    if (it == m_prefetches.end()) {
+        return;
+    }
+    m_requests->release(it->second.handle);
+    m_prefetches.erase(it);
+}
+
+void SceneAssetLoader::cancelAllMeshPrefetches() {
+    for (const auto& [id, pending] : m_prefetches) {
+        (void)id;
+        m_requests->release(pending.handle);
+    }
+    m_prefetches.clear();
 }
 } // namespace ar::runtime::detail

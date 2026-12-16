@@ -966,4 +966,36 @@ TEST_CASE(
     REQUIRE(opened);
     CHECK_FALSE(session.hasPendingOpen());
     CHECK(session.sceneGeneration() == genBefore + 1u);
+
+    // Async mesh prefetch: non-blocking poll publishes node + undo snapshot on owner thread.
+    const auto prefetchId = session.requestMeshPrefetch("pillar.gltf");
+    REQUIRE(prefetchId.has_value());
+    ar::runtime::SceneSubtreeSnapshot asyncUndo{};
+    std::optional<ar::runtime::SceneNodeDetails> asyncSpawned;
+    for (int i = 0; i < 500 && !asyncSpawned; ++i) {
+        auto polled = session.pollSpawnMeshNode(
+            *prefetchId, "AsyncPrefetched", ar::scene::Transform{}, ar::scene::kNoParent, {}, &asyncUndo);
+        REQUIRE(polled.has_value());
+        asyncSpawned = *polled;
+    }
+    REQUIRE(asyncSpawned.has_value());
+    CHECK(asyncUndo.rootId == asyncSpawned->id);
+
+    // Cancelling a prefetch prevents publication.
+    const auto cancelledId = session.requestMeshPrefetch("pillar.gltf");
+    REQUIRE(cancelledId.has_value());
+    session.cancelMeshPrefetch(*cancelledId);
+    const auto afterCancel =
+        session.pollSpawnMeshNode(*cancelledId, "Cancelled", ar::scene::Transform{});
+    CHECK_FALSE(afterCancel.has_value());
+
+    // Switching scenes invalidates any in-flight prefetch from the previous generation.
+    const auto staleId = session.requestMeshPrefetch("pillar.gltf");
+    REQUIRE(staleId.has_value());
+    const auto countBeforeSwitch = session.sceneOutline().nodes.size();
+    REQUIRE(session.open(showroomDir / "scene.json").has_value());
+    const auto afterSwitch =
+        session.pollSpawnMeshNode(*staleId, "StaleAfterSwitch", ar::scene::Transform{});
+    CHECK_FALSE(afterSwitch.has_value());
+    CHECK(session.sceneOutline().nodes.size() <= countBeforeSwitch);
 }

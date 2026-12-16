@@ -103,6 +103,19 @@ public:
         std::uint64_t parentId = scene::kNoParent,
         const PrepareRender& prepareRender = {},
         SceneSubtreeSnapshot* undoSnapshot = nullptr);
+    // Non-blocking async prefetch + owner-thread publication for interactive mesh node spawning.
+    // Validates sceneGeneration on poll and never blocks the main loop with sleep_for.
+    [[nodiscard]] std::expected<std::uint64_t, StaticSceneError>
+    requestMeshPrefetch(const std::filesystem::path& assetRef);
+    [[nodiscard]] std::expected<std::optional<SceneNodeDetails>, StaticSceneError>
+    pollSpawnMeshNode(
+        std::uint64_t prefetchId,
+        std::string name,
+        const scene::Transform& localTransform,
+        std::uint64_t parentId = scene::kNoParent,
+        const PrepareRender& prepareRender = {},
+        SceneSubtreeSnapshot* undoSnapshot = nullptr);
+    void cancelMeshPrefetch(std::uint64_t prefetchId);
     [[nodiscard]] std::expected<SceneNodeDetails, StaticSceneError> spawnLightNode(
         const scene::LocalLight& light,
         std::string name,
