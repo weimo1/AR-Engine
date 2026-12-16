@@ -5,7 +5,7 @@
 #include <array>
 #include "FrameGpu.h"
 #include "MaterialGpu.h"
-#include "PushConstants.h"
+#include "params/GeometryParams.h"
 #include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {

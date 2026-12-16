@@ -1,6 +1,6 @@
 #version 450
 #include "common/material_alpha.glsl"
-#include "shared/PushConstants.h"
+#include "shared/params/GeometryParams.h"
 layout(location=0) in vec2 uv;
 layout(location=1) in vec3 viewNormal;
 layout(location=2) flat in uint materialIndex;

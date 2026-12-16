@@ -7,7 +7,7 @@
 #include "common/lighting.glsl"
 #include "common/material_alpha.glsl"
 #include "shared/FrameGpu.h"
-#include "shared/PushConstants.h"
+#include "shared/params/TransparencyParams.h"
 
 layout(set = 0, binding = 2, std430) readonly buffer Materials {
     MaterialGpu values[];

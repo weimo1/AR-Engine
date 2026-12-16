@@ -1,7 +1,7 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
 #include "shared/InstanceGpu.h"
-#include "shared/PushConstants.h"
+#include "shared/params/LightingParams.h"
 layout(location=0) in vec3 position;
 layout(set=0,binding=2,std430) readonly buffer Instances { InstanceGpu values[]; } instanceBuffers[];
 layout(push_constant) uniform Push { RenderShadowPushParams params; } pc;

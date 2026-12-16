@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <utility>
 
-#include "PushConstants.h"
+#include "params/OutputParams.h"
 #include "core/Uuid.h"
 #include "rhi/Pipeline.h"
 #include "rhi/Sampler.h"

@@ -4,7 +4,7 @@
 #include <utility>
 
 #include "FrameGpu.h"
-#include "PushConstants.h"
+#include "params/LightingParams.h"
 #include "passes/common/FullscreenPipeline.h"
 
 namespace ar::render {

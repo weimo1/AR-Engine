@@ -2,7 +2,7 @@
 #include "passes/common/FullscreenPipeline.h"
 #include <cmath>
 #include "FrameGpu.h"
-#include "PushConstants.h"
+#include "params/AtmosphereParams.h"
 namespace ar::render {
 std::expected<void, core::Error>
 SkyboxPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sharedSamplerSlot) {

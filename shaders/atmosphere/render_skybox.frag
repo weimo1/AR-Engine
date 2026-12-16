@@ -2,7 +2,7 @@
 #include "common/bindless_access.glsl"
 #include "common/environment_math.glsl"
 #include "shared/FrameGpu.h"
-#include "shared/PushConstants.h"
+#include "shared/params/AtmosphereParams.h"
 layout(set = 0, binding = 2, std430) readonly buffer Frames {
     FrameGpu value;
 }

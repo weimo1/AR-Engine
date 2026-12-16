@@ -5,7 +5,7 @@
 #include <cmath>
 #include "FrameGpu.h"
 #include "LightGpu.h"
-#include "PushConstants.h"
+#include "params/LightingParams.h"
 namespace ar::render {
 namespace {
 

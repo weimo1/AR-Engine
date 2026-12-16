@@ -2,7 +2,7 @@
 
 #include <utility>
 
-#include "PushConstants.h"
+#include "params/PostProcessParams.h"
 #include "rhi/Sampler.h"
 
 namespace ar::render {

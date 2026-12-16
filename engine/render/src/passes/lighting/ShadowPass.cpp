@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include "MaterialGpu.h"
-#include "PushConstants.h"
+#include "params/LightingParams.h"
 #include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {

@@ -4,7 +4,7 @@
 #include <array>
 #include <bit>
 #include <charconv>
-#include "PushConstants.h"
+#include "params/OutputParams.h"
 namespace ar::render {
 std::expected<void, core::Error> MipChainPass::prepare(PassPrepareContext& context) {
     auto pipeline = prepareFullscreenPipeline(

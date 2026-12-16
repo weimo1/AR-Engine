@@ -1,6 +1,6 @@
 #version 450
 #include "common/bindless_access.glsl"
-#include "shared/PushConstants.h"
+#include "shared/params/TransparencyParams.h"
 
 layout(push_constant) uniform Push {
     RenderOitCompositePushParams params;

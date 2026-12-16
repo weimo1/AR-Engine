@@ -10,7 +10,7 @@
 //   P4..P7: Free experiment floats for your own algorithms
 
 #include "common/effect_prelude.glsl"
-#include "shared/PushConstants.h"
+#include "shared/params/PostProcessParams.h"
 
 layout(push_constant) uniform RenderShaderLabPush {
     RenderShaderLabPushParams params;

@@ -1,6 +1,6 @@
 #version 450
 #include "common/material_alpha.glsl"
-#include "shared/PushConstants.h"
+#include "shared/params/LightingParams.h"
 layout(location=0) in vec2 uv;
 layout(location=1) flat in uint materialIndex;
 layout(set=0,binding=2,std430) readonly buffer Materials { MaterialGpu values[]; } materialBuffers[];

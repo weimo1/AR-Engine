@@ -4,7 +4,7 @@
 #include "common/depth.glsl"
 #include "common/effect_prelude.glsl"
 #include "shared/FrameGpu.h"
-#include "shared/PushConstants.h"
+#include "shared/params/LightingParams.h"
 
 layout(set = 0, binding = 2, std430) readonly buffer Frames {
     FrameGpu value;

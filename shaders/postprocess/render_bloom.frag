@@ -1,6 +1,6 @@
 #version 450
 #include "common/bindless_access.glsl"
-#include "shared/PushConstants.h"
+#include "shared/params/PostProcessParams.h"
 
 layout(push_constant) uniform RenderBloomPush {
     RenderBloomPushParams params;

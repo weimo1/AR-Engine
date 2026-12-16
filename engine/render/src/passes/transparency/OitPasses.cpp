@@ -6,7 +6,7 @@
 #include <optional>
 #include <tuple>
 
-#include "PushConstants.h"
+#include "params/TransparencyParams.h"
 #include "passes/transparency/TransparentBindings.h"
 #include "render/scene/StaticSceneDrawData.h"
 
