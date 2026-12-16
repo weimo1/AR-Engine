@@ -2395,7 +2395,7 @@ TEST_CASE(
             "Rejected",
             {},
             ar::scene::kNoParent,
-            [](const ar::render::StaticRenderInput&)
+            [](const ar::runtime::ScenePrepareView&)
                 -> std::expected<void, ar::runtime::StaticSceneError> {
                 return std::unexpected(
                     ar::runtime::StaticSceneError{

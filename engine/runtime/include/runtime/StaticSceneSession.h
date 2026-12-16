@@ -33,6 +33,12 @@ struct StaticSceneError {
     std::string message;
 };
 
+struct ScenePrepareView {
+    const render::StaticRenderInput& input;
+    // Non-null for incremental scene edits; null for full scene replacement.
+    const render::StaticSceneDelta* delta = nullptr;
+};
+
 class StaticSceneSession {
 public:
     // A borrowed pool must outlive closeAssetRequests/destruction. Without one, uses a private
@@ -43,10 +49,8 @@ public:
         core::JobSystem* jobs = nullptr);
     ~StaticSceneSession();
 
-    // Borrowed only within PrepareRender; null for full open and outside the callback.
-    [[nodiscard]] const render::StaticSceneDelta* pendingRenderDelta() const noexcept;
     using PrepareRender =
-        std::function<std::expected<void, StaticSceneError>(const render::StaticRenderInput&)>;
+        std::function<std::expected<void, StaticSceneError>(const ScenePrepareView&)>;
     std::expected<void, StaticSceneError>
     open(const std::filesystem::path& source, const PrepareRender& prepareRender = {});
     // Request only stages CPU work; publishing happens through pollOpen on the owner thread.

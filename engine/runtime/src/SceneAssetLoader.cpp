@@ -215,7 +215,7 @@ std::expected<std::optional<PreparedSceneAssets>, StaticSceneError> SceneAssetLo
                 return entry.second.version.expired() || entry.second.mesh.expired();
             });
             std::map<std::u8string, std::shared_ptr<const assets::StaticMesh>> meshes;
-            std::vector<std::shared_ptr<const assets::MeshAssetVersion>> versions;
+            std::map<std::u8string, std::shared_ptr<const assets::MeshAssetVersion>> versions;
             for (const auto& [key, resource] : pending.resources) {
                 const auto& version = resource.version;
                 auto& cached = m_cache[version->assets->mesh->id];
@@ -225,7 +225,7 @@ std::expected<std::optional<PreparedSceneAssets>, StaticSceneError> SceneAssetLo
                     cached = Cached{version, mesh};
                 }
                 meshes.emplace(key, std::move(mesh));
-                versions.push_back(version);
+                versions.emplace(key, version);
             }
             auto source = pending.source;
             PreparedSceneAssets result{

@@ -1046,9 +1046,9 @@ TEST_CASE(
         writeScene(1, objects);
         const auto rejectedGeometry = session.open(
             source,
-            [&](const ar::render::StaticRenderInput& candidate)
+            [&](const ar::runtime::ScenePrepareView& view)
                 -> std::expected<void, ar::runtime::StaticSceneError> {
-                auto malformed = candidate;
+                auto malformed = view.input;
                 auto badMesh = std::make_shared<ar::assets::StaticMesh>(*malformed.draws[0].mesh);
                 badMesh->indices.push_back(0);
                 malformed.draws[0].mesh = std::move(badMesh);

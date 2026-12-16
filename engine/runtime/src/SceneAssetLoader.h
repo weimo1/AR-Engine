@@ -9,7 +9,7 @@ struct PreparedSceneAssets {
     scene::StaticScene scene;
     std::filesystem::path source;
     std::map<std::u8string, std::shared_ptr<const assets::StaticMesh>> meshes;
-    std::vector<std::shared_ptr<const assets::MeshAssetVersion>> versions;
+    std::map<std::u8string, std::shared_ptr<const assets::MeshAssetVersion>> versions;
 };
 // Owner-thread CPU candidate coordinator. No GPU callbacks or mutable Scene access on workers.
 class SceneAssetLoader {

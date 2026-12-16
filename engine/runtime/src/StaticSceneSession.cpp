@@ -277,7 +277,7 @@ struct StaticSceneSession::State {
         std::unordered_map<std::uint64_t, bool> isOverrideByNodeId;
         std::uint32_t nextMaterialId = 1u;
         std::shared_ptr<const render::StaticRenderInput> input;
-        std::vector<std::shared_ptr<const assets::MeshAssetVersion>> versions;
+        std::map<std::u8string, std::shared_ptr<const assets::MeshAssetVersion>> versions;
     };
 
     State(std::filesystem::path assetRoot, bool opaqueMaterials, core::JobSystem* jobs) {
@@ -313,7 +313,6 @@ struct StaticSceneSession::State {
     std::uint64_t outlineBuildCount = 0u;
     std::uint64_t extractionNodeCount = 0u;
     bool publishing = false;
-    const render::StaticSceneDelta* pendingDelta = nullptr;
 
     void rebuildOutline() {
         AR_PROFILE_SCOPE_N("Editor.SceneOutline");
@@ -369,12 +368,10 @@ struct StaticSceneSession::State {
             State& owner;
             ~Reset() {
                 owner.publishing = false;
-                owner.pendingDelta = nullptr;
             }
         } reset{*this};
         publishing = true;
-        pendingDelta = delta;
-        return callback(input);
+        return callback(ScenePrepareView{input, delta});
     }
     struct Extraction {
         scene::SceneChangeBatch changes;
@@ -520,6 +517,12 @@ struct StaticSceneSession::State {
     }
     std::expected<bool, StaticSceneError>
     accept(Extraction&& extracted, const PrepareRender& callback) {
+        if (!active->scene.canAcknowledgeChanges(extracted.changes)) {
+            return std::unexpected(StaticSceneError{
+                StaticSceneStage::Validate,
+                active->source,
+                "foreign or stale scene change batch"});
+        }
         const bool changed = extracted.examined != 0;
         if (changed) {
             if (auto prepared = callPrepare(*extracted.input, callback, &extracted.delta);
@@ -527,7 +530,7 @@ struct StaticSceneSession::State {
                 return std::unexpected(prepared.error());
             }
         }
-        // The private scene has a single confirmer; callback mutation is rejected above.
+        // Pre-validated above and re-entrant mutation is blocked while publishing.
         if (auto ack = active->scene.acknowledgeChanges(extracted.changes); !ack) {
             return std::unexpected(sceneError(ack.error()));
         }
@@ -732,6 +735,10 @@ std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
     if (!initialChanges) {
         return std::unexpected(sceneError(initialChanges.error()));
     }
+    if (!ready->scene.canAcknowledgeChanges(*initialChanges)) {
+        return std::unexpected(StaticSceneError{
+            StaticSceneStage::Validate, source, "foreign or stale scene change batch"});
+    }
     if (auto accepted = m_state->callPrepare(*ready->input, prepareRender); !accepted) {
         return accepted;
     }
@@ -783,10 +790,6 @@ std::uint64_t StaticSceneSession::contentRevision() const noexcept {
 
 bool StaticSceneSession::isPublishing() const noexcept {
     return m_state->publishing;
-}
-
-const render::StaticSceneDelta* StaticSceneSession::pendingRenderDelta() const noexcept {
-    return m_state->pendingDelta;
 }
 
 std::uint64_t StaticSceneSession::lastExtractionNodeCount() const noexcept {
@@ -1456,10 +1459,13 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnMeshN
     active.materialIdByNodeId.emplace(newId, sharedMatId);
     active.sharedMaterialIdByNodeId.emplace(newId, sharedMatId);
     active.isOverrideByNodeId.emplace(newId, false);
-    active.versions.push_back(loaded->version);
+    const auto [versionIt, insertedVersion] = active.versions.try_emplace(keyU8, loaded->version);
+    (void)versionIt;
 
     const auto rollback = [&]() {
-        active.versions.pop_back();
+        if (insertedVersion) {
+            active.versions.erase(keyU8);
+        }
         active.isOverrideByNodeId.erase(newId);
         active.sharedMaterialIdByNodeId.erase(newId);
         active.materialIdByNodeId.erase(newId);
@@ -1744,6 +1750,15 @@ StaticSceneSession::removeNode(std::uint64_t id, const PrepareRender& prepareRen
     if (auto batch = active.scene.prepareChanges(); batch) {
         static_cast<void>(active.scene.acknowledgeChanges(*batch));
     }
+    std::unordered_set<std::u8string> liveAssetKeys;
+    for (const auto& remainingNode : active.scene.nodes()) {
+        if (remainingNode.mesh.has_value()) {
+            liveAssetKeys.insert(remainingNode.mesh->asset.generic_u8string());
+        }
+    }
+    std::erase_if(active.versions, [&](const auto& entry) {
+        return !liveAssetKeys.contains(entry.first);
+    });
     active.input = std::move(candidate);
     ++m_state->revision;
     ++m_state->contentRevision;
@@ -1810,10 +1825,12 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
     std::vector<std::uint32_t> createdSharedMatIds;
     std::vector<std::uint32_t> createdOverrideMatIds;
     const std::uint32_t prevNextMatId = active.nextMaterialId;
-    const std::size_t prevVersionsSize = active.versions.size();
+    std::vector<std::u8string> addedVersionKeys;
 
     const auto rollback = [&]() {
-        active.versions.resize(prevVersionsSize);
+        for (const auto& key : addedVersionKeys) {
+            active.versions.erase(key);
+        }
         for (auto it = addedIds.rbegin(); it != addedIds.rend(); ++it) {
             const std::uint64_t nid = *it;
             active.isOverrideByNodeId.erase(nid);
@@ -1883,7 +1900,9 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
             active.materialIdByNodeId.emplace(nid, assignedMatId);
             active.sharedMaterialIdByNodeId.emplace(nid, sharedMatId);
             active.isOverrideByNodeId.emplace(nid, isOverride);
-            active.versions.push_back(loadedMeshes[i]->version);
+            if (active.versions.try_emplace(keyU8, loadedMeshes[i]->version).second) {
+                addedVersionKeys.push_back(keyU8);
+            }
         }
     }
 

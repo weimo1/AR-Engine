@@ -65,8 +65,8 @@ std::expected<bool, core::Error> SceneCoordinator::pollOpen(const Prepare& prepa
     std::optional<core::Error> renderError;
     std::optional<ScenePublication> publication;
     auto opened = m_session->pollOpen(
-        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(input, nullptr, true, verify);
+        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(view.input, view.delta, true, verify);
             if (!ready) {
                 renderError = std::move(ready.error());
                 return std::unexpected(
@@ -97,8 +97,8 @@ SceneCoordinator::editGeometry(const SceneGeometryEdit& edit, const Prepare& pre
     std::optional<ScenePublication> publication;
     std::optional<core::Error> renderError;
     StaticSceneSession::PrepareRender bridge =
-        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-        auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+        auto ready = prepare(view.input, view.delta, false, false);
         if (!ready) {
             renderError = ready.error();
             return std::unexpected(
@@ -146,8 +146,8 @@ std::expected<MaterialSnapshot, core::Error> SceneCoordinator::updateMaterial(
     std::optional<core::Error> renderError;
     auto result = m_session->updateNodeMaterial(
         request,
-        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(input, m_session->pendingRenderDelta());
+        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(view.input, view.delta);
             if (!ready) {
                 renderError = ready.error();
                 return std::unexpected(
@@ -178,8 +178,8 @@ SceneCoordinator::updateNodeLight(const LightEditRequest& request, const Prepare
     std::optional<core::Error> renderError;
     auto result = m_session->updateNodeLight(
         request,
-        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(view.input, view.delta, false, false);
             if (!ready) {
                 renderError = ready.error();
                 return std::unexpected(
@@ -222,8 +222,8 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnLightNode(
         std::move(name),
         localTransform,
         parentId,
-        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(view.input, view.delta, false, false);
             if (!ready) {
                 renderError = ready.error();
                 return std::unexpected(
@@ -267,8 +267,8 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnMeshNode(
         std::move(name),
         localTransform,
         parentId,
-        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(view.input, view.delta, false, false);
             if (!ready) {
                 renderError = ready.error();
                 return std::unexpected(
@@ -323,8 +323,8 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::duplicateNode(
     std::optional<core::Error> renderError;
     auto result = m_session->duplicateNode(
         id,
-        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(view.input, view.delta, false, false);
             if (!ready) {
                 renderError = ready.error();
                 return std::unexpected(
@@ -359,8 +359,8 @@ SceneCoordinator::removeNode(std::uint64_t id, const Prepare& prepare) {
     std::optional<ScenePublication> publication;
     std::optional<core::Error> renderError;
     auto result = m_session->removeNode(
-        id, [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+        id, [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(view.input, view.delta, false, false);
             if (!ready) {
                 renderError = ready.error();
                 return std::unexpected(
@@ -399,8 +399,8 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::restoreSubtreeSna
     std::optional<core::Error> renderError;
     auto result = m_session->restoreSubtreeSnapshot(
         snapshot,
-        [&](const render::StaticRenderInput& input) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(input, m_session->pendingRenderDelta(), false, false);
+        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+            auto ready = prepare(view.input, view.delta, false, false);
             if (!ready) {
                 renderError = ready.error();
                 return std::unexpected(

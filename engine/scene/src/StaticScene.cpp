@@ -871,10 +871,17 @@ std::expected<SceneChangeBatch, FileError> StaticScene::prepareChanges() const {
     }
     return result;
 }
+bool StaticScene::canAcknowledgeChanges(const SceneChangeBatch& batch) const noexcept {
+    if (!m_data) {
+        return false;
+    }
+    const auto& data = *m_data;
+    return batch.m_owner == data.identity && batch.m_base == data.acknowledged &&
+           batch.m_base <= batch.m_revision && batch.m_revision <= data.revision;
+}
 std::expected<void, FileError> StaticScene::acknowledgeChanges(const SceneChangeBatch& batch) {
     auto& data = *m_data;
-    if (batch.m_owner != data.identity || batch.m_base != data.acknowledged ||
-        batch.m_base > batch.m_revision || batch.m_revision > data.revision) {
+    if (!canAcknowledgeChanges(batch)) {
         return fail(FileStage::Validate, data.sourcePath, "foreign or stale scene change batch");
     }
     std::erase_if(data.dirtyIds, [&](std::uint64_t id) {

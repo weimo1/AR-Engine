@@ -177,6 +177,7 @@ public:
 
     // Owner-thread prepare does not consume; acknowledge only after the downstream accepts.
     [[nodiscard]] std::expected<SceneChangeBatch, FileError> prepareChanges() const;
+    [[nodiscard]] bool canAcknowledgeChanges(const SceneChangeBatch& batch) const noexcept;
     [[nodiscard]] std::expected<void, FileError> acknowledgeChanges(const SceneChangeBatch&);
 
     [[nodiscard]] int sourceVersion() const noexcept;

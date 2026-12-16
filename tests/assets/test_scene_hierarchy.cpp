@@ -482,9 +482,9 @@ TEST_CASE(
     auto denied = session.setNodeTransform(
         3,
         desired,
-        [&](const render::StaticRenderInput& candidate)
+        [&](const runtime::ScenePrepareView& view)
             -> std::expected<void, runtime::StaticSceneError> {
-            CHECK(findDraw(candidate, 101).modelMatrix[12] == Catch::Approx(oldChildX + 1.25F));
+            CHECK(findDraw(view.input, 101).modelMatrix[12] == Catch::Approx(oldChildX + 1.25F));
             return std::unexpected(
                 runtime::StaticSceneError{
                     runtime::StaticSceneStage::Validate, source, "reject candidate"});
@@ -498,9 +498,10 @@ TEST_CASE(
     REQUIRE(session.setNodeTransform(
         3,
         desired,
-        [&](const render::StaticRenderInput&) -> std::expected<void, runtime::StaticSceneError> {
+        [&](const runtime::ScenePrepareView& view)
+            -> std::expected<void, runtime::StaticSceneError> {
             ++callbacks;
-            const auto* delta = session.pendingRenderDelta();
+            const auto* delta = view.delta;
             REQUIRE(delta);
             CHECK(delta->upserts.size() == 3);
             CHECK(delta->removed.empty());
@@ -509,7 +510,6 @@ TEST_CASE(
             return {};
         }));
     CHECK(callbacks == 1);
-    CHECK(session.pendingRenderDelta() == nullptr);
     CHECK(session.lastExtractionNodeCount() == 3);
     CHECK(session.scene()->prepareChanges()->entries().empty());
     CHECK(findDraw(*session.input(), 101).modelMatrix[12] == Catch::Approx(oldChildX + 1.25F));
@@ -517,7 +517,7 @@ TEST_CASE(
     REQUIRE(session.setNodeTransform(
         3,
         desired,
-        [&](const render::StaticRenderInput&) -> std::expected<void, runtime::StaticSceneError> {
+        [&](const runtime::ScenePrepareView&) -> std::expected<void, runtime::StaticSceneError> {
             ++callbacks;
             return {};
         }));
@@ -677,7 +677,7 @@ TEST_CASE(
     target.position = {1, 2, 3};
     int publications = 0;
     const auto reject =
-        [&](const render::StaticRenderInput&) -> std::expected<void, runtime::StaticSceneError> {
+        [&](const runtime::ScenePrepareView&) -> std::expected<void, runtime::StaticSceneError> {
         ++publications;
         return std::unexpected(
             runtime::StaticSceneError{
@@ -690,7 +690,7 @@ TEST_CASE(
     CHECK(session.findSceneNode(101)->parentId == before->parentId);
     CHECK(session.findSceneNode(101)->position == before->position);
     const auto accept =
-        [&](const render::StaticRenderInput&) -> std::expected<void, runtime::StaticSceneError> {
+        [&](const runtime::ScenePrepareView&) -> std::expected<void, runtime::StaticSceneError> {
         ++publications;
         return {};
     };
@@ -896,9 +896,9 @@ TEST_CASE(
     REQUIRE(session.setNodeTransform(
         20u,
         Transform{{3.F, 0.F, -2.F}, {0.F, 0.F, 0.F, 1.F}, {2.F, 1.F, 0.5F}},
-        [&](const ar::render::StaticRenderInput&)
+        [&](const ar::runtime::ScenePrepareView& view)
             -> std::expected<void, ar::runtime::StaticSceneError> {
-            const auto* delta = session.pendingRenderDelta();
+            const auto* delta = view.delta;
             if (delta != nullptr && delta->upserts.empty() && delta->removed.empty() &&
                 delta->localLights.has_value()) {
                 sawLightOnlyDelta = true;
