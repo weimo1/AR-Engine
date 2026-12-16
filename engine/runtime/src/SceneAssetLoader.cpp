@@ -253,8 +253,10 @@ SceneAssetLoader::loadSingleMesh(const std::filesystem::path& reference) {
                 reference,
                 "mesh asset reference must be a relative path"});
     }
-    const std::uint64_t attempt = m_nextAttempt++;
-    auto handle = m_requests->requestMesh(reference, assets::AssetSubscriber{attempt, {}});
+    // Use generation 0 so this scoped single-mesh request is never invalidated by an in-flight
+    // scene open attempt, and pump with the pending open attempt so in-flight open requests are
+    // never falsely marked Stale while waiting.
+    auto handle = m_requests->requestMesh(reference, assets::AssetSubscriber{0u, {}});
     if (!handle) {
         return std::unexpected(
             StaticSceneError{
@@ -272,7 +274,7 @@ SceneAssetLoader::loadSingleMesh(const std::filesystem::path& reference) {
     } guard{*m_requests, *handle, true};
 
     for (;;) {
-        m_requests->pump({attempt, {}});
+        m_requests->pump({m_pending ? m_pending->attempt : 0u, {}});
         auto snapshot = m_requests->snapshot(*handle);
         if (!snapshot) {
             return std::unexpected(

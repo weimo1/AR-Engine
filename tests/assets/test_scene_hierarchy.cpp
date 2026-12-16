@@ -938,3 +938,32 @@ TEST_CASE(
     CHECK(session.input()->localLights.size() == kMaxLocalLights);
     CHECK(session.revision() == revAt64);
 }
+
+TEST_CASE(
+    "StaticSceneSession spawnMeshNode does not stale an in-flight requestOpen",
+    "[scene-hierarchy-and-migration]") {
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    ar::runtime::StaticSceneSession session(showroomDir / "assets", true);
+    REQUIRE(session.open(showroomDir / "scene.json").has_value());
+    const auto genBefore = session.sceneGeneration();
+
+    REQUIRE(session.requestOpen(showroomDir / "scene.json").has_value());
+    REQUIRE(session.hasPendingOpen());
+
+    // Spawning a mesh node calls SceneAssetLoader::loadSingleMesh(); its pump must not
+    // mark the in-flight requestOpen's subscriptions as Stale.
+    auto spawned = session.spawnMeshNode(
+        "pillar.gltf", "SpawnDuringPendingOpen", ar::scene::Transform{});
+    REQUIRE(spawned.has_value());
+    REQUIRE(session.hasPendingOpen());
+
+    bool opened = false;
+    for (int i = 0; i < 500 && !opened; ++i) {
+        auto polled = session.pollOpen();
+        REQUIRE(polled.has_value());
+        opened = *polled;
+    }
+    REQUIRE(opened);
+    CHECK_FALSE(session.hasPendingOpen());
+    CHECK(session.sceneGeneration() == genBefore + 1u);
+}
