@@ -1,0 +1,5 @@
+# clangd drops the MSVC language switch when inferring a command for a .h file.
+If:
+  PathMatch: (engine|editor|tests|shaders/shared|tools)/.*\.h
+CompileFlags:
+  Add: [/TP, "/std:c++latest", "/Zc:__cplusplus"]

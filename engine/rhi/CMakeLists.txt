@@ -34,7 +34,6 @@ set(_ar_rhi_sources
 )
 
 target_sources(ar_engine_lib PRIVATE ${_ar_rhi_sources})
-source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "rhi" FILES ${_ar_rhi_sources})
 
 set(_ar_rhi_defs
     VMA_STATIC_VULKAN_FUNCTIONS=0

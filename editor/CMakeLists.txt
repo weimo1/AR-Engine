@@ -14,6 +14,17 @@ ar_configure_shaders(
     FOLDER "App"
 )
 
+# Shader compilation stays manifest-driven. These items are only for browsing in VS.
+if(CMAKE_GENERATOR MATCHES "Visual Studio")
+    set(shader_root "${PROJECT_SOURCE_DIR}/shaders")
+    file(GLOB_RECURSE shader_files CONFIGURE_DEPENDS
+        "${shader_root}/*.vert" "${shader_root}/*.frag" "${shader_root}/*.comp"
+        "${shader_root}/*.glsl" "${shader_root}/*.h")
+    list(APPEND shader_files "${shader_root}/shaders.json")
+    target_sources(ar_engine_shaders PRIVATE ${shader_files})
+    source_group(TREE "${PROJECT_SOURCE_DIR}" FILES ${shader_files})
+endif()
+
 file(GENERATE OUTPUT "${editor_runtime_dir}/dev_shader_build.cmd"
     CONTENT "@echo off\r\n\"${Python3_EXECUTABLE}\" -B \"${PROJECT_SOURCE_DIR}/scripts/compile_shader.py\" --manifest \"${PROJECT_SOURCE_DIR}/shaders/shaders.json\" --shader-root \"${PROJECT_SOURCE_DIR}/shaders\" --output-dir \"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>\" --config \"$<CONFIG>\" --glslc \"${AR_GLSLC}\" --spirv-val \"${AR_SPIRV_VAL}\" --binding-limits \"${PROJECT_SOURCE_DIR}/engine/rhi/src/vulkan/binding/SetBindingLimits.h\" --reflector \"$<TARGET_FILE:ar_shader_reflect>\" --deploy-dir \"${editor_runtime_shader_dir}\"\r\n"
 )
@@ -162,6 +173,7 @@ add_executable(ar_engine
     ui/panels/ContentBrowserPanelAdapter.cpp
     ui/panels/ConsolePanel.cpp
 )
+ar_vs_source_tree(ar_engine "${CMAKE_CURRENT_SOURCE_DIR}")
 find_package(Stb REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(imguizmo CONFIG REQUIRED)

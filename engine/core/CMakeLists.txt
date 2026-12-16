@@ -16,7 +16,6 @@ set(_ar_core_sources
 )
 
 target_sources(ar_engine_lib PRIVATE ${_ar_core_sources})
-source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "core" FILES ${_ar_core_sources})
 
 target_include_directories(ar_engine_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set_source_files_properties(${_ar_core_sources}
@@ -63,4 +62,3 @@ set_source_files_properties("${_ar_build_info_source}"
     TARGET_DIRECTORY ar_engine_lib
     PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
-source_group("core/generated" FILES "${_ar_build_info_source}")

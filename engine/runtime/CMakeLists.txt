@@ -15,7 +15,6 @@ set(_ar_runtime_sources
 )
 
 target_sources(ar_engine_lib PRIVATE ${_ar_runtime_sources})
-source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "runtime" FILES ${_ar_runtime_sources})
 
 set(_ar_runtime_private_includes "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(AR_ENABLE_TEST_HOOKS)

@@ -1,0 +1,14 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "AR Engine: Refresh clangd",
+            "type": "process",
+            "command": "python",
+            "args": ["${workspaceFolder}/.vscode/clangd_db.py"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": [],
+            "presentation": { "reveal": "silent", "panel": "dedicated", "close": true }
+        }
+    ]
+}

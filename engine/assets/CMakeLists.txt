@@ -12,7 +12,6 @@ set(_ar_assets_sources
 )
 
 target_sources(ar_engine_lib PRIVATE ${_ar_assets_sources})
-source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "assets" FILES ${_ar_assets_sources})
 target_include_directories(ar_engine_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_include_directories(ar_engine_lib SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
 target_link_libraries(ar_engine_lib PRIVATE fastgltf::fastgltf)

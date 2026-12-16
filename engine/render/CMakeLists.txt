@@ -52,7 +52,6 @@ set(_ar_render_sources
 )
 
 target_sources(ar_engine_lib PRIVATE ${_ar_render_sources})
-source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "render" FILES ${_ar_render_sources})
 
 target_include_directories(ar_engine_lib
     PUBLIC

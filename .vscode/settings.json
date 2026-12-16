@@ -1,0 +1,14 @@
+{
+    "cmake.useCMakePresets": "always",
+    "cmake.postConfigureTask": "AR Engine: Refresh clangd",
+    "C_Cpp.intelliSenseEngine": "disabled",
+    "clangd.arguments": [
+        "--compile-commands-dir=${workspaceFolder}/.vscode",
+        "--background-index",
+        "--all-scopes-completion",
+        "--completion-style=detailed",
+        "--header-insertion=iwyu",
+        "--enable-config",
+        "-j=4"
+    ]
+}
