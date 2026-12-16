@@ -320,11 +320,14 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     m_impl->prevWantTextInput = !decision.pureViewportMode && uiWantTextInput;
     m_impl->prevMenuOpen = !decision.pureViewportMode && menuOpen;
 
-    if (inputSummary.escapePressed &&
-        (m_impl->activeGizmoDrag || m_impl->commands.hasActivePreview())) {
-        m_impl->activeGizmoDrag.reset();
-        m_impl->commands.requestCancelPreview();
-        actions.escapeConsumed = true;
+    if (inputSummary.escapePressed) {
+        if (m_impl->activeGizmoDrag || m_impl->commands.hasActivePreview()) {
+            m_impl->activeGizmoDrag.reset();
+            m_impl->commands.requestCancelPreview();
+            actions.escapeConsumed = true;
+        } else if (menuOpen || uiWantTextInput) {
+            actions.escapeConsumed = true;
+        }
     }
 
     if (decision.allowShortcuts && !decision.pureViewportMode && !actions.escapeConsumed) {

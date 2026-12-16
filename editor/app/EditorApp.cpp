@@ -319,7 +319,7 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
                 return std::unexpected(input.error());
             }
             if (input->escapePressed && !actions.escapeConsumed) {
-                return StepOutcome{StepDisposition::ExitRequested, std::nullopt};
+                editorShell->requestExit();
             }
             if (actions.desiredCursorMode != cursorMode) {
                 if (auto changed = session.setCursorMode(actions.desiredCursorMode); !changed) {

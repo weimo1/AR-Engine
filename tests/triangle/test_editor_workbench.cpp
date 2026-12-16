@@ -2639,6 +2639,21 @@ TEST_CASE(
         CHECK(shell.isSceneDirty());
         CHECK_FALSE(shell.tick(frame).requestExit);
     }
+    SECTION("escape while unsaved modal is open is consumed without re-arming exit") {
+        shell.markSceneDirty();
+        shell.requestExit();
+        CHECK_FALSE(shell.tick(frame).requestExit);
+        ar::app::EditorFrameInput escFrame = frame;
+        ar::platform::UiInputEvent escEvent{};
+        escEvent.kind = ar::platform::UiInputEvent::Kind::Key;
+        escEvent.key = ar::platform::KeyCode::Escape;
+        escEvent.pressed = true;
+        escFrame.windowInput.uiEvents.push_back(escEvent);
+        const auto escActions = shell.tick(escFrame);
+        CHECK(escActions.escapeConsumed);
+        CHECK_FALSE(escActions.requestExit);
+        CHECK(shell.isSceneDirty());
+    }
 }
 
 TEST_CASE("EditorShell command flush shares authoritative UI selection", "[editor-input-routing]") {
