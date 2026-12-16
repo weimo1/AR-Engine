@@ -13,7 +13,7 @@ std::expected<void, core::Error>
 GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedSamplerSlot) {
     if (!sharedSamplerSlot.has_value() && ctx.sharedSamplers() != nullptr &&
         ctx.sharedSamplers()->valid()) {
-        sharedSamplerSlot = ctx.sharedSamplers()->pointRepeat;
+        sharedSamplerSlot = ctx.sharedSamplers()->materialRepeat;
     }
     if (sharedSamplerSlot.has_value() && *sharedSamplerSlot == 0u) {
         return std::unexpected(
@@ -59,7 +59,7 @@ GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> share
         }
         m_samplerSlot = *sharedSamplerSlot;
     } else if (!m_sampler.valid()) {
-        const auto sampler = ctx.samplers().preset(rhi::SamplerPreset::PointRepeat);
+        const auto sampler = ctx.samplers().preset(rhi::SamplerPreset::LinearAnisoRepeat);
         auto registered = ctx.binding().registerSampler(sampler);
         if (!registered) {
             return std::unexpected(registered.error());

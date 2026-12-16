@@ -13,7 +13,7 @@ std::expected<void, core::Error>
 ShadowPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sharedSamplerSlot) {
     if (!sharedSamplerSlot.has_value() && context.sharedSamplers() != nullptr &&
         context.sharedSamplers()->valid()) {
-        sharedSamplerSlot = context.sharedSamplers()->pointRepeat;
+        sharedSamplerSlot = context.sharedSamplers()->materialRepeat;
     }
     if (sharedSamplerSlot.has_value() && *sharedSamplerSlot == 0u) {
         return std::unexpected(
@@ -74,7 +74,7 @@ ShadowPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sh
         }
         m_samplerSlot = *sharedSamplerSlot;
     } else if (!m_sampler.valid()) {
-        const auto sampler = context.samplers().preset(rhi::SamplerPreset::PointRepeat);
+        const auto sampler = context.samplers().preset(rhi::SamplerPreset::LinearAnisoRepeat);
         auto registered = context.binding().registerSampler(sampler);
         if (!registered) {
             return std::unexpected(registered.error());

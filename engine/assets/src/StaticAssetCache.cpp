@@ -98,10 +98,10 @@ std::span<const std::byte> elements(
     const fastgltf::Accessor& accessor,
     std::span<const std::byte> buffer,
     std::size_t elementSize,
-    std::size_t alignment) {
+    std::size_t alignment,
+    std::size_t limit = maxElements) {
     if (!accessor.bufferViewIndex || *accessor.bufferViewIndex >= asset.bufferViews.size() ||
-        accessor.normalized || accessor.sparse || accessor.count == 0 ||
-        accessor.count > maxElements) {
+        accessor.normalized || accessor.sparse || accessor.count == 0 || accessor.count > limit) {
         return {};
     }
     const auto& view = asset.bufferViews[*accessor.bufferViewIndex];
@@ -148,7 +148,8 @@ std::expected<void, AssetError> loadGeometry(
     constexpr std::size_t uvWidth = 2 * sizeof(float);
     const auto positionBytes = elements(asset, positions, buffer, positionWidth, sizeof(float));
     const auto uvBytes = elements(asset, uvs, buffer, uvWidth, sizeof(float));
-    const auto indexBytes = elements(asset, indices, buffer, indexWidth, indexWidth);
+    const auto indexBytes =
+        elements(asset, indices, buffer, indexWidth, indexWidth, 4 * maxElements);
     if (positionBytes.empty() || uvBytes.empty() || indexBytes.empty()) {
         return failure(AssetStage::Geometry, path, "accessor layout or buffer bounds are invalid");
     }

@@ -380,6 +380,25 @@ TEST_CASE(
         REQUIRE(pixels);
         CHECK(std::to_integer<int>((*pixels)[0]) == 240);
         CHECK((*pool)->textureUploadBytes() == 16);
+        {
+            auto mipPool = render::MaterialPool::create(*h.device, 2);
+            REQUIRE(mipPool);
+            auto mesh = triangle();
+            mesh->width = 17;
+            mesh->height = 9;
+            mesh->rgba.assign(17 * 9 * 4, 255);
+            mesh->material.metallicRoughness.reset();
+            auto textured = desc;
+            textured.source = mesh;
+            REQUIRE((*mipPool)->upsert(1, textured));
+            auto snapshot = (*mipPool)->snapshot();
+            REQUIRE(snapshot->images().size() == 1);
+            const auto info = h.device->images().info(snapshot->images().front());
+            REQUIRE(info);
+            CHECK(info->mipLevels == 5);
+            CHECK((*mipPool)->textureUploadBytes() == (17 * 9 + 8 * 4 + 4 * 2 + 2 + 1) * 4);
+            REQUIRE(h.device->queues().waitIdle());
+        }
         REQUIRE(h.device->queues().waitIdle());
         CHECK(update(0)->uploadedBytes == 0);
         auto oldBuffer = (*pool)->view(0)->buffer;

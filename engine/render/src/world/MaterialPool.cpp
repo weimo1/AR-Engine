@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <tuple>
+#include "core/Color.h"
 #include "RenderTestHooks.h"
 #include "assets/StaticAssetCache.h"
 #include "world/GpuRecordSlots.h"
@@ -25,6 +26,57 @@ void failNextMaterialSubmitForTesting() noexcept {
 } // namespace detail
 #endif
 namespace {
+// Generate color mips in linear light. Alpha is coverage, never sRGB encoded.
+// Integer interval boundaries include the last row/column of odd-sized textures.
+std::vector<std::uint8_t> colorMipChain(rhi::ImageDesc& desc, std::span<const std::uint8_t> base) {
+    static const auto decode = [] {
+        std::array<float, 256> values{};
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            values[i] = core::srgbChannelToLinear(static_cast<float>(i) / 255.F);
+        }
+        return values;
+    }();
+    std::vector<std::uint8_t> data;
+    data.reserve(base.size() * 3 / 2);
+    data.assign(base.begin(), base.end());
+    std::size_t offset = 0;
+    auto w = desc.width, h = desc.height;
+    while (w > 1 || h > 1) {
+        const auto nw = std::max(1u, w / 2), nh = std::max(1u, h / 2);
+        const auto next = data.size();
+        data.resize(next + std::size_t(nw) * nh * 4);
+        for (unsigned y = 0; y < nh; ++y) {
+            for (unsigned x = 0; x < nw; ++x) {
+                float rgb[3]{};
+                unsigned alpha = 0, count = 0;
+                for (auto j = y * h / nh; j < (y + 1) * h / nh; ++j) {
+                    for (auto i = x * w / nw; i < (x + 1) * w / nw; ++i) {
+                        const auto src = offset + (j * w + i) * 4;
+                        const auto a = data[src + 3];
+                        alpha += a;
+                        ++count;
+                        for (unsigned c = 0; c < 3; ++c) {
+                            rgb[c] += decode[data[src + c]];
+                        }
+                    }
+                }
+                const auto dst = next + (y * nw + x) * 4;
+                for (unsigned c = 0; c < 3; ++c) {
+                    data[dst + c] = static_cast<std::uint8_t>(
+                        core::linearChannelToSrgb(rgb[c] / static_cast<float>(count)) * 255.F +
+                        0.5F);
+                }
+                data[dst + 3] = static_cast<std::uint8_t>((alpha + count / 2) / count);
+            }
+        }
+        offset = next;
+        w = nw;
+        h = nh;
+        ++desc.mipLevels;
+    }
+    return data;
+}
+
 struct TextureVersion {
     std::shared_ptr<detail::GpuImage> image;
     std::shared_ptr<const assets::StaticMesh> source;
@@ -259,7 +311,13 @@ MaterialPool::upsert(std::uint64_t id, const StaticDrawMaterial& material) {
             desc.format = role == 0 || role == 3 ? rhi::Format::Rgba8Srgb : rhi::Format::Rgba8Unorm;
             desc.usage = rhi::ImageUsage::Sampled | rhi::ImageUsage::TransferDst |
                          rhi::ImageUsage::TransferSrc;
-            auto image = batch.stageImage(desc, std::as_bytes(bytes), 4, true);
+            // Keep tiny point-sampled lookup textures unchanged.
+            std::vector<std::uint8_t> chain;
+            if (format == rhi::Format::Rgba8Srgb && std::max(width, height) >= 16u) {
+                chain = colorMipChain(desc, bytes);
+            }
+            const auto upload = chain.empty() ? bytes : std::span<const std::uint8_t>(chain);
+            auto image = batch.stageImage(desc, std::as_bytes(upload), 4, true);
             if (!image) {
                 return std::unexpected(image.error());
             }
@@ -268,7 +326,7 @@ MaterialPool::upsert(std::uint64_t id, const StaticDrawMaterial& material) {
             texture->source = material.source;
             texture->pixels = bytes;
             p.contentCache.emplace(contentKey, texture);
-            newBytes += bytes.size();
+            newBytes += upload.size();
         }
         weak = texture;
         slots[role] = texture->image->binding.shaderIndex;

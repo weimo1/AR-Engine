@@ -24,7 +24,7 @@ void main() {
     vec3 emissive=vec3(0.0);
     float ao=1.0;
     uint flags = material.flagsAndMeta.x;
-    vec4 mrTex = arSample2D(material.textureSlots0.y, pc.params.samplerSlot, sampleUv);
+    vec4 mrTex = arSampleMaterialTexture(material.textureSlots0.y, pc.params.samplerSlot, sampleUv);
     vec2 dataFactor = material.metallicRoughnessAoCutoff.xy;
 
     if ((flags & 8u) != 0u && !gl_FrontFacing) {
@@ -36,7 +36,7 @@ void main() {
         if (tangentLenSq > 1e-8) {
             tangent *= inversesqrt(tangentLenSq);
             vec3 bitangent = cross(shadingNormal, tangent) * viewTangentAndSign.w;
-            vec3 mapNormal = arSample2D(material.textureSlots0.z, pc.params.samplerSlot, sampleUv).xyz * 2.0 - 1.0;
+            vec3 mapNormal = arSampleMaterialTexture(material.textureSlots0.z, pc.params.samplerSlot, sampleUv).xyz * 2.0 - 1.0;
             mapNormal.xy *= material.emissiveFactorAndNormalScale.w;
             float mapLenSq = dot(mapNormal, mapNormal);
             if (mapLenSq > 1e-8) {
@@ -48,10 +48,10 @@ void main() {
 
     emissive = material.emissiveFactorAndNormalScale.xyz;
     if ((flags & 2u) != 0u) {
-        emissive *= arSample2D(material.textureSlots0.w, pc.params.samplerSlot, sampleUv).rgb;
+        emissive *= arSampleMaterialTexture(material.textureSlots0.w, pc.params.samplerSlot, sampleUv).rgb;
     }
     if ((flags & 4u) != 0u) {
-        float occ = arSample2D(material.textureSlots1.x, pc.params.samplerSlot, sampleUv).r;
+        float occ = arSampleMaterialTexture(material.textureSlots1.x, pc.params.samplerSlot, sampleUv).r;
         ao = mix(1.0, occ, clamp(material.metallicRoughnessAoCutoff.z, 0.0, 1.0));
     }
     vec2 materialOut = mrTex.bg * dataFactor;

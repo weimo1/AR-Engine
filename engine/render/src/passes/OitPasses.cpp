@@ -53,7 +53,7 @@ std::expected<void, core::Error> OitAccumulationPass::prepare(
     if (!sharedSamplerSlots.has_value() && ctx.sharedSamplers() != nullptr &&
         ctx.sharedSamplers()->valid()) {
         sharedSamplerSlots = std::array<std::uint32_t, 3>{
-            ctx.sharedSamplers()->pointRepeat,
+            ctx.sharedSamplers()->materialRepeat,
             ctx.sharedSamplers()->linearMipClamp,
             ctx.sharedSamplers()->shadowComparison};
     }
@@ -160,7 +160,7 @@ std::expected<void, core::Error> OitAccumulationPass::prepare(
             return std::unexpected(comparison.error());
         }
         const std::array handles{
-            ctx.samplers().preset(rhi::SamplerPreset::PointRepeat),
+            ctx.samplers().preset(rhi::SamplerPreset::LinearAnisoRepeat),
             ctx.samplers().preset(rhi::SamplerPreset::LinearMipClamp),
             *comparison};
         struct Registration {

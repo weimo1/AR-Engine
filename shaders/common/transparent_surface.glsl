@@ -68,7 +68,7 @@ ArTransparentSurface arEvaluateTransparentSurface(
             tangent *= inversesqrt(tangentLenSq);
             vec3 bitangent = cross(shadingNormal, tangent) * worldTangentAndSign.w;
             vec3 mapNormal =
-                arSample2D(material.textureSlots0.z, params.materialSampler, sampleUv).xyz * 2.0 -
+                arSampleMaterialTexture(material.textureSlots0.z, params.materialSampler, sampleUv).xyz * 2.0 -
                 1.0;
             mapNormal.xy *= material.emissiveFactorAndNormalScale.w;
             float mapLenSq = dot(mapNormal, mapNormal);
@@ -80,16 +80,16 @@ ArTransparentSurface arEvaluateTransparentSurface(
         }
     }
 
-    vec4 mrTex = arSample2D(material.textureSlots0.y, params.materialSampler, sampleUv);
+    vec4 mrTex = arSampleMaterialTexture(material.textureSlots0.y, params.materialSampler, sampleUv);
     vec2 materialMr = mrTex.bg * material.metallicRoughnessAoCutoff.xy;
 
     vec3 emissive = material.emissiveFactorAndNormalScale.xyz;
     if ((flags & 2u) != 0u) {
-        emissive *= arSample2D(material.textureSlots0.w, params.materialSampler, sampleUv).rgb;
+        emissive *= arSampleMaterialTexture(material.textureSlots0.w, params.materialSampler, sampleUv).rgb;
     }
     float ao = 1.0;
     if ((flags & 4u) != 0u) {
-        float occ = arSample2D(material.textureSlots1.x, params.materialSampler, sampleUv).r;
+        float occ = arSampleMaterialTexture(material.textureSlots1.x, params.materialSampler, sampleUv).r;
         ao = mix(1.0, occ, clamp(material.metallicRoughnessAoCutoff.z, 0.0, 1.0));
     }
 

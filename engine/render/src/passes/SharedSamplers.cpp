@@ -40,11 +40,12 @@ std::expected<void, core::Error> SharedSamplers::prepare(PassPrepareContext& ctx
         return std::unexpected(comparison.error());
     }
 
-    const std::array<rhi::SamplerHandle, 4> handles{
+    const std::array<rhi::SamplerHandle, 5> handles{
         ctx.samplers().preset(rhi::SamplerPreset::PointRepeat),
         ctx.samplers().preset(rhi::SamplerPreset::LinearClamp),
         ctx.samplers().preset(rhi::SamplerPreset::LinearMipClamp),
-        *comparison};
+        *comparison,
+        ctx.samplers().preset(rhi::SamplerPreset::LinearAnisoRepeat)};
 
     SharedSamplers staged{};
     struct RollbackGuard {
@@ -79,12 +80,16 @@ std::expected<void, core::Error> SharedSamplers::prepare(PassPrepareContext& ctx
         } else if (i == 2u) {
             staged.m_linearMipClamp = reg->handle;
             staged.m_slots.linearMipClamp = reg->shaderIndex;
-        } else {
+        } else if (i == 3u) {
             staged.m_shadowComparison = reg->handle;
             staged.m_slots.shadowComparison = reg->shaderIndex;
+        } else {
+            staged.m_materialRepeat = reg->handle;
+            staged.m_slots.materialRepeat = reg->shaderIndex;
         }
     }
     guard.committed = true;
+    m_materialRepeat = staged.m_materialRepeat;
     m_pointRepeat = staged.m_pointRepeat;
     m_linearClamp = staged.m_linearClamp;
     m_linearMipClamp = staged.m_linearMipClamp;
@@ -103,6 +108,7 @@ void SharedSamplers::release(rhi::BindingSystem& binding) noexcept {
             handle = {};
         }
     };
+    drop(m_materialRepeat);
     drop(m_shadowComparison);
     drop(m_linearMipClamp);
     drop(m_linearClamp);

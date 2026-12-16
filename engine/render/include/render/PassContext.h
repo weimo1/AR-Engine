@@ -39,10 +39,11 @@ struct SharedSamplerSlots {
     std::uint32_t linearMipClamp = 0u;
     std::uint32_t shadowComparison = 0u;
     std::uint64_t bindingEpoch = 0u;
+    std::uint32_t materialRepeat = 0u;
 
     [[nodiscard]] constexpr bool valid() const noexcept {
         return pointRepeat != 0u && linearClamp != 0u && linearMipClamp != 0u &&
-               shadowComparison != 0u;
+               shadowComparison != 0u && materialRepeat != 0u;
     }
 };
 
@@ -72,6 +73,7 @@ private:
     rhi::BindlessHandle m_linearClamp{};
     rhi::BindlessHandle m_linearMipClamp{};
     rhi::BindlessHandle m_shadowComparison{};
+    rhi::BindlessHandle m_materialRepeat{};
     SharedSamplerSlots m_slots{};
 };
 

@@ -3840,12 +3840,12 @@ TEST_CASE(
     REQUIRE(created);
     auto renderer = std::move(*created);
 
-    // Preparing 3 distinct output formats must register only the 4 shared Bindless samplers once.
+    // Preparing 3 distinct output formats must register the five shared samplers (including material anisotropy) once.
     REQUIRE(renderer->prepareOutput(rhi::Format::Rgba8Unorm));
-    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::Sampler) == baselineSamplers + 4u);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::Sampler) == baselineSamplers + 5u);
     REQUIRE(renderer->prepareOutput(rhi::Format::Rgba8Srgb));
     REQUIRE(renderer->prepareOutput(rhi::Format::Bgra8Srgb));
-    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::Sampler) == baselineSamplers + 4u);
+    CHECK(dev.binding().activeSlotCount(rhi::BindlessKind::Sampler) == baselineSamplers + 5u);
 
     auto makeImage = [&](rhi::Format fmt, rhi::ImageUsage usage) {
         rhi::ImageDesc d{};
