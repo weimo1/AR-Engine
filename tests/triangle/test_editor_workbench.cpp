@@ -195,10 +195,6 @@ public:
         return commandResult(s.updateNodeTransform(r));
     }
     std::expected<void, ar::core::Error>
-    setNodeTransform(std::uint64_t id, const ar::scene::Transform& t) override {
-        return commandResult(s.setNodeTransform(id, t));
-    }
-    std::expected<void, ar::core::Error>
     setNodeVisibility(std::uint64_t id, bool v, bool c) override {
         return commandResult(s.setNodeVisibility(id, v, c));
     }
@@ -1811,11 +1807,27 @@ TEST_CASE(
         ar::app::PreviewTransaction preview{};
         preview.key = "transform";
         preview.sceneGeneration = session.sceneGeneration();
-        preview.applyLatest = [&, target = *local](ar::app::CommandEnv& e) {
-            return e.backend.setNodeTransform(20, target);
+        preview.applyLatest =
+            [&, target = *local](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+            auto r = e.backend.updateNodeTransform(
+                {session.sceneGeneration(), 20u, target.position, target.rotation, target.scale});
+            if (!r) {
+                return std::unexpected(r.error());
+            }
+            return {};
         };
-        preview.revertToInitial = [&](ar::app::CommandEnv& e) {
-            return e.backend.setNodeTransform(20, startLocal);
+        preview.revertToInitial =
+            [&](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+            auto r = e.backend.updateNodeTransform(
+                {session.sceneGeneration(),
+                 20u,
+                 startLocal.position,
+                 startLocal.rotation,
+                 startLocal.scale});
+            if (!r) {
+                return std::unexpected(r.error());
+            }
+            return {};
         };
         preview.buildCommitCommand = [&, target = *local] {
             return std::make_unique<ar::app::TransformEditCmd>(
@@ -1843,11 +1855,21 @@ TEST_CASE(
     ar::app::PreviewTransaction preview{};
     preview.key = "scale";
     preview.sceneGeneration = session.sceneGeneration();
-    preview.applyLatest = [&](ar::app::CommandEnv& e) {
-        return e.backend.setNodeTransform(20, *scaled);
+    preview.applyLatest = [&](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+        auto r = e.backend.updateNodeTransform(
+            {session.sceneGeneration(), 20u, scaled->position, scaled->rotation, scaled->scale});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return {};
     };
-    preview.revertToInitial = [&](ar::app::CommandEnv& e) {
-        return e.backend.setNodeTransform(20, {moved.position, moved.rotation, moved.scale});
+    preview.revertToInitial = [&](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+        auto r = e.backend.updateNodeTransform(
+            {session.sceneGeneration(), 20u, moved.position, moved.rotation, moved.scale});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return {};
     };
     history.updatePreview(std::move(preview));
     flush();

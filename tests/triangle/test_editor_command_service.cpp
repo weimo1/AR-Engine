@@ -110,23 +110,6 @@ public:
     }
 
     std::expected<void, ar::core::Error>
-    setNodeTransform(std::uint64_t objectId, const ar::scene::Transform& transform) override {
-        auto it = nodes.find(objectId);
-        if (it == nodes.end()) {
-            return std::unexpected(
-                ar::core::Error{
-                    ar::core::ErrorCategory::InvalidArguments,
-                    ar::core::ErrorStage::Validation,
-                    "missing node",
-                    std::nullopt});
-        }
-        it->second.position = transform.position;
-        it->second.rotation = transform.rotation;
-        it->second.scale = transform.scale;
-        return {};
-    }
-
-    std::expected<void, ar::core::Error>
     setNodeVisibility(std::uint64_t objectId, bool visible, bool castShadows) override {
         auto it = nodes.find(objectId);
         if (it == nodes.end()) {
@@ -352,10 +335,20 @@ TEST_CASE(
             tx.key = "drag_10";
             tx.sceneGeneration = 1u;
             tx.applyLatest = [target](CommandEnv& e) -> std::expected<void, ar::core::Error> {
-                return e.backend.setNodeTransform(10u, target);
+                auto r = e.backend.updateNodeTransform(
+                    {1u, 10u, target.position, target.rotation, target.scale});
+                if (!r) {
+                    return std::unexpected(r.error());
+                }
+                return {};
             };
             tx.revertToInitial = [initial](CommandEnv& e) -> std::expected<void, ar::core::Error> {
-                return e.backend.setNodeTransform(10u, initial);
+                auto r = e.backend.updateNodeTransform(
+                    {1u, 10u, initial.position, initial.rotation, initial.scale});
+                if (!r) {
+                    return std::unexpected(r.error());
+                }
+                return {};
             };
             tx.buildCommitCommand = [initial, target]() {
                 return std::make_unique<TransformEditCmd>(1u, 10u, initial, target);
@@ -682,11 +675,22 @@ TEST_CASE(
         ar::scene::Transform before{};
         auto after = before;
         after.position[0] = x;
-        tx.applyLatest = [id, after](ar::app::CommandEnv& e) {
-            return e.backend.setNodeTransform(id, after);
+        tx.applyLatest = [id, after](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+            auto r = e.backend.updateNodeTransform(
+                {1u, id, after.position, after.rotation, after.scale});
+            if (!r) {
+                return std::unexpected(r.error());
+            }
+            return {};
         };
-        tx.revertToInitial = [id, before](ar::app::CommandEnv& e) {
-            return e.backend.setNodeTransform(id, before);
+        tx.revertToInitial =
+            [id, before](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+            auto r = e.backend.updateNodeTransform(
+                {1u, id, before.position, before.rotation, before.scale});
+            if (!r) {
+                return std::unexpected(r.error());
+            }
+            return {};
         };
         tx.buildCommitCommand = [id, before, after] {
             return std::make_unique<ar::app::TransformEditCmd>(1, id, before, after);
@@ -723,13 +727,22 @@ TEST_CASE(
     ar::app::PreviewTransaction preview{};
     preview.key = "null-builder";
     preview.sceneGeneration = 1;
-    preview.applyLatest = [](ar::app::CommandEnv& e) {
+    preview.applyLatest = [](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
         ar::scene::Transform t{};
         t.position[0] = 1;
-        return e.backend.setNodeTransform(10, t);
+        auto r = e.backend.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return {};
     };
-    preview.revertToInitial = [](ar::app::CommandEnv& e) {
-        return e.backend.setNodeTransform(10, {});
+    preview.revertToInitial = [](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+        ar::scene::Transform t{};
+        auto r = e.backend.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return {};
     };
     preview.buildCommitCommand = []() -> std::unique_ptr<ar::app::IEditorCommand> { return {}; };
     commands.updatePreview(std::move(preview));
@@ -767,13 +780,22 @@ TEST_CASE(
     ar::app::PreviewTransaction preview{};
     preview.key = "close";
     preview.sceneGeneration = 1;
-    preview.applyLatest = [](ar::app::CommandEnv& e) {
+    preview.applyLatest = [](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
         ar::scene::Transform t{};
         t.position[0] = 1;
-        return e.backend.setNodeTransform(10, t);
+        auto r = e.backend.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return {};
     };
-    preview.revertToInitial = [](ar::app::CommandEnv& e) {
-        return e.backend.setNodeTransform(10, {});
+    preview.revertToInitial = [](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+        ar::scene::Transform t{};
+        auto r = e.backend.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return {};
     };
     commands.updatePreview(std::move(preview));
     REQUIRE_FALSE(commands.flush(env).anyFailed);

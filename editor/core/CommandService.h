@@ -46,8 +46,6 @@ public:
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
     updateNodeTransform(const runtime::TransformEditRequest& request) = 0;
     [[nodiscard]] virtual std::expected<void, core::Error>
-    setNodeTransform(std::uint64_t objectId, const scene::Transform& transform) = 0;
-    [[nodiscard]] virtual std::expected<void, core::Error>
     setNodeVisibility(std::uint64_t objectId, bool visible, bool castShadows) = 0;
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
     renameNode(std::uint64_t objectId, std::string_view name) = 0;
@@ -93,8 +91,6 @@ public:
     updateNodeLight(const runtime::LightEditRequest& request) override;
     [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error>
     updateNodeTransform(const runtime::TransformEditRequest& request) override;
-    [[nodiscard]] std::expected<void, core::Error>
-    setNodeTransform(std::uint64_t objectId, const scene::Transform& transform) override;
     [[nodiscard]] std::expected<void, core::Error>
     setNodeVisibility(std::uint64_t objectId, bool visible, bool castShadows) override;
     [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error>

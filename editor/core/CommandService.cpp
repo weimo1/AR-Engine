@@ -39,11 +39,6 @@ RuntimeCommandBackend::updateNodeTransform(const runtime::TransformEditRequest& 
 }
 
 std::expected<void, core::Error>
-RuntimeCommandBackend::setNodeTransform(std::uint64_t objectId, const scene::Transform& transform) {
-    return m_session.setNodeTransform(objectId, transform);
-}
-
-std::expected<void, core::Error>
 RuntimeCommandBackend::setNodeVisibility(std::uint64_t objectId, bool visible, bool castShadows) {
     return m_session.setNodeVisibility(objectId, visible, castShadows);
 }
