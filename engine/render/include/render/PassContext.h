@@ -14,13 +14,16 @@
 #include "rhi/Buffer.h"
 #include "rhi/Capabilities.h"
 #include "rhi/CommandContext.h"
-#include "rhi/Device.h"
 #include "rhi/Handles.h"
 #include "rhi/Image.h"
 #include "rhi/Pipeline.h"
 #include "rhi/Sampler.h"
 #include "rhi/Shader.h"
 #include "rhi/Types.h"
+
+namespace ar::rhi {
+class Device;
+} // namespace ar::rhi
 
 namespace ar::render {
 
@@ -81,35 +84,17 @@ public:
         return m_sharedSamplers;
     }
 
-    [[nodiscard]] const rhi::DeviceCaps& caps() const noexcept {
-        return m_device->caps();
-    }
-    [[nodiscard]] rhi::FormatFeatures formatFeatures(rhi::Format format) const noexcept {
-        return m_device->formatFeatures(format);
-    }
+    [[nodiscard]] const rhi::DeviceCaps& caps() const noexcept;
+    [[nodiscard]] rhi::FormatFeatures formatFeatures(rhi::Format format) const noexcept;
     [[nodiscard]] std::expected<rhi::ImageFormatSupport, core::Error>
-    queryImageFormatSupport(const rhi::ImageFormatQuery& query) const {
-        return m_device->queryImageFormatSupport(query);
-    }
+    queryImageFormatSupport(const rhi::ImageFormatQuery& query) const;
 
-    [[nodiscard]] rhi::ShaderLibrary& shaders() noexcept {
-        return m_device->shaders();
-    }
-    [[nodiscard]] rhi::PipelineCache& pipelines() noexcept {
-        return m_device->pipelines();
-    }
-    [[nodiscard]] rhi::SamplerLibrary& samplers() noexcept {
-        return m_device->samplers();
-    }
-    [[nodiscard]] rhi::BindingSystem& binding() noexcept {
-        return m_device->binding();
-    }
-    [[nodiscard]] const rhi::BufferStore& buffers() const noexcept {
-        return m_device->buffers();
-    }
-    [[nodiscard]] const rhi::ImageStore& images() const noexcept {
-        return m_device->images();
-    }
+    [[nodiscard]] rhi::ShaderLibrary& shaders() noexcept;
+    [[nodiscard]] rhi::PipelineCache& pipelines() noexcept;
+    [[nodiscard]] rhi::SamplerLibrary& samplers() noexcept;
+    [[nodiscard]] rhi::BindingSystem& binding() noexcept;
+    [[nodiscard]] const rhi::BufferStore& buffers() const noexcept;
+    [[nodiscard]] const rhi::ImageStore& images() const noexcept;
 
 private:
     rhi::Device* m_device = nullptr;

@@ -3,6 +3,8 @@
 #include <array>
 #include <atomic>
 
+#include "rhi/Device.h"
+
 namespace ar::render {
 namespace {
 
@@ -17,6 +19,43 @@ std::atomic<std::uint64_t> g_nextSharedSamplerEpoch{1u};
 }
 
 } // namespace
+
+const rhi::DeviceCaps& PassPrepareContext::caps() const noexcept {
+    return m_device->caps();
+}
+
+rhi::FormatFeatures PassPrepareContext::formatFeatures(rhi::Format format) const noexcept {
+    return m_device->formatFeatures(format);
+}
+
+std::expected<rhi::ImageFormatSupport, core::Error>
+PassPrepareContext::queryImageFormatSupport(const rhi::ImageFormatQuery& query) const {
+    return m_device->queryImageFormatSupport(query);
+}
+
+rhi::ShaderLibrary& PassPrepareContext::shaders() noexcept {
+    return m_device->shaders();
+}
+
+rhi::PipelineCache& PassPrepareContext::pipelines() noexcept {
+    return m_device->pipelines();
+}
+
+rhi::SamplerLibrary& PassPrepareContext::samplers() noexcept {
+    return m_device->samplers();
+}
+
+rhi::BindingSystem& PassPrepareContext::binding() noexcept {
+    return m_device->binding();
+}
+
+const rhi::BufferStore& PassPrepareContext::buffers() const noexcept {
+    return m_device->buffers();
+}
+
+const rhi::ImageStore& PassPrepareContext::images() const noexcept {
+    return m_device->images();
+}
 
 std::expected<void, core::Error> SharedSamplers::prepare(PassPrepareContext& ctx) {
     if (m_slots.valid()) {

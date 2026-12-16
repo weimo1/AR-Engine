@@ -21,6 +21,10 @@ std::expected<void, core::Error> GpuCullPass::prepare(PassPrepareContext& ctx) {
     return {};
 }
 
+void GpuCullPass::release() noexcept {
+    m_pipeline = {};
+}
+
 GpuCullOutputs GpuCullPass::addToGraph(RenderGraph& graph, const GpuCullInputs& inputs) const {
     const auto commands = graph.createBuffer(
         "CullCommands", RgBufferDesc{(std::max)(20ull, 20ull * inputs.capacity)});

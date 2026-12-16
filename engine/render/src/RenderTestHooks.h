@@ -33,6 +33,12 @@ void failNextRendererCloseWaitForTesting() noexcept;
 // fallback.
 void forceNextOitUnsupportedForTesting(const char* reason) noexcept;
 
+// Forces the named step inside RenderPipeline::prepareCore() / prepare() to fail (one-shot),
+// verifying short-circuit preparation, reverse rollback, and non-pollution of prior output formats.
+// Supported step names: "Cull", "Shadow", "GBuffer", "Lighting", "Skybox", "TransparentForward",
+// "ShaderLab", "Gtao", "Bloom", "OitAccum", "OitComposite", "Display", "Fxaa", "Overlay".
+void failNextPipelinePrepareStepForTesting(const char* stepName) noexcept;
+
 } // namespace ar::render::detail
 
 #endif

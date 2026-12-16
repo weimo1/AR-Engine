@@ -1,0 +1,115 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <type_traits>
+
+#include "render/DirectionalShadow.h"
+#include "render/FrameBlackboard.h"
+#include "render/OverlayData.h"
+#include "render/RenderGraphTypes.h"
+#include "render/View.h"
+
+namespace ar::render {
+
+// Matches the standard 20-byte indexed-indirect command layout.
+struct SceneDrawCommand {
+    std::uint32_t indexCount = 0u;
+    std::uint32_t instanceCount = 1u;
+    std::uint32_t firstIndex = 0u;
+    std::int32_t vertexOffset = 0;
+    std::uint32_t firstInstance = 0u;
+};
+static_assert(sizeof(SceneDrawCommand) == 20u);
+template <> struct IsFrameCopyable<SceneDrawCommand> : std::true_type {};
+
+enum class TransparentPipelineKind : std::uint8_t {
+    SingleSidedCcw = 0u,
+    SingleSidedCw = 1u,
+    DoubleSided = 2u,
+};
+
+struct TransparentDraw {
+    SceneDrawCommand command{};
+    std::uint64_t objectId = 0u;
+    float viewDepth = 0.F;
+    TransparentPipelineKind pipeline = TransparentPipelineKind::SingleSidedCcw;
+};
+template <> struct IsFrameCopyable<TransparentDraw> : std::true_type {};
+
+struct GpuCullOutputs {
+    RgBuffer commands{};
+    RgBuffer counts{}; // visibleCount, emittedCommandCount
+};
+
+// CPU packing validates each index + vertexOffset and each InstanceGpu::materialIndex.
+// Counts describe the valid prefixes of the supplied buffers; bufferSize guards their extents.
+struct SceneGeometryInputs {
+    RgBuffer vertices{};
+    RgBuffer indices{};
+    RgBuffer instances{};
+    RgBuffer materials{};
+    RgBuffer frame{};
+    RgBindlessGroup materialTextures{};
+    std::uint32_t vertexCount = 0u;
+    std::uint32_t indexCount = 0u;
+    std::uint32_t instanceCount = 0u;
+    std::uint32_t materialCount = 0u;
+    // Synchronously frozen into RenderGraph frame arena during addToGraph(); callers may mutate or
+    // destroy their backing container immediately after addToGraph() returns.
+    std::span<const SceneDrawCommand> directDraws{};
+    // When set, consumes emitted count at byte offset 4 (or batches drawIndexedIndirect when
+    // indirectDrawCount exceeds maxDrawIndirectCount). Capacity is the command buffer limit.
+    std::optional<GpuCullOutputs> indirect{};
+    std::uint32_t capacity = 0u;
+    // Optional CPU-known draw count for CPU-culled indirect command buffers.
+    std::optional<std::uint32_t> indirectDrawCount{};
+};
+
+// Complete sampled IBL textures. LightGpu.envParams.z must fit the specular mip range.
+struct LightingEnvironmentInputs {
+    RgTexture irradiance{}, specular{}, brdf{};
+    float rotationRadians = 0.F;
+};
+
+struct OverlayPassInputs {
+    RgBuffer vertexBuffer{};
+    RgBuffer indexBuffer{};
+    std::span<const OverlayTextureBinding> textures;
+    OverlayDrawData drawData{};
+};
+
+struct RenderPipelineInputs {
+    SceneGeometryInputs geometry{};
+    RgBuffer light{};
+    RgBuffer localLights{};
+    std::uint32_t localLightCount = 0u;
+    std::optional<SceneGeometryInputs> shadowCasters{};
+    std::optional<SceneGeometryInputs> shadowMaskCasters{};
+    std::optional<SceneGeometryInputs> transparentGeometry{};
+    std::span<const TransparentDraw> transparentDraws{};
+    RgBuffer shadowFrame{};
+    DirectionalShadowView shadowView{};
+    std::optional<LightingEnvironmentInputs> environment{};
+    std::optional<RgTexture> skybox{};
+    float environmentIntensity = 1.F;
+    float environmentRotation = 0.F;
+    std::optional<OverlayPassInputs> overlay{};
+};
+
+struct RenderPipelineOutputs {
+    GBufferOutputs gbuffer{};
+    RgTexture shadow{}, hdr{}, color{};
+    std::optional<GpuCullOutputs> visible{};
+    std::optional<GpuCullOutputs> shadowVisible{};
+    std::optional<GpuCullOutputs> shadowMaskVisible{};
+    std::uint32_t transparentInstanceCount = 0u;
+    std::uint32_t transparentDrawCount = 0u;
+    TransparencyMode usedTransparencyMode = TransparencyMode::SortedAlpha;
+    bool ranTransparentPass = false;
+    bool ranOitPass = false;
+    bool gpuCulled = false;
+};
+
+} // namespace ar::render

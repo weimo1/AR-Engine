@@ -25,6 +25,7 @@
 #include "render/StaticSceneDrawData.h"
 #include "render/ScenePasses.h"
 #include "render/MipChainPass.h"
+#include "render/RenderPasses.h"
 #include "render/RenderPipeline.h"
 #include "render/Renderer.h"
 #include "render/RenderWorld.h"
@@ -7564,3 +7565,45 @@ TEST_CASE(
     graphA.addDependency(pW1, pR1);
     CHECK_FALSE(graphA.compile().has_value());
 }
+
+#ifdef AR_ENABLE_TEST_HOOKS
+TEST_CASE(
+    "RenderPipeline short-circuits prepare, rolls back on failure, and preserves prior formats",
+    "[render-graph-gpu-exec-and-rollback]") {
+    auto harness = RgGpuHarness::open(
+        "rg-pipeline-prepare-rollback", rhi::BindingBackendPreference::Auto);
+    auto& device = *harness.device;
+    REQUIRE(device.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+    render::PassPrepareContext ctx(device);
+    render::RenderPipeline pipeline;
+
+    // 1. Mid-core failure short-circuits and rolls back cleanly; subsequent retry succeeds.
+    render::detail::failNextPipelinePrepareStepForTesting("Lighting");
+    auto failedCore = pipeline.prepare(ctx, rhi::Format::Rgba8Unorm);
+    CHECK_FALSE(failedCore.has_value());
+    CHECK_FALSE(pipeline.isOutputPrepared(rhi::Format::Rgba8Unorm));
+
+    // 2. OIT composite failure degrades OIT cleanly while allowing core + first output format.
+    render::detail::failNextPipelinePrepareStepForTesting("OitComposite");
+    REQUIRE(pipeline.prepare(ctx, rhi::Format::Rgba8Unorm).has_value());
+    CHECK(pipeline.isOutputPrepared(rhi::Format::Rgba8Unorm));
+    CHECK_FALSE(pipeline.oitSupport().supported);
+
+    // 3. Failure while preparing a second output format does not pollute the first format.
+    render::detail::failNextPipelinePrepareStepForTesting("Fxaa");
+    auto failedSecond = pipeline.prepare(ctx, rhi::Format::Bgra8Unorm);
+    CHECK_FALSE(failedSecond.has_value());
+    CHECK(pipeline.isOutputPrepared(rhi::Format::Rgba8Unorm));
+    CHECK_FALSE(pipeline.isOutputPrepared(rhi::Format::Bgra8Unorm));
+
+    // 4. Retry second format succeeds and full release clears all formats.
+    REQUIRE(pipeline.prepare(ctx, rhi::Format::Bgra8Unorm).has_value());
+    CHECK(pipeline.isOutputPrepared(rhi::Format::Bgra8Unorm));
+
+    pipeline.release(device.binding());
+    CHECK_FALSE(pipeline.isOutputPrepared(rhi::Format::Rgba8Unorm));
+    CHECK_FALSE(pipeline.isOutputPrepared(rhi::Format::Bgra8Unorm));
+    harness.closeAndVerifyClean();
+}
+#endif

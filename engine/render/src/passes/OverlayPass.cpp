@@ -36,6 +36,7 @@ std::expected<void, core::Error> OverlayPass::prepare(
                 "OverlayPass shared sampler slot must be non-zero"});
     }
 
+    bool acquiredOwnedSampler = false;
     if (sharedLinearSamplerSlot.has_value()) {
         if (m_linearSamplerBinding.valid()) {
             ctx.binding().unregister(m_linearSamplerBinding);
@@ -58,7 +59,16 @@ std::expected<void, core::Error> OverlayPass::prepare(
         }
         m_linearSamplerBinding = reg->handle;
         m_linearSamplerSlot = reg->shaderIndex;
+        acquiredOwnedSampler = true;
     }
+
+    const auto rollbackOwnedSampler = [&]() noexcept {
+        if (acquiredOwnedSampler && m_linearSamplerBinding.valid()) {
+            ctx.binding().unregister(m_linearSamplerBinding);
+            m_linearSamplerBinding = {};
+            m_linearSamplerSlot = 0u;
+        }
+    };
 
     if (m_pipeline.valid() && m_preparedFormat == outputFormat) {
         return {};
@@ -66,10 +76,12 @@ std::expected<void, core::Error> OverlayPass::prepare(
 
     auto vert = ctx.shaders().getOrLoad(core::NameId::fromLiteral("render_overlay.vert"));
     if (!vert) {
+        rollbackOwnedSampler();
         return std::unexpected(std::move(vert.error()));
     }
     auto frag = ctx.shaders().getOrLoad(core::NameId::fromLiteral("render_overlay.frag"));
     if (!frag) {
+        rollbackOwnedSampler();
         return std::unexpected(std::move(frag.error()));
     }
 
@@ -105,6 +117,7 @@ std::expected<void, core::Error> OverlayPass::prepare(
 
     auto pso = ctx.pipelines().getOrCreateGraphicsPipeline(desc);
     if (!pso) {
+        rollbackOwnedSampler();
         return std::unexpected(std::move(pso.error()));
     }
 

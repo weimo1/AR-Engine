@@ -10,22 +10,12 @@
 #include "render/FrameBlackboard.h"
 #include "render/PassContext.h"
 #include "render/RenderGraph.h"
+#include "render/RenderPipelineTypes.h"
 #include "render/DirectionalShadow.h"
 #include "render/View.h"
 #include "core/Math.h"
 
 namespace ar::render {
-
-// Matches the standard 20-byte indexed-indirect command layout.
-struct SceneDrawCommand {
-    std::uint32_t indexCount = 0u;
-    std::uint32_t instanceCount = 1u;
-    std::uint32_t firstIndex = 0u;
-    std::int32_t vertexOffset = 0;
-    std::uint32_t firstInstance = 0u;
-};
-static_assert(sizeof(SceneDrawCommand) == 20u);
-template <> struct IsFrameCopyable<SceneDrawCommand> : std::true_type {};
 
 struct CpuCullResult {
     std::uint32_t visibleCount = 0u;
@@ -38,20 +28,6 @@ struct CpuCullResult {
     std::span<const gpu::InstanceGpu> instances,
     const glm::mat4& clipFromWorld,
     std::uint32_t capacity);
-
-enum class TransparentPipelineKind : std::uint8_t {
-    SingleSidedCcw = 0u,
-    SingleSidedCw = 1u,
-    DoubleSided = 2u,
-};
-
-struct TransparentDraw {
-    SceneDrawCommand command{};
-    std::uint64_t objectId = 0u;
-    float viewDepth = 0.F;
-    TransparentPipelineKind pipeline = TransparentPipelineKind::SingleSidedCcw;
-};
-template <> struct IsFrameCopyable<TransparentDraw> : std::true_type {};
 
 struct TransparentSortResult {
     std::vector<TransparentDraw> draws;
@@ -82,42 +58,14 @@ struct GpuCullInputs {
     std::uint32_t capacity = 0u;
 };
 
-struct GpuCullOutputs {
-    RgBuffer commands{};
-    RgBuffer counts{}; // visibleCount, emittedCommandCount
-};
-
 class GpuCullPass {
 public:
     [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
     [[nodiscard]] GpuCullOutputs addToGraph(RenderGraph& graph, const GpuCullInputs& inputs) const;
+    void release() noexcept;
 
 private:
     rhi::PipelineHandle m_pipeline{};
-};
-
-// CPU packing validates each index + vertexOffset and each InstanceGpu::materialIndex.
-// Counts describe the valid prefixes of the supplied buffers; bufferSize guards their extents.
-struct SceneGeometryInputs {
-    RgBuffer vertices{};
-    RgBuffer indices{};
-    RgBuffer instances{};
-    RgBuffer materials{};
-    RgBuffer frame{};
-    RgBindlessGroup materialTextures{};
-    std::uint32_t vertexCount = 0u;
-    std::uint32_t indexCount = 0u;
-    std::uint32_t instanceCount = 0u;
-    std::uint32_t materialCount = 0u;
-    // Synchronously frozen into RenderGraph frame arena during addToGraph(); callers may mutate or
-    // destroy their backing container immediately after addToGraph() returns.
-    std::span<const SceneDrawCommand> directDraws{};
-    // When set, consumes emitted count at byte offset 4 (or batches drawIndexedIndirect when
-    // indirectDrawCount exceeds maxDrawIndirectCount). Capacity is the command buffer limit.
-    std::optional<GpuCullOutputs> indirect{};
-    std::uint32_t capacity = 0u;
-    // Optional CPU-known draw count for CPU-culled indirect command buffers.
-    std::optional<std::uint32_t> indirectDrawCount{};
 };
 
 // Dual-variant directional shadow pass:
@@ -151,11 +99,6 @@ private:
     bool m_supportsIndirect = false;
 };
 
-// Complete sampled IBL textures. LightGpu.envParams.z must fit the specular mip range.
-struct LightingEnvironmentInputs {
-    RgTexture irradiance{}, specular{}, brdf{};
-    float rotationRadians = 0.F;
-};
 struct DeferredLightingInputs {
     GBufferOutputs gbuffer{};
     RgBuffer frame{}, light{};

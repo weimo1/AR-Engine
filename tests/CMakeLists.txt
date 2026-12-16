@@ -375,6 +375,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_instance_table.cpp
     public_headers/header_render_mip_chain.cpp
     public_headers/header_render_pipeline.cpp
+    public_headers/header_render_pipeline_types.cpp
     public_headers/header_render_renderer.cpp
     public_headers/header_render_world_upload_stats.cpp
     public_headers/header_render_render_world.cpp

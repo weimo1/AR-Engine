@@ -33,6 +33,7 @@ std::expected<void, core::Error> DisplayPass::prepare(
                 "DisplayPass shared sampler slot must be non-zero"});
     }
 
+    bool acquiredOwnedSampler = false;
     if (sharedLinearSamplerSlot.has_value()) {
         if (m_linearSamplerBinding.valid()) {
             ctx.binding().unregister(m_linearSamplerBinding);
@@ -55,6 +56,7 @@ std::expected<void, core::Error> DisplayPass::prepare(
         }
         m_linearSamplerBinding = reg->handle;
         m_linearSamplerSlot = reg->shaderIndex;
+        acquiredOwnedSampler = true;
     }
 
     if (m_pipeline.valid() && m_preparedFormat == outputFormat) {
@@ -64,6 +66,11 @@ std::expected<void, core::Error> DisplayPass::prepare(
     auto pso = prepareFullscreenPipeline(
         ctx, FullscreenPipelineDesc{"render_display.frag", outputFormat, {}, "DisplayPassPSO"});
     if (!pso) {
+        if (acquiredOwnedSampler && m_linearSamplerBinding.valid()) {
+            ctx.binding().unregister(m_linearSamplerBinding);
+            m_linearSamplerBinding = {};
+            m_linearSamplerSlot = 0u;
+        }
         return std::unexpected(std::move(pso.error()));
     }
 

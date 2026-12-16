@@ -11,6 +11,7 @@
 #include "render/PassContext.h"
 #include "render/RenderGraph.h"
 #include "render/RenderGraphTypes.h"
+#include "render/RenderPipelineTypes.h"
 #include "render/View.h"
 #include "rhi/Binding.h"
 #include "rhi/Handles.h"
@@ -246,13 +247,6 @@ private:
     rhi::PipelineHandle m_pipeline{};
     rhi::BindlessHandle m_linearSamplerBinding{};
     std::uint32_t m_linearSamplerSlot = 0u;
-};
-
-struct OverlayPassInputs {
-    RgBuffer vertexBuffer{};
-    RgBuffer indexBuffer{};
-    std::span<const OverlayTextureBinding> textures;
-    OverlayDrawData drawData{};
 };
 
 // Autonomous engine-agnostic UI / offscreen viewport compositing pass.

@@ -10,6 +10,10 @@
 #include "rhi/GpuTimings.h"
 #include "rhi/Queue.h"
 
+namespace ar::rhi {
+class Swapchain;
+} // namespace ar::rhi
+
 namespace ar::render {
 
 struct FrameSlotInfo {

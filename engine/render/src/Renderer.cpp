@@ -14,6 +14,9 @@
 #include "RenderTestHooks.h"
 #include "core/Memory.h"
 #include "core/Profile.h"
+#include "render/PassContext.h"
+#include "render/RenderGraph.h"
+#include "rhi/Device.h"
 
 namespace ar::render {
 
