@@ -1,17 +1,12 @@
 # 项目总任务
 
-更新：2026-12-07。唯一执行队列；整体目标、阶段顺序与长期方向只看 [开发路线](docs/开发路线.md)。执行规则见 [AGENTS.md](AGENTS.md)。
+更新：2026-12-16。唯一执行队列；整体目标、阶段顺序与长期方向只看 [开发路线](docs/开发路线.md)。执行规则见 [AGENTS.md](AGENTS.md)。
 
 ## 当前状态
 
-本地记录的已推送基线：`93a2d7d`（本地 origin/main 引用；本批新增本地提交尚未推送，本轮未联网复核远端）。已有实现包括 R1–R5 架构底座与旧 RHI 入口清退、E2 工作台、E3 拾取/Gizmo/节点操作与撤销保存、E4a 浏览/导入/缩略图，以及 E1c 的 Bloom/FXAA/色调映射部分。
+E1b、分层架构重构 P0/P1 和 T119–T122 已完成。首版空间 GTAO 与双边滤波已在 `8baf1b1` 落地，E1c 综合验收仍待完成。T105 远端核验和 T106 人工验收保留原状态。
 
-当前处于“编辑器与后处理批次收口”，尚不进入新的渲染效果开发。工程实现、自动验证、独立评审、人工验收分别记录，不互相替代。新发现的问题未因此前功能正常而视为关闭。
-
-- 本机既有双配置门禁各 165/165；2026-12-05 定向复跑 Debug 编辑器相关 6/6。
-- 该提交云端 Engine CPU build and test、Code quality 通过；Workflow checks 因 R5b/R5c 的两个 Requirement 缺 Scenario 失败。
-- 以上是已有证据，不代表下面修复已经完成，也不是全部 13 个新增提交的逐行独立复审。
-- 2026-12-05 路线整理只调整文档与引用，不代表当时已修复引擎代码。
+当前开发从 **T123** 开始，按 [全引擎设计](docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md) 依次推进。仅本轮方案与排期已确定，实现与验收分开记录。
 
 ## 任务队列
 
@@ -24,7 +19,7 @@
 - [ ] T105 修复当前 Workflow checks 并核验最终输入（本地已完成：已补齐 R5b“持久数据与模块边界”与 R5c“路径与关闭”Scenario 并派生更新 spec，`workflow.py check` 111 文档 / 878 链接 PASS；待授权推送后核对远端三项 CI 全绿再勾选）。
   - 为 R5b“持久数据与模块边界”、R5c“路径与关闭”补足符合实际语义的 Scenario，按既有工具派生，不手工改 source hash 或降低校验。
   - 运行项目/严格规范检查及受影响验证；经授权推送后核对同一提交的三项 CI。修复前不将远端状态写为全绿。
-- [ ] T106 [人工] 确认本批收口并进入展示场景基线。
+- [ ] T106 [人工] 确认编辑器与资产工作流收口，后续优先完善引擎渲染功能。
   - 核对 T103–T105 最终验证、阶段统一评审，以及导入/编辑/撤销/保存重开体验。此前用户确认正常的功能不要求无理由重复验收；这里只核新增修复与阶段出口。
 
 ## 用户追加：编辑器结构收口（2026-12-07）
@@ -40,7 +35,49 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 
 ## 后续顺序
 
-T106 后先做展示场景基线，再分切片推进 E1b（Mask→Blend→Point/Spot）、E1c 剩余（GTAO、持久化、FeatureTest）、E4b 稳定四级 CSM、规模实验与毕业交付。E5、编辑器进阶与资产工具按总路线的前置条件立项。此处不提前制造几十个已授权任务；开工前按真实实现细化范围和验收。
+### E1b 材质、透明与多光源（已完成 · DSH PASS `670f55c..e8d271d`）
+
+按[开发路线第 3 节](docs/开发路线.md#3-执行顺序与阶段出口)完成 [E1b 透明与多光源](docs/第二阶段/E1b透明与多光源.md)，全部按 Heap 主路径与 Set 对照验证，最终双配置干净门禁各 164/164（14/14 命令，零告警）及 DSH 统一评审 **PASS**（最终树 `8f0d34037e7fd54166ba9c94f8d553eee8619034`；里程碑归档时补记最终提交 tree identity）。
+
+- [x] T108（B1）实现 Alpha Mask 与镂空阴影（`a862be0`）：落地 `material_alpha.glsl` 统一裁剪与纯深度/Mask 双变体阴影管线，覆盖阈值边界、主视图与阴影开孔一致、动态切换编辑保存及 Set/Heap 对照。
+- [x] T109（B2）统一材质和光照计算，接入点光源与聚光灯（`dd7a4bf`）：抽取世界空间共享 `surface.glsl` / `lighting.glsl` 与 64 盏 64B 局部光缓冲及编辑器 Gizmo/Inspector，覆盖衰减、锥角、容量边界与 Set/Heap 对照。
+- [x] T110（B3）实现按视图从远到近排序的前向透明 Pass（`21e75d9`）：先修只读深度 `rhi::StoreOp::None`（`VK_ATTACHMENT_STORE_OP_NONE`）保证深度逐像素不变，落地三 PSO 统一远到近排序绘制、RenderWorld 透明桶与双面/镜像法线修正。
+- [x] T111（B4）增加可选 Weighted Blended OIT（`8b673eb` / `19c4355`）：落地累积/合成双 Pass、独立混合能力门控（不支持显式拒绝无静默回退）、零可见跳过及 FP16 等比例缩放与 `+Inf` 饱和保护（16/32/64 层 500-nit 回归 < 2.5%）。
+- [x] T112（B5）接通材质编辑与视图透明算法切换（`d587b42` / `19c4355` / `e8d271d`）：接通 Inspector 3 模式 AlphaMode/Opacity 与 Render Settings 算法切换、共享材质权威同步修复、CPU 剔除/排序计时拆分（OIT 不记排序耗时）与 GPU 计时字段收口。
+
+### 分层架构重构（P0 / P1，已完成）
+
+依据 [分层改进总索引](docs/架构重塑/分层改进/README.md) 按 P0 → P1 顺序逐步迁移，保留现有功能与画面；完成后以 GTAO 作为首个真实新效果验证新架构。
+
+- [x] T113（P0 A）Graph 与 CPU 帧数据所有权（[01-Graph与帧数据](docs/架构重塑/分层改进/01-Graph与帧数据.md)）：引入白名单 `FrameArray<T>`、`RenderGraph::copyToFrame` 与 `RasterContext`/`ComputeContext::readArray`（`RgGraphIdentity` 实例身份+代次归属校验、溢出检查与 `FrameLinearArena` 有界分配失败错误传播）；全量迁 `GBufferPass` Direct、`ShadowPass` Direct、`TransparentForwardPass` 与 `OitAccumulationPass` 消除录制回调 `span` 借用；双配置增量零警告构建与 10/10 受影响用例（含 6 项 Heap/Set GPU 回归）全部通过（待 P0+P1 统一 DSH 评审）。
+- [x] T114（P0 B）Scene 发布一致性与失败原子性（[02-Scene与编辑事务](docs/架构重塑/分层改进/02-Scene与编辑事务.md)）：以方向光与观察预设为首个真实链路引入 `LightingIntent`（`EditScene`/`Preview`）、`PreparedLighting`/`PreparedObservation` 与 `SceneCoordinator::publishLighting`/`publishObservation`，移除吞错 `acceptLighting`/`acceptObservation`；新增 `StaticSceneSession::contentRevision()`（不改几何 `revision()`）与 `applyDirectionalLight`（代次/修订/重入守卫与源写失败原子回滚）；双配置零警告增量构建与 5/5 受影响 CPU/GPU 用例全过（待 P0+P1 统一 DSH 评审）。
+- [x] T115（P1 C）Runtime 与 Render 帧边界拆分（[03-Runtime与帧协调](docs/架构重塑/分层改进/03-Runtime与帧协调.md)）：新增 `render/ViewWork.h`、`ViewDrawLists.cpp` 与 `ViewWorkBuilder.cpp`（`buildViewDrawLists` / `prepareViewWork` / `appendSceneView`），将 CPU/阴影/透明绘制列表、光照打包、`WorldFrame` 准备与 `RenderPipelineInputs` 导入迁入 `render`；`RuntimeRenderer.cpp` 净减 142 行并保留既有提交后呈现失败不回滚守卫；双配置零警告构建与 6/6 受影响 CPU/GPU 用例全过（待 P0+P1 统一 DSH 评审）。
+- [x] T116（P1 D）RHI 边界与共享绑定所有权（[04-RHI与资源所有权](docs/架构重塑/分层改进/04-RHI与资源所有权.md)）：`SharedSamplers` 与 `SharedSamplerSlots` 增加单调 `bindingEpoch`（幂等 `prepare/release`、重建递增、过期槽拒绝），`EffectPass` 与 `BloomPass` 落地 staged→commit 零泄漏与过期采样器拦截；`RuntimeRenderer::toRenderDebugView` 改为穷举 `switch` 显式报错；新增源码单向 `#include` 反向依赖测试与 GPU `SharedSamplers` 生命周期/过期拒绝测试（Heap 1.4 & Set 1.3），双配置增量零警告构建与 4/4 受影响 CPU/GPU 用例全过（待 P0+P1 统一 DSH 评审；计时 DTO 上移随 T118 合并完成）。
+- [x] T117（P1 E）Pass 与 Shader 开发接口易用性（[05-Pass与Shader](docs/架构重塑/分层改进/05-Pass与Shader.md)）：抽取 `TransparentBindings`（`validateTransparent`/`declareTransparent`/`resolveTransparent`）消除 Sorted/OIT 重复校验、图声明与 PushConstant 组装（两处各净减 108 行，含乘法溢出保护）；补齐透明边界与 `ShaderLabPass` 同帧双次登记 GPU 回归（Heap 1.4 & Set 1.3），双配置增量零警告构建与 5/5 受影响 GPU 用例全过（待 P0+P1 统一 DSH 评审）。
+- [x] T118（P1 F）Profiler 与编辑器诊断升级（[06-Profiler与编辑器](docs/架构重塑/分层改进/06-Profiler与编辑器.md)）：在 `FrameTelemetry` 新增拥有数据的动态 `PassSample`/`FrameProfile`（保留任意新增与同名多实例 Pass、缺失/非有限保持 `nullopt` 不伪造 0、未呈现帧保持 `presentedFrame == nullopt`、有界去重与缓存淘汰计数 `droppedFrameCount`），旧固定 `GpuFrameTimings` 从同一明细派生；经 `RuntimeSession::latestFrameProfile()` 接入 `RendererInfoPanel`（`Rec+Sub+Pres` 标注、`N/A` 语义、全量动态 Pass 行）与 `SceneViewPanel` Top-3 HUD；补齐 6 类 CPU 边界测试，双配置增量零警告构建与 4/4 受影响 CPU/GPU 用例全过（待全量干净门禁与 P0+P1 统一 DSH 评审）。
+  - T118 范围补充（见 [Bindless 与 Heap 调试排查附录](docs/架构重塑/分层改进/07-Bindless与Heap调试排查附录.md)）：保留现有 Debug View 及旧预设和像素验证，收口重复定义与菜单。复用 GPU Timestamp，完善 CPU 分段、Tracy 区域、资源名和 Pass Marker。Bindless / Heap 先用已有句柄信息、Set 与 Heap 对照、在途退役测试定位。完整 Graph Viewer、任意纹理检查器、全量 Bindless 浏览器、持续 GPU 读回和复杂追踪延期。可选槽位追踪另评估，不作为本轮通过条件。
+
+核心重构（T113–T118）已完成并通过双配置干净门禁及 DSH 独立评审 **PASS**（`e8d271d..849a90e`，收口补丁 `659eac8`）。按 2026-12-13 全仓架构独立评审建议，在启动 GTAO 前先完成两批短平快收口：
+
+### 全仓正确性收口与 GTAO 前置（T119–T122）
+
+- [x] T119（A01 · P0）Swapchain 呈现同步与能力校验：窗口路径（`enableSwapchain`）严格校验 `VK_KHR_swapchain`、`VK_KHR_swapchain_maintenance1` 及 `swapchainMaintenance1` 特性，缺失时明确返回 `RequestedApiUnsupported`；`Swapchain::create` 与 `acquireNextImage` 强制基于 Present Fence 复用 `renderFinished` 信号量；双配置零警告增量构建与 Swapchain/Resize GPU 用例全过（待合批评审）。
+- [x] T120（A02+A03 · P0/P1）JobSystem 零 Frame Worker 永久等待与队列容量背压：将同步执行判断下沉至 `isLaneSync(JobLane)`，消除 `workerCount == 0 && backgroundWorkerCount > 0` 永久等待；引入 `reservedPending` + `holdsLaneSlot` 在 `submitErased` 原子预占目标队列名额（含带前置依赖任务）；补齐 4 组并发与容量回归，双配置零警告构建与 `core-job-system-v2` 全过（待合批评审）。
+- [x] T121（A04+A05+A06 · P1）编辑器与场景事务一致性：观察预设加载按 `sceneContentRevision()` 变化登记 Dirty；`CompoundCommand::execute` 拒绝空子命令、按 `appliedIndices` 精确逆序回滚并合并保留回滚错误；`StaticSceneSession::applyDirectionalLight` 先构造候选 `StaticRenderInput` 再提交；双配置零警告构建与受影响用例全过（待合批评审）。
+- [x] T122（B01+B02 · GTAO 前置）Shader 公共深度/坐标数学库与 Tracy 开启实测：新增 `shaders/common/depth.glsl`（`arIsBackgroundDepth`/`arPixelToUv`/`arUvToNdc`/`arLinearizeDepthReverseZ`/`arReconstructViewPosition`/`arReconstructWorldPosition`），`reverse_z.glsl`/`effect_prelude.glsl`/`render_deferred.frag` 全量复用；补齐 `JobSystem` 容量预占 RAII 异常守卫；`AR_ENABLE_TRACY=ON` 下 `ar_engine_lib` 全量零警告编过；双配置 Shader 校验与延迟光照/局部光像素等价用例全过（待 T119–T122 集中评审）。
+
+### 全引擎架构与接口整理（T123–T128）
+
+按 [全引擎架构与头文件边界](docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md) 执行。以[通用设计准则](docs/standards/软件架构与代码设计准则.md)为基础。沿用现有单库与六层 RHI，先稳定行为，再逐步移除旧依赖。
+
+- [ ] T123（H1）建立 OpenSpec。沿呈现、场景编辑、资产导入三条路径梳理核心概念与阅读入口，记录同名异义、旧名和真实消费者，区分保留、迁移与兼容。按模块核对所有权、线程、失败与关闭，记录 Debug 编译依赖和增量基线，补缺失的行为反例，暂不搬动生产文件。输出领域词表、依赖图、所有权图与目标目录树，覆盖命令权限、发布与回滚，以及 Core、RHI、RenderGraph 和 RenderWorld 内部边界，见[审计与迁移条件](docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md#14-全引擎审计范围与迁移决策)。
+- [ ] T124（H2）核对静态视图构建、视图准备与文件导入名称，内部改名单独迁移。分离统计快照、环境设置与执行实现，按消费者缩小 Runtime 和 Editor 输入。验证只读值头不再引入 RenderGraph、Device 或 JobSystem，帧关联、任务取消和编辑回滚不变。单独迁移场景准备回调，显式配对 input 与 delta，核销 pendingRenderDelta 反查，验证拒绝、重入与重试。独立处理新增网格与子树恢复的交互等待，验证慢加载、取消、切场景与撤销顺序。
+- [ ] T125（H3）核对 RenderWorld 分槽基线、视图借用与取消补传，区分呈现契约与探针解码，按所有者提取管线输入输出及共享绘制值，隔离 RenderPipeline 私有状态。验证公开门面与捕获不再引入具体效果类，重复 prepare、部分失败、关闭与格式缓存行为不变。核心、可选 OIT、输出格式分别验证失败即停和逆序清理，覆盖第二种格式失败后旧格式仍可用。
+- [ ] T126（H4）先迁 GTAO 独立头与实现，再分组迁移场景、透明、后处理和输出 Pass。迁移调用方与测试，核销两个大头，验证具名资源、禁用裁剪及 Heap/Set 对照。
+- [ ] T127（H5）按效果整理 Shader 与专属参数，保留逻辑 ID 和共享 ABI。验证传递依赖、反射、失败保旧、安装包与数值回归。
+- [ ] T128（H6）重走 H1 三条路径，移除已完成消费者迁移且无兼容义务的旧实现，复核保留清单、资源峰值与退役，完善独立头与分层检查，核对 VS 目录及 clangd，比较干净与增量构建、内存和重编范围。仅保留有实测收益的优化，完成双配置门禁与统一评审。
+
+随后恢复 E1c 剩余验收、E4b 稳定四级 CSM、展示场景与毕业实验。时域历史和增量 RenderWorld 保持独立排期。
 
 ## 2026-12-06 编辑器整体审查：收口前修复
 
@@ -72,8 +109,9 @@ T106 后先做展示场景基线，再分切片推进 E1b（Mask→Blend→Point
 
 
 - GpuDrivenDemoPass 的 multiDrawIndirect/maxDrawIndirectCount 设备边界及旧用例替代覆盖映射需要复核；正常 RTX 样例不证明所有设备均支持。
+- RHI 业务 DTO 彻底清退（将 `GpuFrameTimings`/`CpuFrameTimings`/`DebugViewMode`/`SkySettings`/`DirectionalLightingState`/`OverlayDrawList`/`StaticCullMode` 从 `rhi` 上移至 `render` 并保留兼容层）、多视图 `PassSample::viewId` 与 `ViewWork`/`ViewDesc` 统一请求，按真实消费者需要排入后续切片（T116 已完成源码单向 `#include` 反向依赖门禁与 `SharedSamplers` epoch 生命周期，未宣称业务 DTO 清退已全部完成）。
 - CPU 编辑/快照、缩略图与导入成本先量化；模型预览当前为 CPU 软件绘制，正式离屏预览按外观一致性或性能需求推进。
-- 持久化后处理设置、资源重新导入、选中轮廓/线框、多选/吸附等按展示场景暴露的需求排入后续切片。
+- 后处理设置持久化归 E1c。资源重新导入、选中轮廓/线框、多选/吸附等按展示场景暴露的需求排入后续切片。
 - 其余历史评审观察和未补签的人工状态保留在下方历史快照；相关模块再次修改前，按范围复核，不能因归档视为已修复。
 
 ## 历史与完成记录
