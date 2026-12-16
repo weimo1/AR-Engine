@@ -635,7 +635,7 @@ add_test(NAME editor-layout-and-selection COMMAND ar_app_tests "[editor-layout-a
 add_test(NAME editor-material-transactions COMMAND ar_app_tests "[editor-material-transactions]")
 add_test(NAME editor-scene-picking-and-gizmo COMMAND ar_app_tests "[editor-scene-picking-and-gizmo]")
 add_test(NAME sample-editor-workbench COMMAND ar_app_tests "[sample-editor-workbench]")
-set_tests_properties(app-paths-and-showroom-cli app-benchmark-run editor-input-routing editor-layout-and-selection editor-material-transactions editor-scene-picking-and-gizmo PROPERTIES
+set_tests_properties(app-paths-and-showroom-cli app-benchmark-run editor-input-routing editor-render-config editor-layout-and-selection editor-material-transactions editor-scene-picking-and-gizmo PROPERTIES
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
 )
 set_tests_properties(sample-editor-workbench PROPERTIES

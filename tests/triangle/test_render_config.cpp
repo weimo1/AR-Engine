@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -12,12 +13,25 @@ namespace {
 
 namespace fs = std::filesystem;
 
+fs::path testOutputRoot() {
+#ifdef _WIN32
+    wchar_t output[4096]{};
+    std::size_t length = 0;
+    REQUIRE(_wgetenv_s(&length, output, std::size(output), L"AR_TEST_OUTPUT_ROOT") == 0);
+    REQUIRE(length > 1);
+    return output;
+#else
+    const auto* output = std::getenv("AR_TEST_OUTPUT_ROOT");
+    REQUIRE(output != nullptr);
+    return output;
+#endif
+}
+
 struct TempDir {
     fs::path path;
     explicit TempDir(const char* prefix) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = fs::temp_directory_path() /
-               (std::string(prefix) + "_" + std::to_string(stamp));
+        path = testOutputRoot() / (std::string(prefix) + "_" + std::to_string(stamp));
         fs::create_directories(path);
     }
     ~TempDir() {
