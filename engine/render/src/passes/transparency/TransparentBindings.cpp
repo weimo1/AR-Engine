@@ -1,4 +1,5 @@
-#include "passes/TransparentBindings.h"
+#include "passes/transparency/TransparentBindings.h"
+#include "InstanceGpu.h"
 
 #include <cmath>
 #include <limits>

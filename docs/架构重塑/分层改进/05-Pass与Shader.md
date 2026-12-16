@@ -1,6 +1,6 @@
 # E · 让效果作者只写算法和资源关系
 
-[总索引](README.md) · P1 · 候选。以 [EffectPass.h](../../../engine/render/include/render/EffectPass.h)、[FrameBlackboard](../../../engine/render/include/render/FrameBlackboard.h) 和 [RenderPipeline](../../../engine/render/src/RenderPipeline.cpp#L371) 为现有入口。保留 GLSL 构建、布局检查、PSO 缓存，不引入新反射框架。
+[总索引](README.md) · P1 · 候选。以 [EffectPass.h](../../../engine/render/src/passes/common/EffectPass.h)、[FrameBlackboard](../../../engine/render/include/render/FrameBlackboard.h) 和 [RenderPipeline](../../../engine/render/src/RenderPipeline.cpp#L371) 为现有入口。保留 GLSL 构建、布局检查、PSO 缓存，不引入新反射框架。
 
 ## 选择哪一个入口
 
@@ -14,7 +14,7 @@
 
 ## 第一步，共享透明绘制参数
 
-并排读 [Sorted Alpha](../../../engine/render/src/passes/TransparentForwardPass.cpp#L190) 与 [OIT](../../../engine/render/src/passes/OitPasses.cpp#L239)。两处重复校验几何容量、灯、阴影与 IBL，录制阶段又分别组装 RenderTransparentPushParams。先把两者完全一致的部分放进 render/src/passes/TransparentBindings.h 和对应 cpp，避免把材质语义塞进 Graph。
+并排读 [Sorted Alpha](../../../engine/render/src/passes/transparency/TransparentForwardPass.cpp#L190) 与 [OIT](../../../engine/render/src/passes/transparency/OitPasses.cpp#L239)。两处重复校验几何容量、灯、阴影与 IBL，录制阶段又分别组装 RenderTransparentPushParams。先把两者完全一致的部分放进 render/src/passes/TransparentBindings.h 和对应 cpp，避免把材质语义塞进 Graph。
 
 ```cpp
 // 私有接口示意，沿用现有纹理与缓冲访问令牌。
@@ -38,7 +38,7 @@ gpu::RenderTransparentPushParams resolveTransparent(
 
 ## 第二步，给全屏实验一个可抄的最小范例
 
-[FXAA](../../../engine/render/src/passes/FxaaPass.cpp#L80) 已将设置按次保存。下面是候选增益实验，省略资源准备与错误构造。用现有成员 addPass，record 函数无捕获。候选 GainPush 在共享头定义并做偏移验证。
+[FXAA](../../../engine/render/src/passes/postprocess/FxaaPass.cpp#L80) 已将设置按次保存。下面是候选增益实验，省略资源准备与错误构造。用现有成员 addPass，record 函数无捕获。候选 GainPush 在共享头定义并做偏移验证。
 
 ```cpp
 struct GainData { TextureInput color; float gain; };
@@ -64,9 +64,9 @@ bb.post.hdrSceneColor = next;
 return next;
 ```
 
-实际实验优先使用 [ShaderLabPass](../../../engine/render/src/passes/ShaderLabPass.cpp#L81) 已有入口。先写恒等变换核对输入，之后才加算法。禁用时返回输入，零新增目标。不能把同一个子资源作为同次普通采样与颜色输出。多级 Bloom 每次只声明读写 mip，检查读取与写回版本，奇数尺寸至少为 1。
+实际实验优先使用 [ShaderLabPass](../../../engine/render/src/passes/postprocess/ShaderLabPass.cpp#L81) 已有入口。先写恒等变换核对输入，之后才加算法。禁用时返回输入，零新增目标。不能把同一个子资源作为同次普通采样与颜色输出。多级 Bloom 每次只声明读写 mip，检查读取与写回版本，奇数尺寸至少为 1。
 
-计算效果使用 [dispatchForExtent](../../../engine/render/include/render/EffectPass.h#L287) 时传像素尺寸，组数仅换算一次。直接 dispatch 已经收组数。测试 1、7、8、9 与非方形尺寸，Shader 对越界线程做保护。有组内 barrier 时保证相关线程都能到达同步点。
+计算效果使用 [dispatchForExtent](../../../engine/render/src/passes/common/EffectPass.h#L287) 时传像素尺寸，组数仅换算一次。直接 dispatch 已经收组数。测试 1、7、8、9 与非方形尺寸，Shader 对越界线程做保护。有组内 barrier 时保证相关线程都能到达同步点。
 
 ## 第三步，Shader 绑定的长期接口
 

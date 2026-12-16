@@ -368,13 +368,10 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_graph.cpp
     public_headers/header_render_view.cpp
     public_headers/header_render_overlay_data.cpp
-    public_headers/header_render_passes.cpp
-    public_headers/header_render_scene_passes.cpp
     public_headers/header_render_mesh_pool.cpp
     public_headers/header_render_material_pool.cpp
     public_headers/header_render_instance_buffers.cpp
     public_headers/header_render_instance_table.cpp
-    public_headers/header_render_mip_chain.cpp
     public_headers/header_render_pipeline.cpp
     public_headers/header_render_pipeline_types.cpp
     public_headers/header_render_renderer.cpp
@@ -614,7 +611,7 @@ add_executable(ar_app_tests
     "${PROJECT_SOURCE_DIR}/editor/ui/panels/ContentBrowserPanelAdapter.cpp"
     "${PROJECT_SOURCE_DIR}/editor/ui/panels/ConsolePanel.cpp"
 )
-target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/editor")
+target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/editor" "${PROJECT_SOURCE_DIR}/engine/render/src")
 target_include_directories(ar_app_tests SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
 target_link_libraries(ar_app_tests PRIVATE ar_engine_lib imgui::imgui imguizmo::imguizmo nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
 if(WIN32)

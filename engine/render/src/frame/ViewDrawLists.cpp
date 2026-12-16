@@ -4,7 +4,8 @@
 #include <chrono>
 #include <cstring>
 
-#include "render/ScenePasses.h"
+#include "passes/geometry/CpuCullReference.h"
+#include "passes/transparency/TransparentSorting.h"
 
 namespace ar::render {
 

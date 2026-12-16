@@ -1,4 +1,4 @@
-#include "render/RenderPasses.h"
+#include "passes/postprocess/ShaderLabPass.h"
 
 #include <utility>
 

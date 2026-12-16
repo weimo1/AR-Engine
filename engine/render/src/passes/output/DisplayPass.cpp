@@ -1,4 +1,5 @@
-#include "render/RenderPasses.h"
+#include "passes/output/DisplayPass.h"
+#include "passes/common/FullscreenPipeline.h"
 
 #include <utility>
 

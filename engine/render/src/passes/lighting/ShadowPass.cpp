@@ -1,4 +1,5 @@
-#include "render/ScenePasses.h"
+#include "passes/lighting/ShadowPass.h"
+#include "InstanceGpu.h"
 
 #include <algorithm>
 #include <cmath>

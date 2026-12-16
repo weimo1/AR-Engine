@@ -6,7 +6,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "render/FrameTelemetry.h"
-#include "render/ScenePasses.h"
+#include "passes/geometry/CpuCullReference.h"
+#include "passes/transparency/TransparentSorting.h"
 #include "render/ViewPreparation.h"
 #include "render/ViewWork.h"
 

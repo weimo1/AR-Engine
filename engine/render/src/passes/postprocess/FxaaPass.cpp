@@ -1,4 +1,4 @@
-#include "render/RenderPasses.h"
+#include "passes/postprocess/FxaaPass.h"
 
 #include <utility>
 

@@ -1,4 +1,4 @@
-#include "render/ScenePasses.h"
+#include "passes/transparency/TransparentSorting.h"
 
 #include <algorithm>
 #include <array>

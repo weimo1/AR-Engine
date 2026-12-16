@@ -4,8 +4,15 @@
 #include <string>
 #include <type_traits>
 #include <catch2/catch_test_macros.hpp>
-#include "render/ScenePasses.h"
-#include "render/MipChainPass.h"
+#include "passes/atmosphere/SkyboxPass.h"
+#include "passes/common/MipChainPass.h"
+#include "passes/geometry/CpuCullReference.h"
+#include "passes/geometry/GBufferPass.h"
+#include "passes/lighting/DeferredLightingPass.h"
+#include "passes/lighting/ShadowPass.h"
+#include "passes/transparency/OitPasses.h"
+#include "passes/transparency/TransparentForwardPass.h"
+#include "passes/transparency/TransparentSorting.h"
 #include "render/ViewPreparation.h"
 #include "render/StaticSceneDraw.h"
 

@@ -1,5 +1,5 @@
-#include "render/MipChainPass.h"
-#include "render/RenderPasses.h"
+#include "passes/common/MipChainPass.h"
+#include "passes/common/FullscreenPipeline.h"
 #include <algorithm>
 #include <array>
 #include <bit>

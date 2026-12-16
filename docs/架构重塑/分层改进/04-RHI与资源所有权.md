@@ -21,7 +21,7 @@
 
 ## 共享采样器的最小改法
 
-已有 [SharedSamplers](../../../engine/render/include/render/PassContext.h#L36) 和 [prepare 回滚](../../../engine/render/src/passes/SharedSamplers.cpp#L35)。[FXAA](../../../engine/render/src/passes/FxaaPass.cpp#L34) 与 [Bloom](../../../engine/render/src/passes/BloomPass.cpp#L35) 仍支持自行注册。目标是同一管线实例只有一处标准注册，Pass 只选择语义。
+已有 [SharedSamplers](../../../engine/render/include/render/PassContext.h#L36) 和 [prepare 回滚](../../../engine/render/src/passes/common/SharedSamplers.cpp#L35)。[FXAA](../../../engine/render/src/passes/postprocess/FxaaPass.cpp#L34) 与 [Bloom](../../../engine/render/src/passes/postprocess/BloomPass.cpp#L35) 仍支持自行注册。目标是同一管线实例只有一处标准注册，Pass 只选择语义。
 
 ```cpp
 // render 内部候选。复用已有 SharedSamplers，不在 RHI 新建全局表。

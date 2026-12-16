@@ -1,9 +1,9 @@
-#include "render/EffectPass.h"
+#include "passes/common/EffectPass.h"
 
 #include <string>
 #include <utility>
 
-#include "render/RenderPasses.h"
+#include "passes/common/FullscreenPipeline.h"
 #include "rhi/Pipeline.h"
 
 namespace ar::render {

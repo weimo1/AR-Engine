@@ -4,7 +4,7 @@
 
 ## 当前进度（截至 `322ff7f`）
 
-- **已完成**：`render::PostProcessSettings` / `ToneMapMode`（ACES / AgX / Reinhard / Khronos PBR Neutral）、自治 `BloomPass`（`engine/render/src/passes/BloomPass.cpp` + `shaders/render_bloom.frag`，13-tap Karis 降采样 + 3×3 Tent 加法上采样）、`FxaaPass`（`engine/render/src/passes/FxaaPass.cpp` + `shaders/render_fxaa.frag`，位于 `DisplayPass` 后、`OverlayPass` 前）、`RenderPipeline` 编排、`RuntimeSession::setPostProcess` 与编辑器 Render Settings 面板实时调参（Set 1.3 / Heap 1.4 逐像素等价）。
+- **已完成**：`render::PostProcessSettings` / `ToneMapMode`（ACES / AgX / Reinhard / Khronos PBR Neutral）、自治 `BloomPass`（`engine/render/src/passes/postprocess/BloomPass.cpp` + `shaders/render_bloom.frag`，13-tap Karis 降采样 + 3×3 Tent 加法上采样）、`FxaaPass`（`engine/render/src/passes/postprocess/FxaaPass.cpp` + `shaders/render_fxaa.frag`，位于 `DisplayPass` 后、`OverlayPass` 前）、`RenderPipeline` 编排、`RuntimeSession::setPostProcess` 与编辑器 Render Settings 面板实时调参（Set 1.3 / Heap 1.4 逐像素等价）。
 - **尚未完成**：GTAO 屏幕空间环境光遮蔽、后处理设置随场景持久化、Bloom/FXAA 专项数值边界夹具与 `FeatureTest` 综合展示场景。
 
 ## 代码与公开设置
@@ -12,8 +12,8 @@
 | 实际 / 候选位置 | 职责 | 状态 |
 | --- | --- | --- |
 | `engine/render/include/render/View.h` | `ToneMapMode`、`PostProcessSettings` 与参数校验（`isValidPostProcessSettings`） | 已落地（待补 GTAO 字段） |
-| `engine/render/src/passes/BloomPass.cpp`、`FxaaPass.cpp`、`DisplayPass.cpp` | 自治效果 Pass，直接经 `render::RenderGraph` 声明瞬态资源、子资源 per-mip 读写与窄录制上下文，零修改 `ar_rhi` | 已落地 |
-| `engine/render/src/passes/GtaoPass.cpp`（候选） | 空间 GTAO + 深度/法线保边滤波，输出 AO 供 `DeferredLightingPass` 间接光消费 | 尚未开始 |
+| `engine/render/src/passes/postprocess/BloomPass.cpp`、`FxaaPass.cpp`、`DisplayPass.cpp` | 自治效果 Pass，直接经 `render::RenderGraph` 声明瞬态资源、子资源 per-mip 读写与窄录制上下文，零修改 `ar_rhi` | 已落地 |
+| `engine/render/src/passes/lighting/GtaoPass.cpp`（候选） | 空间 GTAO + 深度/法线保边滤波，输出 AO 供 `DeferredLightingPass` 间接光消费 | 尚未开始 |
 | `engine/render/src/RenderPipeline.cpp` | 拼合 `GBuffer → (GTAO) → Lighting → Skybox → (Transparent) → (Bloom) → Display/ToneMap → (FXAA) → Overlay` | Bloom/ToneMap/FXAA 已落地 |
 | `shaders/render_bloom.frag`、`render_fxaa.frag`、`render_display.frag`、`render_gtao.frag`（候选） | 独立具名产品 Shader，与 `shaders/shared/PushConstants.h` 共享 Push DTO，Set/Heap 复用同一 SPIR-V | Bloom/FXAA/Display 已落地 |
 | `engine/runtime`、`editor/EditorShell.cpp` | `RuntimeSession::setPostProcess`、Render Settings 实时控件及后续 `scene.json` 持久化 | 实时控制已落地，持久化待补 |

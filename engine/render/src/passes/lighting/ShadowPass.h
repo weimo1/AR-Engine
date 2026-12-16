@@ -1,0 +1,49 @@
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <optional>
+
+#include "core/Error.h"
+#include "render/DirectionalShadow.h"
+#include "render/PassContext.h"
+#include "render/RenderGraph.h"
+#include "render/RenderGraphTypes.h"
+#include "render/RenderPipelineTypes.h"
+#include "rhi/Binding.h"
+#include "rhi/Handles.h"
+
+namespace ar::render {
+
+// Dual-variant directional shadow pass:
+// - Opaque casters execute on the pure depth-only pipeline (position-only, no FS, zero alpha
+//   reads).
+// - Optional Alpha-Mask casters execute inside the same depth pass on the independent cutout
+//   pipeline (position + UV, shared material_alpha.glsl discard rule).
+// Optional indirect commands must be generated for the LIGHT view, not the main camera.
+class ShadowPass {
+public:
+    ShadowPass() = default;
+    ~ShadowPass() = default;
+    ShadowPass(const ShadowPass&) = delete;
+    ShadowPass& operator=(const ShadowPass&) = delete;
+
+    [[nodiscard]] std::expected<void, core::Error>
+    prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedSamplerSlot = std::nullopt);
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        const SceneGeometryInputs& casters,
+        const DirectionalShadowView& light,
+        std::optional<SceneGeometryInputs> maskCasters = std::nullopt) const;
+    void release(rhi::BindingSystem& binding) noexcept;
+
+private:
+    rhi::PipelineHandle m_pipeline{};
+    rhi::PipelineHandle m_alphaMaskPipeline{};
+    rhi::BindlessHandle m_sampler{};
+    std::uint32_t m_samplerSlot = 0u;
+    std::uint32_t m_maxIndirectDraws = 0u;
+    bool m_supportsIndirect = false;
+};
+
+} // namespace ar::render

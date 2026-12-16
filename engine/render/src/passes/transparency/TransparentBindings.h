@@ -11,7 +11,9 @@
 #include "core/Error.h"
 #include "render/PassContext.h"
 #include "render/RenderGraph.h"
-#include "render/ScenePasses.h"
+#include "render/PassContext.h"
+#include "render/RenderGraph.h"
+#include "render/RenderPipelineTypes.h"
 
 namespace ar::render {
 

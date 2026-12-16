@@ -1,5 +1,6 @@
-#include "render/ScenePasses.h"
-#include "render/RenderPasses.h"
+#include "passes/lighting/DeferredLightingPass.h"
+#include "passes/common/EffectPass.h"
+#include "passes/common/FullscreenPipeline.h"
 #include <algorithm>
 #include <cmath>
 #include "FrameGpu.h"

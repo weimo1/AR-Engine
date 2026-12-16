@@ -15,7 +15,7 @@
 #include "editor/SceneGizmo.h"
 #include "editor/ThumbnailManager.h"
 #include "render/EnvironmentLighting.h"
-#include "render/RenderPasses.h"
+#include "passes/postprocess/BloomPass.h"
 #include "runtime/RuntimeSession.h"
 #include "runtime/StaticSceneSession.h"
 

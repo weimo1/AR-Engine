@@ -5,9 +5,19 @@
 #include <string_view>
 #include <utility>
 
+#include "passes/atmosphere/SkyboxPass.h"
+#include "passes/geometry/GBufferPass.h"
+#include "passes/geometry/GpuCullPass.h"
+#include "passes/lighting/DeferredLightingPass.h"
 #include "passes/lighting/GtaoPass.h"
-#include "render/RenderPasses.h"
-#include "render/ScenePasses.h"
+#include "passes/lighting/ShadowPass.h"
+#include "passes/output/DisplayPass.h"
+#include "passes/output/OverlayPass.h"
+#include "passes/postprocess/BloomPass.h"
+#include "passes/postprocess/FxaaPass.h"
+#include "passes/postprocess/ShaderLabPass.h"
+#include "passes/transparency/OitPasses.h"
+#include "passes/transparency/TransparentForwardPass.h"
 #ifdef AR_ENABLE_TEST_HOOKS
 #include <atomic>
 #include "RenderTestHooks.h"

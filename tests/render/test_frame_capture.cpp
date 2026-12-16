@@ -8,7 +8,6 @@
 
 #include "render/FrameCapture.h"
 #include "rhi/CommandContext.h"
-#include "render/RenderPasses.h"
 
 namespace {
 

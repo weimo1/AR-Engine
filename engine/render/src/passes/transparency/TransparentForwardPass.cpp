@@ -1,55 +1,17 @@
-#include "render/ScenePasses.h"
+#include "passes/transparency/TransparentForwardPass.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <optional>
-#include <tuple>
 
-#include "PushConstants.h"
-#include "passes/TransparentBindings.h"
+#include "passes/transparency/TransparentBindings.h"
 #include "render/StaticSceneDrawData.h"
 
 namespace ar::render {
 
-OitSupport evaluateOitSupport(const rhi::DeviceCaps& caps) {
-    if (!caps.supportsIndependentBlend) {
-        return OitSupport{false, "Weighted Blended OIT requires Vulkan independentBlend feature"};
-    }
-    const auto required = rhi::FormatFeatures::ColorAttachment |
-                          rhi::FormatFeatures::ColorAttachmentBlend | rhi::FormatFeatures::Sampled;
-    const auto hasFeatures = [&](rhi::Format format) noexcept {
-        const auto idx = static_cast<std::size_t>(format);
-        if (idx >= caps.formatFeatures.size()) {
-            return false;
-        }
-        return (caps.formatFeatures[idx] & required) == required;
-    };
-    if (!hasFeatures(rhi::Format::Rgba16Float)) {
-        return OitSupport{
-            false,
-            "Weighted Blended OIT requires RGBA16F color attachment, blend, and sampled format "
-            "support"};
-    }
-    if (!hasFeatures(rhi::Format::R16Float)) {
-        return OitSupport{
-            false,
-            "Weighted Blended OIT requires R16F color attachment, blend, and sampled format "
-            "support"};
-    }
-    return OitSupport{true, {}};
-}
-
-std::expected<void, core::Error> OitAccumulationPass::prepare(
+std::expected<void, core::Error> TransparentForwardPass::prepare(
     PassPrepareContext& ctx, std::optional<std::array<std::uint32_t, 3>> sharedSamplerSlots) {
-    const OitSupport support = evaluateOitSupport(ctx.caps());
-    if (!support.supported) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::RequestedApiUnsupported,
-                core::ErrorStage::Capability,
-                support.reason});
-    }
     if (!sharedSamplerSlots.has_value() && ctx.sharedSamplers() != nullptr &&
         ctx.sharedSamplers()->valid()) {
         sharedSamplerSlots = std::array<std::uint32_t, 3>{
@@ -64,14 +26,14 @@ std::expected<void, core::Error> OitAccumulationPass::prepare(
             core::Error{
                 core::ErrorCategory::InvalidArguments,
                 core::ErrorStage::Validation,
-                "OitAccumulationPass shared sampler slots must be non-zero"});
+                "TransparentForwardPass shared sampler slots must be non-zero"});
     }
 
     auto vertex = ctx.shaders().getOrLoad("render_scene_transparent.vert");
     if (!vertex) {
         return std::unexpected(vertex.error());
     }
-    auto fragment = ctx.shaders().getOrLoad("render_scene_oit_accum.frag");
+    auto fragment = ctx.shaders().getOrLoad("render_scene_transparent.frag");
     if (!fragment) {
         return std::unexpected(fragment.error());
     }
@@ -86,41 +48,25 @@ std::expected<void, core::Error> OitAccumulationPass::prepare(
         {1u, 0u, rhi::Format::Rg32Float, 12u},
         {2u, 0u, rhi::Format::Rgb32Float, 20u},
         {3u, 0u, rhi::Format::Rgba32Float, 32u}};
-    // Attachment 0 (Accum RGBA16F, 8 B/px) + Attachment 1 (Revealage R16F, 2 B/px) = 10 B/px
-    // (44% lower memory/bandwidth than RGBA32F+R16F and broadly supports hardware blending).
-    // Paired with the 512.0 per-fragment headroom budget in render_scene_oit_accum.frag, RGBA16F
-    // accumulates up to 127 overlapping peak-HDR layers safely below 65504.
-    baseDesc.colorFormatCount = 2u;
+    baseDesc.colorFormatCount = 1u;
     baseDesc.colorFormats[0] = rhi::Format::Rgba16Float;
-    baseDesc.colorFormats[1] = rhi::Format::R16Float;
-    // Attachment 0 (Accum RGBA16F): additive accumulation ONE / ONE.
     baseDesc.colorBlends[0] = rhi::BlendState{
         true,
         rhi::BlendFactor::One,
-        rhi::BlendFactor::One,
+        rhi::BlendFactor::OneMinusSrcAlpha,
         rhi::BlendOp::Add,
         rhi::BlendFactor::One,
-        rhi::BlendFactor::One,
+        rhi::BlendFactor::OneMinusSrcAlpha,
         rhi::BlendOp::Add,
         0xFu};
-    // Attachment 1 (Revealage R16F): multiplicative product ZERO / ONE_MINUS_SRC_COLOR.
-    baseDesc.colorBlends[1] = rhi::BlendState{
-        true,
-        rhi::BlendFactor::Zero,
-        rhi::BlendFactor::OneMinusSrcColor,
-        rhi::BlendOp::Add,
-        rhi::BlendFactor::Zero,
-        rhi::BlendFactor::OneMinusSrcColor,
-        rhi::BlendOp::Add,
-        0x1u};
     baseDesc.depthFormat = rhi::Format::D32Sfloat;
     baseDesc.depthStencil = {true, false, rhi::CompareOp::GreaterOrEqual};
 
     std::array<rhi::PipelineHandle, 3> createdPipelines{};
     const std::array<std::tuple<rhi::CullMode, rhi::FrontFace, const char*>, 3> variants{{
-        {rhi::CullMode::Back, rhi::FrontFace::CounterClockwise, "OitAccumCcw"},
-        {rhi::CullMode::Back, rhi::FrontFace::Clockwise, "OitAccumCw"},
-        {rhi::CullMode::None, rhi::FrontFace::CounterClockwise, "OitAccumDoubleSided"},
+        {rhi::CullMode::Back, rhi::FrontFace::CounterClockwise, "TransparentForwardCcw"},
+        {rhi::CullMode::Back, rhi::FrontFace::Clockwise, "TransparentForwardCw"},
+        {rhi::CullMode::None, rhi::FrontFace::CounterClockwise, "TransparentForwardDoubleSided"},
     }};
     for (std::size_t i = 0u; i < variants.size(); ++i) {
         rhi::GraphicsPipelineDesc desc = baseDesc;
@@ -195,7 +141,7 @@ std::expected<void, core::Error> OitAccumulationPass::prepare(
     return {};
 }
 
-void OitAccumulationPass::release(rhi::BindingSystem& binding) noexcept {
+void TransparentForwardPass::release(rhi::BindingSystem& binding) noexcept {
     for (auto handle : m_samplers) {
         if (handle.valid()) {
             binding.unregister(handle);
@@ -206,8 +152,8 @@ void OitAccumulationPass::release(rhi::BindingSystem& binding) noexcept {
     m_pipelines = {};
 }
 
-std::expected<OitAccumOutputs, core::Error>
-OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs) const {
+std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
+    RenderGraph& graph, const TransparentForwardInputs& inputs) const {
     const auto invalid = [](const char* text) {
         return std::unexpected(
             core::Error{core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, text});
@@ -218,25 +164,28 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
-                "OitAccumulationPass requires successful prepare"});
+                "TransparentForwardPass requires successful prepare"});
     }
 
+    const auto hdr = graph.textureDesc(inputs.hdr);
     const auto depth = graph.textureDesc(inputs.depth);
-    if (!depth || depth->type != rhi::ImageType::Image2D ||
-        depth->format != rhi::Format::D32Sfloat || depth->width == 0u || depth->height == 0u ||
-        depth->arrayLayers != 1u || depth->mipLevels != 1u ||
-        depth->samples != rhi::SampleCount::Count1) {
-        return invalid("OitAccumulationPass invalid depth attachment");
+    if (!hdr || !depth || hdr->type != rhi::ImageType::Image2D ||
+        depth->type != rhi::ImageType::Image2D || hdr->format != rhi::Format::Rgba16Float ||
+        depth->format != rhi::Format::D32Sfloat || hdr->width == 0u || hdr->height == 0u ||
+        hdr->width != depth->width || hdr->height != depth->height || hdr->arrayLayers != 1u ||
+        depth->arrayLayers != 1u || hdr->mipLevels != 1u || depth->mipLevels != 1u ||
+        hdr->samples != rhi::SampleCount::Count1 || depth->samples != rhi::SampleCount::Count1) {
+        return invalid("TransparentForwardPass invalid HDR or depth attachment");
     }
 
-    // Zero visible transparent draws: skip creating transient OIT textures and skip the pass.
-    if (inputs.draws.empty()) {
-        return OitAccumOutputs{};
+    // Zero visible transparent draws: skip adding the pass completely.
+    if (inputs.sortedDraws.empty()) {
+        return inputs.hdr;
     }
 
     const TransparentSource source{
         inputs.geometry,
-        inputs.draws,
+        inputs.sortedDraws,
         inputs.light,
         inputs.localLights,
         inputs.localLightCount,
@@ -244,55 +193,33 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
         inputs.environment,
         inputs.receiverDepthBias,
         inputs.pcfRadiusTexels};
-    if (auto valid = validateTransparent(graph, source, m_pipelines.size(), "OitAccumulationPass");
+    if (auto valid =
+            validateTransparent(graph, source, m_pipelines.size(), "TransparentForwardPass");
         !valid) {
         return std::unexpected(std::move(valid.error()));
     }
 
-    auto frozenDraws = graph.copyToFrame(inputs.draws, "OitAccumulation");
+    auto frozenDraws = graph.copyToFrame(inputs.sortedDraws, "TransparentForward");
     if (!frozenDraws) {
         return std::unexpected(std::move(frozenDraws.error()));
     }
-
-    RgTextureDesc accumDesc{};
-    accumDesc.width = depth->width;
-    accumDesc.height = depth->height;
-    accumDesc.format = rhi::Format::Rgba16Float;
-    const RgTexture accumTarget = graph.createTexture("OitAccum", accumDesc);
-
-    RgTextureDesc revealDesc{};
-    revealDesc.width = depth->width;
-    revealDesc.height = depth->height;
-    revealDesc.format = rhi::Format::R16Float;
-    const RgTexture revealTarget = graph.createTexture("OitRevealage", revealDesc);
 
     struct PassData {
         TransparentBindings bindings;
         FrameArray<TransparentDraw> draws;
     };
 
-    OitAccumOutputs outputs{};
+    RgTexture output{};
     const auto pipelines = m_pipelines;
     const TransparentSamplers samplers{m_samplerSlots[0], m_samplerSlots[1], m_samplerSlots[2]};
     const std::uint16_t passId = graph.addRasterPass<PassData>(
-        "OitAccumulation",
+        "TransparentForward",
         [&](RasterPassBuilder& b, PassData& d) {
             d.bindings = declareTransparent(b, source);
             d.draws = *frozenDraws;
             // Read-only Reverse-Z depth test via StoreOp::None + DepthStencilReadOnly layout.
             static_cast<void>(b.readDepthAttachment(inputs.depth));
-            outputs.accum = b.writeColor(
-                0u,
-                accumTarget,
-                rhi::LoadOp::Clear,
-                rhi::StoreOp::Store,
-                rhi::ClearColorValue{{0.F, 0.F, 0.F, 0.F}});
-            outputs.revealage = b.writeColor(
-                1u,
-                revealTarget,
-                rhi::LoadOp::Clear,
-                rhi::StoreOp::Store,
-                rhi::ClearColorValue{{1.F, 1.F, 1.F, 1.F}});
+            output = b.writeColor(0u, inputs.hdr, rhi::LoadOp::Load, rhi::StoreOp::Store);
         },
         [pipelines, samplers](RasterContext& ctx, const PassData& d) {
             const auto push = resolveTransparent(ctx, d.bindings, samplers);
@@ -332,28 +259,27 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
-                "OitAccumulationPass failed to register raster pass in RenderGraph"});
+                "TransparentForwardPass failed to register raster pass in RenderGraph"});
     }
-    return outputs;
+    return output;
 }
 
-std::expected<OitAccumOutputs, core::Error> OitAccumulationPass::addToGraph(
+std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
     RenderGraph& graph,
     FrameBlackboard& bb,
     const SceneGeometryInputs& geometry,
-    std::span<const TransparentDraw> draws,
+    std::span<const TransparentDraw> sortedDraws,
     std::optional<LightingEnvironmentInputs> environment,
     float receiverDepthBias,
     float pcfRadiusTexels) const {
-    if (draws.empty()) {
-        bb.transparent.oitAccum = {};
-        bb.transparent.oitRevealage = {};
-        return OitAccumOutputs{};
+    if (sortedDraws.empty()) {
+        return bb.post.hdrSceneColor;
     }
-    OitAccumInputs inputs{};
+    TransparentForwardInputs inputs{};
+    inputs.hdr = bb.post.hdrSceneColor;
     inputs.depth = bb.gbuffer.depth;
     inputs.geometry = geometry;
-    inputs.draws = draws;
+    inputs.sortedDraws = sortedDraws;
     inputs.light = bb.lightUbo;
     inputs.localLights = bb.localLightsBuffer;
     inputs.localLightCount = bb.localLightCount;
@@ -363,80 +289,11 @@ std::expected<OitAccumOutputs, core::Error> OitAccumulationPass::addToGraph(
     inputs.environment = environment;
     inputs.receiverDepthBias = receiverDepthBias;
     inputs.pcfRadiusTexels = pcfRadiusTexels;
-    auto out = addToGraph(graph, inputs);
-    if (out) {
-        bb.transparent.oitAccum = out->accum;
-        bb.transparent.oitRevealage = out->revealage;
+    auto hdr = addToGraph(graph, inputs);
+    if (hdr) {
+        bb.post.hdrSceneColor = *hdr;
     }
-    return out;
-}
-
-std::expected<RgTexture, core::Error> OitCompositePass::addToGraph(
-    RenderGraph& graph,
-    RgTexture hdr,
-    RgTexture accum,
-    RgTexture revealage,
-    const SharedSamplerSlots& frameSamplers) const {
-    const auto invalid = [](const char* text) {
-        return std::unexpected(
-            core::Error{core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, text});
-    };
-    const auto hdrDesc = graph.textureDesc(hdr);
-    const auto accumDesc = graph.textureDesc(accum);
-    const auto revealDesc = graph.textureDesc(revealage);
-    if (!hdrDesc || !accumDesc || !revealDesc || hdrDesc->type != rhi::ImageType::Image2D ||
-        accumDesc->type != rhi::ImageType::Image2D || revealDesc->type != rhi::ImageType::Image2D ||
-        hdrDesc->format != rhi::Format::Rgba16Float ||
-        accumDesc->format != rhi::Format::Rgba16Float ||
-        revealDesc->format != rhi::Format::R16Float || hdrDesc->width == 0u ||
-        hdrDesc->height == 0u || hdrDesc->width != accumDesc->width ||
-        hdrDesc->height != accumDesc->height || hdrDesc->width != revealDesc->width ||
-        hdrDesc->height != revealDesc->height || hdrDesc->arrayLayers != 1u ||
-        accumDesc->arrayLayers != 1u || revealDesc->arrayLayers != 1u || hdrDesc->mipLevels != 1u ||
-        accumDesc->mipLevels != 1u || revealDesc->mipLevels != 1u ||
-        hdrDesc->samples != rhi::SampleCount::Count1 ||
-        accumDesc->samples != rhi::SampleCount::Count1 ||
-        revealDesc->samples != rhi::SampleCount::Count1) {
-        return invalid("OitCompositePass invalid HDR, accum, or revealage texture");
-    }
-
-    struct PassData {
-        TextureInput accum;
-        TextureInput revealage;
-    };
-    RgTexture output = hdr;
-    auto passId = addPass<PassData>(
-        graph,
-        frameSamplers,
-        [&](FullscreenPassSetup& s, PassData& d) {
-            d.accum = s.read(accum);
-            d.revealage = s.read(revealage);
-            s.writeColor(output, rhi::LoadOp::Load);
-        },
-        [](FullscreenPassExec& e, const PassData& d) {
-            gpu::RenderOitCompositePushParams push{};
-            push.accumSlot = e.id(d.accum);
-            push.revealageSlot = e.id(d.revealage);
-            e.drawFullscreen(push);
-        });
-    if (!passId) {
-        return std::unexpected(std::move(passId.error()));
-    }
-    return output;
-}
-
-std::expected<RgTexture, core::Error>
-OitCompositePass::addToGraph(RenderGraph& graph, FrameBlackboard& bb) const {
-    auto out = addToGraph(
-        graph,
-        bb.post.hdrSceneColor,
-        bb.transparent.oitAccum,
-        bb.transparent.oitRevealage,
-        bb.samplers);
-    if (out) {
-        bb.post.hdrSceneColor = *out;
-    }
-    return out;
+    return hdr;
 }
 
 } // namespace ar::render

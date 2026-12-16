@@ -86,7 +86,7 @@ SkyboxPass 读取主深度、同帧 FrameGpu 与环境 cube，通过 Load/Store 
 | `RenderGraph` | 本帧虚拟资源、声明、回调与同步计划 | `clear()` 释放回调捕获并使句柄失效，必须早于绑定 arena 的 reset/销毁；提交成功才发布外部终态。 |
 | RHI stores/RetireQueue | 原生资源、录制借用、提交完成点 | 外层析构只使句柄退役，物理释放仍受录制借用和实际队列完成点保护。 |
 
-[多 mip 演示](../../../engine/render/include/render/MipChainPass.h) 只消费 Graph 原语，不改变 RHI；每级声明上一 mip 的读取和本级写入，消费者只需首级时其余节点应裁剪。奇数尺寸覆盖尾行和尾列，启停及每级数值由 CPU 参考与 Heap/Set 整图对照验证。具体布局、时序和本批验收见 [R4 设计](../../../openspec/changes/r4-render-graph-and-passes/design.md)。
+[多 mip 演示](../../../engine/render/src/passes/common/MipChainPass.h) 只消费 Graph 原语，不改变 RHI；每级声明上一 mip 的读取和本级写入，消费者只需首级时其余节点应裁剪。奇数尺寸覆盖尾行和尾列，启停及每级数值由 CPU 参考与 Heap/Set 整图对照验证。具体布局、时序和本批验收见 [R4 设计](../../../openspec/changes/r4-render-graph-and-passes/design.md)。
 
 
 ## R5a 实例增量版本边界

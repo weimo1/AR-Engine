@@ -1,4 +1,4 @@
-#include "render/RenderPasses.h"
+#include "passes/output/OverlayPass.h"
 
 #include <algorithm>
 #include <array>

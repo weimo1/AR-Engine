@@ -1,5 +1,5 @@
-#include "render/ScenePasses.h"
-#include "render/RenderPasses.h"
+#include "passes/atmosphere/SkyboxPass.h"
+#include "passes/common/FullscreenPipeline.h"
 #include <cmath>
 #include "FrameGpu.h"
 #include "PushConstants.h"

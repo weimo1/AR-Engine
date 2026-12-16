@@ -1,4 +1,5 @@
-#include "render/ScenePasses.h"
+#include "passes/geometry/GBufferPass.h"
+#include "InstanceGpu.h"
 
 #include <algorithm>
 #include <array>

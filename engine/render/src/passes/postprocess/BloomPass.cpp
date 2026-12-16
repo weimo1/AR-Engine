@@ -1,4 +1,5 @@
-#include "render/RenderPasses.h"
+#include "passes/postprocess/BloomPass.h"
+#include "passes/common/FullscreenPipeline.h"
 
 #include <algorithm>
 #include <array>

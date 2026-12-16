@@ -1,4 +1,4 @@
-#include "render/ScenePasses.h"
+#include "passes/geometry/GpuCullPass.h"
 
 #include <algorithm>
 #include "PushConstants.h"
