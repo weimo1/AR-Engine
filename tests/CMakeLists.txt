@@ -317,6 +317,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_assets_environment_asset.cpp
     public_headers/header_assets_asset_importer.cpp
     public_headers/header_assets_asset_store.cpp
+    public_headers/header_assets_static_asset_cache.cpp
     public_headers/header_error.cpp
     public_headers/header_build_info.cpp
     public_headers/header_diagnostics.cpp
@@ -355,6 +356,8 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_runtime_session.cpp
     public_headers/header_runtime_frame_types.cpp
     public_headers/header_runtime_presentation_types.cpp
+    public_headers/header_runtime_scene_outline.cpp
+    public_headers/header_runtime_static_scene_session.cpp
     public_headers/header_render_frame_profile.cpp
     public_headers/header_render_frame_output.cpp
     public_headers/header_render_frame_timings.cpp
@@ -374,7 +377,23 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_world_upload_stats.cpp
     public_headers/header_render_render_world.cpp
     public_headers/header_render_static_scene_visibility.cpp
+    public_headers/header_render_frame_capture.cpp
+    public_headers/header_render_frame_telemetry.cpp
+    public_headers/header_render_view_preparation.cpp
+    public_headers/header_render_view_work.cpp
+    public_headers/header_render_directional_shadow.cpp
+    public_headers/header_render_environment_lighting.cpp
+    public_headers/header_render_environment_resources.cpp
+    public_headers/header_render_environment_upload.cpp
+    public_headers/header_render_overlay_resources.cpp
+    public_headers/header_render_viewport_targets.cpp
+    public_headers/header_render_cull_reference.cpp
+    public_headers/header_render_free_camera_controller.cpp
+    public_headers/header_render_opaque_material.cpp
+    public_headers/header_render_static_render_input.cpp
+    public_headers/header_render_static_scene_draw_data.cpp
     public_headers/header_platform_window.cpp
+    public_headers/header_platform_window_input.cpp
     public_headers/header_scene_static_scene.cpp
 )
 target_link_libraries(ar_public_header_probe PRIVATE ar_engine_lib)

@@ -36,3 +36,24 @@ class SourceChecks(unittest.TestCase):
         ]
         findings = list(quality.check_source("engine/core/src/Example.cpp", source, {2, 3, 5, 6, 7}))
         self.assertEqual([(line, severity) for line, severity, _ in findings], [(5, "notice"), (7, "error")])
+
+    def test_module_layering_and_editor_boundaries(self):
+        self.assertEqual(
+            list(quality.check_source("engine/rhi/include/rhi/Bad.h", ['#include "render/View.h"'], {1})),
+            [(1, "error", "rhi must not reverse-depend on render or runtime")],
+        )
+        self.assertEqual(
+            list(quality.check_source("engine/render/src/Bad.cpp", ['#include <vulkan/vulkan.h>'], {1})),
+            [(1, "error", "render must not include Vulkan headers")],
+        )
+        self.assertEqual(
+            list(quality.check_source("engine/render/src/Bad.cpp", ['#include "runtime/Session.h"'], {1})),
+            [(1, "error", "render must not reverse-depend on runtime")],
+        )
+        self.assertEqual(
+            list(quality.check_source("editor/app/Bad.cpp", ['#include "rhi/Device.h"', '#include "render/graph/RenderGraph.h"'], {1, 2})),
+            [
+                (1, "error", "editor must not directly include rhi/Device.h"),
+                (2, "error", "editor must not directly include render/graph/RenderGraph.h"),
+            ],
+        )

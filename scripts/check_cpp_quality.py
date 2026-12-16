@@ -13,6 +13,37 @@ CPP_EXTENSIONS = {".h", ".hpp", ".cpp", ".cc", ".cxx"}
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
 HUNK = re.compile(r"^@@ .* \+(\d+)(?:,(\d+))? @@")
 GPU_WAIT = re.compile(r"\bvk(?:Device|Queue)WaitIdle\s*\(")
+VULKAN_HEADERS = re.compile(r"^(?:vulkan/|volk\.h$|vk_mem_alloc\.h$)")
+FORBIDDEN_LAYER_INCLUDES = {
+    "core": (
+        ("platform/", "assets/", "scene/", "rhi/", "render/", "runtime/"),
+        "core must not depend on higher engine modules",
+    ),
+    "platform": (
+        ("rhi/", "render/", "runtime/"),
+        "platform must not depend on rhi, render, or runtime",
+    ),
+    "assets": (
+        ("rhi/", "render/", "runtime/"),
+        "assets must not depend on rhi, render, or runtime",
+    ),
+    "scene": (
+        ("rhi/", "render/", "runtime/"),
+        "scene must not depend on rhi, render, or runtime",
+    ),
+    "rhi": (
+        ("render/", "runtime/"),
+        "rhi must not reverse-depend on render or runtime",
+    ),
+    "render": (
+        ("runtime/",),
+        "render must not reverse-depend on runtime",
+    ),
+}
+FORBIDDEN_EDITOR_INCLUDES = {
+    "rhi/Device.h": "editor must not directly include rhi/Device.h",
+    "render/graph/RenderGraph.h": "editor must not directly include render/graph/RenderGraph.h",
+}
 
 
 CPP_TOKEN = re.compile(
@@ -57,8 +88,14 @@ def check_source(name, lines, changed):
                         and layout[1] != module and layout[2] == "src"):
                     yield number, "error", "include the other module's public header"
                     break
-            if module == "core" and re.match(r"^(?:vulkan/|volk\.h$|vk_mem_alloc\.h$)", target):
-                yield number, "error", "core must not include Vulkan headers"
+            if module in {"core", "render"} and VULKAN_HEADERS.match(target):
+                yield number, "error", f"{module} must not include Vulkan headers"
+            if module in FORBIDDEN_LAYER_INCLUDES:
+                prefixes, message = FORBIDDEN_LAYER_INCLUDES[module]
+                if target.startswith(prefixes):
+                    yield number, "error", message
+            if parts and parts[0] == "editor" and target in FORBIDDEN_EDITOR_INCLUDES:
+                yield number, "error", FORBIDDEN_EDITOR_INCLUDES[target]
         code = code_lines[number - 1]
         if path.suffix in {".h", ".hpp"} and re.match(r"^\s*using\s+namespace\b", code):
             yield number, "error", "avoid using namespace in a header"
