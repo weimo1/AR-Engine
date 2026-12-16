@@ -4,10 +4,10 @@
 #include <vector>
 #include <cstring>
 #include <filesystem>
-#include "render/InstanceBuffers.h"
+#include "world/InstanceBuffers.h"
 #include "render/RenderWorld.h"
-#include "render/MeshPool.h"
-#include "render/MaterialPool.h"
+#include "world/MeshPool.h"
+#include "world/MaterialPool.h"
 #include "assets/StaticAssetCache.h"
 #include <limits>
 #include "rhi/Device.h"

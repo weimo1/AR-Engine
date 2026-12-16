@@ -1,13 +1,17 @@
 #pragma once
 #include "InstanceGpu.h"
 #include "MaterialGpu.h"
+#include "core/Handle.h"
 #include "render/WorldUploadStats.h"
 #include "render/EnvironmentResources.h"
-#include "render/InstanceTable.h"
 #include "render/RenderPipelineTypes.h"
 #include "render/StaticRenderInput.h"
 #include "render/ViewPreparation.h"
 namespace ar::render {
+struct RenderInstanceTag {
+    static constexpr std::uint8_t kTagId = 32u;
+};
+using RenderInstanceHandle = core::Handle<RenderInstanceTag>;
 struct SceneGeometryViews {
     SceneGeometryInputs main{}, casters{}, maskCasters{}, transparent{};
 };

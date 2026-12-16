@@ -5,7 +5,7 @@
 #include <memory>
 #include <span>
 
-#include "render/InstanceTable.h"
+#include "world/InstanceTable.h"
 #include "rhi/Handles.h"
 
 namespace ar::rhi {

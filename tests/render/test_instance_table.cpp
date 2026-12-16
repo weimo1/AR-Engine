@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
 #include <type_traits>
-#include "render/InstanceTable.h"
+#include "world/InstanceTable.h"
 
 using namespace ar;
 namespace {

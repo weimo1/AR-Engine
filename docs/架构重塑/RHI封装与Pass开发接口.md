@@ -50,7 +50,7 @@ flowchart TD
 
 以延迟光照读取法线为例。上一 Pass 的写操作产生图版本 RgTexture。光照 Pass 在 setup 对这个版本声明 sampled read，取得 RgSampledTexture；执行器将其解析到具体 view 和映射；录制回调调用 sampledSlot(token)，把得到的整数写入当前 Shader 的 normalSlot。令牌只随本次图的对应 Pass 使用。长期材质可以存由 RenderWorld 管理的已发布映射，前提是帧槽发布与旧版本退役共同维护其有效期。把图令牌或临时 shaderIndex 存进跨帧材质会绕过该协议。
 
-**最先改善的实际调用点是延迟光照。** [GBufferOutputs](../../engine/render/include/render/FrameBlackboard.h) 已定义五个具名字段。[DeferredLightingPass](../../engine/render/src/passes/lighting/DeferredLightingPass.cpp) 将它们转成数组，在 setup 用 i == 4 识别深度，在 record 又按 0 到 4 填回具名字段。五个采样令牌类型相同，调换法线和材质后仍能编译。建议在此文件内保留语义直到最后一次转换。
+**最先改善的实际调用点是延迟光照。** [GBufferOutputs](../../engine/render/src/passes/common/FrameBlackboard.h) 已定义五个具名字段。[DeferredLightingPass](../../engine/render/src/passes/lighting/DeferredLightingPass.cpp) 将它们转成数组，在 setup 用 i == 4 识别深度，在 record 又按 0 到 4 填回具名字段。五个采样令牌类型相同，调换法线和材质后仍能编译。建议在此文件内保留语义直到最后一次转换。
 
 ```cpp
 // 候选，属于延迟光照实现文件。两个函数都按字段名映射。

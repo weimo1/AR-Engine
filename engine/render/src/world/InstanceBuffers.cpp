@@ -1,4 +1,4 @@
-#include "render/InstanceBuffers.h"
+#include "world/InstanceBuffers.h"
 #include <atomic>
 #include "world/GpuRecordSlots.h"
 #include "RenderTestHooks.h"

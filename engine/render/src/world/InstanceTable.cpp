@@ -1,4 +1,4 @@
-#include "render/InstanceTable.h"
+#include "world/InstanceTable.h"
 
 #include <algorithm>
 #include <cmath>

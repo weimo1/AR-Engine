@@ -368,10 +368,6 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_graph.cpp
     public_headers/header_render_view.cpp
     public_headers/header_render_overlay_data.cpp
-    public_headers/header_render_mesh_pool.cpp
-    public_headers/header_render_material_pool.cpp
-    public_headers/header_render_instance_buffers.cpp
-    public_headers/header_render_instance_table.cpp
     public_headers/header_render_pipeline.cpp
     public_headers/header_render_pipeline_types.cpp
     public_headers/header_render_renderer.cpp

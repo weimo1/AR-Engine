@@ -1,4 +1,5 @@
 #include "render/RenderWorld.h"
+#include "world/InstanceTable.h"
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -9,8 +10,8 @@
 #include "RenderTestHooks.h"
 #include "StaticMeshGeometry.h"
 #include "assets/StaticAssetCache.h"
-#include "render/MaterialPool.h"
-#include "render/MeshPool.h"
+#include "world/MaterialPool.h"
+#include "world/MeshPool.h"
 #include "world/GpuRecordSlots.h"
 namespace ar::render {
 namespace {

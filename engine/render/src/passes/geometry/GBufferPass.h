@@ -5,7 +5,7 @@
 #include <optional>
 
 #include "core/Error.h"
-#include "render/FrameBlackboard.h"
+#include "passes/common/FrameBlackboard.h"
 #include "render/PassContext.h"
 #include "render/RenderGraph.h"
 #include "render/RenderPipelineTypes.h"

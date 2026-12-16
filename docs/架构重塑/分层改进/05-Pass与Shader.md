@@ -1,6 +1,6 @@
 # E · 让效果作者只写算法和资源关系
 
-[总索引](README.md) · P1 · 候选。以 [EffectPass.h](../../../engine/render/src/passes/common/EffectPass.h)、[FrameBlackboard](../../../engine/render/include/render/FrameBlackboard.h) 和 [RenderPipeline](../../../engine/render/src/RenderPipeline.cpp#L371) 为现有入口。保留 GLSL 构建、布局检查、PSO 缓存，不引入新反射框架。
+[总索引](README.md) · P1 · 候选。以 [EffectPass.h](../../../engine/render/src/passes/common/EffectPass.h)、[FrameBlackboard](../../../engine/render/src/passes/common/FrameBlackboard.h) 和 [RenderPipeline](../../../engine/render/src/RenderPipeline.cpp#L371) 为现有入口。保留 GLSL 构建、布局检查、PSO 缓存，不引入新反射框架。
 
 ## 选择哪一个入口
 

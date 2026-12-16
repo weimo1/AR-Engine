@@ -6,12 +6,21 @@
 #include <type_traits>
 
 #include "render/DirectionalShadow.h"
-#include "render/FrameBlackboard.h"
 #include "render/OverlayData.h"
 #include "render/RenderGraphTypes.h"
 #include "render/View.h"
 
 namespace ar::render {
+
+// Canonical G-Buffer texture bundle shared directly by GBufferPass (producer),
+// DeferredLightingPass, SkyboxPass, and DisplayPass (consumers) with zero field copying.
+struct GBufferOutputs {
+    RgTexture baseColor{};
+    RgTexture normal{};
+    RgTexture material{};
+    RgTexture emissiveAo{};
+    RgTexture depth{};
+};
 
 // Matches the standard 20-byte indexed-indirect command layout.
 struct SceneDrawCommand {

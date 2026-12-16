@@ -1,19 +1,10 @@
 #pragma once
 
 #include "render/RenderGraphTypes.h"
+#include "render/RenderPipelineTypes.h"
 #include "render/SharedSamplerSlots.h"
 
 namespace ar::render {
-
-// Canonical G-Buffer texture bundle shared directly by GBufferPass (producer),
-// DeferredLightingPass, SkyboxPass, and DisplayPass (consumers) with zero field copying.
-struct GBufferOutputs {
-    RgTexture baseColor{};
-    RgTexture normal{};
-    RgTexture material{};
-    RgTexture emissiveAo{};
-    RgTexture depth{};
-};
 
 // Grouped per-view frame resource blackboard (inspired by Flower GBufferTextures/RenderHistoryInfo
 // and UE5 SceneTextures). Separates current-frame G-Buffer, shadow maps, previous-frame history,

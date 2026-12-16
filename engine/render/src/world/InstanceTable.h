@@ -9,14 +9,10 @@
 
 #include "InstanceGpu.h"
 #include "core/Error.h"
-#include "core/Handle.h"
 #include "core/Uuid.h"
+#include "render/RenderWorld.h"
 
 namespace ar::render {
-struct RenderInstanceTag {
-    static constexpr std::uint8_t kTagId = 32u;
-};
-using RenderInstanceHandle = core::Handle<RenderInstanceTag>;
 struct InstanceUploadRange {
     std::uint32_t firstInstance = 0;
     std::uint32_t count = 0;
