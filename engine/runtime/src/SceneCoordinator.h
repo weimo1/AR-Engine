@@ -1,8 +1,8 @@
 #pragma once
 #include <variant>
 #include "runtime/StaticSceneSession.h"
-#include "render/DirectionalShadow.h"
-#include "render/StaticSceneDraw.h"
+#include "render/lighting/DirectionalShadow.h"
+#include "render/scene/StaticSceneDraw.h"
 #include "core/Error.h"
 
 namespace ar::runtime::detail {

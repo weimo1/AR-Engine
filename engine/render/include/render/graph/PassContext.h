@@ -8,8 +8,8 @@
 #include <type_traits>
 
 #include "core/Error.h"
-#include "render/RenderGraphTypes.h"
-#include "render/SharedSamplerSlots.h"
+#include "render/graph/RenderGraphTypes.h"
+#include "render/graph/SharedSamplerSlots.h"
 #include "rhi/Binding.h"
 #include "rhi/Buffer.h"
 #include "rhi/Capabilities.h"

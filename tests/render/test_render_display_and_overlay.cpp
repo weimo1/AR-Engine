@@ -14,9 +14,9 @@
 
 #include "core/Diagnostics.h"
 #include "core/Memory.h"
-#include "render/OverlayData.h"
-#include "render/PassContext.h"
-#include "render/RenderGraph.h"
+#include "render/presentation/OverlayData.h"
+#include "render/graph/PassContext.h"
+#include "render/graph/RenderGraph.h"
 #include "passes/output/DisplayPass.h"
 #include "passes/output/OverlayPass.h"
 #include "passes/postprocess/BloomPass.h"

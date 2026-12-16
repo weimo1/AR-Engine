@@ -9,9 +9,9 @@
 #include "editor/AssetFileImport.h"
 #include "editor/EditorShell.h"
 #include "editor/core/commands/SceneNodeCommands.h"
-#include "render/DirectionalShadow.h"
-#include "render/EnvironmentLighting.h"
-#include "render/FreeCameraController.h"
+#include "render/lighting/DirectionalShadow.h"
+#include "render/lighting/EnvironmentLighting.h"
+#include "render/scene/FreeCameraController.h"
 #include "runtime/ObservationSettings.h"
 #include "runtime/RuntimeSession.h"
 

@@ -1,4 +1,4 @@
-#include "render/StaticSceneVisibility.h"
+#include "render/scene/StaticSceneVisibility.h"
 
 #include <cmath>
 #include <cstddef>

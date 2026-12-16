@@ -8,8 +8,8 @@
 #include <cstring>
 #include <numbers>
 
-#include "render/PresentationSpec.h"
-#include "render/StaticRenderInput.h"
+#include "render/presentation/PresentationSpec.h"
+#include "render/scene/StaticRenderInput.h"
 
 namespace {
 

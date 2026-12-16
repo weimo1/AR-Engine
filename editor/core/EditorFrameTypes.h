@@ -13,7 +13,7 @@
 #include "editor/SceneGizmo.h"
 #include "editor/app/config/RenderConfig.h"
 #include "platform/WindowInput.h"
-#include "render/StaticRenderInput.h"
+#include "render/scene/StaticRenderInput.h"
 #include "runtime/FrameTypes.h"
 #include "runtime/EnvironmentTypes.h"
 #include "runtime/SceneOutline.h"

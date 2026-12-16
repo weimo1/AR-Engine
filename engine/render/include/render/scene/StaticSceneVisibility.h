@@ -4,8 +4,8 @@
 #include <span>
 #include <vector>
 
-#include "render/StaticSceneDraw.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDraw.h"
+#include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {
 

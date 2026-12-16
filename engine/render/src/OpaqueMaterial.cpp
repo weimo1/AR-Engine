@@ -1,4 +1,4 @@
-#include "render/OpaqueMaterial.h"
+#include "render/scene/OpaqueMaterial.h"
 
 #include <cmath>
 

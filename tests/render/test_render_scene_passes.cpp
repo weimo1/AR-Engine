@@ -13,8 +13,8 @@
 #include "passes/transparency/OitPasses.h"
 #include "passes/transparency/TransparentForwardPass.h"
 #include "passes/transparency/TransparentSorting.h"
-#include "render/ViewPreparation.h"
-#include "render/StaticSceneDraw.h"
+#include "render/frame/ViewPreparation.h"
+#include "render/scene/StaticSceneDraw.h"
 
 TEST_CASE(
     "Scene culling uses Vulkan clip volume and preserves source instance indices",

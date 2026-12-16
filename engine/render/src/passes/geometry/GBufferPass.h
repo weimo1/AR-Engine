@@ -6,9 +6,9 @@
 
 #include "core/Error.h"
 #include "passes/common/FrameBlackboard.h"
-#include "render/PassContext.h"
-#include "render/RenderGraph.h"
-#include "render/RenderPipelineTypes.h"
+#include "render/graph/PassContext.h"
+#include "render/graph/RenderGraph.h"
+#include "render/frame/RenderPipelineTypes.h"
 #include "rhi/Binding.h"
 #include "rhi/Handles.h"
 #include "rhi/Types.h"

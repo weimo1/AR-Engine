@@ -7,7 +7,7 @@
 #include <string>
 
 #include "core/Error.h"
-#include "render/OverlayTypes.h"
+#include "render/presentation/OverlayTypes.h"
 
 namespace ar::render::test_support {
 

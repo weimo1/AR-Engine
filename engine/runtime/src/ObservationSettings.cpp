@@ -15,7 +15,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "render/DirectionalShadow.h"
+#include "render/lighting/DirectionalShadow.h"
 
 namespace ar::runtime {
 namespace {

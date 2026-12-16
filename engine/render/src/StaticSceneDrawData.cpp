@@ -1,4 +1,4 @@
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDrawData.h"
 
 #include <cstdint>
 #include <unordered_map>

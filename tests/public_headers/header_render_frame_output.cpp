@@ -1,4 +1,4 @@
-#include "render/FrameOutput.h"
+#include "render/frame/FrameOutput.h"
 
 namespace {
 [[maybe_unused]] ar::render::FrameScreenshot kShot{};

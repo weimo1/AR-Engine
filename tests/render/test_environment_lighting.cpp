@@ -7,7 +7,7 @@
 
 #include "assets/EnvironmentAsset.h"
 #include "core/JobSystem.h"
-#include "render/EnvironmentLighting.h"
+#include "render/lighting/EnvironmentLighting.h"
 
 TEST_CASE(
     "environment bake preserves constant radiance and cube layout",

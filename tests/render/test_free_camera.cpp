@@ -6,7 +6,7 @@
 #include <limits>
 #include <numbers>
 
-#include "render/FreeCameraController.h"
+#include "render/scene/FreeCameraController.h"
 
 namespace {
 

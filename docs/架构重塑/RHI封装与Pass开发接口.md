@@ -83,7 +83,7 @@ ctx.pushConstants(params);
 ctx.dispatchThreads(width, height, 1, groupSizeX, groupSizeY, 1);
 ```
 
-groupSize 与 Shader 的实际 local size 对齐，Shader 对向上取整覆盖的边缘线程做界限检查。Grid 等光栅效果同理，在 setup 声明颜色写入和真实的深度访问，record 绑定已准备的 PSO、填写效果参数并 draw。若目标颜色保留上一 Pass 的画面，明确选择 Load。全屏三角形顶点数、Grid 几何和深度策略由效果决定。Graph 的标签与计时作用域覆盖整个 Pass。[PassContext 接口](../../engine/render/include/render/PassContext.h)
+groupSize 与 Shader 的实际 local size 对齐，Shader 对向上取整覆盖的边缘线程做界限检查。Grid 等光栅效果同理，在 setup 声明颜色写入和真实的深度访问，record 绑定已准备的 PSO、填写效果参数并 draw。若目标颜色保留上一 Pass 的画面，明确选择 Load。全屏三角形顶点数、Grid 几何和深度策略由效果决定。Graph 的标签与计时作用域覆盖整个 Pass。[PassContext 接口](../../engine/render/include/render/graph/PassContext.h)
 
 这里保留三种粒度。简单操作直接调用已有接口。效果内重复且容易接错的资源用具名值对象。涉及注册、注销、失败回滚的公用便利层需要至少核对两个真实调用方的所有权，例如多个 Pass 共同使用同一 sampler 时，应先确定谁拥有注册、谁仅借用、谁在设备关闭前归还。通用的按次序 addSRV/addUAV 构造器会引入第二份资源访问清单，并使未声明访问更难发现，当前建议采用具名令牌方案。
 
@@ -216,7 +216,7 @@ ctx.draw(3);
 
 **建议执行顺序。** 第一批做 1、2，分别用两个真实调用方验证；第二批优先评估 3、4，可同时减少几何 Pass 重复和能力判定漂移；5 可作为 Display 私有小改。6–11 按实际重复或定位需求推进。12–16 以复用现有能力或出现明确效果需求为主。不要以增加类的数量验收；检查新增一个效果需要触及哪些模块、重复描述几次用途，以及发生失败后资源归谁。
 
-本轮核对入口还包括 [GBuffer](../../engine/render/src/passes/geometry/GBufferPass.cpp)、[Shadow](../../engine/render/src/passes/lighting/ShadowPass.cpp)、[Overlay](../../engine/render/src/passes/output/OverlayPass.cpp)、[PassContext](../../engine/render/include/render/PassContext.h) 和 [FrameTelemetry](../../engine/render/include/render/FrameTelemetry.h)。
+本轮核对入口还包括 [GBuffer](../../engine/render/src/passes/geometry/GBufferPass.cpp)、[Shadow](../../engine/render/src/passes/lighting/ShadowPass.cpp)、[Overlay](../../engine/render/src/passes/output/OverlayPass.cpp)、[PassContext](../../engine/render/include/render/graph/PassContext.h) 和 [FrameTelemetry](../../engine/render/include/render/frame/FrameTelemetry.h)。
 
 ## 10. 以 TAA 区分效果调用和底层参数
 

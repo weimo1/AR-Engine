@@ -6,7 +6,7 @@
 
 #include <limits>
 
-#include "render/FrameCapture.h"
+#include "render/frame/FrameCapture.h"
 #include "rhi/CommandContext.h"
 
 namespace {

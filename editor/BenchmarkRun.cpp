@@ -27,7 +27,7 @@
 #include <nlohmann/json.hpp>
 
 #include "core/BuildInfo.h"
-#include "render/EnvironmentLighting.h"
+#include "render/lighting/EnvironmentLighting.h"
 #include "runtime/RuntimeSession.h"
 
 namespace ar::app {

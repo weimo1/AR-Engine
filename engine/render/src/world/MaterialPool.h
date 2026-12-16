@@ -3,7 +3,7 @@
 #include "core/Uuid.h"
 #include <span>
 #include "MaterialGpu.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDrawData.h"
 #include "rhi/Handles.h"
 namespace ar::rhi {
 class Device;

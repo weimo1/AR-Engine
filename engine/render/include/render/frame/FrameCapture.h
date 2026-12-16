@@ -9,8 +9,8 @@
 #include <vector>
 
 #include "core/Error.h"
-#include "render/PresentationSpec.h"
-#include "render/RenderGraph.h"
+#include "render/presentation/PresentationSpec.h"
+#include "render/graph/RenderGraph.h"
 #include "render/RenderPipeline.h"
 #include "render/RenderWorld.h"
 #include "render/View.h"

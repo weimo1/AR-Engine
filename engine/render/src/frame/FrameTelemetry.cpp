@@ -1,4 +1,4 @@
-#include "render/FrameTelemetry.h"
+#include "render/frame/FrameTelemetry.h"
 
 #include <algorithm>
 #include <array>

@@ -9,9 +9,9 @@
 
 #include "core/Diagnostics.h"
 #include "platform/Window.h"
-#include "render/OverlayTypes.h"
-#include "render/PresentationSpec.h"
-#include "render/StaticSceneDraw.h"
+#include "render/presentation/OverlayTypes.h"
+#include "render/presentation/PresentationSpec.h"
+#include "render/scene/StaticSceneDraw.h"
 #include "rhi/Query.h"
 #include "rhi/Types.h"
 

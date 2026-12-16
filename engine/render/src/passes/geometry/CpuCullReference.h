@@ -6,7 +6,7 @@
 
 #include "InstanceGpu.h"
 #include "core/Math.h"
-#include "render/RenderPipelineTypes.h"
+#include "render/frame/RenderPipelineTypes.h"
 
 namespace ar::render {
 

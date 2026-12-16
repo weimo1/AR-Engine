@@ -25,9 +25,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "render/DirectionalShadow.h"
-#include "render/EnvironmentLighting.h"
-#include "render/PresentationSpec.h"
+#include "render/lighting/DirectionalShadow.h"
+#include "render/lighting/EnvironmentLighting.h"
+#include "render/presentation/PresentationSpec.h"
 #include "rhi/Query.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/RuntimeSession.h"

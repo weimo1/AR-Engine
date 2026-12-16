@@ -6,7 +6,7 @@
 #include <cmath>
 
 #include "core/Profile.h"
-#include "render/StaticSceneDraw.h"
+#include "render/scene/StaticSceneDraw.h"
 #include "rhi/Types.h"
 
 namespace ar::render {

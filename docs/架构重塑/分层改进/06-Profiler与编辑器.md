@@ -25,7 +25,7 @@ struct FrameProfile {
 ```
 
 1. Graph 编译后只给存活且实际计时的节点登记本帧序号。保留有序的 viewId、稳定效果类别、发生次序与可变显示名。RHI 只回传不透明标记与时间；已有 nameId 若来自显示名，不当作稳定效果类别。多次 Bloom 和两个视图的同名 Pass 均保留独立行。
-2. 沿用 [FrameTelemetry](../../../engine/render/include/render/FrameTelemetry.h#L39) 的 submittedFrame 关联，计时顺序必须同已登记范围核对。乱序、范围溢出、缺测、迟到超过有界缓存时显示缺失原因。禁止用当前 slot、最近一次呈现号或名字强行拼接。父级计时与子项重叠时不重复求和。
+2. 沿用 [FrameTelemetry](../../../engine/render/include/render/frame/FrameTelemetry.h#L39) 的 submittedFrame 关联，计时顺序必须同已登记范围核对。乱序、范围溢出、缺测、迟到超过有界缓存时显示缺失原因。禁止用当前 slot、最近一次呈现号或名字强行拼接。父级计时与子项重叠时不重复求和。
 3. 旧固定字段作为兼容视图，从同一明细产生。未知效果保留原始行。现有 [面板](../../../editor/ui/panels/RendererInfoPanel.cpp#L86) 的可选项缺失显示 N/A，避免 value_or(0) 误导。无 GPU 时间不影响 CPU 采样。
 4. 热路径只写预留区，名称在注册或采集完成时复制，避免跨帧 string_view。缓存有上限，显示丢弃数。编辑器只读已完成快照，冻结查看不阻塞下一帧。不能为画曲线 waitIdle 或同步读回。
 

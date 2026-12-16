@@ -4,7 +4,7 @@
 #include "editor/app/config/RenderConfig.h"
 #include "editor/core/DocumentService.h"
 #include "editor/core/EditorFrameTypes.h"
-#include "render/FreeCameraController.h"
+#include "render/scene/FreeCameraController.h"
 #include "runtime/PresentationTypes.h"
 
 #include <chrono>

@@ -2,11 +2,11 @@
 #include "InstanceGpu.h"
 #include "MaterialGpu.h"
 #include "core/Handle.h"
-#include "render/WorldUploadStats.h"
-#include "render/EnvironmentResources.h"
-#include "render/RenderPipelineTypes.h"
-#include "render/StaticRenderInput.h"
-#include "render/ViewPreparation.h"
+#include "render/scene/WorldUploadStats.h"
+#include "render/lighting/EnvironmentResources.h"
+#include "render/frame/RenderPipelineTypes.h"
+#include "render/scene/StaticRenderInput.h"
+#include "render/frame/ViewPreparation.h"
 namespace ar::render {
 struct RenderInstanceTag {
     static constexpr std::uint8_t kTagId = 32u;

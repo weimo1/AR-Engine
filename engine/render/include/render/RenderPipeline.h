@@ -5,7 +5,7 @@
 #include <memory>
 
 #include "core/Error.h"
-#include "render/RenderPipelineTypes.h"
+#include "render/frame/RenderPipelineTypes.h"
 #include "rhi/Types.h"
 
 namespace ar::rhi {

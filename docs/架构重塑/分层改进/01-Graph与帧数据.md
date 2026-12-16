@@ -4,7 +4,7 @@
 
 ## 代码证据与故障模型
 
-[RenderGraph::addPassImpl](../../../engine/render/include/render/RenderGraph.h#L274) 把 PassData 和录制函数存入 arena，同步执行 setup。回调对象按值复制不延长它内部 span 指向的数组寿命。[GBuffer Direct](../../../engine/render/src/passes/geometry/GBufferPass.cpp#L221)、[Sorted Alpha](../../../engine/render/src/passes/transparency/TransparentForwardPass.cpp#L290)、[OIT](../../../engine/render/src/passes/transparency/OitPasses.cpp#L363) 延迟遍历数据。当前 [FrameWorkState](../../../engine/runtime/src/RuntimeRenderer.cpp#L941) 在 endFrame 前存活，未证明当前主循环发生悬空。危险场景是调用者在局部函数内建表，返回后改写或销毁 vector，再执行 Graph。
+[RenderGraph::addPassImpl](../../../engine/render/include/render/graph/RenderGraph.h#L274) 把 PassData 和录制函数存入 arena，同步执行 setup。回调对象按值复制不延长它内部 span 指向的数组寿命。[GBuffer Direct](../../../engine/render/src/passes/geometry/GBufferPass.cpp#L221)、[Sorted Alpha](../../../engine/render/src/passes/transparency/TransparentForwardPass.cpp#L290)、[OIT](../../../engine/render/src/passes/transparency/OitPasses.cpp#L363) 延迟遍历数据。当前 [FrameWorkState](../../../engine/runtime/src/RuntimeRenderer.cpp#L941) 在 endFrame 前存活，未证明当前主循环发生悬空。危险场景是调用者在局部函数内建表，返回后改写或销毁 vector，再执行 Graph。
 
 具体划分如下。
 

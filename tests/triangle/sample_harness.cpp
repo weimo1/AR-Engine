@@ -1,10 +1,10 @@
 // Test-only multi-mode sample driver for legacy P1-P5 CTest regressions.
 // The primary product executable is `ar_engine` (examples/triangle/main.cpp).
 
-#include "render/CullReference.h"
-#include "render/DirectionalShadow.h"
-#include "render/EnvironmentLighting.h"
-#include "render/FreeCameraController.h"
+#include "render/scene/CullReference.h"
+#include "render/lighting/DirectionalShadow.h"
+#include "render/lighting/EnvironmentLighting.h"
+#include "render/scene/FreeCameraController.h"
 #include "runtime/RuntimeSession.h"
 
 #include <array>

@@ -1,8 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <expected>
-#include "render/PassContext.h"
-#include "render/RenderGraph.h"
+#include "render/graph/PassContext.h"
+#include "render/graph/RenderGraph.h"
 namespace ar::render {
 struct MipChainConfig {
     std::uint32_t levels = 0;

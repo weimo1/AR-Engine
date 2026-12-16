@@ -8,7 +8,7 @@
 #include <string_view>
 
 #include "core/Error.h"
-#include "render/StaticRenderInput.h"
+#include "render/scene/StaticRenderInput.h"
 #include "render/View.h"
 
 namespace ar::runtime {

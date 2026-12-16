@@ -1,9 +1,9 @@
-#include "render/ViewWork.h"
+#include "render/frame/ViewWork.h"
 
 #include <utility>
 
-#include "render/RenderGraph.h"
-#include "render/ViewPreparation.h"
+#include "render/graph/RenderGraph.h"
+#include "render/frame/ViewPreparation.h"
 #include "rhi/Device.h"
 
 namespace ar::render {

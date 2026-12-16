@@ -1,4 +1,4 @@
-#include "render/ViewPreparation.h"
+#include "render/frame/ViewPreparation.h"
 
 #include <algorithm>
 #include <cmath>

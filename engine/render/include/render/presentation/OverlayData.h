@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <span>
 
-#include "render/RenderGraphTypes.h"
+#include "render/graph/RenderGraphTypes.h"
 
 namespace ar::render {
 

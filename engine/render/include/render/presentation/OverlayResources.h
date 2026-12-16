@@ -8,11 +8,11 @@
 #include <vector>
 
 #include "core/Error.h"
-#include "render/OverlayData.h"
-#include "render/OverlayTypes.h"
-#include "render/RenderGraph.h"
-#include "render/RenderPipelineTypes.h"
-#include "render/ViewportTargets.h"
+#include "render/presentation/OverlayData.h"
+#include "render/presentation/OverlayTypes.h"
+#include "render/graph/RenderGraph.h"
+#include "render/frame/RenderPipelineTypes.h"
+#include "render/presentation/ViewportTargets.h"
 #include "rhi/Buffer.h"
 #include "rhi/Device.h"
 #include "rhi/Image.h"

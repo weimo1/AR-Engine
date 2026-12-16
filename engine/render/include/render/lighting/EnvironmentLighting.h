@@ -9,8 +9,8 @@
 
 #include "core/Error.h"
 #include "core/JobSystem.h"
-#include "render/EnvironmentSettings.h"
-#include "render/EnvironmentUpload.h"
+#include "render/lighting/EnvironmentSettings.h"
+#include "render/lighting/EnvironmentUpload.h"
 
 namespace ar::assets {
 struct DecodedEnvironment;

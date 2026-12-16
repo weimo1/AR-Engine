@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "editor/ThumbnailManager.h"
-#include "render/StaticRenderInput.h"
+#include "render/scene/StaticRenderInput.h"
 #include "runtime/EnvironmentTypes.h"
 #include "scene/StaticScene.h"
 

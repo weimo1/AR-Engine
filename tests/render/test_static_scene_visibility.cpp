@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "support/render/StaticSceneRenderer.h"
-#include "render/StaticSceneVisibility.h"
+#include "render/scene/StaticSceneVisibility.h"
 
 namespace {
 

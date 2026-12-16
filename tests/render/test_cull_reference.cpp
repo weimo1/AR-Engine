@@ -2,7 +2,7 @@
 
 #include <array>
 
-#include "render/CullReference.h"
+#include "render/scene/CullReference.h"
 
 TEST_CASE("fixed scene reference handles visibility and capacity", "[render-culling-reference]") {
     const auto scene = ar::render::fixedCullScene();

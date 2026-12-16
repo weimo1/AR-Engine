@@ -1,7 +1,7 @@
 #pragma once
 #include "editor/AppPaths.h"
 #include "editor/EditorShell.h"
-#include "render/FreeCameraController.h"
+#include "render/scene/FreeCameraController.h"
 #include "runtime/RuntimeSession.h"
 
 namespace ar::app {

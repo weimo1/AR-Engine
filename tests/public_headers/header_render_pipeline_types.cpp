@@ -1,4 +1,4 @@
-#include "render/RenderPipelineTypes.h"
+#include "render/frame/RenderPipelineTypes.h"
 
 namespace {
 [[maybe_unused]] ar::render::RenderPipelineInputs kInputs{};

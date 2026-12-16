@@ -5,9 +5,9 @@
 #include <span>
 #include <type_traits>
 
-#include "render/DirectionalShadow.h"
-#include "render/OverlayData.h"
-#include "render/RenderGraphTypes.h"
+#include "render/lighting/DirectionalShadow.h"
+#include "render/presentation/OverlayData.h"
+#include "render/graph/RenderGraphTypes.h"
 #include "render/View.h"
 
 namespace ar::render {

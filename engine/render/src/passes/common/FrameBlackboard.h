@@ -1,8 +1,8 @@
 #pragma once
 
-#include "render/RenderGraphTypes.h"
-#include "render/RenderPipelineTypes.h"
-#include "render/SharedSamplerSlots.h"
+#include "render/graph/RenderGraphTypes.h"
+#include "render/frame/RenderPipelineTypes.h"
+#include "render/graph/SharedSamplerSlots.h"
 
 namespace ar::render {
 

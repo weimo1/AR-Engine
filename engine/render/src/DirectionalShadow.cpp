@@ -1,4 +1,4 @@
-#include "render/DirectionalShadow.h"
+#include "render/lighting/DirectionalShadow.h"
 
 #include <algorithm>
 #include <cmath>

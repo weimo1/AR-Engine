@@ -8,7 +8,7 @@
 #include <optional>
 #include <string>
 
-#include "render/StaticRenderInput.h"
+#include "render/scene/StaticRenderInput.h"
 #include "runtime/SceneOutline.h"
 #include "scene/StaticScene.h"
 

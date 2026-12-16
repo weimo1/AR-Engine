@@ -1,6 +1,6 @@
 #include "assets/EnvironmentAsset.h"
 #include "assets/StaticAssetCache.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDrawData.h"
 
 #include <array>
 #include <chrono>

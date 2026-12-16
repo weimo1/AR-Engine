@@ -1,4 +1,4 @@
-#include "render/EnvironmentLighting.h"
+#include "render/lighting/EnvironmentLighting.h"
 
 #include <algorithm>
 #include <cmath>

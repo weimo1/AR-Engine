@@ -1,4 +1,4 @@
-#include "render/FrameCapture.h"
+#include "render/frame/FrameCapture.h"
 
 #include <algorithm>
 #include <cmath>

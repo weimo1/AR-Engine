@@ -3,7 +3,7 @@
 #include <limits>
 
 #include "assets/StaticAssetCache.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDrawData.h"
 
 namespace {
 

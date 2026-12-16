@@ -1,7 +1,7 @@
 #include "AppPaths.h"
 
 #include "assets/StaticAssetCache.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDrawData.h"
 #include "runtime/ObservationSettings.h"
 #include "runtime/StaticSceneSession.h"
 

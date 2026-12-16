@@ -8,7 +8,7 @@
 #include "FrameGpu.h"
 #include "LightGpu.h"
 #include "MaterialGpu.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {
 namespace {

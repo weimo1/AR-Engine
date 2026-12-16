@@ -4,7 +4,7 @@
 #include <string_view>
 
 #include "core/Error.h"
-#include "render/PassContext.h"
+#include "render/graph/PassContext.h"
 #include "rhi/Handles.h"
 #include "rhi/Pipeline.h"
 #include "rhi/Types.h"

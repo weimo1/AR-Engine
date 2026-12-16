@@ -5,11 +5,11 @@
 #include <optional>
 
 #include "core/Error.h"
-#include "render/DirectionalShadow.h"
-#include "render/PassContext.h"
-#include "render/RenderGraph.h"
-#include "render/RenderGraphTypes.h"
-#include "render/RenderPipelineTypes.h"
+#include "render/lighting/DirectionalShadow.h"
+#include "render/graph/PassContext.h"
+#include "render/graph/RenderGraph.h"
+#include "render/graph/RenderGraphTypes.h"
+#include "render/frame/RenderPipelineTypes.h"
 #include "rhi/Binding.h"
 #include "rhi/Handles.h"
 

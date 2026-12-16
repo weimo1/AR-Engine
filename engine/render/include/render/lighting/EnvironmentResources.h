@@ -5,9 +5,9 @@
 #include <memory>
 
 #include "core/Error.h"
-#include "render/EnvironmentUpload.h"
-#include "render/RenderGraph.h"
-#include "render/RenderPipelineTypes.h"
+#include "render/lighting/EnvironmentUpload.h"
+#include "render/graph/RenderGraph.h"
+#include "render/frame/RenderPipelineTypes.h"
 
 namespace ar::rhi {
 class Device;

@@ -3,7 +3,7 @@
 #include <expected>
 
 #include "core/Error.h"
-#include "render/StaticRenderInput.h"
+#include "render/scene/StaticRenderInput.h"
 
 namespace ar::render {
 

@@ -14,7 +14,7 @@
 #include "editor/MaterialProperties.h"
 #include "editor/SceneGizmo.h"
 #include "editor/ThumbnailManager.h"
-#include "render/EnvironmentLighting.h"
+#include "render/lighting/EnvironmentLighting.h"
 #include "passes/postprocess/BloomPass.h"
 #include "runtime/RuntimeSession.h"
 #include "runtime/StaticSceneSession.h"

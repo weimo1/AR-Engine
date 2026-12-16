@@ -12,7 +12,7 @@
 #include "render/RenderPipeline.h"
 #include "render/RenderWorld.h"
 #include "render/Renderer.h"
-#include "render/StaticSceneDraw.h"
+#include "render/scene/StaticSceneDraw.h"
 #include "render/View.h"
 
 namespace ar::rhi {

@@ -6,7 +6,7 @@
 #include <optional>
 
 #include "passes/transparency/TransparentBindings.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {
 

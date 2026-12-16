@@ -1,4 +1,4 @@
-#include "render/EnvironmentResources.h"
+#include "render/lighting/EnvironmentResources.h"
 
 #include "rhi/Device.h"
 

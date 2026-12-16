@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "AppPaths.h"
-#include "render/StaticRenderInput.h"
+#include "render/scene/StaticRenderInput.h"
 
 namespace ar::app {
 

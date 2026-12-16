@@ -1,4 +1,4 @@
-#include "render/FreeCameraController.h"
+#include "render/scene/FreeCameraController.h"
 
 #include <algorithm>
 #include <cmath>

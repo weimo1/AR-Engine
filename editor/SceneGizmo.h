@@ -6,7 +6,7 @@
 #include <optional>
 #include <vector>
 
-#include "render/StaticRenderInput.h"
+#include "render/scene/StaticRenderInput.h"
 #include "scene/StaticScene.h"
 
 namespace ar::app {

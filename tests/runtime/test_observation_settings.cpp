@@ -11,7 +11,7 @@
 #include <limits>
 #include <string>
 
-#include "render/DirectionalShadow.h"
+#include "render/lighting/DirectionalShadow.h"
 #include "RuntimeTestHooks.h"
 #include "SceneCoordinator.h"
 #include "core/JobSystem.h"

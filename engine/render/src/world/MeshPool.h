@@ -1,7 +1,7 @@
 #pragma once
 #include "core/Uuid.h"
 #include "rhi/Handles.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDrawData.h"
 namespace ar::rhi {
 class Device;
 }

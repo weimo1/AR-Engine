@@ -9,8 +9,8 @@
 #include <cstddef>
 
 #include "core/Error.h"
-#include "render/StaticRenderInput.h"
-#include "render/StaticSceneDraw.h"
+#include "render/scene/StaticRenderInput.h"
+#include "render/scene/StaticSceneDraw.h"
 
 namespace ar::render {
 

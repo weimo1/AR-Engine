@@ -9,8 +9,8 @@
 
 #include "LightGpu.h"
 #include "core/Error.h"
-#include "render/StaticRenderInput.h"
-#include "render/StaticSceneDraw.h"
+#include "render/scene/StaticRenderInput.h"
+#include "render/scene/StaticSceneDraw.h"
 #include "render/View.h"
 #include "rhi/Image.h"
 

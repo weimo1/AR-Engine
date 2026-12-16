@@ -3,8 +3,8 @@
 #include "assets/AssetImporter.h"
 #include "assets/AssetStore.h"
 #include "core/JobSystem.h"
-#include "render/OpaqueMaterial.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/OpaqueMaterial.h"
+#include "render/scene/StaticSceneDrawData.h"
 #include "runtime/StaticSceneSession.h"
 
 #include <array>

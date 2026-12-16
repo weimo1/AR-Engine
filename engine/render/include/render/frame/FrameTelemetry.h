@@ -9,9 +9,9 @@
 #include <vector>
 
 #include "core/Error.h"
-#include "render/FrameProfile.h"
-#include "render/FrameTimings.h"
-#include "render/RenderGraph.h"
+#include "render/frame/FrameProfile.h"
+#include "render/frame/FrameTimings.h"
+#include "render/graph/RenderGraph.h"
 #include "rhi/Buffer.h"
 #include "rhi/Device.h"
 #include "rhi/GpuTimings.h"

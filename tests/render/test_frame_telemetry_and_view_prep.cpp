@@ -5,11 +5,11 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "render/FrameTelemetry.h"
+#include "render/frame/FrameTelemetry.h"
 #include "passes/geometry/CpuCullReference.h"
 #include "passes/transparency/TransparentSorting.h"
-#include "render/ViewPreparation.h"
-#include "render/ViewWork.h"
+#include "render/frame/ViewPreparation.h"
+#include "render/frame/ViewWork.h"
 
 namespace {
 

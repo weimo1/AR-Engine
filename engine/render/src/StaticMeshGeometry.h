@@ -16,7 +16,7 @@
 
 #include "assets/StaticAssetCache.h"
 #include "core/Error.h"
-#include "render/StaticSceneDrawData.h"
+#include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render::detail {
 

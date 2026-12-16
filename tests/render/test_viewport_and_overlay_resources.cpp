@@ -4,8 +4,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "render/OverlayResources.h"
-#include "render/ViewportTargets.h"
+#include "render/presentation/OverlayResources.h"
+#include "render/presentation/ViewportTargets.h"
 
 namespace {
 
