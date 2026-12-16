@@ -6447,7 +6447,9 @@ TEST_CASE(
     // 2a. Uninitialized default-constructed FrameArray.
     expectRejectedRead(graphA, arenaA, render::FrameArray<render::SceneDrawCommand>{}, "UninitArr");
 
-    // 2b. Cross-graph FrameArray when BOTH independent graphs share the exact same generation!
+    // 2b. Cross-graph FrameArray between two independent freshly-reset graphs.
+    // Global monotonic graphGen guarantees independent graphs never collide on generation or
+    // instanceId, and executeAndSubmit rejects cross-graph FrameArray reads.
     {
         render::RenderGraph freshA;
         render::RenderGraph freshB;
@@ -6460,8 +6462,8 @@ TEST_CASE(
 
         arenaB.reset();
         freshB.reset(arenaB);
-        REQUIRE(freshA.generation() == freshB.generation());
-        REQUIRE(fromA->owner().generation == freshB.generation());
+        REQUIRE(freshA.generation() != freshB.generation());
+        REQUIRE(fromA->owner().generation == freshA.generation());
         CHECK(fromA->owner().instanceId != freshB.identity().instanceId);
 
         const auto tex = freshB.createTexture("CrossGraphTarget", makeColorDesc());
