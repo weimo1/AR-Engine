@@ -50,13 +50,7 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/output/OverlayPass.cpp"
 )
 
-file(GLOB_RECURSE _ar_render_headers CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
-)
-
-target_sources(ar_engine_lib PRIVATE ${_ar_render_sources} ${_ar_render_headers})
-source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "render" FILES ${_ar_render_sources} ${_ar_render_headers})
+target_sources(ar_engine_lib PRIVATE ${_ar_render_sources})
 
 target_include_directories(ar_engine_lib
     PUBLIC
