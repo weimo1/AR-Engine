@@ -262,6 +262,91 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderGtaoBlurPushParams, outputHeight),
          AR_FIELD(RenderGtaoBlurPushParams, pad0),
          AR_FIELD(RenderGtaoBlurPushParams, pad1)}};
+    reg["RenderDisplayPushParams"] = ExpectedDto{
+        "RenderDisplayPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderDisplayPushParams)),
+        {AR_FIELD(RenderDisplayPushParams, sourceImageSlot),
+         AR_FIELD(RenderDisplayPushParams, depthImageSlot),
+         AR_FIELD(RenderDisplayPushParams, samplerSlot),
+         AR_FIELD(RenderDisplayPushParams, viewMode),
+         AR_FIELD(RenderDisplayPushParams, encodeSrgb),
+         AR_FIELD(RenderDisplayPushParams, exposureEV),
+         AR_FIELD(RenderDisplayPushParams, cameraNear),
+         AR_FIELD(RenderDisplayPushParams, cameraFar),
+         AR_FIELD(RenderDisplayPushParams, outputWidth),
+         AR_FIELD(RenderDisplayPushParams, outputHeight),
+         AR_FIELD(RenderDisplayPushParams, bloomImageSlot),
+         AR_FIELD(RenderDisplayPushParams, toneMapMode),
+         AR_FIELD(RenderDisplayPushParams, bloomIntensity),
+         AR_FIELD(RenderDisplayPushParams, pad0),
+         AR_FIELD(RenderDisplayPushParams, pad1),
+         AR_FIELD(RenderDisplayPushParams, pad2)}};
+    reg["RenderOverlayPushParams"] = ExpectedDto{
+        "RenderOverlayPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderOverlayPushParams)),
+        {AR_FIELD(RenderOverlayPushParams, scaleX),
+         AR_FIELD(RenderOverlayPushParams, scaleY),
+         AR_FIELD(RenderOverlayPushParams, translateX),
+         AR_FIELD(RenderOverlayPushParams, translateY),
+         AR_FIELD(RenderOverlayPushParams, flags),
+         AR_FIELD(RenderOverlayPushParams, textureSlot),
+         AR_FIELD(RenderOverlayPushParams, samplerSlot),
+         AR_FIELD(RenderOverlayPushParams, pad0)}};
+    reg["RenderCullPushParams"] = ExpectedDto{
+        "RenderCullPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderCullPushParams)),
+        {AR_FIELD(RenderCullPushParams, instancesSlot),
+         AR_FIELD(RenderCullPushParams, frameSlot),
+         AR_FIELD(RenderCullPushParams, commandsSlot),
+         AR_FIELD(RenderCullPushParams, countsSlot),
+         AR_FIELD(RenderCullPushParams, instanceCount),
+         AR_FIELD(RenderCullPushParams, capacity),
+         AR_FIELD(RenderCullPushParams, pad0),
+         AR_FIELD(RenderCullPushParams, pad1)}};
+    reg["RenderGeometryPushParams"] = ExpectedDto{
+        "RenderGeometryPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderGeometryPushParams)),
+        {AR_FIELD(RenderGeometryPushParams, instancesSlot),
+         AR_FIELD(RenderGeometryPushParams, materialsSlot),
+         AR_FIELD(RenderGeometryPushParams, frameSlot),
+         AR_FIELD(RenderGeometryPushParams, samplerSlot)}};
+    reg["RenderBloomPushParams"] = ExpectedDto{
+        "RenderBloomPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderBloomPushParams)),
+        {AR_FIELD(RenderBloomPushParams, sourceSlot),
+         AR_FIELD(RenderBloomPushParams, samplerSlot),
+         AR_FIELD(RenderBloomPushParams, dstWidth),
+         AR_FIELD(RenderBloomPushParams, dstHeight),
+         AR_FIELD(RenderBloomPushParams, mode),
+         AR_FIELD(RenderBloomPushParams, threshold),
+         AR_FIELD(RenderBloomPushParams, knee),
+         AR_FIELD(RenderBloomPushParams, filterRadius)}};
+    reg["RenderFxaaPushParams"] = ExpectedDto{
+        "RenderFxaaPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderFxaaPushParams)),
+        {AR_FIELD(RenderFxaaPushParams, sourceSlot),
+         AR_FIELD(RenderFxaaPushParams, samplerSlot),
+         AR_FIELD(RenderFxaaPushParams, outputWidth),
+         AR_FIELD(RenderFxaaPushParams, outputHeight),
+         AR_FIELD(RenderFxaaPushParams, contrastThreshold),
+         AR_FIELD(RenderFxaaPushParams, relativeThreshold),
+         AR_FIELD(RenderFxaaPushParams, subpixelQuality),
+         AR_FIELD(RenderFxaaPushParams, pad0)}};
+    reg["RenderShaderLabPushParams"] = ExpectedDto{
+        "RenderShaderLabPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderShaderLabPushParams)),
+        {AR_FIELD(RenderShaderLabPushParams, sourceSlot),
+         AR_FIELD(RenderShaderLabPushParams, samplerSlot),
+         AR_FIELD(RenderShaderLabPushParams, outputWidth),
+         AR_FIELD(RenderShaderLabPushParams, outputHeight),
+         AR_FIELD(RenderShaderLabPushParams, p0),
+         AR_FIELD(RenderShaderLabPushParams, p1),
+         AR_FIELD(RenderShaderLabPushParams, p2),
+         AR_FIELD(RenderShaderLabPushParams, p3),
+         AR_FIELD(RenderShaderLabPushParams, p4),
+         AR_FIELD(RenderShaderLabPushParams, p5),
+         AR_FIELD(RenderShaderLabPushParams, p6),
+         AR_FIELD(RenderShaderLabPushParams, p7)}};
     return reg;
 }
 

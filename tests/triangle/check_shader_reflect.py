@@ -12,10 +12,35 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+def verify_push_dto_registry_coverage(repo_root: Path) -> str | None:
+    """Ensures every AR_GPU_PUSH_STRUCT in shaders/shared/ is registered in shader_reflect."""
+    shared_dir = repo_root / "shaders" / "shared"
+    reflect_src = repo_root / "tools" / "shader_reflect" / "main.cpp"
+    if not shared_dir.is_dir() or not reflect_src.is_file():
+        return f"missing shaders/shared or tools/shader_reflect/main.cpp under {repo_root}"
+
+    declared: set[str] = set()
+    push_re = re.compile(r"^\s*AR_GPU_PUSH_STRUCT\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", re.MULTILINE)
+    for header in shared_dir.rglob("*.h"):
+        declared.update(push_re.findall(header.read_text(encoding="utf-8")))
+
+    registered = set(
+        re.findall(r'reg\["([A-Za-z_][A-Za-z0-9_]*)"\]\s*=\s*ExpectedDto', reflect_src.read_text(encoding="utf-8"))
+    )
+    missing = sorted(declared - registered)
+    if missing:
+        return (
+            "AR_GPU_PUSH_STRUCT DTO(s) missing from tools/shader_reflect/main.cpp: "
+            + ", ".join(missing)
+        )
+    return None
 
 
 VALID_PROBE_GLSL = """#version 450
@@ -185,6 +210,11 @@ def main(argv: list[str]) -> int:
 
     # Step 2: Inject the fault and verify ar_shader_reflect rejects it without touching baseline files.
     if args.mode == "offset-drift":
+        repo_root = Path(__file__).resolve().parents[2]
+        coverage_err = verify_push_dto_registry_coverage(repo_root)
+        if coverage_err is not None:
+            print(f"check_shader_reflect(coverage): {coverage_err}", file=sys.stderr)
+            return 1
         shader_file.write_text(DRIFTED_DTO_GLSL, encoding="utf-8")
         expected_tokens = ("DisplayPushParams", "offset drift")
     else:
