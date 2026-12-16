@@ -362,6 +362,7 @@ struct RuntimeRenderer::Impl {
             work.cameraData = *cam;
             // Extent changes projection, not view; packLightGpu therefore remains byte-identical.
             const render::ViewWorkInput resizedInput = makeViewWorkInput(params, work.cameraData);
+            work.viewWork.preparedTransparencyMode = resizedInput.transparencyMode;
             render::buildViewDrawLists(
                 *world, resizedInput, work.viewWork.draws, work.viewWork.cpu);
         }

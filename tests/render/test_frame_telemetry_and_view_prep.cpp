@@ -580,4 +580,25 @@ TEST_CASE(
     }
 }
 
+TEST_CASE(
+    "appendSceneView rejects transparencyMode mismatch against prepared ViewWork",
+    "[render-frame-telemetry]") {
+    ar::render::ViewWork work{};
+    work.preparedTransparencyMode = ar::render::TransparencyMode::WeightedBlendedOIT;
+    work.worldFrame.emplace();
+
+    ar::render::ViewDesc view{};
+    view.config.transparencyMode = ar::render::TransparencyMode::SortedAlpha;
+
+    // Neither Renderer nor Device is touched before validation rejects the mismatched mode.
+    alignas(ar::render::Renderer) std::byte dummyRendererStorage[sizeof(ar::render::Renderer)]{};
+    alignas(ar::rhi::Device*) std::byte dummyDeviceStorage[64]{};
+    auto* fakeRenderer = reinterpret_cast<ar::render::Renderer*>(dummyRendererStorage);
+    auto* fakeDevice = reinterpret_cast<ar::rhi::Device*>(dummyDeviceStorage);
+
+    const auto rejected = ar::render::appendSceneView(*fakeRenderer, *fakeDevice, view, work);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().category == ar::core::ErrorCategory::InvalidArguments);
+}
+
 } // namespace

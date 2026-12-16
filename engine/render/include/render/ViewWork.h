@@ -12,10 +12,12 @@
 #include "render/RenderPipeline.h"
 #include "render/RenderWorld.h"
 #include "render/Renderer.h"
-#include "render/ScenePasses.h"
 #include "render/View.h"
-#include "rhi/Device.h"
 #include "rhi/StaticSceneDraw.h"
+
+namespace ar::rhi {
+class Device;
+} // namespace ar::rhi
 
 namespace ar::render {
 
@@ -86,6 +88,8 @@ struct ViewWork {
     ViewDrawLists draws{};
     std::optional<WorldFrame> worldFrame;
     ViewCpuStats cpu{};
+    std::uint32_t slotIndex = 0u;
+    TransparencyMode preparedTransparencyMode = TransparencyMode::SortedAlpha;
     bool useGpuCull = false;
     bool enableShadows = false;
     bool enableIbl = false;

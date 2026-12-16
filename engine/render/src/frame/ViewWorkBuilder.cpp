@@ -2,7 +2,9 @@
 
 #include <utility>
 
+#include "render/RenderGraph.h"
 #include "render/ViewPreparation.h"
+#include "rhi/Device.h"
 
 namespace ar::render {
 
@@ -13,6 +15,8 @@ std::expected<void, core::Error> prepareViewWork(
     const ViewWorkInput& input,
     ViewWork& out) {
     ViewWork candidate{};
+    candidate.slotIndex = slotIndex;
+    candidate.preparedTransparencyMode = input.transparencyMode;
     candidate.useGpuCull = input.useGpuCull;
     candidate.enableShadows = input.shadowsPipelineEnabled && input.lighting.shadowEnabled &&
                               !input.lighting.legacyViewSpace;
@@ -58,6 +62,13 @@ std::expected<RenderPipelineOutputs, core::Error> appendSceneView(
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "appendSceneView requires a prepared WorldFrame in ViewWork"});
+    }
+    if (view.config.transparencyMode != work.preparedTransparencyMode) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "appendSceneView transparencyMode does not match prepared ViewWork"});
     }
 
     auto& graph = renderer.graph();

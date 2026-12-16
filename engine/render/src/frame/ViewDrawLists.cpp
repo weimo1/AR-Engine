@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cstring>
 
+#include "render/ScenePasses.h"
+
 namespace ar::render {
 
 void buildViewDrawLists(

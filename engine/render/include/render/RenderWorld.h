@@ -2,6 +2,7 @@
 #include "render/WorldUploadStats.h"
 #include "render/EnvironmentResources.h"
 #include "render/InstanceTable.h"
+#include "render/RenderPipelineTypes.h"
 #include "render/StaticRenderInput.h"
 #include "render/ViewPreparation.h"
 namespace ar::render {
