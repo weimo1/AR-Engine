@@ -30,6 +30,10 @@ Error makeCVarError(ErrorCategory category, std::string message) {
     return Error{category, ErrorStage::Validation, std::move(message), std::nullopt};
 }
 
+Error movedFromCVarError() {
+    return makeCVarError(ErrorCategory::InvalidState, "CVarRegistry has been moved from");
+}
+
 } // namespace
 
 CVarRegistry::CVarRegistry() : m_impl(std::make_unique<Impl>()) {}
@@ -39,6 +43,9 @@ CVarRegistry& CVarRegistry::operator=(CVarRegistry&&) noexcept = default;
 
 std::expected<void, Error> CVarRegistry::registerBool(
     std::string_view name, bool defaultValue, std::string_view description, CVarFlags flags) {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     if (name.empty()) {
         return std::unexpected(
             makeCVarError(ErrorCategory::InvalidArguments, "CVar name is empty"));
@@ -63,6 +70,9 @@ std::expected<void, Error> CVarRegistry::registerInt(
     std::int32_t maxValue,
     std::string_view description,
     CVarFlags flags) {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     if (name.empty() || minValue > maxValue) {
         return std::unexpected(
             makeCVarError(ErrorCategory::InvalidArguments, "invalid int CVar name or bounds"));
@@ -90,6 +100,9 @@ std::expected<void, Error> CVarRegistry::registerFloat(
     float maxValue,
     std::string_view description,
     CVarFlags flags) {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     if (name.empty() || !std::isfinite(defaultValue) || !std::isfinite(minValue) ||
         !std::isfinite(maxValue) || minValue > maxValue) {
         return std::unexpected(
@@ -116,6 +129,9 @@ std::expected<void, Error> CVarRegistry::registerString(
     std::string defaultValue,
     std::string_view description,
     CVarFlags flags) {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     if (name.empty()) {
         return std::unexpected(
             makeCVarError(ErrorCategory::InvalidArguments, "CVar name is empty"));
@@ -134,6 +150,9 @@ std::expected<void, Error> CVarRegistry::registerString(
 }
 
 std::expected<bool, Error> CVarRegistry::getBool(std::string_view name) const {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     const auto it = m_impl->entries.find(name);
     if (it == m_impl->entries.end()) {
         return std::unexpected(
@@ -149,6 +168,9 @@ std::expected<bool, Error> CVarRegistry::getBool(std::string_view name) const {
 }
 
 std::expected<std::int32_t, Error> CVarRegistry::getInt(std::string_view name) const {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     const auto it = m_impl->entries.find(name);
     if (it == m_impl->entries.end()) {
         return std::unexpected(
@@ -163,6 +185,9 @@ std::expected<std::int32_t, Error> CVarRegistry::getInt(std::string_view name) c
 }
 
 std::expected<float, Error> CVarRegistry::getFloat(std::string_view name) const {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     const auto it = m_impl->entries.find(name);
     if (it == m_impl->entries.end()) {
         return std::unexpected(
@@ -178,6 +203,9 @@ std::expected<float, Error> CVarRegistry::getFloat(std::string_view name) const 
 }
 
 std::expected<std::string, Error> CVarRegistry::getString(std::string_view name) const {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     const auto it = m_impl->entries.find(name);
     if (it == m_impl->entries.end()) {
         return std::unexpected(
@@ -193,6 +221,9 @@ std::expected<std::string, Error> CVarRegistry::getString(std::string_view name)
 }
 
 std::expected<void, Error> CVarRegistry::setBool(std::string_view name, bool value) {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     const auto it = m_impl->entries.find(name);
     if (it == m_impl->entries.end()) {
         return std::unexpected(
@@ -216,6 +247,9 @@ std::expected<void, Error> CVarRegistry::setBool(std::string_view name, bool val
 }
 
 std::expected<void, Error> CVarRegistry::setInt(std::string_view name, std::int32_t value) {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     const auto it = m_impl->entries.find(name);
     if (it == m_impl->entries.end()) {
         return std::unexpected(
@@ -239,6 +273,9 @@ std::expected<void, Error> CVarRegistry::setInt(std::string_view name, std::int3
 }
 
 std::expected<void, Error> CVarRegistry::setFloat(std::string_view name, float value) {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     if (!std::isfinite(value)) {
         return std::unexpected(
             makeCVarError(ErrorCategory::InvalidArguments, "CVar float value must be finite"));
@@ -267,6 +304,9 @@ std::expected<void, Error> CVarRegistry::setFloat(std::string_view name, float v
 }
 
 std::expected<void, Error> CVarRegistry::setString(std::string_view name, std::string value) {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     const auto it = m_impl->entries.find(name);
     if (it == m_impl->entries.end()) {
         return std::unexpected(
@@ -290,6 +330,9 @@ std::expected<void, Error> CVarRegistry::setString(std::string_view name, std::s
 }
 
 std::expected<void, Error> CVarRegistry::reset(std::string_view name) {
+    if (m_impl == nullptr) {
+        return std::unexpected(movedFromCVarError());
+    }
     const auto it = m_impl->entries.find(name);
     if (it == m_impl->entries.end()) {
         return std::unexpected(

@@ -166,6 +166,17 @@ TEST_CASE("T61 Hash64, Uuid, NameId, and explicit CVarRegistry", "[core-utils-an
     // Reset restores default
     REQUIRE(regA.reset("r.shadow.bias").has_value());
     REQUIRE(regA.getFloat("r.shadow.bias").value() == Catch::Approx(0.0005F));
+
+    // Moved-from registry fails cleanly with InvalidState instead of dereferencing null m_impl
+    CVarRegistry regMoved = std::move(regA);
+    REQUIRE(regMoved.getFloat("r.shadow.bias").value() == Catch::Approx(0.0005F));
+    const auto movedGet = regA.getFloat("r.shadow.bias");
+    REQUIRE_FALSE(movedGet.has_value());
+    REQUIRE(movedGet.error().category == ErrorCategory::InvalidState);
+    REQUIRE_FALSE(regA.registerBool("r.after.move", false).has_value());
+    REQUIRE_FALSE(regA.setFloat("r.shadow.bias", 0.01F).has_value());
+    REQUIRE_FALSE(regA.reset("r.shadow.bias").has_value());
+    REQUIRE(regA.revision() == 0u);
 }
 
 TEST_CASE("T61 Math Reverse-Z, TRS, Bounds, and strong Color types", "[core-utils-and-math]") {
