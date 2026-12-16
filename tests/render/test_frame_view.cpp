@@ -7,7 +7,7 @@
 #include <numbers>
 
 #include "core/Error.h"
-#include "render/StaticSceneRenderer.h"
+#include "support/render/StaticSceneRenderer.h"
 
 namespace {
 

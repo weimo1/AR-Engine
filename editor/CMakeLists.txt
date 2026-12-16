@@ -169,7 +169,7 @@ add_executable(ar_engine
     core/commands/TransformCommands.cpp
     core/commands/SceneNodeCommands.cpp
     SceneGizmo.cpp
-    AssetImporter.cpp
+    AssetFileImport.cpp
     ThumbnailManager.cpp
     ContentBrowserPanel.cpp
     EditorShell.cpp

@@ -1,6 +1,6 @@
 #include "AppPaths.h"
 #include "core/Diagnostics.h"
-#include "editor/AssetImporter.h"
+#include "editor/AssetFileImport.h"
 #include "editor/ContentBrowserPanel.h"
 #include "editor/core/CommandService.h"
 #include "editor/core/commands/MaterialCommands.h"

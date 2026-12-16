@@ -9,6 +9,7 @@
 
 #include "core/Error.h"
 #include "render/RenderGraphTypes.h"
+#include "render/SharedSamplerSlots.h"
 #include "rhi/Binding.h"
 #include "rhi/Buffer.h"
 #include "rhi/Capabilities.h"
@@ -32,22 +33,7 @@ struct RgExecutionState;
 
 class PassPrepareContext;
 
-// Named Bindless sampler slots shared across passes to avoid duplicate registration/rollback.
-struct SharedSamplerSlots {
-    std::uint32_t pointRepeat = 0u;
-    std::uint32_t linearClamp = 0u;
-    std::uint32_t linearMipClamp = 0u;
-    std::uint32_t shadowComparison = 0u;
-    std::uint64_t bindingEpoch = 0u;
-    std::uint32_t materialRepeat = 0u;
-
-    [[nodiscard]] constexpr bool valid() const noexcept {
-        return pointRepeat != 0u && linearClamp != 0u && linearMipClamp != 0u &&
-               shadowComparison != 0u && materialRepeat != 0u;
-    }
-};
-
-// Owns the 4 standard Bindless samplers shared across scene, display, and overlay passes.
+// Owns the 5 standard Bindless samplers shared across scene, display, and overlay passes.
 // Call release(binding) before BindingSystem shutdown.
 class SharedSamplers {
 public:

@@ -1,9 +1,10 @@
 #include "runtime/PresentationTypes.h"
 #include "editor/app/EditorApp.h"
 #include "editor/EditorShell.h"
-#include "editor/AssetImporter.h"
+#include "editor/AssetFileImport.h"
 #include "editor/core/commands/SceneNodeCommands.h"
 #include "runtime/ObservationSettings.h"
+#include "runtime/RuntimeSession.h"
 
 #include <cstdio>
 

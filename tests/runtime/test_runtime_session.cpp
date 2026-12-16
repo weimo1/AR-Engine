@@ -31,7 +31,7 @@
 #include "render/EnvironmentLighting.h"
 #include "render/FreeCameraController.h"
 #include "render/PresentationSpec.h"
-#include "render/StaticSceneRenderer.h"
+#include "support/render/StaticSceneRenderer.h"
 #include "rhi/Capabilities.h"
 #include "rhi/Query.h"
 #include "RuntimeRenderer.h"

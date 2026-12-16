@@ -5,7 +5,7 @@
 #include <numbers>
 #include <vector>
 
-#include "render/StaticSceneRenderer.h"
+#include "support/render/StaticSceneRenderer.h"
 #include "render/StaticSceneVisibility.h"
 
 namespace {

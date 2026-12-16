@@ -1,4 +1,4 @@
-#include "render/StaticSceneRenderer.h"
+#include "support/render/StaticSceneRenderer.h"
 
 #include <algorithm>
 #include <cmath>

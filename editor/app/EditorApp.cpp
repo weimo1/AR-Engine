@@ -6,7 +6,7 @@
 #include "core/BuildInfo.h"
 #include "core/Diagnostics.h"
 #include "core/Profile.h"
-#include "editor/AssetImporter.h"
+#include "editor/AssetFileImport.h"
 #include "editor/EditorShell.h"
 #include "editor/core/commands/SceneNodeCommands.h"
 #include "render/DirectionalShadow.h"

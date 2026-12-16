@@ -2,7 +2,7 @@
 
 ## 第一段：一次场景切换
 
-以已交付的 T24 静态场景为实例。先看 [P3b 时序与所有权](../openspec/changes/p3b-static-scene-assets/design.md)，然后从 [RuntimeSession 公开接口](../engine/runtime/include/runtime/RuntimeSession.h) 跟到 [打开场景入口](../engine/runtime/src/RuntimeSession.cpp)，再沿 [渲染提交](../engine/render/src/StaticSceneRenderer.cpp) 和旧 `Presentation.cpp`（已于 T102 清退）查清：
+以已交付的 T24 静态场景为实例。先看 [P3b 时序与所有权](../openspec/changes/p3b-static-scene-assets/design.md)，然后从 [RuntimeSession 公开接口](../engine/runtime/include/runtime/RuntimeSession.h) 跟到 [打开场景入口](../engine/runtime/src/RuntimeSession.cpp)，再沿 [测试视图构建](../tests/support/render/StaticSceneRenderer.cpp) 和旧 `Presentation.cpp`（已于 T102 清退）查清：
 
 1. 谁持有候选 CPU 场景、活跃 GPU 绘制列表和共享网格？
 2. 为什么纹理上传完成与旧帧使用完成是两个不同的条件？

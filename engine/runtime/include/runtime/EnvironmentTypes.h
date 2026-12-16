@@ -5,7 +5,7 @@
 #include <optional>
 #include <string>
 
-#include "render/EnvironmentLighting.h"
+#include "render/EnvironmentSettings.h"
 #include "rhi/EnvironmentUpload.h"
 
 namespace ar::runtime {

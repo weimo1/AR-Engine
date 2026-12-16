@@ -2,7 +2,8 @@
 
 #include "core/Error.h"
 #include "editor/EditorTypes.h"
-#include "runtime/RuntimeSession.h"
+#include "runtime/SceneOutline.h"
+#include "scene/StaticScene.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,10 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+namespace ar::runtime {
+class RuntimeSession;
+} // namespace ar::runtime
 
 namespace ar::app {
 

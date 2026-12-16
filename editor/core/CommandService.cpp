@@ -1,5 +1,7 @@
 #include "editor/core/CommandService.h"
 
+#include "runtime/RuntimeSession.h"
+
 #include <algorithm>
 #include <utility>
 

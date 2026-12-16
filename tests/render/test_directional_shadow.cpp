@@ -15,7 +15,7 @@
 
 #include "assets/StaticAssetCache.h"
 #include "render/DirectionalShadow.h"
-#include "render/StaticSceneRenderer.h"
+#include "support/render/StaticSceneRenderer.h"
 #include "scene/StaticScene.h"
 
 namespace {

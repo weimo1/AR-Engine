@@ -1,6 +1,6 @@
 #include "render/DirectionalShadow.h"
 #include "render/StaticSceneDrawData.h"
-#include "render/StaticSceneRenderer.h"
+#include "support/render/StaticSceneRenderer.h"
 #include "render/StaticSceneVisibility.h"
 #include "runtime/StaticSceneSession.h"
 #include "scene/StaticScene.h"

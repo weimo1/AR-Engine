@@ -195,6 +195,7 @@ add_executable(ar_runtime_tests
     runtime/test_runtime_session.cpp
     runtime/test_observation_settings.cpp
     runtime/test_skybox_and_pbr_parity.cpp
+    support/render/StaticSceneRenderer.cpp
 )
 target_link_libraries(ar_runtime_tests
     PRIVATE
@@ -205,6 +206,7 @@ target_link_libraries(ar_runtime_tests
 # The runtime cases read the rhi process counters and quarantine flag, which are private hooks.
 target_include_directories(ar_runtime_tests
     PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
         "${PROJECT_SOURCE_DIR}/engine/rhi/src"
         "${PROJECT_SOURCE_DIR}/engine/render/src"
         "${PROJECT_SOURCE_DIR}/engine/runtime/src"
@@ -357,6 +359,9 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_runtime_session.cpp
     public_headers/header_runtime_frame_types.cpp
     public_headers/header_runtime_presentation_types.cpp
+    public_headers/header_render_frame_profile.cpp
+    public_headers/header_render_environment_settings.cpp
+    public_headers/header_render_shared_sampler_slots.cpp
     public_headers/header_render_graph_types.cpp
     public_headers/header_render_pass_context.cpp
     public_headers/header_render_graph.cpp
@@ -475,9 +480,13 @@ add_executable(ar_render_tests
     render/test_static_scene_draw_data.cpp
     render/test_static_scene_visibility.cpp
     render/test_viewport_and_overlay_resources.cpp
+    support/render/StaticSceneRenderer.cpp
 )
 target_link_libraries(ar_render_tests PRIVATE ar_engine_lib Catch2::Catch2WithMain)
-target_include_directories(ar_render_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/render/src")
+target_include_directories(ar_render_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/engine/render/src"
+)
 add_dependencies(ar_render_tests ar_engine_shaders)
 target_compile_definitions(ar_render_tests PRIVATE
     AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
@@ -535,8 +544,10 @@ add_executable(ar_assets_tests
     assets/test_static_asset.cpp
     assets/test_hdr_and_pbr_material.cpp
     assets/test_scene_hierarchy.cpp
+    support/render/StaticSceneRenderer.cpp
 )
 target_link_libraries(ar_assets_tests PRIVATE ar_engine_lib Catch2::Catch2WithMain)
+target_include_directories(ar_assets_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_dependencies(ar_assets_tests ar_engine_content)
 target_compile_definitions(ar_assets_tests PRIVATE
     AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
@@ -582,7 +593,7 @@ add_executable(ar_app_tests
     "${PROJECT_SOURCE_DIR}/editor/core/commands/TransformCommands.cpp"
     "${PROJECT_SOURCE_DIR}/editor/core/commands/SceneNodeCommands.cpp"
     "${PROJECT_SOURCE_DIR}/editor/SceneGizmo.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/AssetImporter.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/AssetFileImport.cpp"
     "${PROJECT_SOURCE_DIR}/editor/ThumbnailManager.cpp"
     "${PROJECT_SOURCE_DIR}/editor/ContentBrowserPanel.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorShell.cpp"

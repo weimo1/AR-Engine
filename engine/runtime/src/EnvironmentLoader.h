@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include "assets/AssetStore.h"
+#include "render/EnvironmentLighting.h"
 #include "runtime/EnvironmentTypes.h"
 
 namespace ar::core {

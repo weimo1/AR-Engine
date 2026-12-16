@@ -27,7 +27,6 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/graph/RgExecutor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/graph/RgResources.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/StaticSceneDrawData.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/StaticSceneRenderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/StaticSceneVisibility.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/CpuCullReference.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/GpuCullPass.cpp"

@@ -9,6 +9,7 @@
 
 #include "core/Error.h"
 #include "core/JobSystem.h"
+#include "render/EnvironmentSettings.h"
 #include "rhi/EnvironmentUpload.h"
 
 namespace ar::assets {
@@ -16,10 +17,6 @@ struct DecodedEnvironment;
 }
 
 namespace ar::render {
-
-enum class EnvironmentPreset { Constant, Directional };
-
-inline constexpr std::uint32_t kEnvironmentBakeAlgorithmVersion = 1u;
 
 struct EnvironmentCubeMip {
     std::uint32_t extent;
@@ -43,17 +40,6 @@ struct PackedEnvironmentLighting {
 };
 
 PackedEnvironmentLighting packEnvironmentLighting(const EnvironmentLightingData& environment);
-
-struct EnvironmentBakeSettings {
-    std::uint32_t skyboxExtent = 128u;
-    std::uint32_t diffuseExtent = 32u;
-    std::uint32_t specularExtent = 64u;
-    std::uint32_t specularMipCount = 5u;
-    std::uint32_t diffuseSamples = 128u;
-    std::uint32_t specularSamples = 128u;
-    std::uint32_t brdfExtent = 32u;
-    std::size_t maxBakeBytes = 64u * 1024u * 1024u;
-};
 
 struct BakedEnvironment {
     std::string sourceIdentity;

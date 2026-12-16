@@ -1,4 +1,4 @@
-#include "editor/AssetImporter.h"
+#include "editor/AssetFileImport.h"
 
 #include <algorithm>
 #include <atomic>

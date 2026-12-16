@@ -1,6 +1,6 @@
 #pragma once
 
-#include "render/FrameTelemetry.h"
+#include "render/FrameProfile.h"
 #include "rhi/Capabilities.h"
 #include "rhi/EnvironmentUpload.h"
 #include "rhi/FrameOutput.h"

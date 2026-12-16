@@ -1,7 +1,7 @@
 #pragma once
 
-#include "render/PassContext.h"
 #include "render/RenderGraphTypes.h"
+#include "render/SharedSamplerSlots.h"
 
 namespace ar::render {
 
