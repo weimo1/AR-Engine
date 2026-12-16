@@ -45,6 +45,9 @@ struct QueueScheduler::Impl {
         std::span<const VkSemaphoreSubmitInfo> extraWaits = {},
         std::span<const VkSemaphoreSubmitInfo> extraSignals = {});
 
+    [[nodiscard]] VkResult
+    presentQueue(QueueType role, const VkPresentInfoKHR& presentInfo) noexcept;
+
     void destroySemaphores(bool abandoned) noexcept;
 };
 

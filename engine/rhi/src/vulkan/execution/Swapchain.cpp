@@ -648,9 +648,6 @@ std::expected<SwapchainStatus, core::Error> Swapchain::present(std::uint32_t ima
     }
 
     auto& fs = m_impl->frameSyncs[m_impl->acquiredSyncIndex];
-    const QueueInfo graphicsInfo = m_impl->queues->queueInfo(QueueType::Graphics);
-    VkQueue presentQueue =
-        m_impl->vulkan->queueTopology().physicalQueues[graphicsInfo.physicalId].handle;
 
     VkSwapchainPresentFenceInfoKHR presentFenceInfo{
         VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR};
@@ -667,11 +664,15 @@ std::expected<SwapchainStatus, core::Error> Swapchain::present(std::uint32_t ima
     pi.pSwapchains = &m_impl->swapchain;
     pi.pImageIndices = &imageIndex;
 
-    const VkResult res = m_impl->vulkan->table().vkQueuePresentKHR(presentQueue, &pi);
+    const VkResult res = detail::RhiAccess::impl(*m_impl->queues).presentQueue(QueueType::Graphics, pi);
     m_impl->hasPendingAcquire = false;
     m_impl->acquiredImageIndex = UINT32_MAX;
-    const bool enqueued = (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR);
-    if (enqueued && m_impl->vulkan->caps().supportsSwapchainMaintenance1) {
+    // Per Vulkan spec (VK_KHR_swapchain + VK_KHR_swapchain_maintenance1), the semaphore wait
+    // and present fence are still considered queued on OUT_OF_DATE and SURFACE_LOST.
+    const bool fenceQueued =
+        (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR ||
+         res == VK_ERROR_SURFACE_LOST_KHR);
+    if (fenceQueued && m_impl->vulkan->caps().supportsSwapchainMaintenance1) {
         fs.presentPending = true;
     }
     m_impl->currentSyncIndex =

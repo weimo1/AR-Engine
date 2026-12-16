@@ -279,6 +279,17 @@ std::expected<SyncPoint, core::Error> QueueScheduler::Impl::submitCommands(
     return SyncPoint{pq.id, signalValue};
 }
 
+VkResult QueueScheduler::Impl::presentQueue(
+    QueueType role, const VkPresentInfoKHR& presentInfo) noexcept {
+    const PhysicalQueueId physId = roleInfos[static_cast<std::size_t>(role)].physicalId;
+    if (physId == kInvalidPhysicalQueueId || physId >= physicalCount) {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    auto& pq = queues[physId];
+    std::scoped_lock lock(pq.submitMutex);
+    return vulkan->table().vkQueuePresentKHR(pq.queue, &presentInfo);
+}
+
 QueueScheduler::QueueScheduler(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
 
 QueueScheduler::~QueueScheduler() = default;
