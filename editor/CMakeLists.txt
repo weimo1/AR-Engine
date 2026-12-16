@@ -152,6 +152,16 @@ foreach(relative_file IN LISTS ar_engine_package_presets)
         VERBATIM)
     list(APPEND editor_showroom_outputs "${deployed_file}")
 endforeach()
+add_custom_command(
+    OUTPUT "${editor_runtime_dir}/config/rendering.ini"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${editor_runtime_dir}/config"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${PROJECT_SOURCE_DIR}/config/rendering.ini"
+        "${editor_runtime_dir}/config/rendering.ini"
+    DEPENDS "${PROJECT_SOURCE_DIR}/config/rendering.ini"
+    COMMENT "Deploying project rendering.ini"
+)
+list(APPEND editor_showroom_outputs "${editor_runtime_dir}/config/rendering.ini")
 add_custom_target(ar_engine_content DEPENDS ${editor_showroom_outputs})
 set_target_properties(ar_engine_content PROPERTIES FOLDER "App")
 
@@ -160,6 +170,7 @@ add_executable(ar_engine
     app/EditorApp.cpp
     app/EditorActions.cpp
     app/EditorWorkspace.cpp
+    app/config/RenderConfig.cpp
     AppPaths.cpp
     BenchmarkRun.cpp
     EditorTypes.cpp
@@ -212,4 +223,5 @@ install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/content/showroom/" DEST
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/content/showcase/" DESTINATION "content/showcase")
 install(DIRECTORY "${ar_engine_package_source_dir}/presets/" DESTINATION "presets")
 install(DIRECTORY "${ar_engine_package_source_dir}/benchmark/" DESTINATION "benchmark")
+install(FILES "${PROJECT_SOURCE_DIR}/config/rendering.ini" DESTINATION "config")
 install(FILES "${ar_engine_package_source_dir}/README.txt" DESTINATION ".")

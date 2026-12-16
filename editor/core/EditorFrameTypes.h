@@ -11,6 +11,7 @@
 #include "core/Diagnostics.h"
 #include "editor/EditorTypes.h"
 #include "editor/SceneGizmo.h"
+#include "editor/app/config/RenderConfig.h"
 #include "platform/WindowInput.h"
 #include "render/StaticRenderInput.h"
 #include "runtime/FrameTypes.h"
@@ -83,6 +84,7 @@ struct EditorFrameInput {
     std::filesystem::path defaultHdrPath;
     std::filesystem::path presetDirectory;
     std::filesystem::path assetRoot;
+    RenderConfigSnapshot renderConfig{};
 };
 
 struct EditorSpawnMeshRequest {
@@ -135,6 +137,10 @@ struct EditorFrameActions {
     bool requestRedo = false;
     bool requestSaveScene = false;
     bool requestReloadShaders = false;
+    bool requestSaveRenderConfig = false;
+    bool requestExportDefaultConfig = false;
+    std::optional<std::string> requestResetRenderKeyToInherited;
+    std::optional<std::string> requestResetRenderKeyToFactory;
     bool escapeConsumed = false;
     std::optional<EditorSpawnMeshRequest> requestedSpawnMesh;
     std::optional<EditorSpawnLightRequest> requestedSpawnLight;

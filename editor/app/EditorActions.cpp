@@ -68,6 +68,7 @@ DevShaderBuildResult tryBuildDevShaders() {
 std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
     runtime::RuntimeSession& session,
     EditorShell& shell,
+    RenderConfigStore& renderConfig,
     render::FreeCameraController& camera,
     const EditorFrameActions& actions,
     const DocumentService& document,
@@ -99,8 +100,66 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
         }
     }
     if (actions.requestedPostProcess) {
-        if (auto ok = session.setPostProcess(*actions.requestedPostProcess); !ok) {
-            shell.setStatus(false, ok.error().message);
+        const auto currentPp = session.activePostProcess();
+        auto staged = renderConfig.stagePostProcessEdit(currentPp, *actions.requestedPostProcess);
+        if (!staged) {
+            shell.setStatus(false, staged.error());
+        } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
+            if (auto ok = session.setPostProcess(staged->candidate); !ok) {
+                shell.setStatus(false, ok.error().message);
+            } else {
+                renderConfig.commitStagedEdit(*staged);
+            }
+        }
+    }
+    if (actions.requestResetRenderKeyToInherited) {
+        const auto currentPp = session.activePostProcess();
+        auto staged =
+            renderConfig.stageClearUserOverride(*actions.requestResetRenderKeyToInherited, currentPp);
+        if (!staged) {
+            shell.setStatus(false, staged.error());
+        } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
+            if (auto ok = session.setPostProcess(staged->candidate); !ok) {
+                shell.setStatus(false, ok.error().message);
+            } else {
+                renderConfig.commitStagedEdit(*staged);
+                shell.setStatus(
+                    true,
+                    "Cleared user override for " + *actions.requestResetRenderKeyToInherited +
+                        " (save render config to persist).");
+            }
+        }
+    }
+    if (actions.requestResetRenderKeyToFactory) {
+        const auto currentPp = session.activePostProcess();
+        auto staged =
+            renderConfig.stageResetToFactory(*actions.requestResetRenderKeyToFactory, currentPp);
+        if (!staged) {
+            shell.setStatus(false, staged.error());
+        } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
+            if (auto ok = session.setPostProcess(staged->candidate); !ok) {
+                shell.setStatus(false, ok.error().message);
+            } else {
+                renderConfig.commitStagedEdit(*staged);
+                shell.setStatus(
+                    true,
+                    "Reset " + *actions.requestResetRenderKeyToFactory +
+                        " to factory default (save render config to persist).");
+            }
+        }
+    }
+    if (actions.requestSaveRenderConfig) {
+        if (auto saved = renderConfig.saveUserIni(); !saved) {
+            shell.setStatus(false, saved.error());
+        } else {
+            shell.setStatus(true, "Saved user render config (user.ini).");
+        }
+    }
+    if (actions.requestExportDefaultConfig) {
+        if (auto exported = renderConfig.exportDefaultIni(); !exported) {
+            shell.setStatus(false, exported.error());
+        } else {
+            shell.setStatus(true, "Exported factory reference (default.ini).");
         }
     }
     if (actions.requestedTransparencyMode) {

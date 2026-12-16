@@ -71,7 +71,7 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 按 [全引擎架构与头文件边界](docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md) 执行。以[通用设计准则](docs/standards/软件架构与代码设计准则.md)为基础。沿用现有单库与六层 RHI，先稳定行为，再逐步移除旧依赖。
 
 - [x] T123（H1）已完成全引擎源码审计、三条核心调用链与依赖基线梳理，输出定稿文档 [11-T123全引擎架构审计与目标设计](docs/架构重塑/分层改进/11-T123全引擎架构审计与目标设计.md) 并建立 OpenSpec 变更 `h-full-engine-arch-refactor`；外部独立审阅确认 4 项关键取舍（7 个 RHI 业务 DTO 迁出后直删、`StaticSceneRenderer.h` 迁入 `tests/support/render/`、legacy Shader 先立全量消费者清单并迁测试项至 `shaders/tests/`、C01–C11 区分缺陷/风险/契约按模块子提交处理）。工程已完成，待阶段统一 DSH 评审。
-- [ ] T124（H2）核对静态视图构建、视图准备与文件导入名称，内部改名单独迁移。分离统计快照、环境设置与执行实现，按消费者缩小 Runtime 和 Editor 输入。验证只读值头不再引入 RenderGraph、Device 或 JobSystem，帧关联、任务取消和编辑回滚不变。单独迁移场景准备回调，显式配对 input 与 delta，核销 pendingRenderDelta 反查，验证拒绝、重入与重试。独立处理新增网格与子树恢复的交互等待，验证慢加载、取消、切场景与撤销顺序。
+- [ ] T124（H2）已完成前 4 批（`8186ea3` Escape 未保存守卫、`284b5ca` 轻值头拆离/AssetFileImport 重命名/StaticSceneRenderer 迁测试夹具、`7369a1d` CVar 移动安全、`5e61305` ScenePrepareView 与 C08、`12cf940` loadSingleMesh 跨代 pump 隔离，双配置增量编译与受影响 CTest 全过）；继续落地 T124 配置专项（[12-INI与CVar配置系统实施方案](docs/架构重塑/分层改进/12-INI与CVar配置系统实施方案.md)，按 A 数据层 / B 应用接线 / C 编辑器闭环实施，纳入 `h-full-engine-arch-refactor`）及剩余收口。
 - [ ] T125（H3）核对 RenderWorld 分槽基线、视图借用与取消补传，区分呈现契约与探针解码，按所有者提取管线输入输出及共享绘制值，隔离 RenderPipeline 私有状态。验证公开门面与捕获不再引入具体效果类，重复 prepare、部分失败、关闭与格式缓存行为不变。核心、可选 OIT、输出格式分别验证失败即停和逆序清理，覆盖第二种格式失败后旧格式仍可用。
 - [ ] T126（H4）先迁 GTAO 独立头与实现，再分组迁移场景、透明、后处理和输出 Pass。迁移调用方与测试，核销两个大头，验证具名资源、禁用裁剪及 Heap/Set 对照。
 - [ ] T127（H5）按效果整理 Shader 与专属参数，保留逻辑 ID 和共享 ABI。验证传递依赖、反射、失败保旧、安装包与数值回归。

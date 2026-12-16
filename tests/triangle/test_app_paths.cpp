@@ -79,6 +79,7 @@ TEST_CASE(
         CHECK(resolvedDefault->content == exeDir / "content");
         CHECK(resolvedDefault->presets == exeDir / "presets");
         CHECK(resolvedDefault->output == defaultOut);
+        CHECK(resolvedDefault->config == exeDir / "config");
 
         const auto resolvedOverride = ar::app::resolveAppPaths(exeDir, customOut, defaultOut);
         REQUIRE(resolvedOverride.has_value());
@@ -86,6 +87,7 @@ TEST_CASE(
         CHECK(resolvedOverride->content == exeDir / "content");
         CHECK(resolvedOverride->presets == exeDir / "presets");
         CHECK(resolvedOverride->output == customOut);
+        CHECK(resolvedOverride->config == exeDir / "config");
 
         CHECK_FALSE(ar::app::resolveAppPaths({}, std::nullopt, defaultOut).has_value());
         CHECK_FALSE(ar::app::resolveAppPaths(exeDir, std::nullopt, {}).has_value());
@@ -134,6 +136,7 @@ TEST_CASE(
             fs::path(u8"C:/ar-app/content"),
             fs::path(u8"C:/ar-app/presets"),
             fs::path(u8"C:/ar-app/output"),
+            fs::path(u8"C:/ar-app/config"),
         };
 
         // Zero-arg launch opens the built-in showroom interactively with zero CLI flags.

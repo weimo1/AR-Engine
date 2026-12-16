@@ -584,7 +584,9 @@ add_executable(ar_app_tests
     triangle/test_benchmark_run.cpp
     triangle/test_editor_workbench.cpp
     triangle/test_editor_command_service.cpp
+    triangle/test_render_config.cpp
     "${PROJECT_SOURCE_DIR}/editor/AppPaths.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/app/config/RenderConfig.cpp"
     "${PROJECT_SOURCE_DIR}/editor/BenchmarkRun.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorTypes.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorPreferences.cpp"
@@ -628,6 +630,7 @@ set_target_properties(ar_app_tests PROPERTIES
 add_test(NAME app-paths-and-showroom-cli COMMAND ar_app_tests "[app-paths-and-showroom-cli]")
 add_test(NAME app-benchmark-run COMMAND ar_app_tests "[app-benchmark-run]")
 add_test(NAME editor-input-routing COMMAND ar_app_tests "[editor-input-routing]")
+add_test(NAME editor-render-config COMMAND ar_app_tests "[editor-render-config]")
 add_test(NAME editor-layout-and-selection COMMAND ar_app_tests "[editor-layout-and-selection]")
 add_test(NAME editor-material-transactions COMMAND ar_app_tests "[editor-material-transactions]")
 add_test(NAME editor-scene-picking-and-gizmo COMMAND ar_app_tests "[editor-scene-picking-and-gizmo]")

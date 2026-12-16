@@ -15,6 +15,7 @@ struct AppPaths {
     std::filesystem::path content;
     std::filesystem::path presets;
     std::filesystem::path output;
+    std::filesystem::path config;
 
     bool operator==(const AppPaths&) const = default;
 };

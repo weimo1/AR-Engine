@@ -4,7 +4,7 @@
 
 依据 [10-全引擎架构与头文件边界](../../../docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md) 与 [11-T123全引擎架构审计与目标设计](../../../docs/架构重塑/分层改进/11-T123全引擎架构审计与目标设计.md)，在 `refactor/t123-baseline`（`50694ed`）之上按 **T124 → T125 → T126 → T127 → T128** 分阶段执行全引擎架构整理：
 
-1. **T124（H2 · Runtime/Editor/Assets/Core 整理）**：优先修复按 `Escape` 绕过未保存确认弹窗（C09）；拆离轻量只读值头（`FrameProfile.h`、`EnvironmentSettings.h`、`SharedSamplerSlots.h`）斩断重型头传递污染；将 `editor/AssetImporter.h` 重命名为 `AssetFileImport.h`；将零生产消费者的 `StaticSceneRenderer.h` 迁入 `tests/support/render/`；修 `CVarRegistry` 移动安全（C11a，保留 `AssetStore` tombstone 容量契约）；引入显式 `ScenePrepareView` 核销 `pendingRenderDelta()` 反查并拆分修复发布一致性与 `active.versions` 滞留（C08）；先隔离 `loadSingleMesh` 跨代 `pump` 干扰再推进异步预取与主线程提交（C07）。
+1. **T124（H2 · Runtime/Editor/Assets/Core 整理 + 分层 INI/CVar 配置专项）**：优先修复按 `Escape` 绕过未保存确认弹窗（C09）；拆离轻量只读值头（`FrameProfile.h`、`EnvironmentSettings.h`、`SharedSamplerSlots.h`）斩断重型头传递污染；将 `editor/AssetImporter.h` 重命名为 `AssetFileImport.h`；将零生产消费者的 `StaticSceneRenderer.h` 迁入 `tests/support/render/`；修 `CVarRegistry` 移动安全（C11a，保留 `AssetStore` tombstone 容量契约）；引入显式 `ScenePrepareView` 核销 `pendingRenderDelta()` 反查并拆分修复发布一致性与 `active.versions` 滞留（C08）；先隔离 `loadSingleMesh` 跨代 `pump` 干扰再推进异步预取与主线程提交（C07）；落地基于显式 `CVarRegistry` 与分层 INI（`config/rendering.ini` + `<output>/editor/config/user.ini` + 按需导出 `default.ini`）的渲染参数配置体系（覆盖 Bloom/FXAA/GTAO 首版 10 键，保持渲染热路径零字符串查询）。
 2. **T125（H3 · RHI/RenderGraph/RenderPipeline 重构）**：核实并修复 Swapchain 队列同步与信号量安全复用（C01/C02）、RenderGraph 多读者 WAR 边（C03）、`RgExecutionReceipt` 生命周期与跨图 `instanceId`（C04）；`RenderPipeline` Pimpl 化与顺序短路准备/逆序回滚（C05/C06）；统一 `ViewDesc` 单一真源；将 7 个 RHI 残留业务 DTO 公开头按真实职责迁回 `render`/`runtime` 并删除无兼容义务的旧头。
 3. **T126（H4 · Pass 自治与独立效果目录）**：以 `GtaoPass` 为首例迁入独立私有目录/头，统一采样器借用与失败回滚，分组迁移全部 Pass 并核销 `RenderPasses.h` 与 `ScenePasses.h` 两大总头。
 4. **T127（H5 · Shader 工程与参数契约）**：在 `ar_shader_reflect` 补全 7 个漏注册生产 PushConstant DTO 并增加自动覆盖验证（C10）；按效果拆分 `PushConstants.h` 与产品 Shader 目录，保持逻辑 ID 与共享 ABI 不变。
@@ -32,6 +32,13 @@
 - **WHEN** 在存在未保存场景修改或活动预览时触发未消费的 `Escape`；独立编译 `FrameProfile.h`/`EnvironmentSettings.h`/`SharedSamplerSlots.h`；通过 `ScenePrepareView` 执行打开/编辑/失败重试/重入与节点删除；在异步 `requestOpen` 在途期间触发 `loadSingleMesh`
 - **THEN** `Escape` 触发未保存确认弹窗而不直接退出；轻量值头零传递依赖重型头；失败保留旧状态且 `removeNode` 释放无引用版本；在途 `requestOpen` 不被误判为 `Stale` 丢弃
 
+### Requirement: 分层 INI 与 CVar 渲染配置体系（T124 配置专项）
+应用配置层 SHALL 基于显式拥有的 `core::CVarRegistry` 与分层 INI（类型默认 → 场景基准 → 项目 `config/rendering.ini` → 用户 `<output>/editor/config/user.ini` → 会话临时编辑）管理 Bloom/FXAA/GTAO 首版 10 个渲染键，完整校验 UTF-8/BOM/CRLF、类型与数值边界（拒绝 NaN/Inf/越界/重复键并整层回退，保留未知键原文，损坏用户文件禁止覆盖），经 `RuntimeSession::setPostProcess` 一次提交类型化 `PostProcessSettings` 快照（渲染 Pass 热路径零字符串查询、零文件 I/O），并支持显式保存、清除个人覆盖恢复继承、恢复工厂值与按需导出 `default.ini`，且不污染场景 `Ctrl+S` 与撤销历史。
+
+#### Scenario: 分层覆盖、未保存退出、显式保存、清除继承与失败保旧验收
+- **WHEN** `editor-render-config` 验证普通/Showcase 基准与 `rendering.ini`/`user.ini` 分层叠加、未保存修改重开恢复、显式保存与清除单键恢复继承、UTF-8/BOM/CRLF/未知键保留/重复键与越界值整层拒绝、`r.gtao.radiusMeters=8` 合法保留与 `17` 拒绝、损坏文件拒绝覆盖以及会话应用失败/文件替换失败保旧
+- **THEN** 优先级、来源追踪、原子保存与失败保旧均确定一致，隔离输出目录互不串扰，无覆盖输入与原基线完全等价且渲染热路径零字符串查询
+
 ### Requirement: RHI 业务 DTO 迁出、RenderGraph 同步完整性与 RenderPipeline 隔离（T125）
 `rhi` 公开头 SHALL 仅保留设备、资源、绑定、管线、命令、同步与硬件计时类型，7 个历史业务 DTO 公开头迁移至 `render`/`runtime` 后 SHALL 直接移除；`RenderPipeline` 公开头 SHALL 不包含具体 Pass 类定义，`prepareCore` SHALL 按顺序短路准备并在任意阶段失败时逆序回滚本次已注册资源且不污染已可用格式；`RenderGraph` SHALL 维护多读者到后续写入者的完整 WAR 依赖、保护未提交/未中止 `RgExecutionReceipt` 并拦截跨图实例句柄；`Swapchain::present` SHALL 满足 Vulkan 队列外部同步与呈现信号量安全复用规范。
 
@@ -50,5 +57,5 @@
 ## 影响与验收依据
 
 - **主责模块**：`engine/{core,assets,scene,rhi,render,runtime}`、`editor`、`shaders`、`tools/shader_reflect`、`tests`。
-- **长期设计依据**：[10-全引擎架构与头文件边界](../../../docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md)、[11-T123全引擎架构审计与目标设计](../../../docs/架构重塑/分层改进/11-T123全引擎架构审计与目标设计.md)。
+- **长期设计依据**：[10-全引擎架构与头文件边界](../../../docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md)、[11-T123全引擎架构审计与目标设计](../../../docs/架构重塑/分层改进/11-T123全引擎架构审计与目标设计.md)、[12-INI与CVar配置系统实施方案](../../../docs/架构重塑/分层改进/12-INI与CVar配置系统实施方案.md)。
 - **检查办法**：切片阶段执行 Debug / RelWithDebInfo 增量构建（零警告）+ 受影响 CTest；涉及 CMake / Shader 管线或 T128 收口执行双配置干净门禁 `python scripts/build_checks.py` 与 DSH 独立评审。

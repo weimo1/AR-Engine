@@ -1,6 +1,7 @@
 #pragma once
 #include "core/Error.h"
 #include "editor/AppPaths.h"
+#include "editor/app/config/RenderConfig.h"
 #include "editor/core/DocumentService.h"
 #include "editor/core/EditorFrameTypes.h"
 #include "render/FreeCameraController.h"
@@ -65,6 +66,7 @@ private:
     [[nodiscard]] std::expected<StepOutcome, core::Error> tickFrame(
         runtime::RuntimeSession& session,
         EditorWorkspace& workspace,
+        RenderConfigStore& renderConfig,
         const FrameLoopConfig& config,
         FrameLoopState& state,
         runtime::FrameScreenshot& screenshot);
@@ -72,6 +74,7 @@ private:
     std::expected<bool, core::Error> processActions(
         runtime::RuntimeSession& session,
         EditorShell& shell,
+        RenderConfigStore& renderConfig,
         render::FreeCameraController& camera,
         const EditorFrameActions& actions,
         const DocumentService& document,

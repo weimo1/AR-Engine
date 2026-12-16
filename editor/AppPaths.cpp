@@ -48,6 +48,7 @@ std::expected<AppPaths, std::string> resolveAppPaths(
         executableDirectory / "content",
         executableDirectory / "presets",
         output,
+        executableDirectory / "config",
     };
 }
 

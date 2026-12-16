@@ -1,0 +1,248 @@
+#include "editor/app/config/RenderConfig.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+struct TempDir {
+    fs::path path;
+    explicit TempDir(const char* prefix) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = fs::temp_directory_path() /
+               (std::string(prefix) + "_" + std::to_string(stamp));
+        fs::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+void writeBinary(const fs::path& path, std::string_view content) {
+    fs::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    REQUIRE(out.good());
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.flush();
+    REQUIRE(out.good());
+}
+
+std::string readText(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    REQUIRE(in.good());
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+} // namespace
+
+TEST_CASE("RenderConfigStore layered workflow: baseline, project, user, save, clear", "[editor-render-config]") {
+    const TempDir dir("ar_rcfg_workflow");
+    const fs::path projectIni = dir.path / "config" / "rendering.ini";
+    const fs::path userIni = dir.path / "output" / "editor" / "config" / "user.ini";
+    const fs::path defaultIni = dir.path / "output" / "editor" / "config" / "default.ini";
+
+    // 1. Missing files -> standard baseline (Bloom disabled, matches PostProcessSettings{}).
+    {
+        ar::app::RenderConfigStore store;
+        const auto loaded = store.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK(loaded.resolved == ar::render::PostProcessSettings{});
+        CHECK(loaded.errors.empty());
+        CHECK(loaded.warnings.empty());
+        CHECK_FALSE(store.hasUnsavedChanges());
+    }
+
+    // 2. Project enables Bloom at 0.30, User overrides to 0.45.
+    const std::string projectContent =
+        "[Bloom]\n"
+        "r.bloom.enabled=true\n"
+        "r.bloom.intensity=0.30\n";
+    writeBinary(projectIni, projectContent);
+    writeBinary(userIni, "[Bloom]\nr.bloom.intensity=0.45\n");
+
+    ar::app::RenderConfigStore store;
+    const auto loaded =
+        store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+    CHECK(loaded.projectIniLoaded);
+    CHECK(loaded.userIniLoaded);
+    CHECK(loaded.errors.empty());
+    CHECK(loaded.resolved.bloomEnabled == true);
+    CHECK(loaded.resolved.bloomIntensity == Catch::Approx(0.45F));
+
+    const auto snap0 = store.snapshot();
+    REQUIRE(snap0.findKey("r.bloom.enabled") != nullptr);
+    CHECK(snap0.findKey("r.bloom.enabled")->source == ar::app::ConfigValueSource::ProjectIni);
+    CHECK(snap0.findKey("r.bloom.intensity")->source == ar::app::ConfigValueSource::UserIni);
+
+    // 3. Session edit to 0.60 without saving -> reload still sees 0.45.
+    ar::render::PostProcessSettings active = loaded.resolved;
+    ar::render::PostProcessSettings edited = active;
+    edited.bloomIntensity = 0.60F;
+    const auto staged = store.stagePostProcessEdit(active, edited);
+    REQUIRE(staged.has_value());
+    CHECK(staged->anyManagedChange);
+    store.commitStagedEdit(*staged);
+    active = staged->candidate;
+    CHECK(store.hasUnsavedChanges());
+    CHECK(store.snapshot().findKey("r.bloom.intensity")->source ==
+          ar::app::ConfigValueSource::SessionEdit);
+
+    {
+        ar::app::RenderConfigStore reopened;
+        const auto reloaded = reopened.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK(reloaded.resolved.bloomIntensity == Catch::Approx(0.45F));
+    }
+
+    // 4. Explicit save -> reload sees 0.60; project INI untouched.
+    REQUIRE(store.saveUserIni().has_value());
+    CHECK_FALSE(store.hasUnsavedChanges());
+    CHECK(readText(projectIni) == projectContent);
+    {
+        ar::app::RenderConfigStore reopened;
+        const auto reloaded = reopened.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK(reloaded.resolved.bloomEnabled == true);
+        CHECK(reloaded.resolved.bloomIntensity == Catch::Approx(0.60F));
+    }
+
+    // 5. Clear user override for r.bloom.intensity and save -> reload falls back to Project 0.30.
+    const auto cleared = store.stageClearUserOverride("r.bloom.intensity", active);
+    REQUIRE(cleared.has_value());
+    CHECK(cleared->candidate.bloomIntensity == Catch::Approx(0.30F));
+    store.commitStagedEdit(*cleared);
+    REQUIRE(store.saveUserIni().has_value());
+    {
+        ar::app::RenderConfigStore reopened;
+        const auto reloaded = reopened.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK(reloaded.resolved.bloomEnabled == true);
+        CHECK(reloaded.resolved.bloomIntensity == Catch::Approx(0.30F));
+        CHECK(reopened.snapshot().findKey("r.bloom.intensity")->source ==
+              ar::app::ConfigValueSource::ProjectIni);
+    }
+}
+
+TEST_CASE("RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, and atomic rollback",
+          "[editor-render-config]") {
+    const TempDir dir("ar_rcfg_edge");
+    const fs::path utf8Subdir = dir.path / fs::path(u8"中文配置目录");
+    const fs::path projectIni = utf8Subdir / "rendering.ini";
+    const fs::path userIni = utf8Subdir / "user.ini";
+    const fs::path defaultIni = utf8Subdir / "default.ini";
+
+    // UTF-8 BOM + CRLF + whitespace + unknown key + valid GTAO radiusMeters=8 (wider than UI slider)
+    const std::string bomCrlf =
+        "\xEF\xBB\xBF"
+        "; comment line\r\n"
+        "# hash comment\r\n"
+        "[GTAO]\r\n"
+        "  r.gtao.enabled = true \r\n"
+        "  r.gtao.radiusMeters = 8 \r\n"
+        "  r.future.experimentalFlag = custom_value # inline text stays value\r\n";
+    writeBinary(userIni, bomCrlf);
+
+    ar::app::RenderConfigStore store;
+    const auto loaded =
+        store.load(ar::app::RenderConfigBaseline::Showcase, projectIni, userIni, defaultIni);
+    CHECK(loaded.errors.empty());
+    CHECK(loaded.warnings.size() == 1u);
+    CHECK(loaded.warnings[0].key == "r.future.experimentalFlag");
+    CHECK(loaded.resolved.bloomEnabled == true); // Showcase baseline preserved
+    CHECK(loaded.resolved.bloomThreshold == Catch::Approx(1.25F));
+    CHECK(loaded.resolved.fxaaEnabled == true);
+    CHECK(loaded.resolved.gtaoEnabled == true);
+    CHECK(loaded.resolved.gtaoRadiusMeters == Catch::Approx(8.0F));
+
+    // Saving preserves unknown key verbatim.
+    REQUIRE(store.saveUserIni().has_value());
+    const std::string savedText = readText(userIni);
+    CHECK(savedText.find("r.future.experimentalFlag = custom_value # inline text stays value") !=
+          std::string::npos);
+
+    // Invalid key at the end rejects the ENTIRE layer (no partial settings applied).
+    writeBinary(
+        userIni,
+        "[Bloom]\n"
+        "r.bloom.enabled=false\n"
+        "[GTAO]\n"
+        "r.gtao.radiusMeters=17\n");
+    const auto badRange =
+        store.load(ar::app::RenderConfigBaseline::Showcase, projectIni, userIni, defaultIni);
+    CHECK_FALSE(badRange.errors.empty());
+    CHECK(badRange.userIniCorrupted);
+    CHECK(badRange.resolved.bloomEnabled == true); // Showcase baseline intact, NOT partially false
+    CHECK(badRange.resolved.gtaoRadiusMeters == Catch::Approx(0.75F));
+
+    // Corrupted user.ini refuses overwrite on save.
+    const auto refusedSave = store.saveUserIni();
+    CHECK_FALSE(refusedSave.has_value());
+
+    // Duplicate key rejects entire layer.
+    writeBinary(
+        userIni,
+        "[Bloom]\n"
+        "r.bloom.intensity=0.5\n"
+        "r.bloom.intensity=0.8\n");
+    const auto dupLayer =
+        store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+    CHECK_FALSE(dupLayer.errors.empty());
+    CHECK(dupLayer.resolved.bloomIntensity == Catch::Approx(0.25F));
+
+    // NaN / negative / invalid suffix / integer overflow all rejected.
+    for (const char* badLine : {
+             "r.bloom.threshold=NaN\n",
+             "r.bloom.threshold=inf\n",
+             "r.bloom.threshold=-0.1\n",
+             "r.bloom.threshold=1.0abc\n",
+             "r.gtao.radiusMeters=0\n",
+             "r.bloom.mipCount=0\n",
+             "r.bloom.mipCount=9\n",
+             "r.bloom.enabled=1\n"}) {
+        writeBinary(userIni, badLine);
+        const auto res =
+            store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK_FALSE(res.errors.empty());
+    }
+
+    // Export default.ini is deterministic and never read on startup.
+    fs::remove(userIni);
+    const auto cleanLoad =
+        store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+    REQUIRE(store.exportDefaultIni().has_value());
+    const std::string exp1 = readText(defaultIni);
+    REQUIRE(store.exportDefaultIni().has_value());
+    const std::string exp2 = readText(defaultIni);
+    CHECK(exp1 == exp2);
+    CHECK(exp1.find("r.bloom.enabled=false") != std::string::npos);
+
+    // Atomic replace failure preserves existing user.ini and dirty state, allowing retry.
+    writeBinary(userIni, "[Bloom]\nr.bloom.intensity=0.40\n");
+    const auto validLoad =
+        store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+    ar::render::PostProcessSettings edited = validLoad.resolved;
+    edited.bloomIntensity = 0.90F;
+    const auto staged = store.stagePostProcessEdit(validLoad.resolved, edited);
+    REQUIRE(staged.has_value());
+    store.commitStagedEdit(*staged);
+    const auto failedSave = store.saveUserIni(
+        [](const fs::path&, const fs::path&) -> std::expected<void, std::string> {
+            return std::unexpected("injected replace failure");
+        });
+    CHECK_FALSE(failedSave.has_value());
+    CHECK(store.hasUnsavedChanges());
+    CHECK(readText(userIni).find("0.40") != std::string::npos);
+
+    // Retry succeeds cleanly.
+    REQUIRE(store.saveUserIni().has_value());
+    CHECK_FALSE(store.hasUnsavedChanges());
+    CHECK(readText(userIni).find("0.9") != std::string::npos);
+}

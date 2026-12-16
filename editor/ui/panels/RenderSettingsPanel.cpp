@@ -161,6 +161,45 @@ void RenderSettingsPanel::onDraw(
         }
 
         if (ImGui::CollapsingHeader("Post-Processing", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const auto drawKeyControls = [&](std::string_view key) {
+                const auto* ksnap = input.renderConfig.findKey(key);
+                if (!ksnap) {
+                    return;
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("[%s]", configValueSourceLabel(ksnap->source));
+                if (ksnap->hasUserOverride || ksnap->hasSessionChange) {
+                    ImGui::SameLine();
+                    const std::string inheritId = "Inherit##" + ksnap->key;
+                    if (ImGui::SmallButton(inheritId.c_str())) {
+                        actions.requestResetRenderKeyToInherited = ksnap->key;
+                    }
+                }
+                ImGui::SameLine();
+                const std::string factoryId = "Factory##" + ksnap->key;
+                if (ImGui::SmallButton(factoryId.c_str())) {
+                    actions.requestResetRenderKeyToFactory = ksnap->key;
+                }
+            };
+
+            if (input.renderConfig.userIniCorrupted) {
+                ImGui::TextColored(
+                    ImVec4(0.96F, 0.42F, 0.42F, 1.F),
+                    "user.ini is corrupted; save disabled until repaired or backed up.");
+            } else if (input.renderConfig.hasUnsavedChanges) {
+                ImGui::TextColored(
+                    ImVec4(0.95F, 0.78F, 0.28F, 1.F),
+                    "Unsaved render config changes (session-only until saved).");
+            }
+            if (ImGui::Button("Save Render Config")) {
+                actions.requestSaveRenderConfig = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Export default.ini")) {
+                actions.requestExportDefaultConfig = true;
+            }
+            ImGui::Separator();
+
             render::PostProcessSettings pp = input.activePostProcess;
             bool ppChanged = false;
             constexpr std::array<const char*, render::kToneMapModeCount> kToneMapLabels{
@@ -175,29 +214,39 @@ void RenderSettingsPanel::onDraw(
                 ppChanged = true;
             }
             ppChanged |= ImGui::Checkbox("GTAO (Screen-Space AO)", &pp.gtaoEnabled);
+            drawKeyControls("r.gtao.enabled");
             if (pp.gtaoEnabled) {
                 ppChanged |= ImGui::SliderFloat(
                     "GTAO Radius (m)", &pp.gtaoRadiusMeters, 0.1F, 4.0F, "%.2f m");
+                drawKeyControls("r.gtao.radiusMeters");
                 ppChanged |=
                     ImGui::SliderFloat("GTAO Strength", &pp.gtaoStrength, 0.0F, 3.0F, "%.2f");
+                drawKeyControls("r.gtao.strength");
                 ppChanged |=
                     ImGui::SliderFloat("GTAO Falloff", &pp.gtaoFalloff, 0.0F, 0.95F, "%.2f");
+                drawKeyControls("r.gtao.falloff");
                 ppChanged |= ImGui::Checkbox("GTAO Debug View (Grayscale)", &pp.gtaoDebugVisualize);
             }
             ppChanged |= ImGui::Checkbox("Bloom (HDR Multi-Mip)", &pp.bloomEnabled);
+            drawKeyControls("r.bloom.enabled");
             if (pp.bloomEnabled) {
                 ppChanged |=
                     ImGui::SliderFloat("Bloom Threshold", &pp.bloomThreshold, 0.0F, 5.0F, "%.2f");
+                drawKeyControls("r.bloom.threshold");
                 ppChanged |=
                     ImGui::SliderFloat("Bloom Intensity", &pp.bloomIntensity, 0.0F, 2.0F, "%.2f");
+                drawKeyControls("r.bloom.intensity");
                 ppChanged |= ImGui::SliderFloat("Bloom Knee", &pp.bloomKnee, 0.0F, 1.0F, "%.2f");
+                drawKeyControls("r.bloom.knee");
                 int mips = static_cast<int>(pp.bloomMipCount);
-                if (ImGui::SliderInt("Bloom Mips", &mips, 1, 7)) {
+                if (ImGui::SliderInt("Bloom Mips", &mips, 1, 8)) {
                     pp.bloomMipCount = static_cast<std::uint32_t>(mips);
                     ppChanged = true;
                 }
+                drawKeyControls("r.bloom.mipCount");
             }
             ppChanged |= ImGui::Checkbox("FXAA (Edge Antialiasing)", &pp.fxaaEnabled);
+            drawKeyControls("r.fxaa.enabled");
             if (ImGui::TreeNode("Shader Lab (Experiment Params)")) {
                 ppChanged |= ImGui::Checkbox("Enable Shader Lab", &pp.shaderLab.enabled);
                 ImGui::SameLine();

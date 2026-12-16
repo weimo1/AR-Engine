@@ -1,4 +1,4 @@
-<!-- Generated from proposal.md; source-sha256: 31a38d2ac1e13fc0ef51e5b7e186a84117e4a5141ab314a7b14a8bddef1e5007. Do not edit. -->
+<!-- Generated from proposal.md; source-sha256: e176dc5a5c7bd720f165ba433111be3940e2795b4c577c09d4ec92dd4f76d924. Do not edit. -->
 
 ## Purpose
 
@@ -12,6 +12,13 @@
 #### Scenario: Escape 退出保护、轻值头隔离、显式准备回调与跨代加载隔离验收
 - **WHEN** 在存在未保存场景修改或活动预览时触发未消费的 `Escape`；独立编译 `FrameProfile.h`/`EnvironmentSettings.h`/`SharedSamplerSlots.h`；通过 `ScenePrepareView` 执行打开/编辑/失败重试/重入与节点删除；在异步 `requestOpen` 在途期间触发 `loadSingleMesh`
 - **THEN** `Escape` 触发未保存确认弹窗而不直接退出；轻量值头零传递依赖重型头；失败保留旧状态且 `removeNode` 释放无引用版本；在途 `requestOpen` 不被误判为 `Stale` 丢弃
+
+### Requirement: 分层 INI 与 CVar 渲染配置体系（T124 配置专项）
+应用配置层 SHALL 基于显式拥有的 `core::CVarRegistry` 与分层 INI（类型默认 → 场景基准 → 项目 `config/rendering.ini` → 用户 `<output>/editor/config/user.ini` → 会话临时编辑）管理 Bloom/FXAA/GTAO 首版 10 个渲染键，完整校验 UTF-8/BOM/CRLF、类型与数值边界（拒绝 NaN/Inf/越界/重复键并整层回退，保留未知键原文，损坏用户文件禁止覆盖），经 `RuntimeSession::setPostProcess` 一次提交类型化 `PostProcessSettings` 快照（渲染 Pass 热路径零字符串查询、零文件 I/O），并支持显式保存、清除个人覆盖恢复继承、恢复工厂值与按需导出 `default.ini`，且不污染场景 `Ctrl+S` 与撤销历史。
+
+#### Scenario: 分层覆盖、未保存退出、显式保存、清除继承与失败保旧验收
+- **WHEN** `editor-render-config` 验证普通/Showcase 基准与 `rendering.ini`/`user.ini` 分层叠加、未保存修改重开恢复、显式保存与清除单键恢复继承、UTF-8/BOM/CRLF/未知键保留/重复键与越界值整层拒绝、`r.gtao.radiusMeters=8` 合法保留与 `17` 拒绝、损坏文件拒绝覆盖以及会话应用失败/文件替换失败保旧
+- **THEN** 优先级、来源追踪、原子保存与失败保旧均确定一致，隔离输出目录互不串扰，无覆盖输入与原基线完全等价且渲染热路径零字符串查询
 
 ### Requirement: RHI 业务 DTO 迁出、RenderGraph 同步完整性与 RenderPipeline 隔离（T125）
 `rhi` 公开头 SHALL 仅保留设备、资源、绑定、管线、命令、同步与硬件计时类型，7 个历史业务 DTO 公开头迁移至 `render`/`runtime` 后 SHALL 直接移除；`RenderPipeline` 公开头 SHALL 不包含具体 Pass 类定义，`prepareCore` SHALL 按顺序短路准备并在任意阶段失败时逆序回滚本次已注册资源且不污染已可用格式；`RenderGraph` SHALL 维护多读者到后续写入者的完整 WAR 依赖、保护未提交/未中止 `RgExecutionReceipt` 并拦截跨图实例句柄；`Swapchain::present` SHALL 满足 Vulkan 队列外部同步与呈现信号量安全复用规范。

@@ -190,7 +190,8 @@ ar::app::EditorFrameInput buildEditorFrameInput(
     bool descriptorHeap,
     bool hasShowcaseSky,
     const std::filesystem::path& presetDir,
-    const std::filesystem::path& assetDir) {
+    const std::filesystem::path& assetDir,
+    const ar::app::RenderConfigStore& renderConfig) {
     ar::app::EditorFrameInput editorInput{};
     editorInput.deltaSeconds = deltaSeconds;
     editorInput.windowInput = frameInput;
@@ -227,6 +228,7 @@ ar::app::EditorFrameInput buildEditorFrameInput(
                                      : std::filesystem::path("assets/studio_sky.hdr");
     editorInput.presetDirectory = presetDir;
     editorInput.assetRoot = assetDir;
+    editorInput.renderConfig = renderConfig.snapshot();
     return editorInput;
 }
 
@@ -235,6 +237,7 @@ ar::app::EditorFrameInput buildEditorFrameInput(
 std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFrame(
     runtime::RuntimeSession& session,
     EditorWorkspace& workspace,
+    RenderConfigStore& renderConfig,
     const FrameLoopConfig& config,
     FrameLoopState& state,
     runtime::FrameScreenshot& screenshot) {
@@ -280,7 +283,8 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
                 config.options.descriptorHeap,
                 config.hasShowcaseSky,
                 config.presetDir,
-                config.assetDir);
+                config.assetDir,
+                renderConfig);
             if (!config.options.frames) {
                 editorInput.sceneLibraryRoot = config.paths.content;
             }
@@ -290,6 +294,7 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
             const auto actionResult = processActions(
                 session,
                 *editorShell,
+                renderConfig,
                 *freeCamera,
                 actions,
                 config.document,
@@ -546,19 +551,40 @@ int ar::app::EditorApp::runScene(
             std::fprintf(
                 stderr, "showcase environment request failed: %s\n", req.error().message.c_str());
         }
+    }
 
-        ar::render::PostProcessSettings defaultPp{};
-        defaultPp.bloomEnabled = true;
-        defaultPp.bloomThreshold = 1.25F;
-        defaultPp.bloomIntensity = 0.22F;
-        defaultPp.bloomKnee = 0.5F;
-        defaultPp.bloomMipCount = 5u;
-        defaultPp.fxaaEnabled = true;
-        defaultPp.toneMapMode = ar::render::ToneMapMode::ACES;
-        if (auto ppOk = (*session)->setPostProcess(defaultPp); !ppOk) {
-            std::fprintf(
-                stderr, "showcase post-process setup failed: %s\n", ppOk.error().message.c_str());
-        }
+    // Layered INI + CVar render configuration: Factory -> SceneBaseline -> Project -> User.
+    RenderConfigStore renderConfig{};
+    const RenderConfigBaseline configBaseline =
+        hasShowcaseSky ? RenderConfigBaseline::Showcase : RenderConfigBaseline::Standard;
+    const auto configDir = *writableOutput / "editor" / "config";
+    const auto configReport = renderConfig.load(
+        configBaseline,
+        paths->config / "rendering.ini",
+        configDir / "user.ini",
+        configDir / "default.ini",
+        (*session)->activePostProcess());
+    for (const auto& warn : configReport.warnings) {
+        std::fprintf(
+            stderr,
+            "render config warning (%s:%zu key=%s): %s\n",
+            pathToUtf8(warn.file).c_str(),
+            warn.line,
+            warn.key.c_str(),
+            warn.message.c_str());
+    }
+    for (const auto& err : configReport.errors) {
+        std::fprintf(
+            stderr,
+            "render config error (%s:%zu key=%s): %s\n",
+            pathToUtf8(err.file).c_str(),
+            err.line,
+            err.key.c_str(),
+            err.message.c_str());
+    }
+    if (auto ppOk = (*session)->setPostProcess(configReport.resolved); !ppOk) {
+        std::fprintf(
+            stderr, "render config post-process setup failed: %s\n", ppOk.error().message.c_str());
     }
 
     const std::string sceneRef = sceneReferenceFor(*sceneFile, paths->content);
@@ -595,7 +621,8 @@ int ar::app::EditorApp::runScene(
     ar::runtime::FrameScreenshot screenshot;
     std::optional<ar::core::Error> fatalError;
     while (!options->frames || loopState.presentedFrames < *options->frames) {
-        const auto step = tickFrame(**session, *workspace, loopConfig, loopState, screenshot);
+        const auto step =
+            tickFrame(**session, *workspace, renderConfig, loopConfig, loopState, screenshot);
         if (!step) {
             fatalError = step.error();
             break;
