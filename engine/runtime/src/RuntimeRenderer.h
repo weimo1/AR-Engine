@@ -14,10 +14,10 @@
 #include "render/View.h"
 #include "render/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
-#include "rhi/EnvironmentUpload.h"
+#include "render/EnvironmentUpload.h"
+#include "render/FrameTimings.h"
+#include "render/OverlayTypes.h"
 #include "rhi/FrameOutput.h"
-#include "rhi/FrameTimings.h"
-#include "rhi/Overlay.h"
 #include "rhi/PresentationSpec.h"
 #include "rhi/Query.h"
 #include "rhi/StaticSceneDraw.h"
@@ -37,9 +37,9 @@ struct FrameParams {
     render::PostProcessSettings postProcess{};
     render::TransparencyMode transparencyMode = render::TransparencyMode::SortedAlpha;
     rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
-    rhi::SceneOutputMode outputMode = rhi::SceneOutputMode::Direct;
-    rhi::SkySettings sky{};
-    const rhi::OverlayDrawList* overlay = nullptr;
+    render::SceneOutputMode outputMode = render::SceneOutputMode::Direct;
+    render::SkySettings sky{};
+    const render::OverlayDrawList* overlay = nullptr;
     rhi::FrameScreenshot* screenshot = nullptr;
 };
 
@@ -65,26 +65,26 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error>
     replaceStaticScene(const render::StaticRenderInput& input, bool verifyRollback = false);
-    [[nodiscard]] std::expected<rhi::ViewportSnapshot, core::Error>
-    configureViewport(rhi::ViewportRequest request);
-    [[nodiscard]] rhi::ViewportSnapshot viewportSnapshot() const noexcept;
+    [[nodiscard]] std::expected<render::ViewportSnapshot, core::Error>
+    configureViewport(render::ViewportRequest request);
+    [[nodiscard]] render::ViewportSnapshot viewportSnapshot() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
-    uploadOverlayFont(const rhi::OverlayFontAtlas& atlas);
-    [[nodiscard]] std::expected<rhi::OverlayTextureId, core::Error>
-    registerOverlayTexture(const rhi::OverlayTextureDesc& desc);
+    uploadOverlayFont(const render::OverlayFontAtlas& atlas);
+    [[nodiscard]] std::expected<render::OverlayTextureId, core::Error>
+    registerOverlayTexture(const render::OverlayTextureDesc& desc);
     [[nodiscard]] std::expected<void, core::Error>
-    unregisterOverlayTexture(rhi::OverlayTextureId id);
+    unregisterOverlayTexture(render::OverlayTextureId id);
 
     [[nodiscard]] std::expected<void, core::Error>
-    replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback = false);
+    replaceEnvironment(const render::EnvironmentUpload& upload, bool verifyRollback = false);
     [[nodiscard]] std::expected<ShaderReloadSummary, core::Error> reloadChangedShaders();
 
     [[nodiscard]] rhi::PresentMode activePresentMode() const noexcept;
-    [[nodiscard]] rhi::CpuFrameTimings lastCpuTimings() const noexcept;
-    [[nodiscard]] rhi::GpuFrameTimings latestGpuTimings() const noexcept;
+    [[nodiscard]] render::CpuFrameTimings lastCpuTimings() const noexcept;
+    [[nodiscard]] render::GpuFrameTimings latestGpuTimings() const noexcept;
     [[nodiscard]] render::FrameProfile latestFrameProfile() const;
-    [[nodiscard]] std::vector<rhi::GpuFrameTimings> takeCompletedGpuTimings();
-    [[nodiscard]] std::expected<std::vector<rhi::GpuFrameTimings>, core::Error>
+    [[nodiscard]] std::vector<render::GpuFrameTimings> takeCompletedGpuTimings();
+    [[nodiscard]] std::expected<std::vector<render::GpuFrameTimings>, core::Error>
     drainCompletedGpuTimings();
     [[nodiscard]] bool shadowMappingEnabled() const noexcept;
     [[nodiscard]] render::OitSupport oitSupport() const noexcept;

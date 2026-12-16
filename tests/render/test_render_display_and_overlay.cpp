@@ -316,9 +316,9 @@ runDisplayAndOverlaySuite(const std::string& runName, rhi::BindingBackendPrefere
     };
     const std::array<std::uint16_t, 12> overlayIndices{
         0u, 1u, 2u, 0u, 2u, 3u, 4u, 5u, 6u, 4u, 6u, 7u};
-    const std::array<render::OverlayDrawCommand, 2> overlayCmds{
-        render::OverlayDrawCommand{0u, 6u, 0, 0, 0, 4u, 8u, 0u},
-        render::OverlayDrawCommand{6u, 6u, 0, 4, 0, 4u, 4u, 1u},
+    const std::array<render::OverlayPassDrawCommand, 2> overlayCmds{
+        render::OverlayPassDrawCommand{0u, 6u, 0, 0, 0, 4u, 8u, 0u},
+        render::OverlayPassDrawCommand{6u, 6u, 0, 4, 0, 4u, 4u, 1u},
     };
 
     const rhi::BufferHandle overlayVb = createBuf(

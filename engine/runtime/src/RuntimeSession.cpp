@@ -455,7 +455,7 @@ const rhi::CapabilityReport& RuntimeSession::report() const noexcept {
 }
 
 std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
-    rhi::FrameScreenshot* screenshot, const rhi::OverlayDrawList* overlay, bool pollEvents) {
+    rhi::FrameScreenshot* screenshot, const render::OverlayDrawList* overlay, bool pollEvents) {
     if (m_impl->closed) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -965,7 +965,7 @@ RuntimeSession::captureObservationSettings(std::string name, std::string sceneRe
     return settings;
 }
 
-std::expected<void, core::Error> RuntimeSession::setSceneOutputMode(rhi::SceneOutputMode mode) {
+std::expected<void, core::Error> RuntimeSession::setSceneOutputMode(render::SceneOutputMode mode) {
     if (m_impl->closed || !m_impl->hasBackend()) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -978,7 +978,7 @@ std::expected<void, core::Error> RuntimeSession::setSceneOutputMode(rhi::SceneOu
             core::ErrorStage::Capability,
             "no active render backend"));
     }
-    if (!m_impl->config.query.enableGBuffer && mode == rhi::SceneOutputMode::EditorViewport) {
+    if (!m_impl->config.query.enableGBuffer && mode == render::SceneOutputMode::EditorViewport) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
@@ -989,15 +989,15 @@ std::expected<void, core::Error> RuntimeSession::setSceneOutputMode(rhi::SceneOu
     return {};
 }
 
-rhi::SceneOutputMode RuntimeSession::sceneOutputMode() const noexcept {
+render::SceneOutputMode RuntimeSession::sceneOutputMode() const noexcept {
     if (m_impl->closed || !m_impl->modern) {
-        return rhi::SceneOutputMode::Direct;
+        return render::SceneOutputMode::Direct;
     }
     return m_impl->frames.settings().outputMode;
 }
 
-std::expected<rhi::ViewportSnapshot, core::Error>
-RuntimeSession::configureViewport(rhi::ViewportRequest request) {
+std::expected<render::ViewportSnapshot, core::Error>
+RuntimeSession::configureViewport(render::ViewportRequest request) {
     if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1007,15 +1007,15 @@ RuntimeSession::configureViewport(rhi::ViewportRequest request) {
     return m_impl->modern->configureViewport(request);
 }
 
-rhi::ViewportSnapshot RuntimeSession::viewportSnapshot() const noexcept {
+render::ViewportSnapshot RuntimeSession::viewportSnapshot() const noexcept {
     if (m_impl->closed || !m_impl->modern) {
-        return rhi::ViewportSnapshot{};
+        return render::ViewportSnapshot{};
     }
     return m_impl->modern->viewportSnapshot();
 }
 
 std::expected<void, core::Error>
-RuntimeSession::uploadOverlayFont(const rhi::OverlayFontAtlas& atlas) {
+RuntimeSession::uploadOverlayFont(const render::OverlayFontAtlas& atlas) {
     if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1025,8 +1025,8 @@ RuntimeSession::uploadOverlayFont(const rhi::OverlayFontAtlas& atlas) {
     return m_impl->modern->uploadOverlayFont(atlas);
 }
 
-std::expected<rhi::OverlayTextureId, core::Error>
-RuntimeSession::registerOverlayTexture(const rhi::OverlayTextureDesc& desc) {
+std::expected<render::OverlayTextureId, core::Error>
+RuntimeSession::registerOverlayTexture(const render::OverlayTextureDesc& desc) {
     if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1037,7 +1037,7 @@ RuntimeSession::registerOverlayTexture(const rhi::OverlayTextureDesc& desc) {
 }
 
 std::expected<void, core::Error>
-RuntimeSession::unregisterOverlayTexture(rhi::OverlayTextureId id) {
+RuntimeSession::unregisterOverlayTexture(render::OverlayTextureId id) {
     if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1054,16 +1054,16 @@ rhi::PresentMode RuntimeSession::activePresentMode() const noexcept {
     return m_impl->modern->activePresentMode();
 }
 
-rhi::CpuFrameTimings RuntimeSession::lastCpuTimings() const noexcept {
+render::CpuFrameTimings RuntimeSession::lastCpuTimings() const noexcept {
     if (m_impl->closed || !m_impl->modern) {
-        return rhi::CpuFrameTimings{};
+        return render::CpuFrameTimings{};
     }
     return m_impl->modern->lastCpuTimings();
 }
 
-rhi::GpuFrameTimings RuntimeSession::latestGpuTimings() const noexcept {
+render::GpuFrameTimings RuntimeSession::latestGpuTimings() const noexcept {
     if (m_impl->closed || !m_impl->modern) {
-        rhi::GpuFrameTimings unavailable{};
+        render::GpuFrameTimings unavailable{};
         unavailable.unavailableReason = "no active render session";
         return unavailable;
     }
@@ -1079,14 +1079,14 @@ render::FrameProfile RuntimeSession::latestFrameProfile() const {
     return m_impl->modern->latestFrameProfile();
 }
 
-std::vector<rhi::GpuFrameTimings> RuntimeSession::takeCompletedGpuTimings() {
+std::vector<render::GpuFrameTimings> RuntimeSession::takeCompletedGpuTimings() {
     if (m_impl->closed || !m_impl->modern) {
         return {};
     }
     return m_impl->modern->takeCompletedGpuTimings();
 }
 
-std::expected<std::vector<rhi::GpuFrameTimings>, core::Error>
+std::expected<std::vector<render::GpuFrameTimings>, core::Error>
 RuntimeSession::drainCompletedGpuTimings() {
     if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
@@ -1343,7 +1343,7 @@ std::expected<void, core::Error> RuntimeSession::emitDiagnostic(const core::Even
 }
 
 std::expected<void, core::Error>
-RuntimeSession::replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback) {
+RuntimeSession::replaceEnvironment(const render::EnvironmentUpload& upload, bool verifyRollback) {
     if (!m_impl->modern || m_impl->closed) {
         return std::unexpected(
             core::Error{
@@ -1370,9 +1370,9 @@ bool RuntimeSession::pollEnvironmentUpdates() {
         return false;
     }
     return m_impl->assets.pollEnvironmentUpdates(
-        [&](const rhi::EnvironmentUpload& upload,
+        [&](const render::EnvironmentUpload& upload,
             bool verify,
-            std::optional<rhi::SkySettings>) -> std::expected<void, core::Error> {
+            std::optional<render::SkySettings>) -> std::expected<void, core::Error> {
             return m_impl->modern->replaceEnvironment(upload, verify);
         });
 }
@@ -1381,7 +1381,7 @@ EnvironmentStatus RuntimeSession::environmentStatus() const noexcept {
     return m_impl->assets.status();
 }
 
-std::expected<void, core::Error> RuntimeSession::setSkySettings(const rhi::SkySettings& settings) {
+std::expected<void, core::Error> RuntimeSession::setSkySettings(const render::SkySettings& settings) {
     if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1405,7 +1405,7 @@ std::expected<void, core::Error> RuntimeSession::setSkySettings(const rhi::SkySe
     return {};
 }
 
-rhi::SkySettings RuntimeSession::activeSkySettings() const noexcept {
+render::SkySettings RuntimeSession::activeSkySettings() const noexcept {
     if (m_impl->closed || !m_impl->modern) {
         return {};
     }

@@ -336,7 +336,6 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_rhi_buffer.cpp
     public_headers/header_rhi_buffer_pool.cpp
     public_headers/header_rhi_frame_data.cpp
-    public_headers/header_rhi_frame_timings.cpp
     public_headers/header_rhi_image.cpp
     public_headers/header_rhi_image_pool.cpp
     public_headers/header_rhi_sampler.cpp
@@ -360,6 +359,8 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_runtime_frame_types.cpp
     public_headers/header_runtime_presentation_types.cpp
     public_headers/header_render_frame_profile.cpp
+    public_headers/header_render_frame_timings.cpp
+    public_headers/header_render_overlay_types.cpp
     public_headers/header_render_environment_settings.cpp
     public_headers/header_render_shared_sampler_slots.cpp
     public_headers/header_render_graph_types.cpp

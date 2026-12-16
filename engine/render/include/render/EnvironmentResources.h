@@ -5,10 +5,13 @@
 #include <memory>
 
 #include "core/Error.h"
+#include "render/EnvironmentUpload.h"
 #include "render/RenderGraph.h"
-#include "render/ScenePasses.h"
-#include "rhi/Device.h"
-#include "rhi/EnvironmentUpload.h"
+#include "render/RenderPipelineTypes.h"
+
+namespace ar::rhi {
+class Device;
+} // namespace ar::rhi
 
 namespace ar::render {
 
@@ -17,7 +20,7 @@ namespace ar::render {
 class EnvironmentResources {
 public:
     static std::expected<std::shared_ptr<EnvironmentResources>, core::Error>
-    create(rhi::Device& device, const rhi::EnvironmentUpload& upload);
+    create(rhi::Device& device, const EnvironmentUpload& upload);
     ~EnvironmentResources();
 
     EnvironmentResources(const EnvironmentResources&) = delete;

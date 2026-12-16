@@ -848,7 +848,7 @@ TEST_CASE(
             fi.viewport.available = true;
             fi.viewport.width = static_cast<std::uint32_t>(c.width);
             fi.viewport.height = static_cast<std::uint32_t>(c.height);
-            fi.viewport.texture = ar::rhi::OverlayTextureId{1u, 1u};
+            fi.viewport.texture = ar::render::OverlayTextureId{1u, 1u};
             ar::app::EditorFrameActions acts{};
             for (int frame = 0; frame < 3; ++frame) {
                 acts = shell.tick(fi);
@@ -982,7 +982,7 @@ TEST_CASE(
 
     const auto envPacked = ar::render::packEnvironmentLighting(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
-    const ar::rhi::EnvironmentUpload envUpload{
+    const ar::render::EnvironmentUpload envUpload{
         envPacked.diffuse, envPacked.specular, envPacked.brdf};
     const ar::rhi::TriangleShaders directShaders{
         readSpvWords(shaderDir / "gbuffer.vert.spv"),
@@ -1011,7 +1011,7 @@ TEST_CASE(
         ar::rhi::FrameScreenshot workbenchShot;
         ar::rhi::FrameScreenshot f11PureShot;
         ar::rhi::FrameScreenshot postProcessShot;
-        ar::rhi::ViewportRect sceneViewRect;
+        ar::render::ViewportRect sceneViewRect;
     };
 
     const auto runPath = [&](bool useHeap, const std::string& label) -> WorkbenchRunResult {
@@ -1063,7 +1063,7 @@ TEST_CASE(
 
         // 1. Pure Direct baseline capture (no overlay, SceneOutputMode::Direct).
         WorkbenchRunResult out{};
-        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::Direct).has_value());
+        REQUIRE(session.setSceneOutputMode(ar::render::SceneOutputMode::Direct).has_value());
         REQUIRE(session.presentFrame(nullptr, nullptr, true).has_value());
         REQUIRE(session.presentFrame(&out.directBaseline, nullptr, true).has_value());
         REQUIRE(out.directBaseline.width == 960u);
@@ -1088,7 +1088,7 @@ TEST_CASE(
         REQUIRE(session.emitDiagnostic(diagEv).has_value());
 
         shell.setSelection({outline.sceneGeneration, 101u});
-        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::EditorViewport).has_value());
+        REQUIRE(session.setSceneOutputMode(ar::render::SceneOutputMode::EditorViewport).has_value());
 
         const auto makeFrameInput = [&](bool pressF11) {
             ar::app::EditorFrameInput fi{};
@@ -1117,7 +1117,7 @@ TEST_CASE(
             fi.appFrameMs = 16.6;
             // Use deterministic GPU timing numbers so Set vs Heap pixel parity does not flake on
             // live GPU timestamp jitter in the top-left Profiler overlay.
-            fi.gpuTimings = ar::rhi::GpuFrameTimings{};
+            fi.gpuTimings = ar::render::GpuFrameTimings{};
             fi.gpuTimings.available = true;
             fi.gpuTimings.frameNumber = 2u;
             fi.gpuTimings.totalGpuMs = 1.25;
@@ -1146,10 +1146,10 @@ TEST_CASE(
             bool sawFontTex = false;
             bool sawViewportTex = false;
             for (const auto& cmd : steadyActions.drawList.commands) {
-                if (cmd.texture == ar::rhi::kFontOverlayTextureId) {
+                if (cmd.texture == ar::render::kFontOverlayTextureId) {
                     sawFontTex = true;
                 }
-                if (cmd.texture.index == ar::rhi::kOverlayViewportTextureIndex &&
+                if (cmd.texture.index == ar::render::kOverlayViewportTextureIndex &&
                     cmd.texture.valid()) {
                     sawViewportTex = true;
                 }
@@ -1197,7 +1197,7 @@ TEST_CASE(
         REQUIRE(f11ToPure.pureViewportMode);
         REQUIRE(f11ToPure.modeChanged);
         REQUIRE(f11ToPure.drawList.commands.empty());
-        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::Direct).has_value());
+        REQUIRE(session.setSceneOutputMode(ar::render::SceneOutputMode::Direct).has_value());
         REQUIRE(session.presentFrame(nullptr, nullptr, true).has_value());
         REQUIRE(session.presentFrame(&out.f11PureShot, nullptr, true).has_value());
 
@@ -1216,7 +1216,7 @@ TEST_CASE(
         REQUIRE_FALSE(f11Back.pureViewportMode);
         REQUIRE(f11Back.modeChanged);
         REQUIRE_FALSE(f11Back.drawList.commands.empty());
-        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::EditorViewport).has_value());
+        REQUIRE(session.setSceneOutputMode(ar::render::SceneOutputMode::EditorViewport).has_value());
         REQUIRE(session.presentFrame(nullptr, &f11Back.drawList, true).has_value());
 
         shell.saveStateNow();
@@ -1233,7 +1233,7 @@ TEST_CASE(
         pp.bloomMipCount = 5u;
         pp.fxaaEnabled = true;
         pp.toneMapMode = ar::render::ToneMapMode::AgX;
-        REQUIRE(session.setSceneOutputMode(ar::rhi::SceneOutputMode::Direct).has_value());
+        REQUIRE(session.setSceneOutputMode(ar::render::SceneOutputMode::Direct).has_value());
         REQUIRE(session.setPostProcess(pp).has_value());
         CHECK(session.activePostProcess() == pp);
         REQUIRE(session.presentFrame(&out.postProcessShot, nullptr, true).has_value());
@@ -1724,7 +1724,7 @@ TEST_CASE(
         REQUIRE(pillarA.has_value());
 
         const ar::render::StaticCamera cam = session.input()->camera;
-        const ar::rhi::ViewportRect rect{0.F, 0.F, 1280.F, 720.F};
+        const ar::render::ViewportRect rect{0.F, 0.F, 1280.F, 720.F};
         const auto viewProj = ar::app::buildEditorViewProj(cam, rect.width, rect.height);
         const std::array<float, 3> worldCenter{
             pillarA->worldMatrix[12], pillarA->worldMatrix[13], pillarA->worldMatrix[14]};
@@ -1998,19 +1998,19 @@ TEST_CASE(
     {
         ThumbnailManager mgr(2u, 1u, false); // synchronous mode for deterministic budget checks
         std::uint32_t nextSlot = 2u;
-        std::vector<ar::rhi::OverlayTextureId> unregistered;
-        auto registerFn = [&](const ar::rhi::OverlayTextureDesc& desc)
-            -> std::expected<ar::rhi::OverlayTextureId, ar::core::Error> {
+        std::vector<ar::render::OverlayTextureId> unregistered;
+        auto registerFn = [&](const ar::render::OverlayTextureDesc& desc)
+            -> std::expected<ar::render::OverlayTextureId, ar::core::Error> {
             REQUIRE(desc.width == 128u);
             REQUIRE(desc.height == 128u);
             REQUIRE(desc.rgba.size() == 128u * 128u * 4u);
-            ar::rhi::OverlayTextureId id{};
+            ar::render::OverlayTextureId id{};
             id.index = nextSlot++;
             id.generation = 1u;
             return id;
         };
         auto unregisterFn =
-            [&](ar::rhi::OverlayTextureId id) -> std::expected<void, ar::core::Error> {
+            [&](ar::render::OverlayTextureId id) -> std::expected<void, ar::core::Error> {
             unregistered.push_back(id);
             return {};
         };
@@ -2556,7 +2556,7 @@ TEST_CASE(
     camera.nearPlane = .1F;
     camera.farPlane = 100.F;
     auto matrices = ar::app::buildGizmoCameraMatrices(camera, 800.F, 600.F);
-    const ar::rhi::ViewportRect rect{100.F, 80.F, 800.F, 600.F};
+    const ar::render::ViewportRect rect{100.F, 80.F, 800.F, 600.F};
     std::array<float, 16> world{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     auto frame = [&](float x, float y, bool down, bool enabled = true) {
         io.AddMousePosEvent(x, y);

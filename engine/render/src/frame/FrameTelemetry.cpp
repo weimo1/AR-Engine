@@ -68,8 +68,8 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
     return profile;
 }
 
-[[nodiscard]] rhi::GpuFrameTimings mapGpuTimingFromProfile(const FrameProfile& profile) {
-    rhi::GpuFrameTimings out{};
+[[nodiscard]] GpuFrameTimings mapGpuTimingFromProfile(const FrameProfile& profile) {
+    GpuFrameTimings out{};
     out.frameNumber = profile.presentedFrame.value_or(profile.submittedFrame);
     out.available = profile.available;
     out.unavailableReason = profile.unavailableReason;
@@ -215,7 +215,7 @@ std::expected<bool, core::Error> FrameTelemetry::addIndirectCountsReadback(
 void FrameTelemetry::recordPresentedFrame(
     std::uint64_t submittedFrame, std::uint32_t slotIndex, const CpuFrameTimingInput& input) {
     ++m_presentedFrameCounter;
-    m_lastCpu = rhi::CpuFrameTimings{};
+    m_lastCpu = CpuFrameTimings{};
     m_lastCpu.frameNumber = m_presentedFrameCounter;
     m_lastCpu.cullMs = input.cullMs;
     m_lastCpu.transparentCullMs = input.transparentCullMs;
@@ -342,7 +342,7 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
         overflowed,
         m_droppedFrameCount,
         m_historyOverwrites);
-    rhi::GpuFrameTimings mapped = mapGpuTimingFromProfile(profile);
+    GpuFrameTimings mapped = mapGpuTimingFromProfile(profile);
     const bool advancesLatest =
         !m_latestProfile.available || raw.submittedFrame >= m_latestProfile.submittedFrame;
     if (advancesLatest) {
@@ -363,8 +363,8 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
     m_completedProfiles.push_back(std::move(profile));
 }
 
-std::vector<rhi::GpuFrameTimings> FrameTelemetry::takeCompletedGpuTimings() {
-    std::vector<rhi::GpuFrameTimings> out;
+std::vector<GpuFrameTimings> FrameTelemetry::takeCompletedGpuTimings() {
+    std::vector<GpuFrameTimings> out;
     out.reserve(m_completedGpu.size());
     for (auto& entry : m_completedGpu) {
         out.push_back(std::move(entry));

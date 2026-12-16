@@ -6,7 +6,7 @@
 #include <string>
 
 #include "render/EnvironmentSettings.h"
-#include "rhi/EnvironmentUpload.h"
+#include "render/EnvironmentUpload.h"
 
 namespace ar::runtime {
 
@@ -22,7 +22,7 @@ struct EnvironmentRequest {
     std::filesystem::path hdrPath;
     render::EnvironmentBakeSettings bakeSettings{};
     // Optional sky settings applied atomically when this environment publishes to the GPU.
-    std::optional<rhi::SkySettings> applySkySettings{};
+    std::optional<render::SkySettings> applySkySettings{};
     // Test-hook-only rollback injection during GPU environment upload.
     bool verifyUploadRollback = false;
 };

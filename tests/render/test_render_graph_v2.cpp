@@ -3955,8 +3955,8 @@ TEST_CASE(
 
     const std::array<render::OverlayTextureBinding, 1> ovTex{
         render::OverlayTextureBinding{sceneOut->color, true}};
-    const std::array<render::OverlayDrawCommand, 1> ovCmd{
-        render::OverlayDrawCommand{0u, 6u, 0, 8, 0, 8u, 16u, 0u}};
+    const std::array<render::OverlayPassDrawCommand, 1> ovCmd{
+        render::OverlayPassDrawCommand{0u, 6u, 0, 8, 0, 8u, 16u, 0u}};
     render::OverlayPassInputs ovInputs{};
     ovInputs.vertexBuffer = graph.importBuffer("OvVb", dev.buffers(), *ovVb, host);
     ovInputs.indexBuffer = graph.importBuffer("OvIb", dev.buffers(), *ovIb, host);

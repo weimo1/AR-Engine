@@ -23,7 +23,7 @@ TEST_CASE(
 TEST_CASE(
     "OverlayResources converts OverlayVertex explicitly without UB and validates handles",
     "[render-viewport-and-overlay-resources]") {
-    const std::array<ar::rhi::OverlayVertex, 2> src{{
+    const std::array<ar::render::OverlayVertex, 2> src{{
         {12.5F, 24.0F, 0.25F, 0.75F, 0xAABBCCDDu},
         {-3.0F, 99.5F, 1.0F, 0.0F, 0x11223344u},
     }};
@@ -43,33 +43,33 @@ TEST_CASE(
     ar::render::ViewportTargets viewport{};
 
     // Empty draw list passes validation.
-    ar::rhi::OverlayDrawList emptyList{};
+    ar::render::OverlayDrawList emptyList{};
     CHECK(overlay.validateDrawList(emptyList, viewport, false).has_value());
 
     // Referencing unavailable viewport texture fails pre-acquire validation.
-    ar::rhi::OverlayDrawList staleViewportList{};
+    ar::render::OverlayDrawList staleViewportList{};
     staleViewportList.vertices.push_back(src[0]);
     staleViewportList.indices = {0u, 0u, 0u};
-    ar::rhi::OverlayDrawCommand cmd{};
+    ar::render::OverlayDrawCommand cmd{};
     cmd.indexCount = 3u;
-    cmd.texture = ar::rhi::OverlayTextureId{ar::rhi::kOverlayViewportTextureIndex, 1u};
+    cmd.texture = ar::render::OverlayTextureId{ar::render::kOverlayViewportTextureIndex, 1u};
     staleViewportList.commands.push_back(cmd);
     auto viewportRes = overlay.validateDrawList(staleViewportList, viewport, true);
     REQUIRE_FALSE(viewportRes.has_value());
     CHECK(viewportRes.error().category == ar::core::ErrorCategory::InvalidArguments);
 
     // Referencing unregistered user texture fails pre-acquire validation.
-    ar::rhi::OverlayDrawList staleUserList = staleViewportList;
+    ar::render::OverlayDrawList staleUserList = staleViewportList;
     staleUserList.commands[0].texture =
-        ar::rhi::OverlayTextureId{ar::rhi::kOverlayUserTextureBaseIndex, 1u};
+        ar::render::OverlayTextureId{ar::render::kOverlayUserTextureBaseIndex, 1u};
     auto userRes = overlay.validateDrawList(staleUserList, viewport, false);
     REQUIRE_FALSE(userRes.has_value());
     CHECK(userRes.error().category == ar::core::ErrorCategory::InvalidArguments);
 
     // Referencing out-of-range texture slot fails pre-acquire validation.
-    ar::rhi::OverlayDrawList badSlotList = staleViewportList;
+    ar::render::OverlayDrawList badSlotList = staleViewportList;
     badSlotList.commands[0].texture =
-        ar::rhi::OverlayTextureId{ar::rhi::kOverlayTextureCapacity, 1u};
+        ar::render::OverlayTextureId{ar::render::kOverlayTextureCapacity, 1u};
     auto badSlotRes = overlay.validateDrawList(badSlotList, viewport, false);
     REQUIRE_FALSE(badSlotRes.has_value());
     CHECK(badSlotRes.error().category == ar::core::ErrorCategory::InvalidArguments);

@@ -15,9 +15,10 @@
 #include "render/View.h"
 #include "render/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
+#include "render/EnvironmentUpload.h"
+#include "render/FrameTimings.h"
+#include "render/OverlayTypes.h"
 #include "rhi/FrameOutput.h"
-#include "rhi/FrameTimings.h"
-#include "rhi/Overlay.h"
 #include "rhi/PresentationSpec.h"
 #include "rhi/Query.h"
 #include "runtime/EnvironmentTypes.h"
@@ -64,7 +65,7 @@ public:
     // Set pollEvents=false when the caller already pumped events via pollFrameInput() this frame.
     [[nodiscard]] std::expected<FrameStatus, core::Error> presentFrame(
         rhi::FrameScreenshot* screenshot = nullptr,
-        const rhi::OverlayDrawList* overlay = nullptr,
+        const render::OverlayDrawList* overlay = nullptr,
         bool pollEvents = true);
 
     [[nodiscard]] std::expected<void, core::Error>
@@ -97,23 +98,23 @@ public:
     applyObservationSettings(const ObservationSettings& settings);
     [[nodiscard]] std::expected<ObservationSettings, core::Error>
     captureObservationSettings(std::string name, std::string sceneRef) const;
-    [[nodiscard]] std::expected<void, core::Error> setSceneOutputMode(rhi::SceneOutputMode mode);
-    [[nodiscard]] rhi::SceneOutputMode sceneOutputMode() const noexcept;
-    [[nodiscard]] std::expected<rhi::ViewportSnapshot, core::Error>
-    configureViewport(rhi::ViewportRequest request);
-    [[nodiscard]] rhi::ViewportSnapshot viewportSnapshot() const noexcept;
+    [[nodiscard]] std::expected<void, core::Error> setSceneOutputMode(render::SceneOutputMode mode);
+    [[nodiscard]] render::SceneOutputMode sceneOutputMode() const noexcept;
+    [[nodiscard]] std::expected<render::ViewportSnapshot, core::Error>
+    configureViewport(render::ViewportRequest request);
+    [[nodiscard]] render::ViewportSnapshot viewportSnapshot() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
-    uploadOverlayFont(const rhi::OverlayFontAtlas& atlas);
-    [[nodiscard]] std::expected<rhi::OverlayTextureId, core::Error>
-    registerOverlayTexture(const rhi::OverlayTextureDesc& desc);
+    uploadOverlayFont(const render::OverlayFontAtlas& atlas);
+    [[nodiscard]] std::expected<render::OverlayTextureId, core::Error>
+    registerOverlayTexture(const render::OverlayTextureDesc& desc);
     [[nodiscard]] std::expected<void, core::Error>
-    unregisterOverlayTexture(rhi::OverlayTextureId id);
+    unregisterOverlayTexture(render::OverlayTextureId id);
     [[nodiscard]] rhi::PresentMode activePresentMode() const noexcept;
-    [[nodiscard]] rhi::CpuFrameTimings lastCpuTimings() const noexcept;
-    [[nodiscard]] rhi::GpuFrameTimings latestGpuTimings() const noexcept;
+    [[nodiscard]] render::CpuFrameTimings lastCpuTimings() const noexcept;
+    [[nodiscard]] render::GpuFrameTimings latestGpuTimings() const noexcept;
     [[nodiscard]] render::FrameProfile latestFrameProfile() const;
-    [[nodiscard]] std::vector<rhi::GpuFrameTimings> takeCompletedGpuTimings();
-    [[nodiscard]] std::expected<std::vector<rhi::GpuFrameTimings>, core::Error>
+    [[nodiscard]] std::vector<render::GpuFrameTimings> takeCompletedGpuTimings();
+    [[nodiscard]] std::expected<std::vector<render::GpuFrameTimings>, core::Error>
     drainCompletedGpuTimings();
     [[nodiscard]] std::uint32_t activeInstanceCount() const noexcept;
 
@@ -184,14 +185,14 @@ public:
     saveStaticScene(const std::filesystem::path& destination) const;
 
     [[nodiscard]] std::expected<void, core::Error>
-    replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback = false);
+    replaceEnvironment(const render::EnvironmentUpload& upload, bool verifyRollback = false);
     // Rejected calls return an error without changing accepted work or environmentStatus().
     [[nodiscard]] std::expected<EnvironmentRequestId, core::Error>
     requestEnvironment(const EnvironmentRequest& request);
     bool pollEnvironmentUpdates();
     [[nodiscard]] EnvironmentStatus environmentStatus() const noexcept;
-    [[nodiscard]] std::expected<void, core::Error> setSkySettings(const rhi::SkySettings& settings);
-    [[nodiscard]] rhi::SkySettings activeSkySettings() const noexcept;
+    [[nodiscard]] std::expected<void, core::Error> setSkySettings(const render::SkySettings& settings);
+    [[nodiscard]] render::SkySettings activeSkySettings() const noexcept;
 
     // Checks loaded manifest shaders against on-disk .armeta/.spv and transactionally reloads
     // modified shaders via RHI PipelineCache rebuilds; failed reloads retain previous pipelines.

@@ -8,7 +8,7 @@
 
 | 旧位置 | 目标归属 | 边界 |
 |---|---|---|
-| [FrameTimings.h](../../../engine/rhi/include/rhi/FrameTimings.h) | render/FrameTelemetryTypes.h | CPU 业务阶段、OIT 等汇总上移；[GpuTimings.h](../../../engine/rhi/include/rhi/GpuTimings.h) 原始时间保留 |
+| [FrameTimings.h](../../../engine/render/include/render/FrameTimings.h) | render/FrameTelemetryTypes.h | CPU 业务阶段、OIT 等汇总上移；[GpuTimings.h](../../../engine/rhi/include/rhi/GpuTimings.h) 原始时间保留 |
 | [FrameOutput.h](../../../engine/rhi/include/rhi/FrameOutput.h) | render 的捕获输出 | 保留底层读回字节、行距、格式，GBuffer 解码和探针语义上移 |
 | [StaticSceneDraw.h](../../../engine/rhi/include/rhi/StaticSceneDraw.h) | render 的几何、材质、光照类型 | 通用间接命令 ABI 留底层。CPU/GPU 共享布局以 shaders/shared 为准，不复制一份偏移 |
 | [PresentationSpec.h](../../../engine/rhi/include/rhi/PresentationSpec.h) 与 [Query.h](../../../engine/rhi/include/rhi/Query.h) | render::ViewDesc / runtime 启动参数 | 表面、交换链、设备能力留底层。效果开关、天空和调试通道上移 |

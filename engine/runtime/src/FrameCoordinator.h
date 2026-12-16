@@ -17,7 +17,7 @@ struct FrameSettings {
     render::PostProcessSettings postProcess{};
     render::TransparencyMode transparencyMode = render::TransparencyMode::SortedAlpha;
     rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
-    rhi::SceneOutputMode outputMode = rhi::SceneOutputMode::Direct;
+    render::SceneOutputMode outputMode = render::SceneOutputMode::Direct;
 };
 class FrameCoordinator {
 public:
@@ -34,7 +34,7 @@ public:
         AssetCoordinator&,
         const std::function<void()>& beforeFrame,
         rhi::FrameScreenshot*,
-        const rhi::OverlayDrawList*,
+        const render::OverlayDrawList*,
         bool pollEvents);
     std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
     void cancelCloseRequest() noexcept {
@@ -65,7 +65,7 @@ public:
     void acceptDebugView(rhi::DebugViewMode mode) noexcept {
         m_settings.debugView = mode;
     }
-    void acceptOutputMode(rhi::SceneOutputMode mode) noexcept {
+    void acceptOutputMode(render::SceneOutputMode mode) noexcept {
         m_settings.outputMode = mode;
     }
 

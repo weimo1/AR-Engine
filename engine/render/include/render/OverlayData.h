@@ -26,7 +26,7 @@ struct OverlayTextureBinding {
     bool decodeTexelSrgb = false;
 };
 
-struct OverlayDrawCommand {
+struct OverlayPassDrawCommand {
     std::uint32_t indexOffset = 0u;
     std::uint32_t indexCount = 0u;
     std::int32_t vertexOffset = 0;
@@ -43,7 +43,7 @@ struct OverlayDrawData {
     float displayHeight = 0.0F;
     std::span<const OverlayVertex> vertices;
     std::span<const std::uint16_t> indices;
-    std::span<const OverlayDrawCommand> commands;
+    std::span<const OverlayPassDrawCommand> commands;
 };
 
 } // namespace ar::render

@@ -9,13 +9,13 @@
 
 #include "core/Error.h"
 #include "render/OverlayData.h"
+#include "render/OverlayTypes.h"
 #include "render/RenderGraph.h"
-#include "render/RenderPasses.h"
+#include "render/RenderPipelineTypes.h"
 #include "render/ViewportTargets.h"
 #include "rhi/Buffer.h"
 #include "rhi/Device.h"
 #include "rhi/Image.h"
-#include "rhi/Overlay.h"
 
 namespace ar::render {
 
@@ -31,18 +31,18 @@ public:
     void init(std::uint32_t frameSlotCount);
 
     [[nodiscard]] std::expected<void, core::Error>
-    uploadFont(rhi::Device& device, const rhi::OverlayFontAtlas& atlas);
+    uploadFont(rhi::Device& device, const OverlayFontAtlas& atlas);
 
-    [[nodiscard]] std::expected<rhi::OverlayTextureId, core::Error>
-    registerTexture(rhi::Device& device, const rhi::OverlayTextureDesc& desc);
+    [[nodiscard]] std::expected<OverlayTextureId, core::Error>
+    registerTexture(rhi::Device& device, const OverlayTextureDesc& desc);
 
     [[nodiscard]] std::expected<void, core::Error>
-    unregisterTexture(rhi::Device& device, rhi::OverlayTextureId id);
+    unregisterTexture(rhi::Device& device, OverlayTextureId id);
 
     // Validates all referenced OverlayTextureId handles before swapchain acquire so invalid or
     // stale UI handles fail cleanly without touching the swapchain.
     [[nodiscard]] std::expected<void, core::Error> validateDrawList(
-        const rhi::OverlayDrawList& drawList,
+        const OverlayDrawList& drawList,
         const ViewportTargets& viewport,
         bool allowViewportTexture) const;
 
@@ -52,7 +52,7 @@ public:
         rhi::Device& device,
         RenderGraph& graph,
         std::uint32_t slotIndex,
-        const rhi::OverlayDrawList* drawList,
+        const OverlayDrawList* drawList,
         const ViewportTargets& viewport,
         std::optional<RgTexture> viewportRgTexture);
 
@@ -62,10 +62,8 @@ public:
 
     void release(rhi::Device& device) noexcept;
 
-    // Pure CPU helper: explicit field-by-field conversion from rhi::OverlayVertex to
-    // render::OverlayVertex (strictly compliant with C++ [basic.lval], zero UB).
-    static void
-    convertVertices(std::span<const rhi::OverlayVertex> src, std::vector<OverlayVertex>& dst);
+    // Copies UI vertices into the reusable staging buffer.
+    static void convertVertices(std::span<const OverlayVertex> src, std::vector<OverlayVertex>& dst);
 
 private:
     struct TextureSlot {
@@ -88,11 +86,11 @@ private:
         std::uint64_t vertexBytes,
         std::uint64_t indexBytes);
 
-    std::array<TextureSlot, rhi::kOverlayTextureCapacity> m_textures{};
+    std::array<TextureSlot, kOverlayTextureCapacity> m_textures{};
     std::vector<FrameSlotBuffers> m_slots;
     std::vector<OverlayVertex> m_convertedVertices;
     std::vector<OverlayTextureBinding> m_frameBindings;
-    std::vector<OverlayDrawCommand> m_frameCommands;
+    std::vector<OverlayPassDrawCommand> m_frameCommands;
     bool m_fontUploaded = false;
 };
 

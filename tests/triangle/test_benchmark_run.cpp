@@ -187,7 +187,7 @@ TEST_CASE(
         std::vector<app::BenchmarkCpuSample> cpuSamples{
             {0u,
              0u,
-             rhi::CpuFrameTimings{
+             render::CpuFrameTimings{
                  .frameNumber = 10u,
                  .cullMs = 0.25,
                  .recordSubmitMs = 0.50,
@@ -198,7 +198,7 @@ TEST_CASE(
              }},
             {0u,
              1u,
-             rhi::CpuFrameTimings{
+             render::CpuFrameTimings{
                  .frameNumber = 11u,
                  .cullMs = 0.35,
                  .recordSubmitMs = 0.60,
@@ -210,7 +210,7 @@ TEST_CASE(
             // Frame 12 has missing GPU sample; must NOT pull frame 99!
             {0u,
              2u,
-             rhi::CpuFrameTimings{
+             render::CpuFrameTimings{
                  .frameNumber = 12u,
                  .cullMs = 0.45,
                  .recordSubmitMs = 0.70,
@@ -222,7 +222,7 @@ TEST_CASE(
             // Frame 13 overflowed; must be excluded from formal stats and counted separately!
             {0u,
              3u,
-             rhi::CpuFrameTimings{
+             render::CpuFrameTimings{
                  .frameNumber = 13u,
                  .cullMs = 9.99,
                  .recordSubmitMs = 9.99,
@@ -232,8 +232,8 @@ TEST_CASE(
                  .overflowed = true,
              }},
         };
-        std::vector<rhi::GpuFrameTimings> gpuSamples{
-            rhi::GpuFrameTimings{
+        std::vector<render::GpuFrameTimings> gpuSamples{
+            render::GpuFrameTimings{
                 .frameNumber = 99u,
                 .available = true,
                 .unavailableReason = {},
@@ -246,7 +246,7 @@ TEST_CASE(
                 .overlayMs = std::nullopt,
                 .totalGpuMs = 1.4,
             },
-            rhi::GpuFrameTimings{
+            render::GpuFrameTimings{
                 .frameNumber = 11u,
                 .available = true,
                 .unavailableReason = {},
@@ -259,7 +259,7 @@ TEST_CASE(
                 .overlayMs = std::nullopt,
                 .totalGpuMs = 2.8,
             },
-            rhi::GpuFrameTimings{
+            render::GpuFrameTimings{
                 .frameNumber = 10u,
                 .available = true,
                 .unavailableReason = {},
@@ -272,7 +272,7 @@ TEST_CASE(
                 .overlayMs = std::nullopt,
                 .totalGpuMs = 1.5,
             },
-            rhi::GpuFrameTimings{
+            render::GpuFrameTimings{
                 .frameNumber = 13u,
                 .available = true,
                 .unavailableReason = {},

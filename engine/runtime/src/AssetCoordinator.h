@@ -17,7 +17,7 @@ class SceneCoordinator;
 class AssetCoordinator {
 public:
     using Publish = std::function<std::expected<void, core::Error>(
-        const rhi::EnvironmentUpload&, bool, std::optional<rhi::SkySettings>)>;
+        const render::EnvironmentUpload&, bool, std::optional<render::SkySettings>)>;
     AssetCoordinator();
     ~AssetCoordinator();
     void initialize(
@@ -29,10 +29,10 @@ public:
     [[nodiscard]] const EnvironmentStatus& status() const noexcept {
         return m_status;
     }
-    [[nodiscard]] rhi::SkySettings sky() const noexcept {
+    [[nodiscard]] render::SkySettings sky() const noexcept {
         return m_sky;
     }
-    void acceptSky(const rhi::SkySettings& sky) noexcept {
+    void acceptSky(const render::SkySettings& sky) noexcept {
         m_sky = sky;
     }
 
@@ -45,7 +45,7 @@ private:
     EnvironmentRequestId m_latestRequest = 0;
     std::uint64_t m_sceneGeneration = 0;
     EnvironmentStatus m_status{};
-    rhi::SkySettings m_sky{};
+    render::SkySettings m_sky{};
     std::shared_ptr<const assets::EnvironmentAssetVersion> m_activeSource;
     bool m_closed = false;
 };

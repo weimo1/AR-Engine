@@ -236,7 +236,7 @@ struct RuntimeRenderer::Impl {
     // camera parameters. Returns std::nullopt to continue, or PresentStatus::Retry when paused.
     [[nodiscard]] std::expected<std::optional<rhi::PresentStatus>, core::Error>
     validateSurface(const FrameParams& params, FrameWorkState& work) {
-        work.editorMode = (params.outputMode == rhi::SceneOutputMode::EditorViewport);
+        work.editorMode = (params.outputMode == render::SceneOutputMode::EditorViewport);
         const bool hasScene = (world != nullptr && world->hasScene() && params.camera.has_value());
         work.renderScene = hasScene && (!work.editorMode || viewportTargets.available());
 
@@ -1059,8 +1059,8 @@ std::expected<void, core::Error> RuntimeRenderer::applyStaticSceneDelta(
     return {};
 }
 
-std::expected<rhi::ViewportSnapshot, core::Error>
-RuntimeRenderer::configureViewport(rhi::ViewportRequest request) {
+std::expected<render::ViewportSnapshot, core::Error>
+RuntimeRenderer::configureViewport(render::ViewportRequest request) {
     if (!m_impl->query.enableGBuffer) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1077,12 +1077,12 @@ RuntimeRenderer::configureViewport(rhi::ViewportRequest request) {
     return m_impl->viewportTargets.configure(*m_impl->device, request);
 }
 
-rhi::ViewportSnapshot RuntimeRenderer::viewportSnapshot() const noexcept {
+render::ViewportSnapshot RuntimeRenderer::viewportSnapshot() const noexcept {
     return m_impl->viewportTargets.snapshot();
 }
 
 std::expected<void, core::Error>
-RuntimeRenderer::uploadOverlayFont(const rhi::OverlayFontAtlas& atlas) {
+RuntimeRenderer::uploadOverlayFont(const render::OverlayFontAtlas& atlas) {
     if (!m_impl->query.enableGBuffer) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1098,8 +1098,8 @@ RuntimeRenderer::uploadOverlayFont(const rhi::OverlayFontAtlas& atlas) {
     return m_impl->overlayResources.uploadFont(*m_impl->device, atlas);
 }
 
-std::expected<rhi::OverlayTextureId, core::Error>
-RuntimeRenderer::registerOverlayTexture(const rhi::OverlayTextureDesc& desc) {
+std::expected<render::OverlayTextureId, core::Error>
+RuntimeRenderer::registerOverlayTexture(const render::OverlayTextureDesc& desc) {
     if (!m_impl->query.enableGBuffer) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1116,7 +1116,7 @@ RuntimeRenderer::registerOverlayTexture(const rhi::OverlayTextureDesc& desc) {
 }
 
 std::expected<void, core::Error>
-RuntimeRenderer::unregisterOverlayTexture(rhi::OverlayTextureId id) {
+RuntimeRenderer::unregisterOverlayTexture(render::OverlayTextureId id) {
     if (!m_impl->query.enableGBuffer) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1133,7 +1133,7 @@ RuntimeRenderer::unregisterOverlayTexture(rhi::OverlayTextureId id) {
 }
 
 std::expected<void, core::Error>
-RuntimeRenderer::replaceEnvironment(const rhi::EnvironmentUpload& upload, bool verifyRollback) {
+RuntimeRenderer::replaceEnvironment(const render::EnvironmentUpload& upload, bool verifyRollback) {
     if (!m_impl->query.enableGBuffer) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -1186,11 +1186,11 @@ rhi::PresentMode RuntimeRenderer::activePresentMode() const noexcept {
     return m_impl->swapchain ? m_impl->swapchain->presentMode() : rhi::PresentMode::Fifo;
 }
 
-rhi::CpuFrameTimings RuntimeRenderer::lastCpuTimings() const noexcept {
+render::CpuFrameTimings RuntimeRenderer::lastCpuTimings() const noexcept {
     return m_impl->frameTelemetry.lastCpuTimings();
 }
 
-rhi::GpuFrameTimings RuntimeRenderer::latestGpuTimings() const noexcept {
+render::GpuFrameTimings RuntimeRenderer::latestGpuTimings() const noexcept {
     return m_impl->frameTelemetry.latestGpuTimings();
 }
 
@@ -1198,7 +1198,7 @@ render::FrameProfile RuntimeRenderer::latestFrameProfile() const {
     return m_impl->frameTelemetry.latestFrameProfile();
 }
 
-std::vector<rhi::GpuFrameTimings> RuntimeRenderer::takeCompletedGpuTimings() {
+std::vector<render::GpuFrameTimings> RuntimeRenderer::takeCompletedGpuTimings() {
     if (!m_impl->closed && m_impl->renderer) {
         m_impl->frameTelemetry.ingestGpuTiming(
             m_impl->renderer->harvestGpuTimings(), m_impl->device.get());
@@ -1206,7 +1206,7 @@ std::vector<rhi::GpuFrameTimings> RuntimeRenderer::takeCompletedGpuTimings() {
     return m_impl->frameTelemetry.takeCompletedGpuTimings();
 }
 
-std::expected<std::vector<rhi::GpuFrameTimings>, core::Error>
+std::expected<std::vector<render::GpuFrameTimings>, core::Error>
 RuntimeRenderer::drainCompletedGpuTimings() {
     if (m_impl->closed || !m_impl->device || !m_impl->renderer) {
         return std::unexpected(makeError(

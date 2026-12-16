@@ -57,7 +57,7 @@ struct LightPool {
 struct EnvironmentPool {
     std::shared_ptr<const EnvironmentResources> active;
     std::expected<void, core::Error>
-    replace(rhi::Device& device, const rhi::EnvironmentUpload& upload) {
+    replace(rhi::Device& device, const EnvironmentUpload& upload) {
         auto candidate = EnvironmentResources::create(device, upload);
         if (!candidate) {
             return std::unexpected(candidate.error());
@@ -846,7 +846,7 @@ std::shared_ptr<const EnvironmentResources> RenderWorld::environment() const noe
     return m_impl->gpu->environments.active;
 }
 std::expected<void, core::Error>
-RenderWorld::replaceEnvironment(const rhi::EnvironmentUpload& upload) {
+RenderWorld::replaceEnvironment(const EnvironmentUpload& upload) {
     m_impl->thread.assertOwnerThread();
     if (m_impl->gpu->activeOwner.valid()) {
         return detail::GpuRecordSlots::error(

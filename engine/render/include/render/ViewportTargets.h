@@ -4,10 +4,10 @@
 #include <expected>
 
 #include "core/Error.h"
+#include "render/OverlayTypes.h"
 #include "render/View.h"
 #include "rhi/Device.h"
 #include "rhi/Image.h"
-#include "rhi/Overlay.h"
 
 namespace ar::render {
 
@@ -23,10 +23,10 @@ public:
 
     // Resizes, reuses, or collapses (on 0x0) the persistent offscreen viewport color target.
     // Old images are retired via RHI RetireQueue so in-flight GPU frames remain safe.
-    [[nodiscard]] std::expected<rhi::ViewportSnapshot, core::Error>
-    configure(rhi::Device& device, rhi::ViewportRequest request);
+    [[nodiscard]] std::expected<ViewportSnapshot, core::Error>
+    configure(rhi::Device& device, ViewportRequest request);
 
-    [[nodiscard]] rhi::ViewportSnapshot snapshot() const noexcept {
+    [[nodiscard]] ViewportSnapshot snapshot() const noexcept {
         return m_snapshot;
     }
 
@@ -57,7 +57,7 @@ public:
 
 private:
     rhi::ImageHandle m_color{};
-    rhi::ViewportSnapshot m_snapshot{};
+    ViewportSnapshot m_snapshot{};
     std::uint64_t m_generation = 0u;
 };
 

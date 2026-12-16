@@ -38,11 +38,12 @@
 #include "FrameCoordinator.h"
 #include "runtime/RuntimeConfig.h"
 #include "runtime/RuntimeSession.h"
-#include "vulkan/OverlayTextureRegistry.h"
+#include "support/render/OverlayTextureRegistry.h"
 #include "vulkan/binding/DescriptorHeapLayout.h"
 #include "vulkan/resources/ShadowIndirectBatching.h"
 
 namespace core = ar::core;
+namespace render = ar::render;
 namespace rhi = ar::rhi;
 namespace runtime = ar::runtime;
 
@@ -867,13 +868,13 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
         unavailable((*session)->setExposureEV(0));
         unavailable((*session)->setDebugView(rhi::DebugViewMode::Final));
         unavailable((*session)->setSkySettings({}));
-        unavailable((*session)->setSceneOutputMode(rhi::SceneOutputMode::EditorViewport));
+        unavailable((*session)->setSceneOutputMode(render::SceneOutputMode::EditorViewport));
         unavailable((*session)->configureViewport({64, 64}));
         unavailable((*session)->uploadOverlayFont({}));
         unavailable((*session)->registerOverlayTexture({}));
         unavailable((*session)->unregisterOverlayTexture({}));
         unavailable((*session)->replaceEnvironment({}));
-        CHECK((*session)->sceneOutputMode() == rhi::SceneOutputMode::Direct);
+        CHECK((*session)->sceneOutputMode() == render::SceneOutputMode::Direct);
     }
     const std::wstring title(config.window->title.begin(), config.window->title.end());
     const HWND window = FindWindowW(nullptr, title.c_str());
@@ -2142,9 +2143,9 @@ TEST_CASE(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Constant));
     const auto directionalPacked = ar::render::packEnvironmentLighting(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
-    const rhi::EnvironmentUpload constantEnv{
+    const render::EnvironmentUpload constantEnv{
         constantPacked.diffuse, constantPacked.specular, constantPacked.brdf};
-    const rhi::EnvironmentUpload directionalEnv{
+    const render::EnvironmentUpload directionalEnv{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
 
     const rhi::TriangleShaders directShaders{
@@ -2971,7 +2972,7 @@ TEST_CASE(
 
     const auto directionalPacked = ar::render::packEnvironmentLighting(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
-    const rhi::EnvironmentUpload directionalEnv{
+    const render::EnvironmentUpload directionalEnv{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
 
     const rhi::TriangleShaders directShaders{
@@ -3389,7 +3390,7 @@ TEST_CASE(
 
     const auto directionalPacked = ar::render::packEnvironmentLighting(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
-    const rhi::EnvironmentUpload directionalEnv{
+    const render::EnvironmentUpload directionalEnv{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
 
     const rhi::TriangleShaders directShaders{
@@ -3412,13 +3413,13 @@ TEST_CASE(
 
     // Build a deterministic 4x4 RGBA8 test font atlas (opaque white) and a green overlay quad in
     // the top-left corner [10..70, 10..40] with scissor [10..70, 10..40].
-    rhi::OverlayFontAtlas fontAtlas{};
+    render::OverlayFontAtlas fontAtlas{};
     fontAtlas.width = 4u;
     fontAtlas.height = 4u;
     fontAtlas.rgba.assign(4u * 4u * 4u, 255u);
 
-    const auto makeOverlayQuad = [](float width, float height) -> rhi::OverlayDrawList {
-        rhi::OverlayDrawList list{};
+    const auto makeOverlayQuad = [](float width, float height) -> render::OverlayDrawList {
+        render::OverlayDrawList list{};
         list.displayWidth = width;
         list.displayHeight = height;
         // ABGR8 = 0xFF20E040 -> R=0x40, G=0xE0, B=0x20, A=0xFF (opaque bright green)
@@ -3453,7 +3454,7 @@ TEST_CASE(
         rhi::FrameScreenshot brightFinal;
         rhi::FrameScreenshot withOverlay;
         rhi::FrameScreenshot afterPresetRestore;
-        std::vector<rhi::GpuFrameTimings> timings;
+        std::vector<render::GpuFrameTimings> timings;
     };
 
     const auto execute = [&](bool heapMode, const std::string& runId) -> DebugRun {
@@ -3491,7 +3492,7 @@ TEST_CASE(
         CHECK((*session)->staticSceneUploadCount() == 1u);
 
         const auto present = [&](rhi::FrameScreenshot& dst,
-                                 const rhi::OverlayDrawList* overlay = nullptr) {
+                                 const render::OverlayDrawList* overlay = nullptr) {
             auto st = (*session)->presentFrame(&dst, overlay);
             INFO((st ? "" : st.error().message));
             REQUIRE(st.has_value());
@@ -3767,7 +3768,7 @@ TEST_CASE(
 
     const auto directionalPacked = ar::render::packEnvironmentLighting(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
-    const rhi::EnvironmentUpload directionalEnv{
+    const render::EnvironmentUpload directionalEnv{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
 
     const rhi::TriangleShaders directShaders{
@@ -3789,8 +3790,8 @@ TEST_CASE(
         rhi::FrameScreenshot fullView;
         rhi::FrameScreenshot partialView;
         rhi::FrameScreenshot zeroView;
-        std::vector<rhi::CpuFrameTimings> cpuSamples;
-        std::vector<rhi::GpuFrameTimings> gpuSamples;
+        std::vector<render::CpuFrameTimings> cpuSamples;
+        std::vector<render::GpuFrameTimings> gpuSamples;
         rhi::PresentMode actualPresentMode = rhi::PresentMode::Fifo;
     };
 
@@ -4002,8 +4003,8 @@ TEST_CASE(
     "Overlay texture registry handles capacity, generations, 3-size mapping, and ViewportColor "
     "PresentationGraph",
     "[rhi-overlay-texture-registry]") {
-    using namespace rhi;
-    using rhi::detail::OverlayTextureRegistry;
+    using namespace render;
+    using render::test_support::OverlayTextureRegistry;
 
     // 1. Symmetric 64-bit OverlayTextureId packing/unpacking.
     constexpr OverlayTextureId sampleId{42u, 0x12345678u};
@@ -4130,7 +4131,7 @@ TEST_CASE(
 
     const auto directionalPacked = ar::render::packEnvironmentLighting(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
-    const rhi::EnvironmentUpload env{
+    const render::EnvironmentUpload env{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
     const rhi::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
@@ -4150,13 +4151,13 @@ TEST_CASE(
     const rhi::OverlayShaders overlayShaders{
         shader("overlay.vert.spv"), shader("overlay.frag.spv")};
 
-    rhi::OverlayFontAtlas fontAtlas{};
+    render::OverlayFontAtlas fontAtlas{};
     fontAtlas.width = 4u;
     fontAtlas.height = 4u;
     fontAtlas.rgba.assign(4u * 4u * 4u, 255u);
 
     const auto makeSolidTex = [](std::uint8_t r, std::uint8_t g, std::uint8_t b) {
-        rhi::OverlayTextureDesc desc{};
+        render::OverlayTextureDesc desc{};
         desc.width = 4u;
         desc.height = 4u;
         desc.srgb = true;
@@ -4170,13 +4171,13 @@ TEST_CASE(
         return desc;
     };
 
-    const auto addQuad = [](rhi::OverlayDrawList& list,
+    const auto addQuad = [](render::OverlayDrawList& list,
                             float x0,
                             float y0,
                             float x1,
                             float y1,
                             std::uint32_t abgr,
-                            rhi::OverlayTextureId tex) {
+                            render::OverlayTextureId tex) {
         const auto baseV = static_cast<std::int32_t>(list.vertices.size());
         const auto baseI = static_cast<std::uint32_t>(list.indices.size());
         list.vertices.push_back({x0, y0, 0.F, 0.F, abgr});
@@ -4189,7 +4190,7 @@ TEST_CASE(
         list.indices.push_back(0u);
         list.indices.push_back(2u);
         list.indices.push_back(3u);
-        rhi::OverlayDrawCommand cmd{};
+        render::OverlayDrawCommand cmd{};
         cmd.indexOffset = baseI;
         cmd.indexCount = 6u;
         cmd.vertexOffset = baseV;
@@ -4252,13 +4253,13 @@ TEST_CASE(
         REQUIRE((*session)->uploadOverlayFont(fontAtlas));
 
         const auto presentCap = [&](rhi::FrameScreenshot& dst,
-                                    const rhi::OverlayDrawList* overlay = nullptr) {
+                                    const render::OverlayDrawList* overlay = nullptr) {
             auto st = (*session)->presentFrame(&dst, overlay);
             INFO((st ? "" : st.error().message));
             REQUIRE(st.has_value());
             REQUIRE(*st == runtime::FrameStatus::Presented);
         };
-        const auto presentNoWait = [&](const rhi::OverlayDrawList* overlay = nullptr) {
+        const auto presentNoWait = [&](const render::OverlayDrawList* overlay = nullptr) {
             auto st = (*session)->presentFrame(nullptr, overlay);
             INFO((st ? "" : st.error().message));
             REQUIRE(st.has_value());
@@ -4271,13 +4272,13 @@ TEST_CASE(
 
         // 2. Switch to EditorViewport at identical 320x180: full-screen Scene View quad must match
         //    Direct baseline within <= 1/255 per channel (proving zero double gamma / tone map).
-        REQUIRE((*session)->setSceneOutputMode(rhi::SceneOutputMode::EditorViewport));
+        REQUIRE((*session)->setSceneOutputMode(render::SceneOutputMode::EditorViewport));
         auto vpSnap = (*session)->configureViewport({320u, 180u});
         REQUIRE(vpSnap.has_value());
         REQUIRE(vpSnap->available);
         REQUIRE(vpSnap->texture.valid());
 
-        rhi::OverlayDrawList fullViewportQuad{320.F, 180.F, {}, {}, {}};
+        render::OverlayDrawList fullViewportQuad{320.F, 180.F, {}, {}, {}};
         addQuad(fullViewportQuad, 0.F, 0.F, 320.F, 180.F, 0xFFFFFFFFu, vpSnap->texture);
         presentCap(out.offscreenSameSize, &fullViewportQuad);
 
@@ -4299,11 +4300,11 @@ TEST_CASE(
         REQUIRE(redTex.has_value());
         REQUIRE(greenTex.has_value());
 
-        rhi::OverlayDrawList multiList{320.F, 180.F, {}, {}, {}};
+        render::OverlayDrawList multiList{320.F, 180.F, {}, {}, {}};
         addQuad(multiList, 0.F, 0.F, 320.F, 180.F, 0xFFFFFFFFu, vpSnap->texture);
         addQuad(multiList, 8.F, 8.F, 56.F, 56.F, 0xFFFFFFFFu, *redTex);
         addQuad(multiList, 64.F, 8.F, 112.F, 56.F, 0xFFFFFFFFu, *greenTex);
-        addQuad(multiList, 120.F, 8.F, 168.F, 56.F, 0xFFE0A020u, rhi::kFontOverlayTextureId);
+        addQuad(multiList, 120.F, 8.F, 168.F, 56.F, 0xFFE0A020u, render::kFontOverlayTextureId);
         presentCap(out.multiTexFrame, &multiList);
 
         const auto redPx = pixelAt(out.multiTexFrame, 32u, 32u);
@@ -4318,15 +4319,15 @@ TEST_CASE(
         // Unregister redTex -> drawing with stale redTex ID is cleanly rejected without failing
         // subsequent valid frames.
         REQUIRE((*session)->unregisterOverlayTexture(*redTex));
-        rhi::OverlayDrawList staleList{320.F, 180.F, {}, {}, {}};
+        render::OverlayDrawList staleList{320.F, 180.F, {}, {}, {}};
         addQuad(staleList, 8.F, 8.F, 56.F, 56.F, 0xFFFFFFFFu, *redTex);
         const auto staleStatus = (*session)->presentFrame(nullptr, &staleList);
         REQUIRE_FALSE(staleStatus.has_value());
         CHECK(staleStatus.error().category == core::ErrorCategory::InvalidArguments);
 
         // Fill remaining user texture capacity and verify over-capacity registration fails cleanly.
-        std::vector<rhi::OverlayTextureId> filler;
-        for (std::uint32_t i = 0u; i < rhi::kOverlayUserTextureCapacity - 1u; ++i) {
+        std::vector<render::OverlayTextureId> filler;
+        for (std::uint32_t i = 0u; i < render::kOverlayUserTextureCapacity - 1u; ++i) {
             auto id = (*session)->registerOverlayTexture(makeSolidTex(100u, 100u, 100u));
             REQUIRE(id.has_value());
             filler.push_back(*id);
@@ -4348,7 +4349,7 @@ TEST_CASE(
             REQUIRE(nextSnap->available);
             CHECK(nextSnap->generation > vpSnap->generation);
             vpSnap = nextSnap;
-            rhi::OverlayDrawList dragQuad{320.F, 180.F, {}, {}, {}};
+            render::OverlayDrawList dragQuad{320.F, 180.F, {}, {}, {}};
             addQuad(dragQuad, 16.F, 16.F, 304.F, 164.F, 0xFFFFFFFFu, vpSnap->texture);
             presentNoWait(&dragQuad);
         }
@@ -4358,8 +4359,8 @@ TEST_CASE(
         REQUIRE(collapsedSnap.has_value());
         CHECK_FALSE(collapsedSnap->available);
         CHECK_FALSE(collapsedSnap->texture.valid());
-        rhi::OverlayDrawList fontOnlyList{320.F, 180.F, {}, {}, {}};
-        addQuad(fontOnlyList, 20.F, 20.F, 80.F, 60.F, 0xFF30D040u, rhi::kFontOverlayTextureId);
+        render::OverlayDrawList fontOnlyList{320.F, 180.F, {}, {}, {}};
+        addQuad(fontOnlyList, 20.F, 20.F, 80.F, 60.F, 0xFF30D040u, render::kFontOverlayTextureId);
         presentCap(out.collapsedFrame, &fontOnlyList);
         const auto collapsedQuadPx = pixelAt(out.collapsedFrame, 50u, 40u);
         CHECK(collapsedQuadPx[1] > 180);
@@ -4368,25 +4369,25 @@ TEST_CASE(
         auto restoredSnap = (*session)->configureViewport({320u, 180u});
         REQUIRE(restoredSnap.has_value());
         REQUIRE(restoredSnap->available);
-        rhi::OverlayDrawList restoredQuad{320.F, 180.F, {}, {}, {}};
+        render::OverlayDrawList restoredQuad{320.F, 180.F, {}, {}, {}};
         addQuad(restoredQuad, 0.F, 0.F, 320.F, 180.F, 0xFFFFFFFFu, restoredSnap->texture);
         presentCap(out.restoredFrame, &restoredQuad);
         CHECK(out.restoredFrame.rgba == out.offscreenSameSize.rgba);
 
         // F11 toggle to Direct while previous EditorViewport frame is in-flight, then back.
         presentNoWait(&restoredQuad);
-        REQUIRE((*session)->setSceneOutputMode(rhi::SceneOutputMode::Direct));
+        REQUIRE((*session)->setSceneOutputMode(render::SceneOutputMode::Direct));
         presentCap(out.f11Direct);
         CHECK(out.f11Direct.rgba == out.directBase.rgba);
 
         // Toggle back to EditorViewport and resize the outer swapchain window.
-        REQUIRE((*session)->setSceneOutputMode(rhi::SceneOutputMode::EditorViewport));
+        REQUIRE((*session)->setSceneOutputMode(render::SceneOutputMode::EditorViewport));
         const std::wstring title(config.window->title.begin(), config.window->title.end());
         const HWND window = FindWindowW(nullptr, title.c_str());
         REQUIRE(window != nullptr);
         REQUIRE(SetWindowPos(
             window, nullptr, 0, 0, 440, 260, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
-        rhi::OverlayDrawList resizedUi{440.F, 260.F, {}, {}, {}};
+        render::OverlayDrawList resizedUi{440.F, 260.F, {}, {}, {}};
         addQuad(resizedUi, 10.F, 10.F, 330.F, 190.F, 0xFFFFFFFFu, restoredSnap->texture);
         presentNoWait(&resizedUi);
 
@@ -4507,7 +4508,7 @@ TEST_CASE(
 
     const auto directionalPacked = ar::render::packEnvironmentLighting(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
-    const rhi::EnvironmentUpload env{
+    const render::EnvironmentUpload env{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
     const rhi::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
@@ -4597,8 +4598,8 @@ TEST_CASE(
         const auto savedMat0 = (*session)->findNodeMaterial(blendNodeIds[0])->parameters;
         const auto savedMat1 = (*session)->findNodeMaterial(blendNodeIds[1])->parameters;
 
-        REQUIRE((*session)->setSceneOutputMode(rhi::SceneOutputMode::EditorViewport));
-        REQUIRE((*session)->configureViewport(rhi::ViewportRequest{160u, 120u}));
+        REQUIRE((*session)->setSceneOutputMode(render::SceneOutputMode::EditorViewport));
+        REQUIRE((*session)->configureViewport(render::ViewportRequest{160u, 120u}));
 
         const auto presentCap = [&](rhi::FrameScreenshot& dst) {
             auto st = (*session)->presentFrame(&dst);
@@ -4657,15 +4658,15 @@ TEST_CASE(
         CHECK(sawOitGpu);
 
         // 3. Repeatedly toggle algorithms while resizing offscreen viewport.
-        REQUIRE((*session)->configureViewport(rhi::ViewportRequest{224u, 160u}));
+        REQUIRE((*session)->configureViewport(render::ViewportRequest{224u, 160u}));
         presentOne();
         REQUIRE((*session)->setTransparencyMode(ar::render::TransparencyMode::SortedAlpha));
         presentOne();
-        REQUIRE((*session)->configureViewport(rhi::ViewportRequest{128u, 96u}));
+        REQUIRE((*session)->configureViewport(render::ViewportRequest{128u, 96u}));
         presentOne();
         REQUIRE((*session)->setTransparencyMode(ar::render::TransparencyMode::WeightedBlendedOIT));
         presentOne();
-        REQUIRE((*session)->configureViewport(rhi::ViewportRequest{160u, 120u}));
+        REQUIRE((*session)->configureViewport(render::ViewportRequest{160u, 120u}));
         REQUIRE((*session)->setTransparencyMode(ar::render::TransparencyMode::SortedAlpha));
         presentOne();
         presentCap(out.sortedAfterCycles);

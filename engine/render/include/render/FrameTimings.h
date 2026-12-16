@@ -4,7 +4,7 @@
 #include <optional>
 #include <string>
 
-namespace ar::rhi {
+namespace ar::render {
 
 // Per-frame CPU timings recorded around one submitted presentation frame.
 struct CpuFrameTimings {
@@ -44,4 +44,4 @@ struct GpuFrameTimings {
     std::optional<double> oitCompositeMs;
 };
 
-} // namespace ar::rhi
+} // namespace ar::render

@@ -46,7 +46,7 @@ void OverlayResources::init(std::uint32_t frameSlotCount) {
 }
 
 void OverlayResources::convertVertices(
-    std::span<const rhi::OverlayVertex> src, std::vector<OverlayVertex>& dst) {
+    std::span<const OverlayVertex> src, std::vector<OverlayVertex>& dst) {
     dst.clear();
     dst.reserve(src.size());
     for (const auto& v : src) {
@@ -55,7 +55,7 @@ void OverlayResources::convertVertices(
 }
 
 std::expected<void, core::Error>
-OverlayResources::uploadFont(rhi::Device& device, const rhi::OverlayFontAtlas& atlas) {
+OverlayResources::uploadFont(rhi::Device& device, const OverlayFontAtlas& atlas) {
     const std::size_t expectedBytes =
         static_cast<std::size_t>(atlas.width) * static_cast<std::size_t>(atlas.height) * 4u;
     if (atlas.width == 0u || atlas.height == 0u || atlas.rgba.size() != expectedBytes) {
@@ -82,7 +82,7 @@ OverlayResources::uploadFont(rhi::Device& device, const rhi::OverlayFontAtlas& a
         return uploaded;
     }
 
-    auto& slot = m_textures[rhi::kOverlayFontTextureIndex];
+    auto& slot = m_textures[kOverlayFontTextureIndex];
     if (slot.image.valid()) {
         static_cast<void>(device.images().destroy(slot.image));
     }
@@ -94,8 +94,8 @@ OverlayResources::uploadFont(rhi::Device& device, const rhi::OverlayFontAtlas& a
     return {};
 }
 
-std::expected<rhi::OverlayTextureId, core::Error>
-OverlayResources::registerTexture(rhi::Device& device, const rhi::OverlayTextureDesc& desc) {
+std::expected<OverlayTextureId, core::Error>
+OverlayResources::registerTexture(rhi::Device& device, const OverlayTextureDesc& desc) {
     const std::size_t expectedBytes =
         static_cast<std::size_t>(desc.width) * static_cast<std::size_t>(desc.height) * 4u;
     if (desc.width == 0u || desc.height == 0u || desc.rgba.size() != expectedBytes) {
@@ -105,15 +105,15 @@ OverlayResources::registerTexture(rhi::Device& device, const rhi::OverlayTexture
             "overlay texture dimensions or byte size invalid"));
     }
 
-    std::uint32_t freeSlot = rhi::kOverlayTextureCapacity;
-    for (std::uint32_t i = rhi::kOverlayUserTextureBaseIndex; i < rhi::kOverlayTextureCapacity;
+    std::uint32_t freeSlot = kOverlayTextureCapacity;
+    for (std::uint32_t i = kOverlayUserTextureBaseIndex; i < kOverlayTextureCapacity;
          ++i) {
         if (!m_textures[i].occupied) {
             freeSlot = i;
             break;
         }
     }
-    if (freeSlot == rhi::kOverlayTextureCapacity) {
+    if (freeSlot == kOverlayTextureCapacity) {
         return std::unexpected(makeOverlayError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Validation,
@@ -142,12 +142,12 @@ OverlayResources::registerTexture(rhi::Device& device, const rhi::OverlayTexture
     entry.generation = (entry.generation + 1u == 0u) ? 1u : (entry.generation + 1u);
     entry.decodeTexelSrgb = false;
     entry.occupied = true;
-    return rhi::OverlayTextureId{freeSlot, entry.generation};
+    return OverlayTextureId{freeSlot, entry.generation};
 }
 
 std::expected<void, core::Error>
-OverlayResources::unregisterTexture(rhi::Device& device, rhi::OverlayTextureId id) {
-    if (id.index < rhi::kOverlayUserTextureBaseIndex || id.index >= rhi::kOverlayTextureCapacity ||
+OverlayResources::unregisterTexture(rhi::Device& device, OverlayTextureId id) {
+    if (id.index < kOverlayUserTextureBaseIndex || id.index >= kOverlayTextureCapacity ||
         !id.valid()) {
         return std::unexpected(makeOverlayError(
             core::ErrorCategory::InvalidArguments,
@@ -170,26 +170,26 @@ OverlayResources::unregisterTexture(rhi::Device& device, rhi::OverlayTextureId i
 }
 
 std::expected<void, core::Error> OverlayResources::validateDrawList(
-    const rhi::OverlayDrawList& drawList,
+    const OverlayDrawList& drawList,
     const ViewportTargets& viewport,
     bool allowViewportTexture) const {
     if (drawList.commands.empty() || drawList.vertices.empty() || drawList.indices.empty()) {
         return {};
     }
     const bool hasViewportTex = allowViewportTexture && viewport.available();
-    const rhi::ViewportSnapshot snap = viewport.snapshot();
+    const ViewportSnapshot snap = viewport.snapshot();
     for (const auto& cmd : drawList.commands) {
         if (cmd.indexCount == 0u) {
             continue;
         }
         const std::uint32_t idx = cmd.texture.index;
-        if (idx >= rhi::kOverlayTextureCapacity || !cmd.texture.valid()) {
+        if (idx >= kOverlayTextureCapacity || !cmd.texture.valid()) {
             return std::unexpected(makeOverlayError(
                 core::ErrorCategory::InvalidArguments,
                 core::ErrorStage::Validation,
                 "overlay draw command references invalid texture id"));
         }
-        if (idx == rhi::kOverlayViewportTextureIndex) {
+        if (idx == kOverlayViewportTextureIndex) {
             if (!hasViewportTex || cmd.texture != snap.texture) {
                 return std::unexpected(makeOverlayError(
                     core::ErrorCategory::InvalidArguments,
@@ -250,7 +250,7 @@ std::expected<std::optional<OverlayPassInputs>, core::Error> OverlayResources::p
     rhi::Device& device,
     RenderGraph& graph,
     std::uint32_t slotIndex,
-    const rhi::OverlayDrawList* drawList,
+    const OverlayDrawList* drawList,
     const ViewportTargets& viewport,
     std::optional<RgTexture> viewportRgTexture) {
     if (drawList == nullptr || drawList->commands.empty() || drawList->vertices.empty() ||
@@ -284,19 +284,19 @@ std::expected<std::optional<OverlayPassInputs>, core::Error> OverlayResources::p
         return std::unexpected(ok.error());
     }
 
-    std::array<std::int32_t, rhi::kOverlayTextureCapacity> slotToLocal{};
+    std::array<std::int32_t, kOverlayTextureCapacity> slotToLocal{};
     slotToLocal.fill(-1);
     m_frameBindings.clear();
     m_frameCommands.clear();
     m_frameCommands.reserve(drawList->commands.size());
 
-    const rhi::ViewportSnapshot snap = viewport.snapshot();
+    const ViewportSnapshot snap = viewport.snapshot();
     for (const auto& cmd : drawList->commands) {
         if (cmd.indexCount == 0u) {
             continue;
         }
         const std::uint32_t idx = cmd.texture.index;
-        if (idx >= rhi::kOverlayTextureCapacity || !cmd.texture.valid()) {
+        if (idx >= kOverlayTextureCapacity || !cmd.texture.valid()) {
             return std::unexpected(makeOverlayError(
                 core::ErrorCategory::InvalidArguments,
                 core::ErrorStage::Validation,
@@ -304,7 +304,7 @@ std::expected<std::optional<OverlayPassInputs>, core::Error> OverlayResources::p
         }
         std::int32_t localIndex = slotToLocal[idx];
         if (localIndex < 0) {
-            if (idx == rhi::kOverlayViewportTextureIndex) {
+            if (idx == kOverlayViewportTextureIndex) {
                 if (!viewportRgTexture.has_value() || cmd.texture != snap.texture) {
                     return std::unexpected(makeOverlayError(
                         core::ErrorCategory::InvalidArguments,
@@ -323,7 +323,7 @@ std::expected<std::optional<OverlayPassInputs>, core::Error> OverlayResources::p
                         "overlay draw command references stale or unregistered texture id"));
                 }
                 const RgTexture imported = graph.importTexture(
-                    idx == rhi::kOverlayFontTextureIndex ? "OverlayFont" : "OverlayUserTex",
+                    idx == kOverlayFontTextureIndex ? "OverlayFont" : "OverlayUserTex",
                     device.images(),
                     entry.image);
                 localIndex = static_cast<std::int32_t>(m_frameBindings.size());
@@ -332,7 +332,7 @@ std::expected<std::optional<OverlayPassInputs>, core::Error> OverlayResources::p
             slotToLocal[idx] = localIndex;
         }
 
-        OverlayDrawCommand rc{};
+        OverlayPassDrawCommand rc{};
         rc.indexOffset = cmd.indexOffset;
         rc.indexCount = cmd.indexCount;
         rc.vertexOffset = cmd.vertexOffset;

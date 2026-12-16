@@ -10,10 +10,10 @@
 
 #include "core/Error.h"
 #include "render/FrameProfile.h"
+#include "render/FrameTimings.h"
 #include "render/RenderGraph.h"
 #include "rhi/Buffer.h"
 #include "rhi/Device.h"
-#include "rhi/FrameTimings.h"
 #include "rhi/GpuTimings.h"
 
 namespace ar::render {
@@ -81,10 +81,10 @@ public:
     void
     recordHarvestedSlotCountsForFrame(std::uint64_t submittedFrame, HarvestedSlotCounts counts);
 
-    [[nodiscard]] rhi::CpuFrameTimings lastCpuTimings() const noexcept {
+    [[nodiscard]] CpuFrameTimings lastCpuTimings() const noexcept {
         return m_lastCpu;
     }
-    [[nodiscard]] rhi::GpuFrameTimings latestGpuTimings() const noexcept {
+    [[nodiscard]] GpuFrameTimings latestGpuTimings() const noexcept {
         return m_latestGpu;
     }
     [[nodiscard]] const rhi::GpuTimingFrame& latestRawGpuTimings() const noexcept {
@@ -93,7 +93,7 @@ public:
     [[nodiscard]] const FrameProfile& latestFrameProfile() const noexcept {
         return m_latestProfile;
     }
-    [[nodiscard]] std::vector<rhi::GpuFrameTimings> takeCompletedGpuTimings();
+    [[nodiscard]] std::vector<GpuFrameTimings> takeCompletedGpuTimings();
     [[nodiscard]] std::vector<FrameProfile> takeCompletedFrameProfiles();
     [[nodiscard]] std::uint64_t droppedFrameCount() const noexcept {
         return m_droppedFrameCount;
@@ -137,11 +137,11 @@ private:
     std::vector<SlotState> m_slots;
     bool m_readIndirectCounts = false;
     std::uint64_t m_presentedFrameCounter = 0u;
-    rhi::CpuFrameTimings m_lastCpu{};
-    rhi::GpuFrameTimings m_latestGpu{};
+    CpuFrameTimings m_lastCpu{};
+    GpuFrameTimings m_latestGpu{};
     rhi::GpuTimingFrame m_latestRawGpu{};
     FrameProfile m_latestProfile{};
-    std::deque<rhi::GpuFrameTimings> m_completedGpu;
+    std::deque<GpuFrameTimings> m_completedGpu;
     std::deque<FrameProfile> m_completedProfiles;
     std::unordered_map<std::uint64_t, FrameMeta> m_pendingMetaByFrame;
     std::unordered_map<std::uint64_t, HarvestedSlotCounts> m_slotCountsByFrame;

@@ -1,10 +1,9 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <span>
 
-namespace ar::rhi {
+namespace ar::render {
 
 // Packed binary16 texels. Cube data is mip-major, then face-major, then row-major.
 struct EnvironmentUpload {
@@ -28,4 +27,4 @@ struct SkySettings {
     bool operator==(const SkySettings&) const = default;
 };
 
-} // namespace ar::rhi
+} // namespace ar::render

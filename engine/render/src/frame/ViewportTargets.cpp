@@ -2,14 +2,14 @@
 
 namespace ar::render {
 
-std::expected<rhi::ViewportSnapshot, core::Error>
-ViewportTargets::configure(rhi::Device& device, rhi::ViewportRequest request) {
+std::expected<ViewportSnapshot, core::Error>
+ViewportTargets::configure(rhi::Device& device, ViewportRequest request) {
     if (request.width == 0u || request.height == 0u) {
         if (m_color.valid()) {
             static_cast<void>(device.images().destroy(m_color));
             m_color = {};
         }
-        m_snapshot = rhi::ViewportSnapshot{};
+        m_snapshot = ViewportSnapshot{};
         return m_snapshot;
     }
     if (available() && m_snapshot.width == request.width && m_snapshot.height == request.height) {
@@ -37,8 +37,8 @@ ViewportTargets::configure(rhi::Device& device, rhi::ViewportRequest request) {
     m_color = *img;
     ++m_generation;
     const auto gen32 = static_cast<std::uint32_t>(m_generation & 0xffffffffu);
-    m_snapshot = rhi::ViewportSnapshot{
-        rhi::OverlayTextureId{rhi::kOverlayViewportTextureIndex, gen32 == 0u ? 1u : gen32},
+    m_snapshot = ViewportSnapshot{
+        OverlayTextureId{kOverlayViewportTextureIndex, gen32 == 0u ? 1u : gen32},
         m_generation,
         request.width,
         request.height,
@@ -51,7 +51,7 @@ void ViewportTargets::release(rhi::Device& device) noexcept {
         static_cast<void>(device.images().destroy(m_color));
         m_color = {};
     }
-    m_snapshot = rhi::ViewportSnapshot{};
+    m_snapshot = ViewportSnapshot{};
 }
 
 } // namespace ar::render

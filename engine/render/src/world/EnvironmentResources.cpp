@@ -1,5 +1,7 @@
 #include "render/EnvironmentResources.h"
 
+#include "rhi/Device.h"
+
 #include <atomic>
 #include <utility>
 
@@ -41,7 +43,7 @@ EnvironmentResources::EnvironmentResources(std::unique_ptr<Impl> impl) noexcept
 EnvironmentResources::~EnvironmentResources() = default;
 
 std::expected<std::shared_ptr<EnvironmentResources>, core::Error>
-EnvironmentResources::create(rhi::Device& device, const rhi::EnvironmentUpload& upload) {
+EnvironmentResources::create(rhi::Device& device, const EnvironmentUpload& upload) {
     if (device.isClosed()) {
         return std::unexpected(
             core::Error{

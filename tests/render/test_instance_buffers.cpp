@@ -532,7 +532,7 @@ TEST_CASE(
             std::array<std::uint16_t, 24> cube{};
             cube.fill(0x3800);
             std::array<std::uint16_t, 2> lut{0x3800, 0x3800};
-            rhi::EnvironmentUpload env{};
+            render::EnvironmentUpload env{};
             env.diffuseExtent = env.specularExtent = env.specularMipCount = env.brdfExtent = 1;
             env.diffuse = cube;
             env.specular = cube;

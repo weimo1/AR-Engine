@@ -7,13 +7,12 @@
 #include <string>
 
 #include "core/Error.h"
-#include "rhi/Overlay.h"
+#include "render/OverlayTypes.h"
 
-namespace ar::rhi::detail {
+namespace ar::render::test_support {
 
-// Pure CPU logical registry backing OverlayDraw's 64-entry texture table (0 = font, 1 = active
-// offscreen viewport across 2 frame slots, 2..63 = user textures). Header-only and Vulkan-free so
-// CPU unit tests can validate capacity, generation invalidation, and physical slot mapping.
+// Pure CPU logical registry test helper validating OverlayDraw's 64-entry texture table (0 = font,
+// 1 = active offscreen viewport across 2 frame slots, 2..63 = user textures).
 class OverlayTextureRegistry {
 public:
     static constexpr std::uint32_t kFrameSlotCount = 2u;
@@ -163,4 +162,4 @@ private:
     std::array<UserSlot, kOverlayUserTextureCapacity> m_users{};
 };
 
-} // namespace ar::rhi::detail
+} // namespace ar::render::test_support

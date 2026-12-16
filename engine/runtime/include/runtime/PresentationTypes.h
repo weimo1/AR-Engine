@@ -1,11 +1,11 @@
 #pragma once
 
+#include "render/EnvironmentUpload.h"
 #include "render/FrameProfile.h"
+#include "render/FrameTimings.h"
+#include "render/OverlayTypes.h"
 #include "rhi/Capabilities.h"
-#include "rhi/EnvironmentUpload.h"
 #include "rhi/FrameOutput.h"
-#include "rhi/FrameTimings.h"
-#include "rhi/Overlay.h"
 #include "rhi/PresentationSpec.h"
 #include "rhi/StaticSceneDraw.h"
 #include "rhi/Types.h"
@@ -13,31 +13,31 @@
 namespace ar::runtime {
 // Public presentation values used by RuntimeSession clients. These are exact aliases,
 // not copied DTOs or a separate ABI; resource ownership stays in the existing renderer.
+using render::computeViewportRenderExtent;
+using render::CpuFrameTimings;
 using render::FrameProfile;
+using render::GpuFrameTimings;
+using render::kFontOverlayTextureId;
+using render::OverlayDrawCommand;
+using render::OverlayDrawList;
+using render::OverlayFontAtlas;
+using render::OverlayTextureDesc;
+using render::OverlayTextureId;
+using render::OverlayVertex;
+using render::packOverlayTextureId;
 using render::PassSample;
-using rhi::computeViewportRenderExtent;
-using rhi::CpuFrameTimings;
+using render::SceneOutputMode;
+using render::SkySettings;
+using render::unpackOverlayTextureId;
+using render::ViewportRect;
+using render::ViewportRequest;
+using render::ViewportSnapshot;
 using rhi::DebugViewMode;
 using rhi::DescriptorHeapStatus;
 using rhi::FrameScreenshot;
-using rhi::GpuFrameTimings;
 using rhi::kApiVersion1_4;
 using rhi::kDebugViewModeCount;
-using rhi::kFontOverlayTextureId;
 using rhi::makeApiVersion;
-using rhi::OverlayDrawCommand;
-using rhi::OverlayDrawList;
-using rhi::OverlayFontAtlas;
-using rhi::OverlayTextureDesc;
-using rhi::OverlayTextureId;
-using rhi::OverlayVertex;
-using rhi::packOverlayTextureId;
 using rhi::PresentMode;
-using rhi::SceneOutputMode;
-using rhi::SkySettings;
 using rhi::StaticCullMode;
-using rhi::unpackOverlayTextureId;
-using rhi::ViewportRect;
-using rhi::ViewportRequest;
-using rhi::ViewportSnapshot;
 } // namespace ar::runtime

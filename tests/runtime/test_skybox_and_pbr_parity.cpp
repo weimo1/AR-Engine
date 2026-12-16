@@ -651,7 +651,7 @@ TEST_CASE(
             dirReq.kind = runtime::EnvironmentSourceKind::HdrFile;
             dirReq.hdrPath = fs::path("sky_dir.hdr");
             dirReq.bakeSettings = fastBake;
-            dirReq.applySkySettings = rhi::SkySettings{1.0F, 0.F, true};
+            dirReq.applySkySettings = render::SkySettings{1.0F, 0.F, true};
             auto dirId = session.requestEnvironment(dirReq);
             REQUIRE(dirId.has_value());
             const auto dirStatus = waitForEnv(session, *dirId);
@@ -847,14 +847,14 @@ TEST_CASE(
                 REQUIRE(session.setCamera(*baseCam).has_value());
                 REQUIRE(session
                             .setSkySettings(
-                                rhi::SkySettings{2.0F, std::numbers::pi_v<float> * 0.5F, true})
+                                render::SkySettings{2.0F, std::numbers::pi_v<float> * 0.5F, true})
                             .has_value());
                 captureOne(session, out.skySettingsUpdated);
                 REQUIRE(out.skySettingsUpdated.gbuffer[7].hdrColor.has_value());
                 CHECK(
                     (*out.skySettingsUpdated.gbuffer[7].hdrColor)[1] >
                     (*out.skySettingsUpdated.gbuffer[7].hdrColor)[0] + 2.0F);
-                REQUIRE(session.setSkySettings(rhi::SkySettings{1.0F, 0.F, true}).has_value());
+                REQUIRE(session.setSkySettings(render::SkySettings{1.0F, 0.F, true}).has_value());
             }
 
             // 10. 8-channel Debug Views: Emissive & AmbientOcclusion.
@@ -992,7 +992,7 @@ TEST_CASE(
                 req1.kind = runtime::EnvironmentSourceKind::HdrFile;
                 req1.hdrPath = fs::path("sky_dir.hdr");
                 req1.bakeSettings = fastBake;
-                req1.applySkySettings = rhi::SkySettings{1.0F, 0.F, true};
+                req1.applySkySettings = render::SkySettings{1.0F, 0.F, true};
 
                 runtime::EnvironmentRequest req2{};
                 req2.kind = runtime::EnvironmentSourceKind::HdrFile;
@@ -1000,7 +1000,7 @@ TEST_CASE(
                 req2.bakeSettings = fastBake;
                 req2.bakeSettings.specularExtent = 16u;
                 req2.bakeSettings.specularMipCount = 3u; // Non-default (< 5) exercised live on GPU
-                req2.applySkySettings = rhi::SkySettings{1.0F, 0.F, true};
+                req2.applySkySettings = render::SkySettings{1.0F, 0.F, true};
 
                 auto id1 = session.requestEnvironment(req1);
                 auto id2 = session.requestEnvironment(req2);
@@ -1142,7 +1142,7 @@ TEST_CASE(
             dirReq.kind = runtime::EnvironmentSourceKind::HdrFile;
             dirReq.hdrPath = fs::path("sky_dir.hdr");
             dirReq.bakeSettings = fastBake;
-            dirReq.applySkySettings = rhi::SkySettings{1.0F, 0.F, true};
+            dirReq.applySkySettings = render::SkySettings{1.0F, 0.F, true};
             auto dirId = session.requestEnvironment(dirReq);
             REQUIRE(dirId.has_value());
             const auto acceptedState = session.environmentStatus();

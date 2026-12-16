@@ -18,7 +18,7 @@ struct PreparedEnvironment {
     std::uint32_t sourceWidth = 0, sourceHeight = 0;
     bool downscaled = false;
     double decodeMs = 0, bakeMs = 0;
-    std::optional<rhi::SkySettings> applySkySettings;
+    std::optional<render::SkySettings> applySkySettings;
     bool verifyUploadRollback = false;
     std::shared_ptr<const assets::EnvironmentAssetVersion> sourceVersion;
     std::optional<render::PackedBakedEnvironment> packed;

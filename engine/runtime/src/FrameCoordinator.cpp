@@ -67,7 +67,7 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
     AssetCoordinator& assets,
     const std::function<void()>& beforeFrame,
     rhi::FrameScreenshot* screenshot,
-    const rhi::OverlayDrawList* overlay,
+    const render::OverlayDrawList* overlay,
     bool pollEvents) {
     if (!m_window) {
         return std::unexpected(makeError(

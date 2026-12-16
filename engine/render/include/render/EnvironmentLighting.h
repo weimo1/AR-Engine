@@ -10,7 +10,7 @@
 #include "core/Error.h"
 #include "core/JobSystem.h"
 #include "render/EnvironmentSettings.h"
-#include "rhi/EnvironmentUpload.h"
+#include "render/EnvironmentUpload.h"
 
 namespace ar::assets {
 struct DecodedEnvironment;
@@ -67,8 +67,8 @@ struct PackedBakedEnvironment {
     std::vector<std::uint16_t> specular;
     std::vector<std::uint16_t> brdf;
 
-    [[nodiscard]] rhi::EnvironmentUpload uploadView() const noexcept {
-        return rhi::EnvironmentUpload{
+    [[nodiscard]] EnvironmentUpload uploadView() const noexcept {
+        return EnvironmentUpload{
             diffuse,
             specular,
             brdf,
