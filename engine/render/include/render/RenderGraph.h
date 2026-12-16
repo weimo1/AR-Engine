@@ -82,12 +82,12 @@ private:
 class RgExecutionReceipt {
 public:
     RgExecutionReceipt() = default;
-    ~RgExecutionReceipt() = default;
+    ~RgExecutionReceipt() noexcept;
 
     RgExecutionReceipt(const RgExecutionReceipt&) = delete;
     RgExecutionReceipt& operator=(const RgExecutionReceipt&) = delete;
-    RgExecutionReceipt(RgExecutionReceipt&&) noexcept = default;
-    RgExecutionReceipt& operator=(RgExecutionReceipt&&) noexcept = default;
+    RgExecutionReceipt(RgExecutionReceipt&& other) noexcept;
+    RgExecutionReceipt& operator=(RgExecutionReceipt&& other) noexcept;
 
     [[nodiscard]] bool active() const noexcept {
         return !m_uniqueImages.empty() || !m_uniqueBuffers.empty();
@@ -99,6 +99,7 @@ public:
 private:
     friend class RenderGraph;
 
+    rhi::Device* m_device = nullptr;
     std::vector<rhi::ImageHandle> m_uniqueImages;
     std::vector<rhi::BufferHandle> m_uniqueBuffers;
 };

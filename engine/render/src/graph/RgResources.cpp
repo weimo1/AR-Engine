@@ -155,14 +155,22 @@ void RgGraphState::destroyArenaObjects() noexcept {
     }
 }
 
+// Process-wide monotonic non-zero graph generation so two independent RenderGraph instances
+// never collide on graphGen while keeping RgTexture/RgBuffer/RgAccessToken at 8 bytes.
+std::uint32_t nextGlobalGraphGen() noexcept {
+    static std::atomic<std::uint32_t> sNext{1u};
+    std::uint32_t gen = sNext.fetch_add(1u, std::memory_order_relaxed);
+    if (gen == 0u) {
+        gen = sNext.fetch_add(1u, std::memory_order_relaxed);
+    }
+    return gen;
+}
+
 void RgGraphState::rebindToArena(core::FrameLinearArena& newArena) {
     destroyArenaObjects();
     arena = &newArena;
     arenaResource.emplace(newArena);
-    ++graphGen;
-    if (graphGen == 0u) {
-        ++graphGen;
-    }
+    graphGen = nextGlobalGraphGen();
     frameCopiedBytes = 0u;
     compiled = false;
     setupError.reset();
@@ -285,9 +293,7 @@ void RenderGraph::clear() noexcept {
     m_state->stats = {};
     m_state->frameCopiedBytes = 0u;
     m_state->arena = nullptr;
-    if (++m_state->graphGen == 0u) {
-        ++m_state->graphGen;
-    }
+    m_state->graphGen = detail::nextGlobalGraphGen();
 }
 
 std::uint32_t RenderGraph::generation() const noexcept {

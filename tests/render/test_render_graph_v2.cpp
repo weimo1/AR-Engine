@@ -7469,3 +7469,98 @@ TEST_CASE(
         harness.closeAndVerifyClean();
     }
 }
+
+TEST_CASE(
+    "RenderGraph preserves WAR order across multiple readers and rejects cross-graph handles",
+    "[render-graph-cycle-and-uninit-reject]") {
+    using namespace ar;
+    core::FrameLinearArena arenaA(256u * 1024u);
+    core::FrameLinearArena arenaB(256u * 1024u);
+    render::RenderGraph graphA;
+    render::RenderGraph graphB;
+    graphA.reset(arenaA);
+    graphB.reset(arenaB);
+
+    // 1. Cross-graph handle rejection (independent instances must never collide on graphGen).
+    CHECK(graphA.generation() != graphB.generation());
+    const auto texA = graphA.createTexture(
+        core::NameId::fromLiteral("TexA"), makeColor2D(32u, 32u));
+    struct CrossData {
+        render::RgSampledTexture s{};
+    };
+    static_cast<void>(graphB.addRasterPass<CrossData>(
+        core::NameId::fromLiteral("CrossUse"),
+        [&](render::RasterPassBuilder& b, CrossData& d) { d.s = b.readTexture(texA); },
+        [](render::RasterContext&, const CrossData&) {}));
+    CHECK(graphB.hasSetupError());
+    CHECK_FALSE(graphB.compile().has_value());
+
+    // 2. Multi-reader WAR edge: W0 writes T -> R1 reads T (live) -> R2 reads T (dead) ->
+    //    W1 overwrites T (Clear) -> E2 consumes W1. R1 must execute before W1 even when R2 is culled.
+    arenaA.reset();
+    graphA.reset(arenaA);
+    const auto sharedTex = graphA.createTexture(
+        core::NameId::fromLiteral("Shared"), makeColor2D(32u, 32u));
+    const rhi::SubresourceStateSpan initSpan{
+        rhi::SubresourceRange{rhi::ImageAspect::Color, 0u, 1u, 0u, 1u},
+        rhi::SubresourceState{rhi::ImageLayout::Undefined}};
+    const auto export1 = graphA.importTexture(
+        core::NameId::fromLiteral("Export1"),
+        makeColor2D(32u, 32u),
+        rhi::ImageHandle::make(1u, 1u),
+        std::span{&initSpan, 1u},
+        rhi::ImageLayout::ShaderReadOnly);
+    const auto export2 = graphA.importTexture(
+        core::NameId::fromLiteral("Export2"),
+        makeColor2D(32u, 32u),
+        rhi::ImageHandle::make(2u, 1u),
+        std::span{&initSpan, 1u},
+        rhi::ImageLayout::ShaderReadOnly);
+
+    struct Empty {};
+    render::RgTexture t1{};
+    const auto pW0 = graphA.addRasterPass<Empty>(
+        core::NameId::fromLiteral("W0"),
+        [&](render::RasterPassBuilder& b, Empty&) {
+            t1 = b.writeColor(0u, sharedTex, rhi::LoadOp::Clear, rhi::StoreOp::Store);
+        },
+        [](render::RasterContext&, const Empty&) {});
+
+    const auto pR1 = graphA.addRasterPass<Empty>(
+        core::NameId::fromLiteral("R1_Live"),
+        [&](render::RasterPassBuilder& b, Empty&) {
+            static_cast<void>(b.readTexture(t1));
+            static_cast<void>(b.writeColor(0u, export1, rhi::LoadOp::Clear, rhi::StoreOp::Store));
+        },
+        [](render::RasterContext&, const Empty&) {});
+
+    const auto pR2 = graphA.addRasterPass<Empty>(
+        core::NameId::fromLiteral("R2_Dead"),
+        [&](render::RasterPassBuilder& b, Empty&) { static_cast<void>(b.readTexture(t1)); },
+        [](render::RasterContext&, const Empty&) {});
+    (void)pR2;
+
+    render::RgTexture t2{};
+    const auto pW1 = graphA.addRasterPass<Empty>(
+        core::NameId::fromLiteral("W1_Overwrite"),
+        [&](render::RasterPassBuilder& b, Empty&) {
+            t2 = b.writeColor(0u, t1, rhi::LoadOp::Clear, rhi::StoreOp::Store);
+            static_cast<void>(b.writeColor(1u, export2, rhi::LoadOp::Clear, rhi::StoreOp::Store));
+        },
+        [](render::RasterContext&, const Empty&) {});
+
+    REQUIRE(graphA.compile().has_value());
+    const auto order = graphA.alivePassOrder();
+    const auto posOf = [&](std::uint16_t id) -> std::size_t {
+        const auto it = std::find(order.begin(), order.end(), id);
+        REQUIRE(it != order.end());
+        return static_cast<std::size_t>(it - order.begin());
+    };
+    CHECK(posOf(pW0) < posOf(pR1));
+    CHECK(posOf(pR1) < posOf(pW1));
+
+    // Counter-example proof: adding explicit dependency W1 -> R1 must be rejected as a cycle
+    // because the multi-reader WAR edge R1 -> W1 exists even though R2 was declared after R1.
+    graphA.addDependency(pW1, pR1);
+    CHECK_FALSE(graphA.compile().has_value());
+}

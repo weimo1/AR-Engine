@@ -251,6 +251,34 @@ std::uint64_t TransientBindingCache::cacheMisses() const noexcept {
 // RgExecutionReceipt
 // ============================================================================
 
+RgExecutionReceipt::~RgExecutionReceipt() noexcept {
+    if (active() && m_device != nullptr) {
+        abort(*m_device);
+    }
+}
+
+RgExecutionReceipt::RgExecutionReceipt(RgExecutionReceipt&& other) noexcept
+    : m_device(std::exchange(other.m_device, nullptr)),
+      m_uniqueImages(std::move(other.m_uniqueImages)),
+      m_uniqueBuffers(std::move(other.m_uniqueBuffers)) {
+    other.m_uniqueImages.clear();
+    other.m_uniqueBuffers.clear();
+}
+
+RgExecutionReceipt& RgExecutionReceipt::operator=(RgExecutionReceipt&& other) noexcept {
+    if (this != &other) {
+        if (active() && m_device != nullptr) {
+            abort(*m_device);
+        }
+        m_device = std::exchange(other.m_device, nullptr);
+        m_uniqueImages = std::move(other.m_uniqueImages);
+        m_uniqueBuffers = std::move(other.m_uniqueBuffers);
+        other.m_uniqueImages.clear();
+        other.m_uniqueBuffers.clear();
+    }
+    return *this;
+}
+
 void RgExecutionReceipt::commit(rhi::Device& device, rhi::SyncPoint submitPoint) noexcept {
     for (const rhi::ImageHandle img : m_uniqueImages) {
         device.transientImages().release(img, submitPoint);
@@ -260,6 +288,7 @@ void RgExecutionReceipt::commit(rhi::Device& device, rhi::SyncPoint submitPoint)
     }
     m_uniqueImages.clear();
     m_uniqueBuffers.clear();
+    m_device = nullptr;
 }
 
 void RgExecutionReceipt::abort(rhi::Device& device) noexcept {
@@ -271,6 +300,7 @@ void RgExecutionReceipt::abort(rhi::Device& device) noexcept {
     }
     m_uniqueImages.clear();
     m_uniqueBuffers.clear();
+    m_device = nullptr;
 }
 
 // ============================================================================
@@ -1034,6 +1064,7 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
         st.reuseSubresourceScopes.begin(), st.reuseSubresourceScopes.end(), mr);
 
     RgExecutionReceipt receipt;
+    receipt.m_device = &device;
     std::pmr::vector<rhi::ImageBarrier> imgBarriers(mr);
     std::pmr::vector<rhi::BufferBarrier> bufBarriers(mr);
     imgBarriers.reserve(16u);

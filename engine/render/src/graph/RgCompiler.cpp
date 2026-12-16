@@ -396,10 +396,37 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
         detail::addUniqueEdge(edges, prod, cons, true);
     }
 
-    // Track last writer and active readers per subresource / buffer during declaration scan.
+    // Track last writer and ALL active readers per subresource / buffer during declaration scan
+    // (arena-allocated linked list keeps steady-state zero-heap while preventing missed WAR edges).
+    struct ActiveReaderNode {
+        std::uint16_t passId = kInvalidRgResourceId;
+        std::uint32_t next = UINT32_MAX;
+    };
+    std::pmr::vector<ActiveReaderNode> readerNodes(mr);
+    readerNodes.reserve(totalSubresources + bufCount + 64u);
+    auto pushActiveReader = [&](std::pmr::vector<std::uint32_t>& heads,
+                                std::size_t idx,
+                                std::uint16_t passId) {
+        const std::uint32_t head = heads[idx];
+        if (head != UINT32_MAX && readerNodes[head].passId == passId) {
+            return;
+        }
+        const auto nodeIdx = static_cast<std::uint32_t>(readerNodes.size());
+        readerNodes.push_back(ActiveReaderNode{passId, head});
+        heads[idx] = nodeIdx;
+    };
+    auto addWarEdgesFromReaders =
+        [&](const std::pmr::vector<std::uint32_t>& heads, std::size_t idx, std::uint16_t writer) {
+            for (std::uint32_t cur = heads[idx]; cur != UINT32_MAX; cur = readerNodes[cur].next) {
+                if (readerNodes[cur].passId != writer) {
+                    detail::addUniqueEdge(edges, readerNodes[cur].passId, writer, false);
+                }
+            }
+        };
+
     std::pmr::vector<std::uint16_t> subLastWriter(totalSubresources, kInvalidRgResourceId, mr);
     std::pmr::vector<std::uint8_t> subInitialized(totalSubresources, 0u, mr);
-    std::pmr::vector<std::uint16_t> subLastReader(totalSubresources, kInvalidRgResourceId, mr);
+    std::pmr::vector<std::uint32_t> subReadersHead(totalSubresources, UINT32_MAX, mr);
     for (std::size_t t = 0u; t < texCount; ++t) {
         const auto& tex = st.textures[t];
         if (tex.imported) {
@@ -414,7 +441,7 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
 
     std::pmr::vector<std::uint16_t> bufLastWriter(bufCount, kInvalidRgResourceId, mr);
     std::pmr::vector<std::uint8_t> bufInitialized(bufCount, 0u, mr);
-    std::pmr::vector<std::uint16_t> bufLastReader(bufCount, kInvalidRgResourceId, mr);
+    std::pmr::vector<std::uint32_t> bufReadersHead(bufCount, UINT32_MAX, mr);
     for (std::size_t b = 0u; b < bufCount; ++b) {
         if (st.buffers[b].imported) {
             bufInitialized[b] = 1u;
@@ -516,9 +543,7 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                         if (subLastWriter[subIdx] != kInvalidRgResourceId) {
                             detail::addUniqueEdge(edges, subLastWriter[subIdx], p, acc.isRead);
                         }
-                        if (subLastReader[subIdx] != kInvalidRgResourceId) {
-                            detail::addUniqueEdge(edges, subLastReader[subIdx], p, false);
-                        }
+                        addWarEdgesFromReaders(subReadersHead, subIdx, p);
                     }
                 }
             }
@@ -552,7 +577,7 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                     if (subLastWriter[subIdx] != kInvalidRgResourceId) {
                         detail::addUniqueEdge(edges, subLastWriter[subIdx], p, true);
                     }
-                    subLastReader[subIdx] = p;
+                    pushActiveReader(subReadersHead, subIdx, p);
                 }
             }
         }
@@ -569,10 +594,10 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                         (acc.range.baseArrayLayer + l);
                     if (acc.isWrite) {
                         subLastWriter[subIdx] = p;
-                        subLastReader[subIdx] = kInvalidRgResourceId;
+                        subReadersHead[subIdx] = UINT32_MAX;
                         subInitialized[subIdx] = 1u;
                     } else if (acc.isRead) {
-                        subLastReader[subIdx] = p;
+                        pushActiveReader(subReadersHead, subIdx, p);
                     }
                 }
             }
@@ -616,19 +641,17 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
                 if (bufLastWriter[acc.bufferId] != kInvalidRgResourceId) {
                     detail::addUniqueEdge(edges, bufLastWriter[acc.bufferId], p, acc.isRead);
                 }
-                if (bufLastReader[acc.bufferId] != kInvalidRgResourceId) {
-                    detail::addUniqueEdge(edges, bufLastReader[acc.bufferId], p, false);
-                }
+                addWarEdgesFromReaders(bufReadersHead, acc.bufferId, p);
             }
         }
         for (std::uint32_t i = 0u; i < pass.bufferAccessCount; ++i) {
             const auto& acc = st.bufferAccesses[pass.bufferAccessBegin + i];
             if (acc.isWrite) {
                 bufLastWriter[acc.bufferId] = p;
-                bufLastReader[acc.bufferId] = kInvalidRgResourceId;
+                bufReadersHead[acc.bufferId] = UINT32_MAX;
                 bufInitialized[acc.bufferId] = 1u;
             } else if (acc.isRead) {
-                bufLastReader[acc.bufferId] = p;
+                pushActiveReader(bufReadersHead, acc.bufferId, p);
             }
         }
         for (const std::uint16_t bId : passBufTouched) {
