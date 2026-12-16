@@ -321,6 +321,16 @@ std::array<std::uint64_t, kMaxPhysicalQueues> QueueScheduler::completedValues() 
     return out;
 }
 
+SyncPoint QueueScheduler::lastSubmitted(QueueType role) const noexcept {
+    const PhysicalQueueId physId = queueInfo(role).physicalId;
+    if (physId == kInvalidPhysicalQueueId || physId >= m_impl->physicalCount) {
+        return {};
+    }
+    auto& pq = m_impl->queues[physId];
+    std::scoped_lock lock(pq.submitMutex);
+    return pq.lastSubmittedValue > 0u ? SyncPoint{physId, pq.lastSubmittedValue} : SyncPoint{};
+}
+
 std::expected<std::array<std::uint64_t, kMaxPhysicalQueues>, core::Error>
 QueueScheduler::refreshCompletedValues() {
     if (m_impl->deviceLost.load(std::memory_order_acquire)) {

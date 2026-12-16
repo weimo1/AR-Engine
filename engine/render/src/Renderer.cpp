@@ -169,6 +169,7 @@ struct Renderer::Impl {
     RenderPipeline pipeline;
     Slot* current = nullptr;
     std::uint64_t frameIndex = 0u;
+    std::uint32_t currentSlotIndex = 0u;
     bool active = false, closed = false;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 
@@ -224,6 +225,7 @@ std::expected<FrameSlotInfo, core::Error> Renderer::prepareFrame() {
     }
     m_impl->frameIndex = *frame;
     const std::uint32_t slotIndex = m_impl->device.frameClock().currentFrameSlot();
+    m_impl->currentSlotIndex = slotIndex;
     m_impl->current = m_impl->slots[slotIndex].get();
     auto& slot = *m_impl->current;
     slot.usedViews = 0u;
@@ -232,6 +234,13 @@ std::expected<FrameSlotInfo, core::Error> Renderer::prepareFrame() {
     m_impl->graph.reset(slot.arena);
     m_impl->active = true;
     return FrameSlotInfo{*frame, slotIndex};
+}
+
+std::optional<FrameSlotInfo> Renderer::activeFrameSlot() const noexcept {
+    if (m_impl == nullptr || !m_impl->active || m_impl->closed) {
+        return std::nullopt;
+    }
+    return FrameSlotInfo{m_impl->frameIndex, m_impl->currentSlotIndex};
 }
 
 RenderGraph& Renderer::graph() noexcept {

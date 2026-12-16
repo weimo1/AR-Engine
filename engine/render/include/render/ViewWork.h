@@ -80,6 +80,9 @@ struct ViewWorkInput {
     std::uint32_t shadowResolution = 2048u;
     std::uint32_t indirectCapacity = 0u;
     bool sortMainDrawsByObjectId = false;
+    // Optional active Renderer frameIndex captured when preparing this view; when set,
+    // appendSceneView rejects stale ViewWork reused across frames even on the same ring slot.
+    std::optional<std::uint64_t> frameIndex{};
 };
 
 // Prepared per-view render work owned for the duration of one frame's graph construction.
@@ -89,6 +92,7 @@ struct ViewWork {
     std::optional<WorldFrame> worldFrame;
     ViewCpuStats cpu{};
     std::uint32_t slotIndex = 0u;
+    std::optional<std::uint64_t> frameIndex{};
     TransparencyMode preparedTransparencyMode = TransparencyMode::SortedAlpha;
     bool useGpuCull = false;
     bool enableShadows = false;

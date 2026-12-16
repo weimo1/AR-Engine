@@ -26,8 +26,8 @@ public:
     ~RenderPipeline();
     RenderPipeline(const RenderPipeline&) = delete;
     RenderPipeline& operator=(const RenderPipeline&) = delete;
-    RenderPipeline(RenderPipeline&&) noexcept;
-    RenderPipeline& operator=(RenderPipeline&&) noexcept;
+    RenderPipeline(RenderPipeline&&) = delete;
+    RenderPipeline& operator=(RenderPipeline&&) = delete;
 
     // Idempotent cold preparation for `outputFormat`. Prepares the format-independent scene core
     // and shared samplers once, then prepares only Display/FXAA/Overlay for `outputFormat`.

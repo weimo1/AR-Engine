@@ -16,6 +16,7 @@ std::expected<void, core::Error> prepareViewWork(
     ViewWork& out) {
     ViewWork candidate{};
     candidate.slotIndex = slotIndex;
+    candidate.frameIndex = input.frameIndex;
     candidate.preparedTransparencyMode = input.transparencyMode;
     candidate.useGpuCull = input.useGpuCull;
     candidate.enableShadows = input.shadowsPipelineEnabled && input.lighting.shadowEnabled &&
@@ -62,6 +63,35 @@ std::expected<RenderPipelineOutputs, core::Error> appendSceneView(
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "appendSceneView requires a prepared WorldFrame in ViewWork"});
+    }
+    if (work.slotIndex != work.worldFrame->slot) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "appendSceneView ViewWork slotIndex does not match WorldFrame slot"});
+    }
+    const auto activeSlot = renderer.activeFrameSlot();
+    if (!activeSlot.has_value()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "appendSceneView requires an active Renderer frame"});
+    }
+    if (activeSlot->slotIndex != work.slotIndex) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "appendSceneView ViewWork slotIndex does not match active Renderer frame slot"});
+    }
+    if (work.frameIndex.has_value() && *work.frameIndex != activeSlot->frameIndex) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "appendSceneView rejected stale ViewWork from a prior frame"});
     }
     if (view.config.transparencyMode != work.preparedTransparencyMode) {
         return std::unexpected(

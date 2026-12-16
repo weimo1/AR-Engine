@@ -305,10 +305,10 @@ TEST_CASE(
         CHECK(notReset.error().category == ar::core::ErrorCategory::InvalidState);
     }
 
-    // 2. Two independent graphs at the SAME generation (gen == 1) carry distinct identities.
+    // 2. Two independent graphs get distinct monotonic global generations AND distinct instanceIds.
     graphA.reset(arenaA);
     graphB.reset(arenaB);
-    REQUIRE(graphA.generation() == graphB.generation());
+    REQUIRE(graphA.generation() != graphB.generation());
     REQUIRE(graphA.identity().valid());
     REQUIRE(graphB.identity().valid());
     CHECK(graphA.identity().instanceId != graphB.identity().instanceId);

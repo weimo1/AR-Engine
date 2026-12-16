@@ -582,16 +582,18 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "appendSceneView rejects transparencyMode mismatch against prepared ViewWork",
+    "appendSceneView rejects WorldFrame/ViewWork slot mismatch before touching Renderer",
     "[render-frame-telemetry]") {
     ar::render::ViewWork work{};
-    work.preparedTransparencyMode = ar::render::TransparencyMode::WeightedBlendedOIT;
+    work.slotIndex = 1u;
+    work.preparedTransparencyMode = ar::render::TransparencyMode::SortedAlpha;
     work.worldFrame.emplace();
+    work.worldFrame->slot = 0u;
 
     ar::render::ViewDesc view{};
     view.config.transparencyMode = ar::render::TransparencyMode::SortedAlpha;
 
-    // Neither Renderer nor Device is touched before validation rejects the mismatched mode.
+    // WorldFrame.slot != ViewWork.slotIndex is rejected before touching Renderer or Device.
     alignas(ar::render::Renderer) std::byte dummyRendererStorage[sizeof(ar::render::Renderer)]{};
     alignas(ar::rhi::Device*) std::byte dummyDeviceStorage[64]{};
     auto* fakeRenderer = reinterpret_cast<ar::render::Renderer*>(dummyRendererStorage);
@@ -599,7 +601,7 @@ TEST_CASE(
 
     const auto rejected = ar::render::appendSceneView(*fakeRenderer, *fakeDevice, view, work);
     REQUIRE_FALSE(rejected.has_value());
-    CHECK(rejected.error().category == ar::core::ErrorCategory::InvalidArguments);
+    CHECK(rejected.error().category == ar::core::ErrorCategory::InvalidState);
 }
 
 } // namespace

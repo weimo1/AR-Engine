@@ -284,8 +284,8 @@ std::expected<void, core::Error> RenderPipeline::Impl::prepareCore(PassPrepareCo
 
 RenderPipeline::RenderPipeline() : m_impl(std::make_unique<Impl>()) {}
 RenderPipeline::~RenderPipeline() = default;
-RenderPipeline::RenderPipeline(RenderPipeline&&) noexcept = default;
-RenderPipeline& RenderPipeline::operator=(RenderPipeline&&) noexcept = default;
+static_assert(!std::is_move_constructible_v<RenderPipeline>);
+static_assert(!std::is_move_assignable_v<RenderPipeline>);
 
 bool RenderPipeline::supportsIndirect() const noexcept {
     return m_impl != nullptr && m_impl->indirect;

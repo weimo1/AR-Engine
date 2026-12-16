@@ -252,13 +252,19 @@ std::uint64_t TransientBindingCache::cacheMisses() const noexcept {
 // ============================================================================
 
 RgExecutionReceipt::~RgExecutionReceipt() noexcept {
-    if (active() && m_device != nullptr) {
-        abort(*m_device);
+    if (active() && m_device != nullptr && !m_device->isClosed()) {
+        const rhi::SyncPoint conservative = m_device->queues().lastSubmitted(m_queueRole);
+        if (conservative.valid()) {
+            commit(*m_device, conservative);
+        } else {
+            abort(*m_device);
+        }
     }
 }
 
 RgExecutionReceipt::RgExecutionReceipt(RgExecutionReceipt&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr)),
+      m_queueRole(other.m_queueRole),
       m_uniqueImages(std::move(other.m_uniqueImages)),
       m_uniqueBuffers(std::move(other.m_uniqueBuffers)) {
     other.m_uniqueImages.clear();
@@ -267,10 +273,16 @@ RgExecutionReceipt::RgExecutionReceipt(RgExecutionReceipt&& other) noexcept
 
 RgExecutionReceipt& RgExecutionReceipt::operator=(RgExecutionReceipt&& other) noexcept {
     if (this != &other) {
-        if (active() && m_device != nullptr) {
-            abort(*m_device);
+        if (active() && m_device != nullptr && !m_device->isClosed()) {
+            const rhi::SyncPoint conservative = m_device->queues().lastSubmitted(m_queueRole);
+            if (conservative.valid()) {
+                commit(*m_device, conservative);
+            } else {
+                abort(*m_device);
+            }
         }
         m_device = std::exchange(other.m_device, nullptr);
+        m_queueRole = other.m_queueRole;
         m_uniqueImages = std::move(other.m_uniqueImages);
         m_uniqueBuffers = std::move(other.m_uniqueBuffers);
         other.m_uniqueImages.clear();
@@ -1065,6 +1077,7 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
 
     RgExecutionReceipt receipt;
     receipt.m_device = &device;
+    receipt.m_queueRole = cmd.queueType();
     std::pmr::vector<rhi::ImageBarrier> imgBarriers(mr);
     std::pmr::vector<rhi::BufferBarrier> bufBarriers(mr);
     imgBarriers.reserve(16u);

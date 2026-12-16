@@ -6,7 +6,7 @@
 
 1. **T124（H2 · Runtime/Editor/Assets/Core 整理 + 分层 INI/CVar 配置专项）**：优先修复按 `Escape` 绕过未保存确认弹窗（C09）；拆离轻量只读值头（`FrameProfile.h`、`EnvironmentSettings.h`、`SharedSamplerSlots.h`）斩断重型头传递污染；将 `editor/AssetImporter.h` 重命名为 `AssetFileImport.h`；将零生产消费者的 `StaticSceneRenderer.h` 迁入 `tests/support/render/`；修 `CVarRegistry` 移动安全（C11a，保留 `AssetStore` tombstone 容量契约）；引入显式 `ScenePrepareView` 核销 `pendingRenderDelta()` 反查并拆分修复发布一致性与 `active.versions` 滞留（C08）；先隔离 `loadSingleMesh` 跨代 `pump` 干扰再推进异步预取与主线程提交（C07）；落地基于显式 `CVarRegistry` 与分层 INI（`config/rendering.ini` + `<output>/editor/config/user.ini` + 按需导出 `default.ini`）的渲染参数配置体系（覆盖 Bloom/FXAA/GTAO 首版 10 键，保持渲染热路径零字符串查询）。
 2. **T125（H3 · RHI/RenderGraph/RenderPipeline 重构）**：核实并修复 Swapchain 队列同步与信号量安全复用（C01/C02）、RenderGraph 多读者 WAR 边（C03）、`RgExecutionReceipt` 生命周期与跨图 `instanceId`（C04）；`RenderPipeline` Pimpl 化与顺序短路准备/逆序回滚（C05/C06）；统一 `ViewDesc` 单一真源；将 7 个 RHI 残留业务 DTO 公开头按真实职责迁回 `render`/`runtime` 并删除无兼容义务的旧头。
-3. **T126（H4 · Pass 自治与独立效果目录）**：以 `GtaoPass` 为首例迁入独立私有目录/头，统一采样器借用与失败回滚，分组迁移全部 Pass 并核销 `RenderPasses.h` 与 `ScenePasses.h` 两大总头。
+3. **T126（H4 · Pass 自治、独立效果目录与 Render 模块物理目录重构）**：以 `GtaoPass` 为首例迁入独立私有目录/头，分组迁移全部 Pass 至 `src/passes/{common,geometry,lighting,atmosphere,transparency,postprocess,output}/`（私有头与实现相邻）并核销 `RenderPasses.h` 与 `ScenePasses.h`；同步整理整个 `engine/render/` 公开头、私有头与物理目录——根目录突出 4 个核心入口（`Renderer.h`、`RenderPipeline.h`、`RenderWorld.h`、`View.h`），其余公开头按 `graph/`、`scene/`、`lighting/`、`frame/`、`presentation/` 五个领域目录组织，按直接与传递消费者核实后将 `InstanceTable`/`InstanceBuffers`/`MaterialPool`/`MeshPool`/`EffectPass`/`FrameBlackboard`/`SharedSamplerSlots`/`MipChainPass` 等内部实现头下沉至 `src/`（不增无必要转发头与大聚合头），同步更新 CMake、公开头探针、测试、VS 目录与 clangd 编译数据库。该目录分层原则作为全引擎后续模块的统一标准。
 4. **T127（H5 · Shader 工程与参数契约）**：在 `ar_shader_reflect` 补全 7 个漏注册生产 PushConstant DTO 并增加自动覆盖验证（C10）；按效果拆分 `PushConstants.h` 与产品 Shader 目录，保持逻辑 ID 与共享 ABI 不变。
 5. **T128（H6 · 架构验证、legacy Shader 迁移与全量验收）**：建立完整 legacy Shader 消费者清单，有测试价值的（含 6 个 `rhi_*`）迁入 `shaders/tests/`，完成消费者迁移后再清理无使用旧实现（严禁删减测试）；补齐 100% 公开头自包含探针并扩展 `check_cpp_quality.py` 单向依赖检查；实测干净/增量编译并完成双配置门禁与统一 DSH 评审。
 
@@ -46,8 +46,8 @@
 - **WHEN** 在核心 Pass 中途、可选 OIT 与第二种输出格式准备时分别注入失败；在 `RenderGraph` 构造多读者后接覆盖写的测试图与未提交 `RgExecutionReceipt`；在单队列与双路径下验证 Swapchain 呈现与 Resize
 - **THEN** 同组后续 Pass 不执行且旧格式保持可用；多读者 WAR 顺序正确且无瞬态槽泄漏；`rhi` 公开头零反向依赖 `render`/`runtime` 且双配置编译与 GPU 回归全过
 
-### Requirement: Pass 自治、Shader 参数分治与全仓边界门禁（T126–T128）
-效果 Pass SHALL 以 `GtaoPass` 为首个样例按阶段组织为独立私有头文件与实现，核销 `RenderPasses.h` 与 `ScenePasses.h`；`ar_shader_reflect` SHALL 覆盖全部生产 PushConstant DTO 并自动校验零遗漏，各效果参数拆分至效果目录同时保留 `shaders.json` 逻辑 ID；有测试价值的旧 Shader SHALL 迁入 `shaders/tests/` 并在全部消费者迁移后清理无使用旧实现；全部公开头 SHALL 实现 100% 自包含探针覆盖并接受单向依赖静态检查。
+### Requirement: Pass 自治、Render 模块物理目录重构、Shader 参数分治与全仓边界门禁（T126–T128）
+效果 Pass SHALL 以 `GtaoPass` 为首个样例按效果类别组织为独立私有头文件与实现（位于 `src/passes/<category>/` 且头与实现相邻），核销 `RenderPasses.h` 与 `ScenePasses.h`；`engine/render/include/render/` SHALL 按根目录核心入口（`Renderer.h`、`RenderPipeline.h`、`RenderWorld.h`、`View.h`）与领域子目录（`graph/`、`scene/`、`lighting/`、`frame/`、`presentation/`）分层组织，内部实现头经直接与传递消费者审计后下沉 `src/`，不新增无必要转发头与大型聚合头，并同步更新 CMake、公开头探针、VS 目录与 clangd；`ar_shader_reflect` SHALL 覆盖全部生产 PushConstant DTO 并自动校验零遗漏，各效果参数拆分至效果目录同时保留 `shaders.json` 逻辑 ID；有测试价值的旧 Shader SHALL 迁入 `shaders/tests/` 并在全部消费者迁移后清理无使用旧实现；全部公开头 SHALL 实现 100% 自包含探针覆盖并接受单向依赖静态检查。
 
 #### Scenario: GTAO 独立迁移、反射全覆盖与双配置全量门禁验收
 - **WHEN** 迁移 `GtaoPass` 及全部 Pass、拆分 PushConstants 并执行 `ar_shader_reflect` 覆盖校验、迁移 legacy Shader 消费者并运行双配置干净门禁与公开头探针

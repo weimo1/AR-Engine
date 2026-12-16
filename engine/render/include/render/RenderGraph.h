@@ -79,6 +79,14 @@ private:
 // Tracks live transient pool checkouts acquired during RenderGraph::execute() when callers manage
 // CommandContext::submit() externally; prefer RenderGraph::executeAndSubmit() for single-call
 // transactional commit/rollback.
+// Lifetime contract:
+// - The borrowed rhi::Device must outlive this receipt, and explicit commit()/abort() should run
+//   before Device::close().
+// - After a successful CommandContext::submit(), callers must call commit(device, submitPoint).
+// - If an active receipt is destroyed or overwritten without an explicit commit()/abort(), it
+//   retires checkouts conservatively against the queue's latest submitted SyncPoint (or immediate
+//   abort when nothing has been submitted on that queue) so already-submitted GPU work is never
+//   prematurely reused.
 class RgExecutionReceipt {
 public:
     RgExecutionReceipt() = default;
@@ -100,6 +108,7 @@ private:
     friend class RenderGraph;
 
     rhi::Device* m_device = nullptr;
+    rhi::QueueType m_queueRole = rhi::QueueType::Graphics;
     std::vector<rhi::ImageHandle> m_uniqueImages;
     std::vector<rhi::BufferHandle> m_uniqueBuffers;
 };

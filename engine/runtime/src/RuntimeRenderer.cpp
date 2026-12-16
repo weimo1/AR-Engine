@@ -277,6 +277,11 @@ struct RuntimeRenderer::Impl {
         input.shadowResolution = shadowResolution;
         input.indirectCapacity = indirectCapacity;
         input.sortMainDrawsByObjectId = (!query.enableGBuffer && query.enableStaticScene);
+        if (renderer != nullptr) {
+            if (const auto active = renderer->activeFrameSlot(); active.has_value()) {
+                input.frameIndex = active->frameIndex;
+            }
+        }
         return input;
     }
 

@@ -146,6 +146,7 @@ public:
     [[nodiscard]] std::uint64_t completedValue(PhysicalQueueId physicalId) const noexcept;
     [[nodiscard]] std::uint64_t completedValue(QueueType role) const noexcept;
     [[nodiscard]] std::array<std::uint64_t, kMaxPhysicalQueues> completedValues() const noexcept;
+    [[nodiscard]] SyncPoint lastSubmitted(QueueType role) const noexcept;
 
     [[nodiscard]] std::expected<std::array<std::uint64_t, kMaxPhysicalQueues>, core::Error>
     refreshCompletedValues();

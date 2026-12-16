@@ -29,6 +29,7 @@
 #include "render/RenderPipeline.h"
 #include "render/Renderer.h"
 #include "render/RenderWorld.h"
+#include "render/ViewWork.h"
 #include "RenderTestHooks.h"
 #include "assets/StaticAssetCache.h"
 #include "core/Diagnostics.h"
@@ -7609,3 +7610,178 @@ TEST_CASE(
     harness.closeAndVerifyClean();
 }
 #endif
+
+TEST_CASE(
+    "appendSceneView rejects inactive, mismatched-slot, stale-frame, and wrong-transparency ViewWork",
+    "[render-graph-gpu-exec-and-rollback]") {
+    auto harness =
+        RgGpuHarness::open("rg-viewwork-slot-guard", rhi::BindingBackendPreference::Auto);
+    auto& device = *harness.device;
+    auto renderer = render::Renderer::create(device, fs::path(AR_TEST_SHADER_DIR));
+    REQUIRE(renderer.has_value());
+
+    render::ViewWork work{};
+    work.worldFrame.emplace();
+    render::ViewDesc view{};
+    view.config.transparencyMode = render::TransparencyMode::SortedAlpha;
+
+    // 1. No active frame -> rejected.
+    CHECK_FALSE((*renderer)->activeFrameSlot().has_value());
+    {
+        auto r = render::appendSceneView(**renderer, device, view, work);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().category == core::ErrorCategory::InvalidState);
+    }
+
+    // 2. Active frame slot mismatch against WorldFrame/ViewWork -> rejected.
+    auto slot0 = (*renderer)->prepareFrame();
+    REQUIRE(slot0.has_value());
+    REQUIRE((*renderer)->activeFrameSlot().has_value());
+    CHECK((*renderer)->activeFrameSlot()->frameIndex == slot0->frameIndex);
+    CHECK((*renderer)->activeFrameSlot()->slotIndex == slot0->slotIndex);
+
+    work.slotIndex = slot0->slotIndex;
+    work.worldFrame->slot = slot0->slotIndex + 1u;
+    {
+        auto r = render::appendSceneView(**renderer, device, view, work);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().category == core::ErrorCategory::InvalidState);
+    }
+
+    work.slotIndex = slot0->slotIndex + 1u;
+    work.worldFrame->slot = work.slotIndex;
+    {
+        auto r = render::appendSceneView(**renderer, device, view, work);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().category == core::ErrorCategory::InvalidState);
+    }
+
+    // 3. Matching slot & frameIndex but mismatched transparencyMode -> InvalidArguments.
+    work.slotIndex = slot0->slotIndex;
+    work.worldFrame->slot = slot0->slotIndex;
+    work.frameIndex = slot0->frameIndex;
+    work.preparedTransparencyMode = render::TransparencyMode::WeightedBlendedOIT;
+    view.config.transparencyMode = render::TransparencyMode::SortedAlpha;
+    {
+        auto r = render::appendSceneView(**renderer, device, view, work);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().category == core::ErrorCategory::InvalidArguments);
+    }
+
+    // 4. Cancelled frame -> activeFrameSlot becomes empty and ViewWork is rejected.
+    (*renderer)->cancelFrame();
+    CHECK_FALSE((*renderer)->activeFrameSlot().has_value());
+    work.preparedTransparencyMode = render::TransparencyMode::SortedAlpha;
+    {
+        auto r = render::appendSceneView(**renderer, device, view, work);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().category == core::ErrorCategory::InvalidState);
+    }
+
+    // 5. Stale ViewWork from a prior frame is rejected even after advancing frames to reuse slot.
+    const auto staleWork = work;
+    const std::uint32_t maxSlots = device.frameClock().maxFramesInFlight();
+    std::optional<render::FrameSlotInfo> sameSlotNextFrame;
+    for (std::uint32_t i = 0u; i < maxSlots + 1u; ++i) {
+        auto next = (*renderer)->prepareFrame();
+        REQUIRE(next.has_value());
+        if (next->slotIndex == staleWork.slotIndex && next->frameIndex != *staleWork.frameIndex) {
+            sameSlotNextFrame = *next;
+            break;
+        }
+        (*renderer)->cancelFrame();
+    }
+    REQUIRE(sameSlotNextFrame.has_value());
+    {
+        auto r = render::appendSceneView(**renderer, device, view, staleWork);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().category == core::ErrorCategory::InvalidState);
+    }
+    (*renderer)->cancelFrame();
+
+    REQUIRE((*renderer)->close().has_value());
+    renderer->reset();
+    harness.closeAndVerifyClean();
+}
+
+TEST_CASE(
+    "RgExecutionReceipt retires conservatively on drop, transfers on move, and honors commit",
+    "[render-graph-gpu-exec-and-rollback]") {
+    auto harness = RgGpuHarness::open("rg-receipt-raii", rhi::BindingBackendPreference::Auto);
+    auto& device = *harness.device;
+    auto cmd = device.createCommandContext(rhi::QueueType::Graphics);
+    REQUIRE(cmd.has_value());
+
+    render::TransientBindingCache bindings;
+    core::FrameLinearArena arena(64u * 1024u, core::MemoryTag::RenderWorld);
+    render::RenderGraph graph;
+
+    auto buildOneTransientGraph = [&]() {
+        graph.clear();
+        arena.reset();
+        graph.reset(arena);
+        render::RgTextureDesc desc{};
+        desc.width = 8u;
+        desc.height = 8u;
+        desc.format = rhi::Format::Rgba8Unorm;
+        const auto tex = graph.createTexture("ReceiptTransient", desc);
+        struct Empty {};
+        static_cast<void>(graph.addRasterPass<Empty>(
+            "TouchTransient",
+            [&](render::RasterPassBuilder& b, Empty&) {
+                b.markSideEffect();
+                static_cast<void>(b.writeColor(0u, tex));
+            },
+            [](render::RasterContext&, const Empty&) {}));
+        REQUIRE(graph.compile().has_value());
+    };
+
+    // 1. Dropped receipt after unsubmitted execute() safely releases transient checkout without
+    //    leaking (verified by closeAndVerifyClean).
+    {
+        buildOneTransientGraph();
+        REQUIRE((*cmd)->begin().has_value());
+        auto receipt = graph.execute(device, **cmd, bindings);
+        REQUIRE(receipt.has_value());
+        CHECK(receipt->active());
+        // Move transfers ownership; moved-from receipt is inactive.
+        render::RgExecutionReceipt moved = std::move(*receipt);
+        CHECK_FALSE(receipt->active());
+        CHECK(moved.active());
+        (*cmd)->discard();
+    }
+
+    // 2. Dropped receipt after real GPU submit() retires against QueueScheduler::lastSubmitted()
+    //    so GPU in-flight work is protected even if caller forgot explicit commit().
+    {
+        buildOneTransientGraph();
+        REQUIRE((*cmd)->begin().has_value());
+        auto receipt = graph.execute(device, **cmd, bindings);
+        REQUIRE(receipt.has_value());
+        REQUIRE(receipt->active());
+        auto submitted = (*cmd)->submit();
+        REQUIRE(submitted.has_value());
+        const auto lastPoint = device.queues().lastSubmitted(rhi::QueueType::Graphics);
+        CHECK(lastPoint.valid());
+        CHECK(lastPoint.value >= submitted->value);
+        // Let receipt go out of scope without explicit commit(); waitIdle proves clean retirement.
+    }
+    REQUIRE(device.queues().waitIdle().has_value());
+
+    // 3. Explicit commit() deactivates receipt so destructor is a no-op.
+    {
+        buildOneTransientGraph();
+        REQUIRE((*cmd)->begin().has_value());
+        auto receipt = graph.execute(device, **cmd, bindings);
+        REQUIRE(receipt.has_value());
+        auto submitted = (*cmd)->submit();
+        REQUIRE(submitted.has_value());
+        receipt->commit(device, *submitted);
+        CHECK_FALSE(receipt->active());
+        REQUIRE(device.queues().wait(*submitted).has_value());
+    }
+
+    graph.clear();
+    bindings.clear(device.binding());
+    harness.closeAndVerifyClean();
+}

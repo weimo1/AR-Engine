@@ -36,6 +36,7 @@ public:
     // prepared once; only Display/Overlay PSOs are cached per output format.
     [[nodiscard]] std::expected<void, core::Error> prepareOutput(rhi::Format format);
     [[nodiscard]] std::expected<FrameSlotInfo, core::Error> prepareFrame();
+    [[nodiscard]] std::optional<FrameSlotInfo> activeFrameSlot() const noexcept;
 
     // Extension point for resource imports and custom passes; valid until next prepareFrame.
     [[nodiscard]] RenderGraph& graph() noexcept;
