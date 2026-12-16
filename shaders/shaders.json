@@ -3,7 +3,7 @@
   "shaders": [
     {
       "id": "triangle.vert",
-      "source": "legacy/triangle.vert",
+      "source": "tests/triangle.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -13,7 +13,7 @@
     },
     {
       "id": "triangle.frag",
-      "source": "legacy/triangle.frag",
+      "source": "tests/triangle.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -23,7 +23,7 @@
     },
     {
       "id": "set_binding.vert",
-      "source": "legacy/set_binding.vert",
+      "source": "tests/set_binding.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -33,7 +33,7 @@
     },
     {
       "id": "set_binding.frag",
-      "source": "legacy/set_binding.frag",
+      "source": "tests/set_binding.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -43,7 +43,7 @@
     },
     {
       "id": "gpu_cull.comp",
-      "source": "legacy/gpu_cull.comp",
+      "source": "tests/gpu_cull.comp",
       "stage": "compute",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -55,7 +55,7 @@
     },
     {
       "id": "heap_probe.comp",
-      "source": "legacy/heap_probe.comp",
+      "source": "tests/heap_probe.comp",
       "stage": "compute",
       "entry": "main",
       "target_env": "vulkan1.4",
@@ -65,7 +65,7 @@
     },
     {
       "id": "gpu_draw.vert",
-      "source": "legacy/gpu_draw.vert",
+      "source": "tests/gpu_draw.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -75,7 +75,7 @@
     },
     {
       "id": "gpu_draw.frag",
-      "source": "legacy/gpu_draw.frag",
+      "source": "tests/gpu_draw.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -85,7 +85,7 @@
     },
     {
       "id": "static_scene.vert",
-      "source": "legacy/static_scene.vert",
+      "source": "tests/static_scene.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -95,7 +95,7 @@
     },
     {
       "id": "static_scene.frag",
-      "source": "legacy/static_scene.frag",
+      "source": "tests/static_scene.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -105,7 +105,7 @@
     },
     {
       "id": "gbuffer.vert",
-      "source": "legacy/gbuffer.vert",
+      "source": "tests/gbuffer.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -115,7 +115,7 @@
     },
     {
       "id": "gbuffer.frag",
-      "source": "legacy/gbuffer.frag",
+      "source": "tests/gbuffer.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -125,7 +125,7 @@
     },
     {
       "id": "gbuffer_bindless.frag",
-      "source": "legacy/gbuffer.frag",
+      "source": "tests/gbuffer.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -137,7 +137,7 @@
     },
     {
       "id": "static_indirect.vert",
-      "source": "legacy/static_indirect.vert",
+      "source": "tests/static_indirect.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -147,7 +147,7 @@
     },
     {
       "id": "static_indirect.comp",
-      "source": "legacy/static_indirect.comp",
+      "source": "tests/static_indirect.comp",
       "stage": "compute",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -159,7 +159,7 @@
     },
     {
       "id": "static_indirect.frag",
-      "source": "legacy/gbuffer.frag",
+      "source": "tests/gbuffer.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -172,7 +172,7 @@
     },
     {
       "id": "shadow_direct.vert",
-      "source": "legacy/shadow_direct.vert",
+      "source": "tests/shadow_direct.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -182,7 +182,7 @@
     },
     {
       "id": "shadow_indirect.vert",
-      "source": "legacy/shadow_indirect.vert",
+      "source": "tests/shadow_indirect.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -202,7 +202,7 @@
     },
     {
       "id": "deferred_direct.frag",
-      "source": "legacy/deferred_direct.frag",
+      "source": "tests/deferred_direct.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -212,7 +212,7 @@
     },
     {
       "id": "deferred_ibl.frag",
-      "source": "legacy/deferred_direct.frag",
+      "source": "tests/deferred_direct.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -224,7 +224,7 @@
     },
     {
       "id": "deferred_shadow.frag",
-      "source": "legacy/deferred_direct.frag",
+      "source": "tests/deferred_direct.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -236,7 +236,7 @@
     },
     {
       "id": "deferred_ibl_shadow.frag",
-      "source": "legacy/deferred_direct.frag",
+      "source": "tests/deferred_direct.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -249,7 +249,7 @@
     },
     {
       "id": "skybox.frag",
-      "source": "legacy/skybox.frag",
+      "source": "tests/skybox.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -259,7 +259,7 @@
     },
     {
       "id": "display_sdr.frag",
-      "source": "legacy/display_sdr.frag",
+      "source": "tests/display_sdr.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -269,7 +269,7 @@
     },
     {
       "id": "overlay.vert",
-      "source": "legacy/overlay.vert",
+      "source": "tests/overlay.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -279,7 +279,7 @@
     },
     {
       "id": "overlay.frag",
-      "source": "legacy/overlay.frag",
+      "source": "tests/overlay.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -289,7 +289,7 @@
     },
     {
       "id": "rhi_bindless_parity.comp",
-      "source": "legacy/rhi_bindless_parity.comp",
+      "source": "tests/rhi_bindless_parity.comp",
       "stage": "compute",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -299,7 +299,7 @@
     },
     {
       "id": "rhi_offscreen_quad.vert",
-      "source": "legacy/rhi_offscreen_quad.vert",
+      "source": "tests/rhi_offscreen_quad.vert",
       "stage": "vertex",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -309,7 +309,7 @@
     },
     {
       "id": "rhi_offscreen_quad.frag",
-      "source": "legacy/rhi_offscreen_quad.frag",
+      "source": "tests/rhi_offscreen_quad.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -319,7 +319,7 @@
     },
     {
       "id": "rhi_shared_dto_probe.comp",
-      "source": "legacy/rhi_shared_dto_probe.comp",
+      "source": "tests/rhi_shared_dto_probe.comp",
       "stage": "compute",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -329,7 +329,7 @@
     },
     {
       "id": "rhi_display_parity.frag",
-      "source": "legacy/rhi_display_parity.frag",
+      "source": "tests/rhi_display_parity.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -339,7 +339,7 @@
     },
     {
       "id": "rhi_shadow_and_cube_parity.frag",
-      "source": "legacy/rhi_shadow_and_cube_parity.frag",
+      "source": "tests/rhi_shadow_and_cube_parity.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
