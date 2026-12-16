@@ -170,7 +170,9 @@ add_executable(ar_engine
     app/EditorApp.cpp
     app/EditorActions.cpp
     app/EditorWorkspace.cpp
+    app/config/IniCodec.cpp
     app/config/RenderConfig.cpp
+    app/config/RenderConfigSchema.cpp
     AppPaths.cpp
     BenchmarkRun.cpp
     EditorTypes.cpp

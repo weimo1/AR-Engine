@@ -228,7 +228,7 @@ ar::app::EditorFrameInput buildEditorFrameInput(
                                      : std::filesystem::path("assets/studio_sky.hdr");
     editorInput.presetDirectory = presetDir;
     editorInput.assetRoot = assetDir;
-    editorInput.renderConfig = renderConfig.snapshot();
+    editorInput.renderConfig = &renderConfig.snapshot();
     return editorInput;
 }
 

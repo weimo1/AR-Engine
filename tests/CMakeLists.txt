@@ -586,7 +586,9 @@ add_executable(ar_app_tests
     triangle/test_editor_command_service.cpp
     triangle/test_render_config.cpp
     "${PROJECT_SOURCE_DIR}/editor/AppPaths.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/app/config/IniCodec.cpp"
     "${PROJECT_SOURCE_DIR}/editor/app/config/RenderConfig.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/app/config/RenderConfigSchema.cpp"
     "${PROJECT_SOURCE_DIR}/editor/BenchmarkRun.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorTypes.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorPreferences.cpp"

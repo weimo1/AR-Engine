@@ -259,4 +259,71 @@ TEST_CASE("RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, a
     REQUIRE(store.saveUserIni().has_value());
     CHECK_FALSE(store.hasUnsavedChanges());
     CHECK(readText(userIni).find("0.9") != std::string::npos);
+
+    // Invalid UTF-8 byte sequences are rejected cleanly and mark user.ini corrupted.
+    for (const std::string badUtf8 : {
+             std::string("[Bloom]\nr.bloom.enabled=true\n; \xFF\xFE\n"),
+             std::string("[Bloom]\n; \xC0\xAF overlong\n"),
+             std::string("[Bloom]\n; \xED\xA0\x80 surrogate\n"),
+             std::string("[Bloom]\n; \xE4\xB8 truncated\n")}) {
+        writeBinary(userIni, badUtf8);
+        const auto badRes =
+            store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK_FALSE(badRes.errors.empty());
+        CHECK(badRes.userIniCorrupted);
+        CHECK_FALSE(store.saveUserIni().has_value());
+    }
+
+    // Saving payload that exceeds kMaxIniFileBytes (e.g. near-limit unknown keys + new user override)
+    // is rejected before replacing disk file, preserving old file and unsaved state.
+    {
+        std::string nearLimit;
+        nearLimit.reserve(ar::app::kMaxIniFileBytes);
+        nearLimit += "[Extra]\n";
+        std::size_t idx = 0u;
+        const std::string pad(200u, 'x');
+        while (nearLimit.size() + 220u < ar::app::kMaxIniFileBytes) {
+            nearLimit += "u.k" + std::to_string(idx++) + "=" + pad + "\n";
+        }
+        REQUIRE(nearLimit.size() < ar::app::kMaxIniFileBytes);
+        writeBinary(userIni, nearLimit);
+        const auto okLoad =
+            store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(okLoad.errors.empty());
+        ar::render::PostProcessSettings editedAll = okLoad.resolved;
+        editedAll.bloomEnabled = true;
+        editedAll.bloomThreshold = 2.0F;
+        editedAll.bloomIntensity = 0.8F;
+        editedAll.bloomKnee = 0.7F;
+        editedAll.bloomMipCount = 7u;
+        editedAll.fxaaEnabled = true;
+        editedAll.gtaoEnabled = true;
+        editedAll.gtaoRadiusMeters = 2.5F;
+        editedAll.gtaoStrength = 1.5F;
+        editedAll.gtaoFalloff = 0.5F;
+        const auto stagedAll = store.stagePostProcessEdit(okLoad.resolved, editedAll);
+        REQUIRE(stagedAll.has_value());
+        store.commitStagedEdit(*stagedAll);
+        const auto overLimitSave = store.saveUserIni();
+        CHECK_FALSE(overLimitSave.has_value());
+        CHECK(store.hasUnsavedChanges());
+        CHECK(readText(userIni) == nearLimit);
+    }
+
+    // Cached snapshot reference stays stable across repeated reads and does not bump revision on no-op.
+    {
+        fs::remove(userIni);
+        const auto clean =
+            store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        const auto* ptr1 = &store.snapshot();
+        const auto* ptr2 = &store.snapshot();
+        CHECK(ptr1 == ptr2);
+        const auto revBefore = store.effectiveRevision();
+        const auto noop = store.stagePostProcessEdit(clean.resolved, clean.resolved);
+        REQUIRE(noop.has_value());
+        CHECK_FALSE(noop->anyEffectiveValueChange);
+        CHECK_FALSE(noop->anySourceChange);
+        store.commitStagedEdit(*noop);
+        CHECK(store.effectiveRevision() == revBefore);
+    }
 }

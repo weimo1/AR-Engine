@@ -1,0 +1,342 @@
+#include "editor/app/config/RenderConfigSchema.h"
+
+#include <charconv>
+#include <cmath>
+
+namespace ar::app {
+namespace {
+
+const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount> kDescriptors = {{
+    {"r.bloom.enabled",
+     "Bloom",
+     "Enable HDR multi-mip bloom pass (bool).",
+     true,
+     false,
+     false,
+     false,
+     false,
+     0,
+     0,
+     0.0F,
+     0.0F},
+    {"r.bloom.threshold",
+     "Bloom",
+     "HDR luminance threshold for bloom extraction (float, finite, >= 0).",
+     false,
+     false,
+     true,
+     false,
+     false,
+     0,
+     0,
+     0.0F,
+     0.0F},
+    {"r.bloom.intensity",
+     "Bloom",
+     "Additive bloom contribution strength (float, finite, >= 0).",
+     false,
+     false,
+     true,
+     false,
+     false,
+     0,
+     0,
+     0.0F,
+     0.0F},
+    {"r.bloom.knee",
+     "Bloom",
+     "Soft threshold knee width (float, [0, 1]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.0F,
+     1.0F},
+    {"r.bloom.mipCount",
+     "Bloom",
+     "Number of bloom downsample/upsample mip levels (int, [1, 8]).",
+     false,
+     true,
+     false,
+     false,
+     true,
+     1,
+     8,
+     0.0F,
+     0.0F},
+    {"r.fxaa.enabled",
+     "FXAA",
+     "Enable post-tonemap FXAA edge antialiasing (bool).",
+     true,
+     false,
+     false,
+     false,
+     false,
+     0,
+     0,
+     0.0F,
+     0.0F},
+    {"r.gtao.enabled",
+     "GTAO",
+     "Enable spatial GTAO screen-space ambient occlusion (bool).",
+     true,
+     false,
+     false,
+     false,
+     false,
+     0,
+     0,
+     0.0F,
+     0.0F},
+    {"r.gtao.radiusMeters",
+     "GTAO",
+     "World-space GTAO sampling radius in meters (float, (0, 16]).",
+     false,
+     false,
+     true,
+     true,
+     true,
+     0,
+     0,
+     0.0F,
+     16.0F},
+    {"r.gtao.strength",
+     "GTAO",
+     "GTAO occlusion intensity multiplier (float, [0, 4]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.0F,
+     4.0F},
+    {"r.gtao.falloff",
+     "GTAO",
+     "GTAO distance falloff ratio (float, [0, 1]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.0F,
+     1.0F},
+}};
+
+} // namespace
+
+const char* configValueSourceLabel(ConfigValueSource source) noexcept {
+    switch (source) {
+    case ConfigValueSource::FactoryDefault:
+        return "Default";
+    case ConfigValueSource::SceneBaseline:
+        return "Scene";
+    case ConfigValueSource::ProjectIni:
+        return "Project";
+    case ConfigValueSource::UserIni:
+        return "User";
+    case ConfigValueSource::SessionEdit:
+        return "Unsaved";
+    }
+    return "Default";
+}
+
+const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount>&
+renderConfigKeyDescriptors() noexcept {
+    return kDescriptors;
+}
+
+const RenderConfigKeyDescriptor* findRenderConfigDescriptor(std::string_view key) noexcept {
+    for (const auto& desc : kDescriptors) {
+        if (desc.key == key) {
+            return &desc;
+        }
+    }
+    return nullptr;
+}
+
+render::PostProcessSettings sceneBaselinePostProcess(RenderConfigBaseline baseline) noexcept {
+    render::PostProcessSettings pp{};
+    if (baseline == RenderConfigBaseline::Showcase) {
+        pp.bloomEnabled = true;
+        pp.bloomThreshold = 1.25F;
+        pp.bloomIntensity = 0.22F;
+        pp.bloomKnee = 0.5F;
+        pp.bloomMipCount = 5u;
+        pp.fxaaEnabled = true;
+        pp.toneMapMode = render::ToneMapMode::ACES;
+    }
+    return pp;
+}
+
+core::CVarValue
+readManagedPostProcessField(const render::PostProcessSettings& pp, std::string_view key) {
+    if (key == "r.bloom.enabled") {
+        return pp.bloomEnabled;
+    }
+    if (key == "r.bloom.threshold") {
+        return pp.bloomThreshold;
+    }
+    if (key == "r.bloom.intensity") {
+        return pp.bloomIntensity;
+    }
+    if (key == "r.bloom.knee") {
+        return pp.bloomKnee;
+    }
+    if (key == "r.bloom.mipCount") {
+        return static_cast<std::int32_t>(pp.bloomMipCount);
+    }
+    if (key == "r.fxaa.enabled") {
+        return pp.fxaaEnabled;
+    }
+    if (key == "r.gtao.enabled") {
+        return pp.gtaoEnabled;
+    }
+    if (key == "r.gtao.radiusMeters") {
+        return pp.gtaoRadiusMeters;
+    }
+    if (key == "r.gtao.strength") {
+        return pp.gtaoStrength;
+    }
+    return pp.gtaoFalloff;
+}
+
+void writeManagedPostProcessField(
+    render::PostProcessSettings& pp, std::string_view key, const core::CVarValue& value) {
+    if (key == "r.bloom.enabled") {
+        pp.bloomEnabled = std::get<bool>(value);
+    } else if (key == "r.bloom.threshold") {
+        pp.bloomThreshold = std::get<float>(value);
+    } else if (key == "r.bloom.intensity") {
+        pp.bloomIntensity = std::get<float>(value);
+    } else if (key == "r.bloom.knee") {
+        pp.bloomKnee = std::get<float>(value);
+    } else if (key == "r.bloom.mipCount") {
+        pp.bloomMipCount = static_cast<std::uint32_t>(std::get<std::int32_t>(value));
+    } else if (key == "r.fxaa.enabled") {
+        pp.fxaaEnabled = std::get<bool>(value);
+    } else if (key == "r.gtao.enabled") {
+        pp.gtaoEnabled = std::get<bool>(value);
+    } else if (key == "r.gtao.radiusMeters") {
+        pp.gtaoRadiusMeters = std::get<float>(value);
+    } else if (key == "r.gtao.strength") {
+        pp.gtaoStrength = std::get<float>(value);
+    } else if (key == "r.gtao.falloff") {
+        pp.gtaoFalloff = std::get<float>(value);
+    }
+}
+
+bool cvarValuesEqual(const core::CVarValue& a, const core::CVarValue& b) noexcept {
+    if (a.index() != b.index()) {
+        return false;
+    }
+    if (const auto* fa = std::get_if<float>(&a)) {
+        return *fa == std::get<float>(b);
+    }
+    return a == b;
+}
+
+std::expected<void, std::string>
+validateRenderConfigValue(const RenderConfigKeyDescriptor& desc, const core::CVarValue& value) {
+    if (desc.isBool) {
+        if (!std::holds_alternative<bool>(value)) {
+            return std::unexpected("expected bool value");
+        }
+        return {};
+    }
+    if (desc.isInt) {
+        const auto* v = std::get_if<std::int32_t>(&value);
+        if (!v) {
+            return std::unexpected("expected int32 value");
+        }
+        if (*v < desc.minInt || (desc.hasMax && *v > desc.maxInt)) {
+            return std::unexpected(
+                "integer out of range [" + std::to_string(desc.minInt) + ", " +
+                std::to_string(desc.maxInt) + "]");
+        }
+        return {};
+    }
+    const auto* v = std::get_if<float>(&value);
+    if (!v || !std::isfinite(*v)) {
+        return std::unexpected("float must be finite");
+    }
+    if (desc.floatMinExclusive ? !(*v > desc.minFloat) : !(*v >= desc.minFloat)) {
+        return std::unexpected("float below minimum bound");
+    }
+    if (desc.hasMax && !(*v <= desc.maxFloat)) {
+        return std::unexpected("float above maximum bound");
+    }
+    return {};
+}
+
+std::expected<core::CVarValue, std::string>
+parseRenderConfigValue(const RenderConfigKeyDescriptor& desc, std::string_view text) {
+    if (text.empty()) {
+        return std::unexpected("empty value");
+    }
+    if (desc.isBool) {
+        if (text == "true") {
+            return core::CVarValue{true};
+        }
+        if (text == "false") {
+            return core::CVarValue{false};
+        }
+        return std::unexpected("boolean must be 'true' or 'false'");
+    }
+    if (desc.isInt) {
+        std::int32_t parsed = 0;
+        const char* begin = text.data();
+        const char* end = text.data() + text.size();
+        const auto [ptr, ec] = std::from_chars(begin, end, parsed);
+        if (ec != std::errc{} || ptr != end) {
+            return std::unexpected("invalid integer literal");
+        }
+        const core::CVarValue val{parsed};
+        if (auto ok = validateRenderConfigValue(desc, val); !ok) {
+            return std::unexpected(ok.error());
+        }
+        return val;
+    }
+    if (text.front() == '+' || text.front() == ' ' || text.front() == '\t') {
+        return std::unexpected("invalid float literal");
+    }
+    float parsed = 0.0F;
+    const char* begin = text.data();
+    const char* end = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, parsed, std::chars_format::general);
+    if (ec != std::errc{} || ptr != end || !std::isfinite(parsed)) {
+        return std::unexpected("invalid or non-finite float literal");
+    }
+    const core::CVarValue val{parsed};
+    if (auto ok = validateRenderConfigValue(desc, val); !ok) {
+        return std::unexpected(ok.error());
+    }
+    return val;
+}
+
+std::string formatRenderConfigValue(const core::CVarValue& value) {
+    if (const auto* b = std::get_if<bool>(&value)) {
+        return *b ? "true" : "false";
+    }
+    if (const auto* i = std::get_if<std::int32_t>(&value)) {
+        return std::to_string(*i);
+    }
+    if (const auto* f = std::get_if<float>(&value)) {
+        std::array<char, 64> buf{};
+        const auto [ptr, ec] =
+            std::to_chars(buf.data(), buf.data() + buf.size(), *f, std::chars_format::general);
+        if (ec == std::errc{}) {
+            return std::string(buf.data(), ptr);
+        }
+        return "0";
+    }
+    return std::get<std::string>(value);
+}
+
+} // namespace ar::app

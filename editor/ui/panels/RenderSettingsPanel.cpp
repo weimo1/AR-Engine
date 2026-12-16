@@ -162,7 +162,8 @@ void RenderSettingsPanel::onDraw(
 
         if (ImGui::CollapsingHeader("Post-Processing", ImGuiTreeNodeFlags_DefaultOpen)) {
             const auto drawKeyControls = [&](std::string_view key) {
-                const auto* ksnap = input.renderConfig.findKey(key);
+                const auto* ksnap =
+                    input.renderConfig ? input.renderConfig->findKey(key) : nullptr;
                 if (!ksnap) {
                     return;
                 }
@@ -182,11 +183,11 @@ void RenderSettingsPanel::onDraw(
                 }
             };
 
-            if (input.renderConfig.userIniCorrupted) {
+            if (input.renderConfig && input.renderConfig->userIniCorrupted) {
                 ImGui::TextColored(
                     ImVec4(0.96F, 0.42F, 0.42F, 1.F),
                     "user.ini is corrupted; save disabled until repaired or backed up.");
-            } else if (input.renderConfig.hasUnsavedChanges) {
+            } else if (input.renderConfig && input.renderConfig->hasUnsavedChanges) {
                 ImGui::TextColored(
                     ImVec4(0.95F, 0.78F, 0.28F, 1.F),
                     "Unsaved render config changes (session-only until saved).");

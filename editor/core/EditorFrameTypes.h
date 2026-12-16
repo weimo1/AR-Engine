@@ -84,7 +84,8 @@ struct EditorFrameInput {
     std::filesystem::path defaultHdrPath;
     std::filesystem::path presetDirectory;
     std::filesystem::path assetRoot;
-    RenderConfigSnapshot renderConfig{};
+    // Borrowed read-only cached snapshot owned by EditorApp's RenderConfigStore for this frame.
+    const RenderConfigSnapshot* renderConfig = nullptr;
 };
 
 struct EditorSpawnMeshRequest {
