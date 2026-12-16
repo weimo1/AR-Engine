@@ -39,7 +39,7 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/TransparentForwardPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/OitPasses.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/BloomPass.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/GtaoPass.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/lighting/GtaoPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/DisplayPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/FxaaPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/ShaderLabPass.cpp"

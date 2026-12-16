@@ -25,6 +25,7 @@
 #include "render/StaticSceneDrawData.h"
 #include "render/ScenePasses.h"
 #include "render/MipChainPass.h"
+#include "passes/lighting/GtaoPass.h"
 #include "render/RenderPasses.h"
 #include "render/RenderPipeline.h"
 #include "render/Renderer.h"

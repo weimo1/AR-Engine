@@ -1,10 +1,11 @@
-#include "render/RenderPasses.h"
+#include "passes/lighting/GtaoPass.h"
 
 #include <string>
 #include <utility>
 
 #include "FrameGpu.h"
 #include "PushConstants.h"
+#include "render/RenderPasses.h"
 
 namespace ar::render {
 

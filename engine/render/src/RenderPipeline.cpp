@@ -5,6 +5,7 @@
 #include <string_view>
 #include <utility>
 
+#include "passes/lighting/GtaoPass.h"
 #include "render/RenderPasses.h"
 #include "render/ScenePasses.h"
 #ifdef AR_ENABLE_TEST_HOOKS
