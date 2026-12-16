@@ -83,7 +83,7 @@ TEST_CASE(
         CHECK(loaded->name == "medium-heap-gpu");
         CHECK(loaded->seed == 42u);
         CHECK(loaded->descriptorHeap);
-        CHECK(loaded->cullMode == rhi::StaticCullMode::GpuCompute);
+        CHECK(loaded->cullMode == render::StaticCullMode::GpuCompute);
         CHECK(loaded->presentMode == rhi::PresentMode::Immediate);
         CHECK(loaded->scene == paths.content / "showroom" / "scene.json");
         CHECK(loaded->assetRoot == paths.content / "showroom" / "assets");
@@ -288,7 +288,7 @@ TEST_CASE(
         };
 
         const auto joined =
-            app::joinBenchmarkSamples(cpuSamples, gpuSamples, rhi::StaticCullMode::CpuFrustum);
+            app::joinBenchmarkSamples(cpuSamples, gpuSamples, render::StaticCullMode::CpuFrustum);
         REQUIRE(joined.size() == 4u);
         CHECK(joined[0].frameNumber == 10u);
         CHECK(joined[0].gpuAvailable);
@@ -304,7 +304,7 @@ TEST_CASE(
 
         app::BenchmarkConfig cfg{};
         cfg.name = "unit-export";
-        cfg.cullMode = rhi::StaticCullMode::CpuFrustum;
+        cfg.cullMode = render::StaticCullMode::CpuFrustum;
         cfg.outputDir = temp.path / "exported";
         app::BenchmarkSummaryMetadata meta{};
         meta.deviceName = "TestGPU";

@@ -24,7 +24,7 @@ core::Error invalidCamera(const char* message) {
 
 } // namespace
 
-std::expected<rhi::FrameView, core::Error>
+std::expected<FrameView, core::Error>
 buildFrameView(const StaticCamera& camera, bool enableGBuffer) {
     if (!allFinite(camera.position) || !allFinite(camera.orientation)) {
         return std::unexpected(invalidCamera("camera position or orientation is non-finite"));
@@ -60,7 +60,7 @@ buildFrameView(const StaticCamera& camera, bool enableGBuffer) {
     const auto viewToWorld =
         glm::translate(glm::mat4(1.F), {px, py, pz}) * glm::mat4_cast(orientation);
 
-    rhi::FrameView result{};
+    FrameView result{};
     std::copy_n(glm::value_ptr(view), result.view.size(), result.view.begin());
     std::copy_n(
         glm::value_ptr(clipFromWorld), result.clipFromWorld.size(), result.clipFromWorld.begin());

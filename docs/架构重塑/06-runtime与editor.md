@@ -155,7 +155,7 @@ sequenceDiagram
 #### B. 离屏视口事务式重建（逻辑 `OverlayTextureId` 隔离）
 
 - 编辑器 `ViewportPanel` 报告目标尺寸变化后，`ViewportController` 做轻度防抖，向 `FrameCoordinator` 提交 `ViewportRequest{ width, height, format }`。
-- `FrameCoordinator` 按事务协议创建新尺寸离屏 Color+Depth 图像，由 `render` 分配带世代的逻辑 **`render::OverlayTextureId`**（延续现有 [Overlay.h](../../engine/rhi/include/rhi/Overlay.h#L15) 的逻辑纹理 ID 思想并归口 `render`/`runtime` 边界），**绝不把 `rhi::BindlessHandle` 暴露给 `editor/`**；旧离屏图像与旧映射在帧边界原子切换后进入 `rhi::RetireQueue`，若某帧残余 UI 列表携带过期的 `OverlayTextureId`，`OverlayPass` 录制解析时安全拦截并跳过/回退，绝不毒化会话。
+- `FrameCoordinator` 按事务协议创建新尺寸离屏 Color+Depth 图像，由 `render` 分配带世代的逻辑 **`render::OverlayTextureId`**（延续现有 [OverlayTypes.h](../../engine/render/include/render/OverlayTypes.h#L15) 的逻辑纹理 ID 思想并归口 `render`/`runtime` 边界），**绝不把 `rhi::BindlessHandle` 暴露给 `editor/`**；旧离屏图像与旧映射在帧边界原子切换后进入 `rhi::RetireQueue`，若某帧残余 UI 列表携带过期的 `OverlayTextureId`，`OverlayPass` 录制解析时安全拦截并跳过/回退，绝不毒化会话。
 
 #### C. 确定性关闭顺序（严防满收件箱死锁，严格对齐总纲第 4 节）
 

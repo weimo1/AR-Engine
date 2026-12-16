@@ -84,7 +84,7 @@ buildCameraData(const StaticCamera& camera, rhi::Extent2D extent) {
 }
 
 PackedLightGpu packLightGpu(
-    const rhi::DirectionalLightingState& lighting,
+    const DirectionalLightingState& lighting,
     const CameraData& camera,
     float skyIntensity,
     std::uint32_t envSpecularMipCount) noexcept {

@@ -844,7 +844,7 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
         REQUIRE(input.seekg(0).read(reinterpret_cast<char*>(words.data()), size));
         return words;
     };
-    config.query.triangleShaders = rhi::TriangleShaders{
+    config.query.triangleShaders = runtime::TriangleShaders{
         shader(graph ? "gbuffer.vert.spv" : "triangle.vert.spv"),
         shader(graph ? "gbuffer.frag.spv" : "triangle.frag.spv")};
     config.window.emplace();
@@ -866,7 +866,7 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
             CHECK(result.error().stage == core::ErrorStage::Capability);
         };
         unavailable((*session)->setExposureEV(0));
-        unavailable((*session)->setDebugView(rhi::DebugViewMode::Final));
+        unavailable((*session)->setDebugView(render::DebugViewMode::Final));
         unavailable((*session)->setSkySettings({}));
         unavailable((*session)->setSceneOutputMode(render::SceneOutputMode::EditorViewport));
         unavailable((*session)->configureViewport({64, 64}));
@@ -884,13 +884,13 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
     REQUIRE(owner == GetCurrentProcessId());
     REQUIRE_FALSE(IsWindowVisible(window));
 
-    const auto present = [&](rhi::FrameScreenshot* screenshot = nullptr) {
+    const auto present = [&](render::FrameScreenshot* screenshot = nullptr) {
         auto result = (*session)->presentFrame(screenshot);
         REQUIRE(result);
         return *result;
     };
     REQUIRE(present() == runtime::FrameStatus::Presented);
-    rhi::FrameScreenshot before;
+    render::FrameScreenshot before;
     REQUIRE(present(&before) == runtime::FrameStatus::Presented);
     REQUIRE(before.width > 0);
     REQUIRE(before.height > 0);
@@ -898,7 +898,7 @@ TEST_CASE("Hidden window rebuilds, pauses, restores and closes", "[sample-resize
         SetWindowPos(window, nullptr, 0, 0, 840, 520, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
     RECT client{};
     REQUIRE(GetClientRect(window, &client));
-    rhi::FrameScreenshot after;
+    render::FrameScreenshot after;
     REQUIRE(present(&after) == runtime::FrameStatus::Presented);
     CHECK(after.width == static_cast<std::uint32_t>(client.right));
     CHECK(after.height == static_cast<std::uint32_t>(client.bottom));
@@ -1086,15 +1086,15 @@ TEST_CASE(
     config.query.enableGBuffer = true;
     config.staticAssetRoot = assetRoot;
     config.query.triangleShaders =
-        rhi::TriangleShaders{shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
-    config.query.deferredLighting = rhi::DeferredLighting{
+        runtime::TriangleShaders{shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
+    config.query.deferredLighting = runtime::DeferredLighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_direct.frag.spv"),
         shader("display_sdr.frag.spv"),
         0.F,
         false};
     if (indirect) {
-        config.query.staticIndirect = rhi::StaticIndirectShaders{
+        config.query.staticIndirect = runtime::StaticIndirectShaders{
             {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
             shader("static_indirect.comp.spv"),
             UINT32_MAX};
@@ -1114,7 +1114,7 @@ TEST_CASE(
     REQUIRE((*session)->openStaticScene(scenePath));
     CHECK((*session)->staticSceneUploadCount() == 1);
 
-    const auto presentCapture = [&](rhi::FrameScreenshot& out) {
+    const auto presentCapture = [&](render::FrameScreenshot& out) {
         auto status = (*session)->presentFrame(&out);
         REQUIRE(status);
         REQUIRE(*status == runtime::FrameStatus::Presented);
@@ -1122,7 +1122,7 @@ TEST_CASE(
     };
 
     // Frame 1: initial camera at (0, 0, 3) looking down -Z.
-    rhi::FrameScreenshot frame1;
+    render::FrameScreenshot frame1;
     presentCapture(frame1);
     const float expectedDepth1 = 0.1F * (100.F - 3.F) / (3.F * (100.F - 0.1F));
     CHECK(frame1.gbuffer[0].depth == Catch::Approx(expectedDepth1).margin(1e-4F));
@@ -1157,7 +1157,7 @@ TEST_CASE(
     turnedAway.orientation = {0.F, 1.F, 0.F, 0.F};
     REQUIRE((*session)->setCamera(turnedAway));
     CHECK((*session)->staticSceneUploadCount() == 1);
-    rhi::FrameScreenshot frame2;
+    render::FrameScreenshot frame2;
     presentCapture(frame2);
     CHECK(frame2.gbuffer[0].depth == 0.F);
     if (indirect) {
@@ -1176,8 +1176,8 @@ TEST_CASE(
         initialCamera.farPlane};
     REQUIRE((*session)->setCamera(orbitedCloser));
     CHECK((*session)->staticSceneUploadCount() == 1);
-    rhi::FrameScreenshot frame3;
-    rhi::FrameScreenshot frame4;
+    render::FrameScreenshot frame3;
+    render::FrameScreenshot frame4;
     presentCapture(frame3);
     presentCapture(frame4);
     CHECK(frame3.gbuffer[0].depth > frame1.gbuffer[0].depth);
@@ -1199,7 +1199,7 @@ TEST_CASE(
     // Frame 5: restore initial camera and verify exact pixel & probe parity with Frame 1.
     REQUIRE((*session)->setCamera(initialCamera));
     CHECK((*session)->staticSceneUploadCount() == 1);
-    rhi::FrameScreenshot frame5;
+    render::FrameScreenshot frame5;
     presentCapture(frame5);
     CHECK(frame5.rgba == frame1.rgba);
     CHECK(frame5.gbuffer[0].depth == Catch::Approx(frame1.gbuffer[0].depth).margin(1e-5F));
@@ -1365,19 +1365,19 @@ TEST_CASE(
         REQUIRE(diagnostics.has_value());
 
         const auto makeBase = [&]() {
-            rhi::QueryConfig query;
+            runtime::QueryConfig query;
             query.loader = rhi::ExplicitLoaderPath{fixtureModule()};
             query.requestedApi = rhi::kApiVersion1_4;
             query.createGraphicsDevice = true;
             query.enableDescriptorHeap = true;
             query.enableStaticScene = true;
             query.enableGBuffer = true;
-            query.presentation = rhi::Win32Presentation{
+            query.presentation = runtime::Win32Presentation{
                 reinterpret_cast<void*>(static_cast<std::uintptr_t>(1)),
                 {"VK_KHR_surface", "VK_KHR_win32_surface"},
                 320u,
                 180u};
-            query.triangleShaders = rhi::TriangleShaders{dummySpirv, dummySpirv};
+            query.triangleShaders = runtime::TriangleShaders{dummySpirv, dummySpirv};
             query.presentationSpec = ar::render::buildDeferredPresentationSpec(0.F);
             return query;
         };
@@ -1415,7 +1415,7 @@ TEST_CASE(
         // invalid shader / oversized display push / missing GBuffer are still rejected.
         auto badIndirectShader = makeBase();
         badIndirectShader.staticIndirect =
-            rhi::StaticIndirectShaders{{dummySpirv, {0x12345678u}}, dummySpirv, UINT32_MAX};
+            runtime::StaticIndirectShaders{{dummySpirv, {0x12345678u}}, dummySpirv, UINT32_MAX};
         opened =
             runtime::detail::RuntimeRenderer::open(dummyRuntime, badIndirectShader, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
@@ -1424,7 +1424,7 @@ TEST_CASE(
         auto badDeferredNoGBuffer = makeBase();
         badDeferredNoGBuffer.enableGBuffer = false;
         badDeferredNoGBuffer.deferredLighting =
-            rhi::DeferredLighting{dummySpirv, dummySpirv, dummySpirv, 0.F, false};
+            runtime::DeferredLighting{dummySpirv, dummySpirv, dummySpirv, 0.F, false};
         opened = runtime::detail::RuntimeRenderer::open(
             dummyRuntime, badDeferredNoGBuffer, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
@@ -1432,10 +1432,10 @@ TEST_CASE(
 
         auto oversizedHeapDisplayPush = makeBase();
         oversizedHeapDisplayPush.deferredLighting =
-            rhi::DeferredLighting{dummySpirv, dummySpirv, dummySpirv, 0.F, false};
+            runtime::DeferredLighting{dummySpirv, dummySpirv, dummySpirv, 0.F, false};
         oversizedHeapDisplayPush.presentationSpec->buildDisplayPush =
-            [](const rhi::DisplayPushParams&) noexcept {
-                rhi::DisplayPushData data{};
+            [](const render::DisplayPushParams&) noexcept {
+                render::DisplayPushData data{};
                 data.size = 24u;
                 return data;
             };
@@ -1446,40 +1446,40 @@ TEST_CASE(
 
         // T52: Shadow map config request validation (resolution bounds, SPIR-V, biases).
         auto badShadowRes = makeBase();
-        badShadowRes.deferredLighting = rhi::DeferredLighting{
+        badShadowRes.deferredLighting = runtime::DeferredLighting{
             dummySpirv,
             dummySpirv,
             dummySpirv,
             0.F,
             false,
-            rhi::ShadowMapConfig{dummySpirv, {}, 32u}};
+            runtime::ShadowMapConfig{dummySpirv, {}, 32u}};
         opened = runtime::detail::RuntimeRenderer::open(dummyRuntime, badShadowRes, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
         auto badShadowIndirectMissing = makeBase();
         badShadowIndirectMissing.staticIndirect =
-            rhi::StaticIndirectShaders{{dummySpirv, dummySpirv}, dummySpirv, UINT32_MAX};
-        badShadowIndirectMissing.deferredLighting = rhi::DeferredLighting{
+            runtime::StaticIndirectShaders{{dummySpirv, dummySpirv}, dummySpirv, UINT32_MAX};
+        badShadowIndirectMissing.deferredLighting = runtime::DeferredLighting{
             dummySpirv,
             dummySpirv,
             dummySpirv,
             0.F,
             false,
-            rhi::ShadowMapConfig{dummySpirv, {}, 1024u}};
+            runtime::ShadowMapConfig{dummySpirv, {}, 1024u}};
         opened = runtime::detail::RuntimeRenderer::open(
             dummyRuntime, badShadowIndirectMissing, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
 
         auto badShadowBias = makeBase();
-        badShadowBias.deferredLighting = rhi::DeferredLighting{
+        badShadowBias.deferredLighting = runtime::DeferredLighting{
             dummySpirv,
             dummySpirv,
             dummySpirv,
             0.F,
             false,
-            rhi::ShadowMapConfig{dummySpirv, {}, 1024u, -0.01F}};
+            runtime::ShadowMapConfig{dummySpirv, {}, 1024u, -0.01F}};
         opened = runtime::detail::RuntimeRenderer::open(dummyRuntime, badShadowBias, **diagnostics);
         REQUIRE_FALSE(opened.has_value());
         CHECK(opened.error().error.category == core::ErrorCategory::InvalidArguments);
@@ -1530,7 +1530,7 @@ TEST_CASE(
         config.query.enableDescriptorHeap = true;
         config.query.enableStaticScene = true;
         config.query.enableGBuffer = true;
-        config.query.triangleShaders = rhi::TriangleShaders{dummySpirv, dummySpirv};
+        config.query.triangleShaders = runtime::TriangleShaders{dummySpirv, dummySpirv};
         config.window.emplace();
         config.window->width = 320;
         config.window->height = 180;
@@ -1556,15 +1556,15 @@ TEST_CASE(
     {
         auto config = makeHeapWindowConfig(
             "rhi-heap-window-api13", "loader=1.4;device=1.3;devices=1;surface=ok");
-        config.query.deferredLighting = rhi::DeferredLighting{
+        config.query.deferredLighting = runtime::DeferredLighting{
             dummySpirv,
             dummySpirv,
             dummySpirv,
             0.F,
             true,
-            rhi::ShadowMapConfig{dummySpirv, dummySpirv, 1024u}};
+            runtime::ShadowMapConfig{dummySpirv, dummySpirv, 1024u}};
         config.query.staticIndirect =
-            rhi::StaticIndirectShaders{{dummySpirv, dummySpirv}, dummySpirv, UINT32_MAX};
+            runtime::StaticIndirectShaders{{dummySpirv, dummySpirv}, dummySpirv, UINT32_MAX};
         auto started = runtime::RuntimeSession::start(config);
         REQUIRE_FALSE(started.has_value());
         const auto& failure = started.error();
@@ -1796,14 +1796,14 @@ TEST_CASE(
         REQUIRE(scene.good());
     }
 
-    const rhi::TriangleShaders directShaders{
+    const runtime::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
 
     struct RunResult {
-        rhi::FrameScreenshot initial;
-        rhi::FrameScreenshot orbited1;
-        rhi::FrameScreenshot orbited2;
-        rhi::FrameScreenshot restored;
+        render::FrameScreenshot initial;
+        render::FrameScreenshot orbited1;
+        render::FrameScreenshot orbited2;
+        render::FrameScreenshot restored;
     };
 
     const auto makeConfig = [&](bool heapMode, const std::string& runId) {
@@ -1840,7 +1840,7 @@ TEST_CASE(
         REQUIRE((*session)->openStaticScene(scenePath));
         CHECK((*session)->staticSceneUploadCount() == 1);
 
-        const auto capture = [&](rhi::FrameScreenshot& out) {
+        const auto capture = [&](render::FrameScreenshot& out) {
             auto status = (*session)->presentFrame(&out);
             INFO((status ? "" : status.error().message));
             REQUIRE(status.has_value());
@@ -1914,8 +1914,8 @@ TEST_CASE(
     CHECK(setResult.orbited2.rgba == setResult.orbited1.rgba);
     CHECK(setResult.restored.rgba == setResult.initial.rgba);
 
-    const auto checkParity = [](const rhi::FrameScreenshot& expected,
-                                const rhi::FrameScreenshot& actual) {
+    const auto checkParity = [](const render::FrameScreenshot& expected,
+                                const render::FrameScreenshot& actual) {
         CHECK(actual.width == expected.width);
         CHECK(actual.height == expected.height);
         CHECK(actual.rgba == expected.rgba);
@@ -2148,19 +2148,19 @@ TEST_CASE(
     const render::EnvironmentUpload directionalEnv{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
 
-    const rhi::TriangleShaders directShaders{
+    const runtime::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
-    const rhi::StaticIndirectShaders indirectShadersBase{
+    const runtime::StaticIndirectShaders indirectShadersBase{
         {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
         shader("static_indirect.comp.spv"),
         UINT32_MAX};
-    const rhi::DeferredLighting iblLighting{
+    const runtime::DeferredLighting iblLighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_ibl.frag.spv"),
         shader("display_sdr.frag.spv"),
         0.F,
         true};
-    const rhi::DeferredLighting directLighting{
+    const runtime::DeferredLighting directLighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_direct.frag.spv"),
         shader("display_sdr.frag.spv"),
@@ -2236,14 +2236,14 @@ TEST_CASE(
     };
 
     struct MainRun {
-        rhi::FrameScreenshot constantInitial;
-        rhi::FrameScreenshot turnedAway;
-        rhi::FrameScreenshot restoredConstant;
-        rhi::FrameScreenshot afterRollbackConstant;
-        rhi::FrameScreenshot directional1;
-        rhi::FrameScreenshot directional2;
-        rhi::FrameScreenshot resized1;
-        rhi::FrameScreenshot resized2;
+        render::FrameScreenshot constantInitial;
+        render::FrameScreenshot turnedAway;
+        render::FrameScreenshot restoredConstant;
+        render::FrameScreenshot afterRollbackConstant;
+        render::FrameScreenshot directional1;
+        render::FrameScreenshot directional2;
+        render::FrameScreenshot resized1;
+        render::FrameScreenshot resized2;
     };
 
     const auto runMain = [&](bool heapMode, const std::string& runId) -> MainRun {
@@ -2259,7 +2259,7 @@ TEST_CASE(
         const HWND window = FindWindowW(nullptr, title.c_str());
         REQUIRE(window != nullptr);
 
-        const auto capture = [&](rhi::FrameScreenshot& out) {
+        const auto capture = [&](render::FrameScreenshot& out) {
             auto status = (*session)->presentFrame(&out);
             INFO((status ? "" : status.error().message));
             REQUIRE(status.has_value());
@@ -2343,8 +2343,8 @@ TEST_CASE(
     CHECK((*setMain.directional1.gbuffer[2].hdrColor)[1] == 0.F);
     CHECK((*setMain.directional1.gbuffer[2].hdrColor)[2] == 0.F);
 
-    const auto checkParity = [](const rhi::FrameScreenshot& expected,
-                                const rhi::FrameScreenshot& actual) {
+    const auto checkParity = [](const render::FrameScreenshot& expected,
+                                const render::FrameScreenshot& actual) {
         CHECK(actual.width == expected.width);
         CHECK(actual.height == expected.height);
         CHECK(actual.rgba == expected.rgba);
@@ -2393,7 +2393,7 @@ TEST_CASE(
         INFO(describeStart(session));
         REQUIRE(session.has_value());
         REQUIRE((*session)->openStaticScene(overflowScenePath));
-        rhi::FrameScreenshot frame;
+        render::FrameScreenshot frame;
         auto status = (*session)->presentFrame(&frame);
         INFO((status ? "" : status.error().message));
         REQUIRE(status.has_value());
@@ -2601,22 +2601,22 @@ TEST_CASE(
         REQUIRE(scene.good());
     }
 
-    const rhi::TriangleShaders directShaders{
+    const runtime::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
-    const rhi::StaticIndirectShaders indirectShaders{
+    const runtime::StaticIndirectShaders indirectShaders{
         {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
         shader("static_indirect.comp.spv"),
         UINT32_MAX};
-    const rhi::ShadowMapConfig shadowCfg{
+    const runtime::ShadowMapConfig shadowCfg{
         shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
-    const rhi::DeferredLighting shadowLighting{
+    const runtime::DeferredLighting shadowLighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_shadow.frag.spv"),
         shader("display_sdr.frag.spv"),
         0.F,
         false,
         shadowCfg};
-    const rhi::DeferredLighting noShadowLighting{
+    const runtime::DeferredLighting noShadowLighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_direct.frag.spv"),
         shader("display_sdr.frag.spv"),
@@ -2659,7 +2659,7 @@ TEST_CASE(
             return config;
         };
 
-    const auto hdrLum = [](const rhi::GBufferProbe& probe) {
+    const auto hdrLum = [](const render::GBufferProbe& probe) {
         REQUIRE(probe.hdrColor.has_value());
         return ((*probe.hdrColor)[0] + (*probe.hdrColor)[1] + (*probe.hdrColor)[2]) / 3.F;
     };
@@ -2690,7 +2690,7 @@ TEST_CASE(
     };
 
     // 1. No-shadow pipeline baseline: rejects castShadows == true (InvalidState), allows false.
-    rhi::FrameScreenshot noShadowReference;
+    render::FrameScreenshot noShadowReference;
     {
         const auto config = makeConfig(false, false, false, "set-no-shadow-ref");
         auto session = runtime::RuntimeSession::start(config);
@@ -2736,13 +2736,13 @@ TEST_CASE(
     }
 
     struct ShadowRun {
-        rhi::FrameScreenshot d1Slot0;
-        rhi::FrameScreenshot d1Slot1;
-        rhi::FrameScreenshot d2Shifted;
-        rhi::FrameScreenshot d1Disabled;
-        rhi::FrameScreenshot resized1;
-        rhi::FrameScreenshot resized2;
-        rhi::FrameScreenshot instanceNoShadow;
+        render::FrameScreenshot d1Slot0;
+        render::FrameScreenshot d1Slot1;
+        render::FrameScreenshot d2Shifted;
+        render::FrameScreenshot d1Disabled;
+        render::FrameScreenshot resized1;
+        render::FrameScreenshot resized2;
+        render::FrameScreenshot instanceNoShadow;
     };
 
     const auto runShadowPath =
@@ -2758,7 +2758,7 @@ TEST_CASE(
         const HWND window = FindWindowW(nullptr, title.c_str());
         REQUIRE(window != nullptr);
 
-        const auto capture = [&](rhi::FrameScreenshot& out) {
+        const auto capture = [&](render::FrameScreenshot& out) {
             auto status = (*session)->presentFrame(&out);
             INFO((status ? "" : status.error().message));
             REQUIRE(status.has_value());
@@ -2856,8 +2856,8 @@ TEST_CASE(
         return out;
     };
 
-    const auto checkExactParity = [](const rhi::FrameScreenshot& expected,
-                                     const rhi::FrameScreenshot& actual) {
+    const auto checkExactParity = [](const render::FrameScreenshot& expected,
+                                     const render::FrameScreenshot& actual) {
         CHECK(actual.width == expected.width);
         CHECK(actual.height == expected.height);
         CHECK(actual.rgba == expected.rgba);
@@ -2877,8 +2877,8 @@ TEST_CASE(
         }
     };
 
-    const auto checkNearParity = [](const rhi::FrameScreenshot& expected,
-                                    const rhi::FrameScreenshot& actual) {
+    const auto checkNearParity = [](const render::FrameScreenshot& expected,
+                                    const render::FrameScreenshot& actual) {
         CHECK(actual.width == expected.width);
         CHECK(actual.height == expected.height);
         REQUIRE(actual.rgba.size() == expected.rgba.size());
@@ -2975,15 +2975,15 @@ TEST_CASE(
     const render::EnvironmentUpload directionalEnv{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
 
-    const rhi::TriangleShaders directShaders{
+    const runtime::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
-    const rhi::StaticIndirectShaders indirectShaders{
+    const runtime::StaticIndirectShaders indirectShaders{
         {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
         shader("static_indirect.comp.spv"),
         UINT32_MAX};
-    const rhi::ShadowMapConfig shadowCfg{
+    const runtime::ShadowMapConfig shadowCfg{
         shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
-    const rhi::DeferredLighting lighting{
+    const runtime::DeferredLighting lighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_ibl_shadow.frag.spv"),
         shader("display_sdr.frag.spv"),
@@ -3018,7 +3018,7 @@ TEST_CASE(
     };
 
     const auto samplePatchLuma =
-        [](const rhi::FrameScreenshot& frame, const std::array<float, 2>& uv, int radius) -> float {
+        [](const render::FrameScreenshot& frame, const std::array<float, 2>& uv, int radius) -> float {
         REQUIRE(uv[0] > 0.02F);
         REQUIRE(uv[0] < 0.98F);
         REQUIRE(uv[1] > 0.02F);
@@ -3053,11 +3053,11 @@ TEST_CASE(
     struct RoamingRun {
         ar::render::StaticCamera pose1Camera{};
         ar::render::StaticCamera pose2Camera{};
-        rhi::FrameScreenshot pose0Initial;
-        rhi::FrameScreenshot pose1NearPillar;
-        rhi::FrameScreenshot pose2CulledPillar;
-        rhi::FrameScreenshot pose2NoShadow;
-        rhi::FrameScreenshot pose3Reset;
+        render::FrameScreenshot pose0Initial;
+        render::FrameScreenshot pose1NearPillar;
+        render::FrameScreenshot pose2CulledPillar;
+        render::FrameScreenshot pose2NoShadow;
+        render::FrameScreenshot pose3Reset;
     };
 
     const auto runShowroomRoaming = [&](bool heapMode, const std::string& runId) -> RoamingRun {
@@ -3106,7 +3106,7 @@ TEST_CASE(
         auto controller = ar::render::FreeCameraController::create(*initialCamera);
         REQUIRE(controller.has_value());
 
-        const auto capture = [&](rhi::FrameScreenshot& out) {
+        const auto capture = [&](render::FrameScreenshot& out) {
             auto status = (*session)->presentFrame(&out);
             INFO((status ? "" : status.error().message));
             REQUIRE(status.has_value());
@@ -3255,8 +3255,8 @@ TEST_CASE(
 
     if (supportsHeap) {
         const RoamingRun heapRun = runShowroomRoaming(true, "roam-heap");
-        const auto checkFrameParity = [](const rhi::FrameScreenshot& expected,
-                                         const rhi::FrameScreenshot& actual) {
+        const auto checkFrameParity = [](const render::FrameScreenshot& expected,
+                                         const render::FrameScreenshot& actual) {
             CHECK(actual.width == expected.width);
             CHECK(actual.height == expected.height);
             const bool rgbaEqual = (actual.rgba == expected.rgba);
@@ -3393,22 +3393,22 @@ TEST_CASE(
     const render::EnvironmentUpload directionalEnv{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
 
-    const rhi::TriangleShaders directShaders{
+    const runtime::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
-    const rhi::StaticIndirectShaders indirectShaders{
+    const runtime::StaticIndirectShaders indirectShaders{
         {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
         shader("static_indirect.comp.spv"),
         UINT32_MAX};
-    const rhi::ShadowMapConfig shadowCfg{
+    const runtime::ShadowMapConfig shadowCfg{
         shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
-    const rhi::DeferredLighting lighting{
+    const runtime::DeferredLighting lighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_ibl_shadow.frag.spv"),
         shader("display_sdr.frag.spv"),
         0.F,
         true,
         shadowCfg};
-    const rhi::OverlayShaders overlayShaders{
+    const render::OverlayShaders overlayShaders{
         shader("overlay.vert.spv"), shader("overlay.frag.spv")};
 
     // Build a deterministic 4x4 RGBA8 test font atlas (opaque white) and a green overlay quad in
@@ -3435,7 +3435,7 @@ TEST_CASE(
         return list;
     };
 
-    const auto sampleRgb = [](const rhi::FrameScreenshot& frame, float u, float v) {
+    const auto sampleRgb = [](const render::FrameScreenshot& frame, float u, float v) {
         const auto x = std::clamp(
             static_cast<std::uint32_t>(u * static_cast<float>(frame.width)), 0u, frame.width - 1u);
         const auto y = std::clamp(
@@ -3450,10 +3450,10 @@ TEST_CASE(
     };
 
     struct DebugRun {
-        std::array<rhi::FrameScreenshot, rhi::kDebugViewModeCount> views;
-        rhi::FrameScreenshot brightFinal;
-        rhi::FrameScreenshot withOverlay;
-        rhi::FrameScreenshot afterPresetRestore;
+        std::array<render::FrameScreenshot, render::kDebugViewModeCount> views;
+        render::FrameScreenshot brightFinal;
+        render::FrameScreenshot withOverlay;
+        render::FrameScreenshot afterPresetRestore;
         std::vector<render::GpuFrameTimings> timings;
     };
 
@@ -3491,7 +3491,7 @@ TEST_CASE(
         CHECK((*session)->activeInstanceCount() == 14u);
         CHECK((*session)->staticSceneUploadCount() == 1u);
 
-        const auto present = [&](rhi::FrameScreenshot& dst,
+        const auto present = [&](render::FrameScreenshot& dst,
                                  const render::OverlayDrawList* overlay = nullptr) {
             auto st = (*session)->presentFrame(&dst, overlay);
             INFO((st ? "" : st.error().message));
@@ -3500,15 +3500,15 @@ TEST_CASE(
         };
 
         DebugRun out{};
-        for (std::uint32_t m = 0u; m < rhi::kDebugViewModeCount; ++m) {
-            const auto mode = static_cast<rhi::DebugViewMode>(m);
+        for (std::uint32_t m = 0u; m < render::kDebugViewModeCount; ++m) {
+            const auto mode = static_cast<render::DebugViewMode>(m);
             REQUIRE((*session)->setDebugView(mode));
             CHECK((*session)->activeDebugView() == mode);
             present(out.views[m]);
         }
 
         // Runtime exposure EV update (+2.0 EV brightens Final view without re-uploading scene).
-        REQUIRE((*session)->setDebugView(rhi::DebugViewMode::Final));
+        REQUIRE((*session)->setDebugView(render::DebugViewMode::Final));
         REQUIRE((*session)->setExposureEV(2.0F));
         CHECK((*session)->activeExposureEV() == Catch::Approx(2.0F));
         present(out.brightFinal);
@@ -3522,7 +3522,7 @@ TEST_CASE(
         REQUIRE(runtime::saveObservationSettings(presetPath, *captured));
 
         REQUIRE((*session)->setExposureEV(-2.0F));
-        REQUIRE((*session)->setDebugView(rhi::DebugViewMode::BaseColor));
+        REQUIRE((*session)->setDebugView(render::DebugViewMode::BaseColor));
         const auto reloaded = runtime::loadObservationSettings(presetPath, "showroom/scene.json");
         REQUIRE(reloaded.has_value());
         // Inject source-write failure on applyObservationSettings: camera, exposure, light, and
@@ -3565,7 +3565,7 @@ TEST_CASE(
         // Disabling shadows under injected source-write failure must NOT switch ShadowDepth view,
         // mutate activeDirectionalLight, bump contentRevision, or emit a success log; retry then
         // succeeds and falls back to Final.
-        REQUIRE((*session)->setDebugView(rhi::DebugViewMode::ShadowDepth));
+        REQUIRE((*session)->setDebugView(render::DebugViewMode::ShadowDepth));
         auto noShadow = ar::render::defaultDirectionalLight();
         noShadow.castShadows = false;
         {
@@ -3577,7 +3577,7 @@ TEST_CASE(
             REQUIRE_FALSE(failedLight.has_value());
             CHECK(failedLight.error().category == core::ErrorCategory::OutputFailed);
             CHECK(failedLight.error().stage == core::ErrorStage::Output);
-            CHECK((*session)->activeDebugView() == rhi::DebugViewMode::ShadowDepth);
+            CHECK((*session)->activeDebugView() == render::DebugViewMode::ShadowDepth);
             CHECK((*session)->sceneContentRevision() == revBefore);
             REQUIRE(lightBefore.has_value());
             REQUIRE((*session)->activeDirectionalLight().has_value());
@@ -3589,9 +3589,9 @@ TEST_CASE(
         // Repeating identical directional light must not bump contentRevision.
         REQUIRE((*session)->setDirectionalLight(noShadow));
         CHECK((*session)->sceneContentRevision() == revBeforeNoShadow + 1u);
-        CHECK((*session)->activeDebugView() == rhi::DebugViewMode::Final);
-        CHECK_FALSE((*session)->setDebugView(rhi::DebugViewMode::ShadowDepth).has_value());
-        rhi::FrameScreenshot afterNoShadow;
+        CHECK((*session)->activeDebugView() == render::DebugViewMode::Final);
+        CHECK_FALSE((*session)->setDebugView(render::DebugViewMode::ShadowDepth).has_value());
+        render::FrameScreenshot afterNoShadow;
         present(afterNoShadow);
         CHECK(afterNoShadow.width == 320u);
         CHECK((*session)->staticSceneUploadCount() == 1u);
@@ -3626,8 +3626,8 @@ TEST_CASE(
     const DebugRun setRun = execute(false, "debug-set");
 
     // 1. All 6 views produce distinct outputs.
-    for (std::uint32_t a = 0u; a < rhi::kDebugViewModeCount; ++a) {
-        for (std::uint32_t b = a + 1u; b < rhi::kDebugViewModeCount; ++b) {
+    for (std::uint32_t a = 0u; a < render::kDebugViewModeCount; ++a) {
+        for (std::uint32_t b = a + 1u; b < render::kDebugViewModeCount; ++b) {
             const bool distinct = (setRun.views[a].rgba != setRun.views[b].rgba);
             CHECK(distinct);
         }
@@ -3635,7 +3635,7 @@ TEST_CASE(
 
     // 2. Semantic spot checks on each view channel:
     // BaseColor: background corner black; copper sphere warm (R > B); pillar cool (B > R).
-    const auto& baseImg = setRun.views[static_cast<std::size_t>(rhi::DebugViewMode::BaseColor)];
+    const auto& baseImg = setRun.views[static_cast<std::size_t>(render::DebugViewMode::BaseColor)];
     const auto bgBase = sampleRgb(baseImg, 0.02F, 0.03F);
     CHECK(bgBase[0] == 0.F);
     CHECK(bgBase[1] == 0.F);
@@ -3648,7 +3648,7 @@ TEST_CASE(
     // MetallicRoughness: m=1.0 copper sphere has much higher R than m=0.0; r=0.90 sphere has higher
     // G than r=0.10.
     const auto& mrImg =
-        setRun.views[static_cast<std::size_t>(rhi::DebugViewMode::MetallicRoughness)];
+        setRun.views[static_cast<std::size_t>(render::DebugViewMode::MetallicRoughness)];
     const auto dielectricMr = sampleRgb(mrImg, 0.286F, 0.710F);
     const auto metallicMr = sampleRgb(mrImg, 0.714F, 0.710F);
     const auto smoothMr = sampleRgb(mrImg, 0.341F, 0.593F);
@@ -3657,7 +3657,7 @@ TEST_CASE(
     CHECK(roughMr[1] > smoothMr[1] + 80.F);
 
     // MainDepth (linearized Reverse-Z): near sphere is brighter than far back wall; background 0.
-    const auto& depthImg = setRun.views[static_cast<std::size_t>(rhi::DebugViewMode::MainDepth)];
+    const auto& depthImg = setRun.views[static_cast<std::size_t>(render::DebugViewMode::MainDepth)];
     const auto bgDepth = sampleRgb(depthImg, 0.02F, 0.03F);
     const auto wallDepth = sampleRgb(depthImg, 0.50F, 0.22F);
     const auto frontSphereDepth = sampleRgb(depthImg, 0.50F, 0.710F);
@@ -3665,14 +3665,14 @@ TEST_CASE(
     CHECK(frontSphereDepth[0] > wallDepth[0] + 10.F);
 
     // ShadowDepth (1:1 centered): center contains geometry values distinct from dark letterbox.
-    const auto& shadowImg = setRun.views[static_cast<std::size_t>(rhi::DebugViewMode::ShadowDepth)];
+    const auto& shadowImg = setRun.views[static_cast<std::size_t>(render::DebugViewMode::ShadowDepth)];
     const auto letterbox = sampleRgb(shadowImg, 0.02F, 0.50F);
     const auto shadowCenter = sampleRgb(shadowImg, 0.50F, 0.50F);
     CHECK(shadowCenter[0] > letterbox[0] + 20.F);
 
     // Exposure +2 EV makes Final brighter than 0 EV on lit center sphere.
     const auto finalCenter =
-        sampleRgb(setRun.views[static_cast<std::size_t>(rhi::DebugViewMode::Final)], 0.50F, 0.593F);
+        sampleRgb(setRun.views[static_cast<std::size_t>(render::DebugViewMode::Final)], 0.50F, 0.593F);
     const auto brightCenter = sampleRgb(setRun.brightFinal, 0.50F, 0.593F);
     CHECK(
         brightCenter[0] + brightCenter[1] + brightCenter[2] >
@@ -3681,13 +3681,13 @@ TEST_CASE(
     // Overlay green quad visibly modifies [10..70, 10..40] while leaving bottom-right untouched.
     const auto overlayPixel = sampleRgb(setRun.withOverlay, 40.F / 320.F, 25.F / 180.F);
     const auto baseAtQuad = sampleRgb(
-        setRun.views[static_cast<std::size_t>(rhi::DebugViewMode::Final)],
+        setRun.views[static_cast<std::size_t>(render::DebugViewMode::Final)],
         40.F / 320.F,
         25.F / 180.F);
     CHECK(overlayPixel[1] > baseAtQuad[1] + 120.F);
     const auto overlayOutside = sampleRgb(setRun.withOverlay, 0.75F, 0.75F);
     const auto baseOutside =
-        sampleRgb(setRun.views[static_cast<std::size_t>(rhi::DebugViewMode::Final)], 0.75F, 0.75F);
+        sampleRgb(setRun.views[static_cast<std::size_t>(render::DebugViewMode::Final)], 0.75F, 0.75F);
     CHECK(overlayOutside == baseOutside);
 
     // GPU Timestamps harvested for every submitted frame with monotonic frame numbers.
@@ -3710,7 +3710,7 @@ TEST_CASE(
     // 3. Full Set vs Heap parity across all 6 debug views AND OverlayDraw!
     if (supportsHeap) {
         const DebugRun heapRun = execute(true, "debug-heap");
-        for (std::uint32_t m = 0u; m < rhi::kDebugViewModeCount; ++m) {
+        for (std::uint32_t m = 0u; m < render::kDebugViewModeCount; ++m) {
             const bool viewEqual = (heapRun.views[m].rgba == setRun.views[m].rgba);
             CHECK(viewEqual);
         }
@@ -3771,14 +3771,14 @@ TEST_CASE(
     const render::EnvironmentUpload directionalEnv{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
 
-    const rhi::TriangleShaders directShaders{
+    const runtime::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
-    const rhi::TriangleShaders indirectGraphics{
+    const runtime::TriangleShaders indirectGraphics{
         shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")};
     const std::vector<std::uint32_t> indirectCompute = shader("static_indirect.comp.spv");
-    const rhi::ShadowMapConfig shadowCfg{
+    const runtime::ShadowMapConfig shadowCfg{
         shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
-    const rhi::DeferredLighting lighting{
+    const runtime::DeferredLighting lighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_ibl_shadow.frag.spv"),
         shader("display_sdr.frag.spv"),
@@ -3787,16 +3787,16 @@ TEST_CASE(
         shadowCfg};
 
     struct ParityRun {
-        rhi::FrameScreenshot fullView;
-        rhi::FrameScreenshot partialView;
-        rhi::FrameScreenshot zeroView;
+        render::FrameScreenshot fullView;
+        render::FrameScreenshot partialView;
+        render::FrameScreenshot zeroView;
         std::vector<render::CpuFrameTimings> cpuSamples;
         std::vector<render::GpuFrameTimings> gpuSamples;
         rhi::PresentMode actualPresentMode = rhi::PresentMode::Fifo;
     };
 
     const auto executeConfig = [&](bool useHeap,
-                                   rhi::StaticCullMode cullMode,
+                                   render::StaticCullMode cullMode,
                                    std::uint32_t capacity,
                                    std::string runId) -> ParityRun {
         runtime::RuntimeConfig config;
@@ -3811,9 +3811,9 @@ TEST_CASE(
         config.query.enableGBuffer = true;
         config.query.enableScreenshot = true;
         config.query.triangleShaders = directShaders;
-        config.query.staticIndirect = rhi::StaticIndirectShaders{
+        config.query.staticIndirect = runtime::StaticIndirectShaders{
             indirectGraphics,
-            cullMode == rhi::StaticCullMode::GpuCompute ? indirectCompute
+            cullMode == render::StaticCullMode::GpuCompute ? indirectCompute
                                                         : std::vector<std::uint32_t>{},
             capacity,
             cullMode,
@@ -3839,7 +3839,7 @@ TEST_CASE(
         ParityRun out{};
         out.actualPresentMode = (*session)->activePresentMode();
 
-        const auto presentFrame = [&](rhi::FrameScreenshot* shot) {
+        const auto presentFrame = [&](render::FrameScreenshot* shot) {
             for (int attempt = 0; attempt < 8; ++attempt) {
                 auto status = (*session)->presentFrame(shot);
                 REQUIRE(status.has_value());
@@ -3901,11 +3901,11 @@ TEST_CASE(
     };
 
     const ParityRun setCpu =
-        executeConfig(false, rhi::StaticCullMode::CpuFrustum, UINT32_MAX, "set-cpu");
+        executeConfig(false, render::StaticCullMode::CpuFrustum, UINT32_MAX, "set-cpu");
     const ParityRun setGpu =
-        executeConfig(false, rhi::StaticCullMode::GpuCompute, UINT32_MAX, "set-gpu");
+        executeConfig(false, render::StaticCullMode::GpuCompute, UINT32_MAX, "set-gpu");
 
-    const auto checkRunBasics = [](const ParityRun& run, rhi::StaticCullMode mode) {
+    const auto checkRunBasics = [](const ParityRun& run, render::StaticCullMode mode) {
         REQUIRE(run.fullView.indirect.has_value());
         REQUIRE(run.partialView.indirect.has_value());
         REQUIRE(run.zeroView.indirect.has_value());
@@ -3924,7 +3924,7 @@ TEST_CASE(
             CHECK(run.gpuSamples[i].frameNumber == i + 1u);
             CHECK(run.cpuSamples[i].recordSubmitMs >= 0.0);
             CHECK(run.cpuSamples[i].totalCpuMs >= run.cpuSamples[i].recordSubmitMs);
-            if (mode == rhi::StaticCullMode::CpuFrustum) {
+            if (mode == render::StaticCullMode::CpuFrustum) {
                 REQUIRE(run.cpuSamples[i].cullMs.has_value());
                 CHECK(*run.cpuSamples[i].cullMs >= 0.0);
                 CHECK(run.cpuSamples[i].visibleCount.has_value());
@@ -3939,7 +3939,7 @@ TEST_CASE(
             }
         }
         // Frame 3 was zero-visible; verify reported count matches 0!
-        if (mode == rhi::StaticCullMode::CpuFrustum) {
+        if (mode == render::StaticCullMode::CpuFrustum) {
             CHECK(run.cpuSamples[2].visibleCount == 0u);
             CHECK(run.cpuSamples[2].drawCount == 0u);
             CHECK(run.cpuSamples[0].visibleCount == 14u);
@@ -3950,8 +3950,8 @@ TEST_CASE(
         }
     };
 
-    checkRunBasics(setCpu, rhi::StaticCullMode::CpuFrustum);
-    checkRunBasics(setGpu, rhi::StaticCullMode::GpuCompute);
+    checkRunBasics(setCpu, render::StaticCullMode::CpuFrustum);
+    checkRunBasics(setGpu, render::StaticCullMode::GpuCompute);
 
     // Exact Set+CPU vs Set+GPU parity (visibility + pixel-for-pixel identical output).
     CHECK(setCpu.fullView.indirect->drawnIds == setGpu.fullView.indirect->drawnIds);
@@ -3963,9 +3963,9 @@ TEST_CASE(
 
     // Capacity overflow parity: both CPU and GPU report visible=14, drawCount=5, overflowed=true.
     const ParityRun capCpu =
-        executeConfig(false, rhi::StaticCullMode::CpuFrustum, 5u, "cap-set-cpu");
+        executeConfig(false, render::StaticCullMode::CpuFrustum, 5u, "cap-set-cpu");
     const ParityRun capGpu =
-        executeConfig(false, rhi::StaticCullMode::GpuCompute, 5u, "cap-set-gpu");
+        executeConfig(false, render::StaticCullMode::GpuCompute, 5u, "cap-set-gpu");
     REQUIRE(capCpu.fullView.indirect.has_value());
     REQUIRE(capGpu.fullView.indirect.has_value());
     CHECK(capCpu.fullView.indirect->visible == 14u);
@@ -3977,11 +3977,11 @@ TEST_CASE(
 
     if (supportsHeap) {
         const ParityRun heapCpu =
-            executeConfig(true, rhi::StaticCullMode::CpuFrustum, UINT32_MAX, "heap-cpu");
+            executeConfig(true, render::StaticCullMode::CpuFrustum, UINT32_MAX, "heap-cpu");
         const ParityRun heapGpu =
-            executeConfig(true, rhi::StaticCullMode::GpuCompute, UINT32_MAX, "heap-gpu");
-        checkRunBasics(heapCpu, rhi::StaticCullMode::CpuFrustum);
-        checkRunBasics(heapGpu, rhi::StaticCullMode::GpuCompute);
+            executeConfig(true, render::StaticCullMode::GpuCompute, UINT32_MAX, "heap-gpu");
+        checkRunBasics(heapCpu, render::StaticCullMode::CpuFrustum);
+        checkRunBasics(heapGpu, render::StaticCullMode::GpuCompute);
 
         CHECK(heapCpu.fullView.indirect->drawnIds == setGpu.fullView.indirect->drawnIds);
         CHECK(heapCpu.partialView.indirect->drawnIds == setGpu.partialView.indirect->drawnIds);
@@ -4133,22 +4133,22 @@ TEST_CASE(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
     const render::EnvironmentUpload env{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
-    const rhi::TriangleShaders directShaders{
+    const runtime::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
-    const rhi::StaticIndirectShaders indirectShaders{
+    const runtime::StaticIndirectShaders indirectShaders{
         {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
         shader("static_indirect.comp.spv"),
         UINT32_MAX};
-    const rhi::ShadowMapConfig shadowCfg{
+    const runtime::ShadowMapConfig shadowCfg{
         shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
-    const rhi::DeferredLighting lighting{
+    const runtime::DeferredLighting lighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_ibl_shadow.frag.spv"),
         shader("display_sdr.frag.spv"),
         0.F,
         true,
         shadowCfg};
-    const rhi::OverlayShaders overlayShaders{
+    const render::OverlayShaders overlayShaders{
         shader("overlay.vert.spv"), shader("overlay.frag.spv")};
 
     render::OverlayFontAtlas fontAtlas{};
@@ -4202,7 +4202,7 @@ TEST_CASE(
         list.commands.push_back(cmd);
     };
 
-    const auto pixelAt = [](const rhi::FrameScreenshot& frame, std::uint32_t x, std::uint32_t y) {
+    const auto pixelAt = [](const render::FrameScreenshot& frame, std::uint32_t x, std::uint32_t y) {
         const std::size_t idx = (static_cast<std::size_t>(y) * frame.width + x) * 4u;
         return std::array<int, 3>{
             static_cast<int>(frame.rgba[idx]),
@@ -4211,12 +4211,12 @@ TEST_CASE(
     };
 
     struct OffscreenRun {
-        rhi::FrameScreenshot directBase;
-        rhi::FrameScreenshot offscreenSameSize;
-        rhi::FrameScreenshot multiTexFrame;
-        rhi::FrameScreenshot collapsedFrame;
-        rhi::FrameScreenshot restoredFrame;
-        rhi::FrameScreenshot f11Direct;
+        render::FrameScreenshot directBase;
+        render::FrameScreenshot offscreenSameSize;
+        render::FrameScreenshot multiTexFrame;
+        render::FrameScreenshot collapsedFrame;
+        render::FrameScreenshot restoredFrame;
+        render::FrameScreenshot f11Direct;
     };
 
     const auto runPath = [&](bool heapMode, const std::string& runId) -> OffscreenRun {
@@ -4252,7 +4252,7 @@ TEST_CASE(
         REQUIRE((*session)->replaceEnvironment(env, false));
         REQUIRE((*session)->uploadOverlayFont(fontAtlas));
 
-        const auto presentCap = [&](rhi::FrameScreenshot& dst,
+        const auto presentCap = [&](render::FrameScreenshot& dst,
                                     const render::OverlayDrawList* overlay = nullptr) {
             auto st = (*session)->presentFrame(&dst, overlay);
             INFO((st ? "" : st.error().message));
@@ -4439,7 +4439,7 @@ TEST_CASE(
         auto modern = runtime::detail::RuntimeRenderer::open(config, config.query, **diagnostics);
         REQUIRE(modern);
         for (int frame = 0; frame < 4; ++frame) {
-            rhi::FrameScreenshot image;
+            render::FrameScreenshot image;
             runtime::detail::FrameParams params;
             params.width = 128;
             params.height = 80;
@@ -4510,28 +4510,28 @@ TEST_CASE(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
     const render::EnvironmentUpload env{
         directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
-    const rhi::TriangleShaders directShaders{
+    const runtime::TriangleShaders directShaders{
         shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
-    const rhi::StaticIndirectShaders indirectShaders{
+    const runtime::StaticIndirectShaders indirectShaders{
         {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
         shader("static_indirect.comp.spv"),
         UINT32_MAX};
-    const rhi::ShadowMapConfig shadowCfg{
+    const runtime::ShadowMapConfig shadowCfg{
         shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
-    const rhi::DeferredLighting lighting{
+    const runtime::DeferredLighting lighting{
         shader("fullscreen.vert.spv"),
         shader("deferred_ibl_shadow.frag.spv"),
         shader("display_sdr.frag.spv"),
         0.F,
         true,
         shadowCfg};
-    const rhi::OverlayShaders overlayShaders{
+    const render::OverlayShaders overlayShaders{
         shader("overlay.vert.spv"), shader("overlay.frag.spv")};
 
     struct SwitchRun {
-        rhi::FrameScreenshot sortedFrame;
-        rhi::FrameScreenshot oitFrame;
-        rhi::FrameScreenshot sortedAfterCycles;
+        render::FrameScreenshot sortedFrame;
+        render::FrameScreenshot oitFrame;
+        render::FrameScreenshot sortedAfterCycles;
     };
 
     const auto makeConfig = [&](bool heapMode, const std::string& runId) {
@@ -4601,7 +4601,7 @@ TEST_CASE(
         REQUIRE((*session)->setSceneOutputMode(render::SceneOutputMode::EditorViewport));
         REQUIRE((*session)->configureViewport(render::ViewportRequest{160u, 120u}));
 
-        const auto presentCap = [&](rhi::FrameScreenshot& dst) {
+        const auto presentCap = [&](render::FrameScreenshot& dst) {
             auto st = (*session)->presentFrame(&dst);
             INFO((st ? "" : st.error().message));
             REQUIRE(st.has_value());

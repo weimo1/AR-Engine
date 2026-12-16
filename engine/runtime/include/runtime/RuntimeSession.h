@@ -16,10 +16,11 @@
 #include "render/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
 #include "render/EnvironmentUpload.h"
+#include "render/FrameOutput.h"
 #include "render/FrameTimings.h"
 #include "render/OverlayTypes.h"
-#include "rhi/FrameOutput.h"
-#include "rhi/PresentationSpec.h"
+#include "render/PresentationSpec.h"
+#include "render/StaticSceneDraw.h"
 #include "rhi/Query.h"
 #include "runtime/EnvironmentTypes.h"
 #include "runtime/FrameTypes.h"
@@ -64,7 +65,7 @@ public:
     // A paused call waits briefly for window events and does not count as a presented frame.
     // Set pollEvents=false when the caller already pumped events via pollFrameInput() this frame.
     [[nodiscard]] std::expected<FrameStatus, core::Error> presentFrame(
-        rhi::FrameScreenshot* screenshot = nullptr,
+        render::FrameScreenshot* screenshot = nullptr,
         const render::OverlayDrawList* overlay = nullptr,
         bool pollEvents = true);
 
@@ -92,8 +93,8 @@ public:
     [[nodiscard]] std::expected<void, core::Error>
     setTransparencyMode(render::TransparencyMode mode);
     [[nodiscard]] render::TransparencyMode activeTransparencyMode() const noexcept;
-    [[nodiscard]] std::expected<void, core::Error> setDebugView(rhi::DebugViewMode mode);
-    [[nodiscard]] rhi::DebugViewMode activeDebugView() const noexcept;
+    [[nodiscard]] std::expected<void, core::Error> setDebugView(render::DebugViewMode mode);
+    [[nodiscard]] render::DebugViewMode activeDebugView() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
     applyObservationSettings(const ObservationSettings& settings);
     [[nodiscard]] std::expected<ObservationSettings, core::Error>

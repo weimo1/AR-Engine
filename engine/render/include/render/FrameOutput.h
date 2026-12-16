@@ -1,15 +1,22 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <string>
 #include <vector>
 
-#include "rhi/PresentationSpec.h"
-#include "rhi/Types.h"
+namespace ar::render {
 
-namespace ar::rhi {
+struct RawProbeCapture {
+    std::uint32_t sampleStrideBytes = 0;
+    std::array<std::uint32_t, 6> attachmentByteOffsets{};
+    std::vector<std::array<std::uint32_t, 2>> pixels;
+    std::vector<std::byte> bytes;
+    bool includesHdr = false;
+    std::uint32_t extentWidth = 0u;
+    std::uint32_t extentHeight = 0u;
+};
 
 struct GBufferProbe {
     std::array<std::uint32_t, 2> pixel{};
@@ -39,14 +46,4 @@ struct FrameScreenshot {
 
 enum class PresentStatus { Presented, Retry };
 
-struct Win32Presentation {
-    // Borrowed HWND. Keep the window alive through close, or until process exit if
-    // close reports a retained Presentation.
-    void* windowHandle = nullptr;
-    std::vector<std::string> instanceExtensions;
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    PresentMode presentMode = PresentMode::Fifo;
-};
-
-} // namespace ar::rhi
+} // namespace ar::render

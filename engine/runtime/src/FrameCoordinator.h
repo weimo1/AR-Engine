@@ -16,14 +16,14 @@ struct FrameSettings {
     float exposureEV = 0;
     render::PostProcessSettings postProcess{};
     render::TransparencyMode transparencyMode = render::TransparencyMode::SortedAlpha;
-    rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
+    render::DebugViewMode debugView = render::DebugViewMode::Final;
     render::SceneOutputMode outputMode = render::SceneOutputMode::Direct;
 };
 class FrameCoordinator {
 public:
     FrameCoordinator();
     ~FrameCoordinator();
-    std::expected<void, core::Error> openWindow(const RuntimeConfig&, rhi::QueryConfig&);
+    std::expected<void, core::Error> openWindow(const RuntimeConfig&, QueryConfig&);
     void closeWindow(const std::vector<core::ResidualResource>&) noexcept;
     [[nodiscard]] bool hasWindow() const noexcept {
         return m_window != nullptr;
@@ -33,7 +33,7 @@ public:
         SceneCoordinator&,
         AssetCoordinator&,
         const std::function<void()>& beforeFrame,
-        rhi::FrameScreenshot*,
+        render::FrameScreenshot*,
         const render::OverlayDrawList*,
         bool pollEvents);
     std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
@@ -62,7 +62,7 @@ public:
     void acceptTransparencyMode(render::TransparencyMode mode) noexcept {
         m_settings.transparencyMode = mode;
     }
-    void acceptDebugView(rhi::DebugViewMode mode) noexcept {
+    void acceptDebugView(render::DebugViewMode mode) noexcept {
         m_settings.debugView = mode;
     }
     void acceptOutputMode(render::SceneOutputMode mode) noexcept {

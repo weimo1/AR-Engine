@@ -7,7 +7,7 @@
 #include "render/ScenePasses.h"
 #include "render/MipChainPass.h"
 #include "render/ViewPreparation.h"
-#include "rhi/StaticSceneDraw.h"
+#include "render/StaticSceneDraw.h"
 
 TEST_CASE(
     "Scene culling uses Vulkan clip volume and preserves source instance indices",
@@ -121,7 +121,7 @@ TEST_CASE(
     ar::gpu::MaterialGpu singleMat{};
     singleMat.flagsAndMeta.x = 0u;
     ar::gpu::MaterialGpu doubleMat{};
-    doubleMat.flagsAndMeta.x = ar::rhi::kMaterialFlagDoubleSided;
+    doubleMat.flagsAndMeta.x = ar::render::kMaterialFlagDoubleSided;
     const std::array materials{singleMat, doubleMat};
 
     auto makeInst = [](float z, float sx, std::uint32_t matIdx) {

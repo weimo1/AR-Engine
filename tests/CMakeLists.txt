@@ -348,9 +348,6 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_rhi_command_context.cpp
     public_headers/header_rhi_swapchain.cpp
     public_headers/header_rhi_gpu_timings.cpp
-    public_headers/header_rhi_overlay.cpp
-    public_headers/header_rhi_presentation_spec.cpp
-    public_headers/header_rhi_frame_output.cpp
     public_headers/header_rhi_query.cpp
     public_headers/header_runtime_config.cpp
     public_headers/header_runtime_environment_types.cpp
@@ -359,8 +356,11 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_runtime_frame_types.cpp
     public_headers/header_runtime_presentation_types.cpp
     public_headers/header_render_frame_profile.cpp
+    public_headers/header_render_frame_output.cpp
     public_headers/header_render_frame_timings.cpp
     public_headers/header_render_overlay_types.cpp
+    public_headers/header_render_presentation_spec.cpp
+    public_headers/header_render_static_scene_draw.cpp
     public_headers/header_render_environment_settings.cpp
     public_headers/header_render_shared_sampler_slots.cpp
     public_headers/header_render_graph_types.cpp

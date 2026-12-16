@@ -277,7 +277,7 @@ std::optional<HarnessOptions> parseHarnessOptions(
     return options;
 }
 
-bool writeGBufferProbes(const fs::path& path, const ar::rhi::FrameScreenshot& frame) {
+bool writeGBufferProbes(const fs::path& path, const ar::render::FrameScreenshot& frame) {
     constexpr std::array names{"overlap", "far-only", "background"};
     if (frame.gbuffer.size() != names.size()) {
         return false;
@@ -336,7 +336,7 @@ bool writeGBufferProbes(const fs::path& path, const ar::rhi::FrameScreenshot& fr
     return out.good();
 }
 
-bool writeScreenshot(const fs::path& path, const ar::rhi::FrameScreenshot& image) {
+bool writeScreenshot(const fs::path& path, const ar::render::FrameScreenshot& image) {
     std::ofstream stream(path, std::ios::binary);
     if (!stream) {
         return false;
@@ -483,7 +483,7 @@ int wmain(int argc, wchar_t** argv) {
             if (!fullscreen || !direct || !display) {
                 return 1;
             }
-            std::optional<ar::rhi::ShadowMapConfig> shadowConfig;
+            std::optional<ar::runtime::ShadowMapConfig> shadowConfig;
             if (options->shadows) {
                 auto shadowDirect = readShader(shaderDir / "shadow_direct.vert.spv");
                 if (!shadowDirect) {
@@ -498,13 +498,13 @@ int wmain(int argc, wchar_t** argv) {
                     shadowIndirectWords = std::move(*shadowIndirect);
                 }
                 shadowConfig.emplace(
-                    ar::rhi::ShadowMapConfig{
+                    ar::runtime::ShadowMapConfig{
                         std::move(*shadowDirect),
                         std::move(shadowIndirectWords),
                         options->shadowResolution.value_or(2048u)});
             }
             config.query.deferredLighting.emplace(
-                ar::rhi::DeferredLighting{
+                ar::runtime::DeferredLighting{
                     std::move(*fullscreen),
                     std::move(*direct),
                     std::move(*display),
@@ -520,7 +520,7 @@ int wmain(int argc, wchar_t** argv) {
                 return 1;
             }
             config.query.staticIndirect.emplace(
-                ar::rhi::StaticIndirectShaders{
+                ar::runtime::StaticIndirectShaders{
                     {std::move(*indirectVertex), std::move(*indirectFragment)},
                     std::move(*compute),
                     options->indirectCapacity.value_or(UINT32_MAX)});
@@ -542,7 +542,7 @@ int wmain(int argc, wchar_t** argv) {
             for (const auto& position : scene.vertices) {
                 positions.insert(positions.end(), position.begin(), position.end());
             }
-            config.query.gpuDriven = ar::rhi::GpuDrivenInput{
+            config.query.gpuDriven = ar::runtime::GpuDrivenInput{
                 {planes.begin(), planes.end()},
                 {records.begin(), records.end()},
                 std::move(*compute),
@@ -552,7 +552,7 @@ int wmain(int argc, wchar_t** argv) {
             return 1;
         }
         config.query.triangleShaders =
-            ar::rhi::TriangleShaders{std::move(*vertex), std::move(*fragment)};
+            ar::runtime::TriangleShaders{std::move(*vertex), std::move(*fragment)};
     }
     config.window.emplace();
     config.window->title = "AR Engine Sample Harness";
@@ -589,7 +589,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     unsigned long long presented = 0;
-    ar::rhi::FrameScreenshot screenshot;
+    ar::render::FrameScreenshot screenshot;
     while (!options->frames || presented < *options->frames) {
         const bool capture =
             options->sceneCandidate ||

@@ -26,23 +26,23 @@ TEST_CASE(
     "layout",
     "[render-presentation-spec]") {
     const auto spec = ar::render::buildDeferredPresentationSpec(1.5F);
-    CHECK(spec.depthFormat == ar::rhi::AttachmentFormat::D32Sfloat);
+    CHECK(spec.depthFormat == ar::render::AttachmentFormat::D32Sfloat);
     CHECK(spec.depthClear == 0.F);
     CHECK(spec.depthReverseZ);
     CHECK(
         spec.gbufferFormats == std::array{
-                                   ar::rhi::AttachmentFormat::Rgba8Unorm,
-                                   ar::rhi::AttachmentFormat::Rgba16Sfloat,
-                                   ar::rhi::AttachmentFormat::Rg8Unorm,
-                                   ar::rhi::AttachmentFormat::Rgba16Sfloat});
-    CHECK(spec.hdrFormat == ar::rhi::AttachmentFormat::Rgba16Sfloat);
+                                   ar::render::AttachmentFormat::Rgba8Unorm,
+                                   ar::render::AttachmentFormat::Rgba16Sfloat,
+                                   ar::render::AttachmentFormat::Rg8Unorm,
+                                   ar::render::AttachmentFormat::Rgba16Sfloat});
+    CHECK(spec.hdrFormat == ar::render::AttachmentFormat::Rgba16Sfloat);
     CHECK(spec.displayExposureEV == Catch::Approx(1.5F));
     REQUIRE(spec.buildDisplayPush != nullptr);
 
     // Swapchain UNORM -> encodeSrgb = 1; Swapchain SRGB -> encodeSrgb = 0; carries viewMode & clip.
     const auto unormPush = spec.buildDisplayPush(
-        ar::rhi::DisplayPushParams{
-            spec.displayExposureEV, false, ar::rhi::DebugViewMode::Final, 0.1F, 50.F});
+        ar::render::DisplayPushParams{
+            spec.displayExposureEV, false, ar::render::DebugViewMode::Final, 0.1F, 50.F});
     REQUIRE(unormPush.size == 20u);
     float exposure = 0.F;
     std::uint32_t encodeSrgb = 0u;
@@ -61,7 +61,7 @@ TEST_CASE(
     CHECK(camFar == Catch::Approx(50.F));
 
     const auto srgbPush = spec.buildDisplayPush(
-        ar::rhi::DisplayPushParams{-2.25F, true, ar::rhi::DebugViewMode::MainDepth, 0.25F, 120.F});
+        ar::render::DisplayPushParams{-2.25F, true, ar::render::DebugViewMode::MainDepth, 0.25F, 120.F});
     REQUIRE(srgbPush.size == 20u);
     std::memcpy(&exposure, srgbPush.bytes.data(), sizeof(exposure));
     std::memcpy(&encodeSrgb, srgbPush.bytes.data() + 4, sizeof(encodeSrgb));
@@ -102,7 +102,7 @@ TEST_CASE("halfToFloat decodes IEEE-754 binary16 values accurately", "[render-pr
 TEST_CASE(
     "decodeGBufferProbes decodes attachments and reconstructs Reverse-Z view position",
     "[render-presentation-spec]") {
-    ar::rhi::RawProbeCapture raw;
+    ar::render::RawProbeCapture raw;
     raw.sampleStrideBytes = 40u;
     raw.attachmentByteOffsets = {0u, 8u, 16u, 20u, 24u, 32u};
     raw.pixels = {{160u, 68u}, {16u, 9u}};

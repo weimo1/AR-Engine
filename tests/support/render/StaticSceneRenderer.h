@@ -4,11 +4,11 @@
 
 #include "core/Error.h"
 #include "render/StaticRenderInput.h"
-#include "rhi/StaticSceneDraw.h"
+#include "render/StaticSceneDraw.h"
 
 namespace ar::render {
 
-[[nodiscard]] std::expected<rhi::FrameView, core::Error>
+[[nodiscard]] std::expected<FrameView, core::Error>
 buildFrameView(const StaticCamera& camera, bool enableGBuffer);
 
 } // namespace ar::render

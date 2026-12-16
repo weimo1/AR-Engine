@@ -41,12 +41,12 @@ std::array<float, 16> makeModel(
     };
 }
 
-ar::rhi::CpuCullInstance makeBoxInstance(
+ar::render::CpuCullInstance makeBoxInstance(
     std::uint32_t index,
     const std::array<float, 16>& model,
     std::array<float, 3> bmin = {-0.5F, -0.5F, -0.5F},
     std::array<float, 3> bmax = {0.5F, 0.5F, 0.5F}) {
-    return ar::rhi::CpuCullInstance{
+    return ar::render::CpuCullInstance{
         model, bmin, bmax, index * 36u, 36u, static_cast<std::int32_t>(index * 24u), index};
 }
 
@@ -89,9 +89,9 @@ TEST_CASE(
     const auto rotatedReachIn = makeBoxInstance(
         6u, makeModel(11.65F, 0.F, -5.F, 1.F, 1.F, 1.F, std::numbers::pi_v<float> * 0.25F));
 
-    const std::vector<rhi::CpuCullInstance> instances{
+    const std::vector<render::CpuCullInstance> instances{
         inside, behind, beyondFar, outsideRight, grazingRight, scaledReachIn, rotatedReachIn};
-    std::vector<rhi::IndexedIndirectDrawCommand> commands(instances.size());
+    std::vector<render::IndexedIndirectDrawCommand> commands(instances.size());
 
     const auto full =
         render::cullStaticSceneCpu(instances, view->clipFromWorld, inverseAspect, commands);
@@ -118,7 +118,7 @@ TEST_CASE(
     CHECK(commands[0].firstInstance == 0u);
 
     // Capacity overflow: visibleCount stays exact (4) while drawCount clamps to buffer size (2).
-    std::array<rhi::IndexedIndirectDrawCommand, 2> smallOut{};
+    std::array<render::IndexedIndirectDrawCommand, 2> smallOut{};
     const auto clamped =
         render::cullStaticSceneCpu(instances, view->clipFromWorld, inverseAspect, smallOut);
     CHECK(clamped.visibleCount == 4u);
@@ -127,7 +127,7 @@ TEST_CASE(
     CHECK(smallOut[1].firstInstance == 4u);
 
     // Zero visible: all instances behind camera or outside frustum.
-    const std::vector<rhi::CpuCullInstance> allCulled{behind, beyondFar, outsideRight};
+    const std::vector<render::CpuCullInstance> allCulled{behind, beyondFar, outsideRight};
     const auto empty =
         render::cullStaticSceneCpu(allCulled, view->clipFromWorld, inverseAspect, commands);
     CHECK(empty.visibleCount == 0u);

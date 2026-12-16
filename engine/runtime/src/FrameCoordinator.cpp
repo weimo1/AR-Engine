@@ -16,7 +16,7 @@ core::Error makeError(core::ErrorCategory category, core::ErrorStage stage, std:
 FrameCoordinator::FrameCoordinator() = default;
 FrameCoordinator::~FrameCoordinator() = default;
 std::expected<void, core::Error>
-FrameCoordinator::openWindow(const RuntimeConfig& config, rhi::QueryConfig& query) {
+FrameCoordinator::openWindow(const RuntimeConfig& config, QueryConfig& query) {
     if (!config.window) {
         return {};
     }
@@ -42,7 +42,7 @@ FrameCoordinator::openWindow(const RuntimeConfig& config, rhi::QueryConfig& quer
             core::ErrorStage::Capability,
             "window has no drawable framebuffer"));
     }
-    query.presentation = rhi::Win32Presentation{
+    query.presentation = Win32Presentation{
         m_window->nativeWin32Handle(),
         std::move(extensions),
         static_cast<std::uint32_t>(size.width),
@@ -66,7 +66,7 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
     SceneCoordinator& scenes,
     AssetCoordinator& assets,
     const std::function<void()>& beforeFrame,
-    rhi::FrameScreenshot* screenshot,
+    render::FrameScreenshot* screenshot,
     const render::OverlayDrawList* overlay,
     bool pollEvents) {
     if (!m_window) {
@@ -129,7 +129,7 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
         }
         return std::unexpected(presented.error());
     }
-    if (*presented == rhi::PresentStatus::Retry) {
+    if (*presented == render::PresentStatus::Retry) {
         window.waitEvents(kWindowEventWaitSeconds);
         return window.shouldClose() ? FrameStatus::Closed : FrameStatus::Paused;
     }

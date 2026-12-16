@@ -1,13 +1,14 @@
 #pragma once
 
 #include "render/EnvironmentUpload.h"
+#include "render/FrameOutput.h"
 #include "render/FrameProfile.h"
 #include "render/FrameTimings.h"
 #include "render/OverlayTypes.h"
+#include "render/PresentationSpec.h"
+#include "render/StaticSceneDraw.h"
+#include "render/View.h"
 #include "rhi/Capabilities.h"
-#include "rhi/FrameOutput.h"
-#include "rhi/PresentationSpec.h"
-#include "rhi/StaticSceneDraw.h"
 #include "rhi/Types.h"
 
 namespace ar::runtime {
@@ -15,8 +16,11 @@ namespace ar::runtime {
 // not copied DTOs or a separate ABI; resource ownership stays in the existing renderer.
 using render::computeViewportRenderExtent;
 using render::CpuFrameTimings;
+using render::DebugViewMode;
 using render::FrameProfile;
+using render::FrameScreenshot;
 using render::GpuFrameTimings;
+using render::kDebugViewModeCount;
 using render::kFontOverlayTextureId;
 using render::OverlayDrawCommand;
 using render::OverlayDrawList;
@@ -28,16 +32,13 @@ using render::packOverlayTextureId;
 using render::PassSample;
 using render::SceneOutputMode;
 using render::SkySettings;
+using render::StaticCullMode;
 using render::unpackOverlayTextureId;
 using render::ViewportRect;
 using render::ViewportRequest;
 using render::ViewportSnapshot;
-using rhi::DebugViewMode;
 using rhi::DescriptorHeapStatus;
-using rhi::FrameScreenshot;
 using rhi::kApiVersion1_4;
-using rhi::kDebugViewModeCount;
 using rhi::makeApiVersion;
 using rhi::PresentMode;
-using rhi::StaticCullMode;
 } // namespace ar::runtime

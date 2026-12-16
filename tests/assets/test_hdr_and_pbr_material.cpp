@@ -355,8 +355,8 @@ TEST_CASE(
         CHECK(gpuMat.uvScaleOffset == std::array{2.F, 3.F, 0.25F, 0.5F});
         CHECK(
             gpuMat.flags ==
-            (ar::rhi::kMaterialFlagHasNormalMap | ar::rhi::kMaterialFlagHasEmissiveMap |
-             ar::rhi::kMaterialFlagHasOcclusionMap | ar::rhi::kMaterialFlagDoubleSided));
+            (ar::render::kMaterialFlagHasNormalMap | ar::render::kMaterialFlagHasEmissiveMap |
+             ar::render::kMaterialFlagHasOcclusionMap | ar::render::kMaterialFlagDoubleSided));
         CHECK(gpuMat.reserved == std::array{0u, 0u, 0u, 0u});
     }
 

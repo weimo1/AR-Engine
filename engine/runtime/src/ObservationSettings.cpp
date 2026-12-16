@@ -136,52 +136,52 @@ atomicWriteFile(const fs::path& destination, const std::string& bytes) {
 
 } // namespace
 
-std::string_view debugViewModeName(rhi::DebugViewMode mode) noexcept {
+std::string_view debugViewModeName(render::DebugViewMode mode) noexcept {
     switch (mode) {
-    case rhi::DebugViewMode::Final:
+    case render::DebugViewMode::Final:
         return "final";
-    case rhi::DebugViewMode::BaseColor:
+    case render::DebugViewMode::BaseColor:
         return "base_color";
-    case rhi::DebugViewMode::ViewNormal:
+    case render::DebugViewMode::ViewNormal:
         return "view_normal";
-    case rhi::DebugViewMode::MetallicRoughness:
+    case render::DebugViewMode::MetallicRoughness:
         return "metallic_roughness";
-    case rhi::DebugViewMode::MainDepth:
+    case render::DebugViewMode::MainDepth:
         return "main_depth";
-    case rhi::DebugViewMode::ShadowDepth:
+    case render::DebugViewMode::ShadowDepth:
         return "shadow_depth";
-    case rhi::DebugViewMode::Emissive:
+    case render::DebugViewMode::Emissive:
         return "emissive";
-    case rhi::DebugViewMode::AmbientOcclusion:
+    case render::DebugViewMode::AmbientOcclusion:
         return "ambient_occlusion";
     }
     return "unknown";
 }
 
-std::optional<rhi::DebugViewMode> parseDebugViewMode(std::string_view name) noexcept {
+std::optional<render::DebugViewMode> parseDebugViewMode(std::string_view name) noexcept {
     if (name == "final") {
-        return rhi::DebugViewMode::Final;
+        return render::DebugViewMode::Final;
     }
     if (name == "base_color") {
-        return rhi::DebugViewMode::BaseColor;
+        return render::DebugViewMode::BaseColor;
     }
     if (name == "view_normal") {
-        return rhi::DebugViewMode::ViewNormal;
+        return render::DebugViewMode::ViewNormal;
     }
     if (name == "metallic_roughness") {
-        return rhi::DebugViewMode::MetallicRoughness;
+        return render::DebugViewMode::MetallicRoughness;
     }
     if (name == "main_depth") {
-        return rhi::DebugViewMode::MainDepth;
+        return render::DebugViewMode::MainDepth;
     }
     if (name == "shadow_depth") {
-        return rhi::DebugViewMode::ShadowDepth;
+        return render::DebugViewMode::ShadowDepth;
     }
     if (name == "emissive") {
-        return rhi::DebugViewMode::Emissive;
+        return render::DebugViewMode::Emissive;
     }
     if (name == "ambient_occlusion") {
-        return rhi::DebugViewMode::AmbientOcclusion;
+        return render::DebugViewMode::AmbientOcclusion;
     }
     return std::nullopt;
 }
@@ -240,7 +240,7 @@ std::expected<void, core::Error> validateObservationSettings(const ObservationSe
         !validLight) {
         return validLight;
     }
-    if (static_cast<std::uint32_t>(settings.viewMode) >= rhi::kDebugViewModeCount) {
+    if (static_cast<std::uint32_t>(settings.viewMode) >= render::kDebugViewModeCount) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidArguments,
             core::ErrorStage::Validation,

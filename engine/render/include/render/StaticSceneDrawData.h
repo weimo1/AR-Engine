@@ -10,7 +10,7 @@
 
 #include "core/Error.h"
 #include "render/StaticRenderInput.h"
-#include "rhi/StaticSceneDraw.h"
+#include "render/StaticSceneDraw.h"
 
 namespace ar::render {
 

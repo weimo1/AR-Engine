@@ -1,13 +1,12 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
 
-#include <cstddef>
-
-namespace ar::rhi {
+namespace ar::render {
 
 inline constexpr std::uint32_t kMaterialFlagHasNormalMap = 1u << 0;
 inline constexpr std::uint32_t kMaterialFlagHasEmissiveMap = 1u << 1;
@@ -140,15 +139,15 @@ struct IndexedIndirectDrawCommand {
     std::uint32_t firstInstance;
 };
 
-struct CpuCullResult {
+struct StaticCpuCullResult {
     std::uint32_t visibleCount = 0;
     std::uint32_t drawCount = 0;
 };
 
-using CpuFrustumCullFn = CpuCullResult (*)(
+using CpuFrustumCullFn = StaticCpuCullResult (*)(
     std::span<const CpuCullInstance> instances,
     const std::array<float, 16>& clipFromWorld,
     float inverseAspect,
     std::span<IndexedIndirectDrawCommand> outCommands) noexcept;
 
-} // namespace ar::rhi
+} // namespace ar::render

@@ -12,8 +12,8 @@
 #include "render/RenderPipeline.h"
 #include "render/RenderWorld.h"
 #include "render/Renderer.h"
+#include "render/StaticSceneDraw.h"
 #include "render/View.h"
-#include "rhi/StaticSceneDraw.h"
 
 namespace ar::rhi {
 class Device;
@@ -72,7 +72,7 @@ struct ViewDrawListSources {
 // Inputs describing one scene view's render preparation (no window, swapchain, or runtime handles).
 struct ViewWorkInput {
     CameraData camera{};
-    rhi::DirectionalLightingState lighting{};
+    DirectionalLightingState lighting{};
     SkyViewInput sky{};
     TransparencyMode transparencyMode = TransparencyMode::SortedAlpha;
     bool useGpuCull = true;
@@ -96,7 +96,7 @@ struct ViewWork {
     bool enableSkybox = false;
     std::uint32_t indirectCapacity = 0u;
     std::uint32_t shadowResolution = 2048u;
-    rhi::DirectionalLightingState lighting{};
+    DirectionalLightingState lighting{};
     SkyViewInput sky{};
 };
 

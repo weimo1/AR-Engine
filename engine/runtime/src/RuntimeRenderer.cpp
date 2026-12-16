@@ -74,24 +74,9 @@ bool isSrgbFormat(rhi::Format format) noexcept {
 }
 
 std::expected<render::DebugViewMode, core::Error>
-toRenderDebugView(rhi::DebugViewMode mode) noexcept {
-    switch (mode) {
-    case rhi::DebugViewMode::Final:
-        return render::DebugViewMode::Final;
-    case rhi::DebugViewMode::BaseColor:
-        return render::DebugViewMode::BaseColor;
-    case rhi::DebugViewMode::ViewNormal:
-        return render::DebugViewMode::ViewNormal;
-    case rhi::DebugViewMode::MetallicRoughness:
-        return render::DebugViewMode::MetallicRoughness;
-    case rhi::DebugViewMode::MainDepth:
-        return render::DebugViewMode::MainDepth;
-    case rhi::DebugViewMode::ShadowDepth:
-        return render::DebugViewMode::ShadowDepth;
-    case rhi::DebugViewMode::Emissive:
-        return render::DebugViewMode::Emissive;
-    case rhi::DebugViewMode::AmbientOcclusion:
-        return render::DebugViewMode::AmbientOcclusion;
+toRenderDebugView(render::DebugViewMode mode) noexcept {
+    if (static_cast<std::uint32_t>(mode) < render::kDebugViewModeCount) {
+        return mode;
     }
     return std::unexpected(makeError(
         core::ErrorCategory::InvalidArguments,
@@ -140,7 +125,7 @@ std::filesystem::path resolveShaderDirectory(const std::filesystem::path& config
 }
 
 rhi::CapabilityReport
-buildCapabilityReport(const rhi::DeviceCaps& caps, const rhi::QueryConfig& query) {
+buildCapabilityReport(const rhi::DeviceCaps& caps, const QueryConfig& query) {
     rhi::CapabilityReport report{};
     const std::uint32_t loaderApi = caps.loaderApiVersion;
     const std::uint32_t requestedApi =
@@ -184,7 +169,7 @@ buildCapabilityReport(const rhi::DeviceCaps& caps, const rhi::QueryConfig& query
 
 struct RuntimeRenderer::Impl {
     core::DiagnosticSession* diagnostics = nullptr;
-    rhi::QueryConfig query{};
+    QueryConfig query{};
     rhi::CapabilityReport report{};
     std::unique_ptr<rhi::Device> device;
     std::unique_ptr<rhi::Swapchain> swapchain;
@@ -196,13 +181,13 @@ struct RuntimeRenderer::Impl {
 
     std::shared_ptr<render::RenderWorld> world;
 
-    rhi::AttachmentProbeLayout probeLayout = render::defaultGBufferProbeLayout();
+    render::AttachmentProbeLayout probeLayout = render::defaultGBufferProbeLayout();
     std::uint64_t staticSceneUploads = 0u;
     render::WorldUploadStats lastWorldUpdate{};
 
     bool shadowsEnabled = false;
     std::uint32_t shadowResolution = 2048u;
-    rhi::StaticCullMode cullMode = rhi::StaticCullMode::GpuCompute;
+    render::StaticCullMode cullMode = render::StaticCullMode::GpuCompute;
     std::uint32_t indirectCapacity = UINT32_MAX;
     bool readIndirectCounts = false;
     bool screenshotEnabled = false;
@@ -234,7 +219,7 @@ struct RuntimeRenderer::Impl {
 
     // Stage 1 helper: validate overlay/surface, negotiate swapchain resize, and build initial
     // camera parameters. Returns std::nullopt to continue, or PresentStatus::Retry when paused.
-    [[nodiscard]] std::expected<std::optional<rhi::PresentStatus>, core::Error>
+    [[nodiscard]] std::expected<std::optional<render::PresentStatus>, core::Error>
     validateSurface(const FrameParams& params, FrameWorkState& work) {
         work.editorMode = (params.outputMode == render::SceneOutputMode::EditorViewport);
         const bool hasScene = (world != nullptr && world->hasScene() && params.camera.has_value());
@@ -258,7 +243,7 @@ struct RuntimeRenderer::Impl {
             swapchainSuboptimal = false;
             if (*resized == rhi::SwapchainStatus::Minimized ||
                 *resized == rhi::SwapchainStatus::OutOfDate) {
-                return std::optional<rhi::PresentStatus>{rhi::PresentStatus::Retry};
+                return std::optional<render::PresentStatus>{render::PresentStatus::Retry};
             }
             if (query.enableGBuffer) {
                 if (auto prepared = renderer->prepareOutput(swapchain->format()); !prepared) {
@@ -275,7 +260,7 @@ struct RuntimeRenderer::Impl {
             }
             work.cameraData = *cam;
         }
-        return std::optional<rhi::PresentStatus>{std::nullopt};
+        return std::optional<render::PresentStatus>{std::nullopt};
     }
 
     [[nodiscard]] render::ViewWorkInput
@@ -287,7 +272,7 @@ struct RuntimeRenderer::Impl {
         input.sky.intensity = params.sky.intensity;
         input.sky.rotationRadians = params.sky.rotationRadians;
         input.transparencyMode = params.transparencyMode;
-        input.useGpuCull = (cullMode == rhi::StaticCullMode::GpuCompute);
+        input.useGpuCull = (cullMode == render::StaticCullMode::GpuCompute);
         input.shadowsPipelineEnabled = shadowsEnabled;
         input.shadowResolution = shadowResolution;
         input.indirectCapacity = indirectCapacity;
@@ -379,7 +364,7 @@ struct RuntimeRenderer::Impl {
         if (!query.enableGBuffer) {
             auto target = graph.importTexture(
                 "ClearOutput", device->images(), acquired.image, rhi::ImageLayout::PresentSrc);
-            const auto clear = rhi::ClearColorValue{rhi::PresentationSpec{}.clearColor};
+            const auto clear = rhi::ClearColorValue{render::PresentationSpec{}.clearColor};
             graph.addRasterPass<int>(
                 "ClearOnly",
                 [&](render::RasterPassBuilder& b, int&) {
@@ -475,7 +460,7 @@ struct RuntimeRenderer::Impl {
 
     // Stage 5 helper: classify present status, record frame CPU telemetry, and decode any
     // requested synchronous screenshot readback.
-    [[nodiscard]] std::expected<rhi::PresentStatus, core::Error> collectPresentedFrame(
+    [[nodiscard]] std::expected<render::PresentStatus, core::Error> collectPresentedFrame(
         const FrameParams& params,
         std::uint32_t slotIdx,
         std::uint64_t frameIndex,
@@ -487,7 +472,7 @@ struct RuntimeRenderer::Impl {
         if (presentStatus == rhi::SwapchainStatus::OutOfDate ||
             presentStatus == rhi::SwapchainStatus::Minimized) {
             frameCapture.discardSubmitted(*device, work.captureTicket);
-            return rhi::PresentStatus::Retry;
+            return render::PresentStatus::Retry;
         }
         if (presentStatus == rhi::SwapchainStatus::Suboptimal) {
             swapchainSuboptimal = true;
@@ -526,7 +511,7 @@ struct RuntimeRenderer::Impl {
                 vis.drawnIds = std::move(decoded->indirect->drawnIds);
             }
         }
-        return rhi::PresentStatus::Presented;
+        return render::PresentStatus::Presented;
     }
 };
 
@@ -536,7 +521,7 @@ RuntimeRenderer::~RuntimeRenderer() {
     static_cast<void>(close());
 }
 
-std::optional<core::Error> validateQueryConfig(const rhi::QueryConfig& config) {
+std::optional<core::Error> validateQueryConfig(const QueryConfig& config) {
     const auto validSpirv = [](const auto& words) {
         return words.size() >= 5u && words.front() == 0x07230203u;
     };
@@ -629,7 +614,7 @@ std::optional<core::Error> validateQueryConfig(const rhi::QueryConfig& config) {
         }
     }
     if (config.presentationSpec && config.presentationSpec->buildDisplayPush) {
-        const auto probe = config.presentationSpec->buildDisplayPush(rhi::DisplayPushParams{});
+        const auto probe = config.presentationSpec->buildDisplayPush(render::DisplayPushParams{});
         if (probe.size > 20u) {
             return makeError(
                 core::ErrorCategory::InvalidArguments,
@@ -650,7 +635,7 @@ std::optional<core::Error> validateQueryConfig(const rhi::QueryConfig& config) {
 
 std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRenderer::open(
     const RuntimeConfig& config,
-    const rhi::QueryConfig& query,
+    const QueryConfig& query,
     core::DiagnosticSession& diagnostics) {
     if (auto invalid = validateQueryConfig(query)) {
         rhi::QueryFailure failure{};
@@ -670,7 +655,7 @@ std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRender
         impl->shadowResolution = query.deferredLighting->shadow->resolution;
     }
     if (!query.enableGBuffer && query.enableStaticScene) {
-        impl->cullMode = rhi::StaticCullMode::CpuFrustum;
+        impl->cullMode = render::StaticCullMode::CpuFrustum;
     }
     if (query.staticIndirect) {
         impl->cullMode = query.staticIndirect->cullMode;
@@ -807,7 +792,7 @@ const rhi::CapabilityReport& RuntimeRenderer::report() const noexcept {
     return m_impl->report;
 }
 
-std::expected<rhi::PresentStatus, core::Error>
+std::expected<render::PresentStatus, core::Error>
 RuntimeRenderer::presentFrame(const FrameParams& params) {
     AR_PROFILE_SCOPE_N("RuntimeRenderer.PresentFrame");
     if (m_impl->closed || !m_impl->device || !m_impl->swapchain || !m_impl->renderer) {
@@ -823,7 +808,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             "RuntimeRenderer swapchain is in an unrecoverable error state"));
     }
     if (params.width == 0u || params.height == 0u) {
-        return rhi::PresentStatus::Retry;
+        return render::PresentStatus::Retry;
     }
 
     const auto cpuStart = std::chrono::steady_clock::now();
@@ -891,10 +876,10 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             m_impl->swapchainUnrecoverable = true;
             return std::unexpected(rebuilt.error());
         }
-        return rhi::PresentStatus::Retry;
+        return render::PresentStatus::Retry;
     }
     if (!acquired->usable()) {
-        return rhi::PresentStatus::Retry;
+        return render::PresentStatus::Retry;
     }
 
     // Stage 4: Post-acquire composition & submission.

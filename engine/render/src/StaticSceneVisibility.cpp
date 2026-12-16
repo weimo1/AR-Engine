@@ -56,8 +56,8 @@ bool isInstanceVisible(
 
 } // namespace
 
-std::vector<rhi::CpuCullInstance> buildCpuCullInstances(const StaticSceneDrawData& scene) {
-    std::vector<rhi::CpuCullInstance> out;
+std::vector<CpuCullInstance> buildCpuCullInstances(const StaticSceneDrawData& scene) {
+    std::vector<CpuCullInstance> out;
     out.reserve(scene.instances.size());
     for (std::size_t i = 0; i < scene.instances.size(); ++i) {
         const auto& instance = scene.instances[i];
@@ -66,7 +66,7 @@ std::vector<rhi::CpuCullInstance> buildCpuCullInstances(const StaticSceneDrawDat
         }
         const auto& mesh = scene.meshes[instance.meshIndex];
         out.push_back(
-            rhi::CpuCullInstance{
+            CpuCullInstance{
                 instance.modelMatrix,
                 mesh.minimum,
                 mesh.maximum,
@@ -78,12 +78,12 @@ std::vector<rhi::CpuCullInstance> buildCpuCullInstances(const StaticSceneDrawDat
     return out;
 }
 
-rhi::CpuCullResult cullStaticSceneCpu(
-    std::span<const rhi::CpuCullInstance> instances,
+StaticCpuCullResult cullStaticSceneCpu(
+    std::span<const CpuCullInstance> instances,
     const std::array<float, 16>& clipFromWorld,
     float inverseAspect,
-    std::span<rhi::IndexedIndirectDrawCommand> outCommands) noexcept {
-    rhi::CpuCullResult result{};
+    std::span<IndexedIndirectDrawCommand> outCommands) noexcept {
+    StaticCpuCullResult result{};
     if (instances.empty() || !std::isfinite(inverseAspect) || inverseAspect <= 0.F) {
         return result;
     }
@@ -100,7 +100,7 @@ rhi::CpuCullResult cullStaticSceneCpu(
         }
         const std::uint32_t slot = result.visibleCount++;
         if (slot < capacity) {
-            outCommands[slot] = rhi::IndexedIndirectDrawCommand{
+            outCommands[slot] = IndexedIndirectDrawCommand{
                 instance.indexCount,
                 1u,
                 instance.firstIndex,

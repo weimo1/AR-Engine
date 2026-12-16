@@ -159,7 +159,7 @@ TEST_CASE(
         const auto cullInstances = ar::render::buildCpuCullInstances(*packedMoved);
         const auto frameView = ar::render::buildFrameView(session.input()->camera, true);
         REQUIRE(frameView.has_value());
-        std::vector<ar::rhi::IndexedIndirectDrawCommand> commands(cullInstances.size());
+        std::vector<ar::render::IndexedIndirectDrawCommand> commands(cullInstances.size());
         const auto cullRes = ar::render::cullStaticSceneCpu(
             cullInstances, frameView->clipFromWorld, 9.F / 16.F, commands);
         // Moved parent (3) and its two children (101, 102) are now far outside the frustum.

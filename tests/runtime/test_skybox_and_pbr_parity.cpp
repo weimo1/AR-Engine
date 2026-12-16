@@ -275,7 +275,7 @@ void writeQuadGltf(
     writeText(path, doc.dump(2));
 }
 
-std::array<int, 3> samplePixelRgb(const rhi::FrameScreenshot& frame, float u, float v) {
+std::array<int, 3> samplePixelRgb(const render::FrameScreenshot& frame, float u, float v) {
     const auto x = static_cast<std::uint32_t>(std::clamp(
         static_cast<int>(u * static_cast<float>(frame.width)),
         0,
@@ -533,17 +533,17 @@ TEST_CASE(
         REQUIRE((*probed)->close().resourcesReleased);
     }
 
-    const rhi::TriangleShaders directShaders{
+    const runtime::TriangleShaders directShaders{
         readShaderWords("gbuffer.vert.spv"), readShaderWords("gbuffer_bindless.frag.spv")};
-    const rhi::StaticIndirectShaders indirectShaders{
+    const runtime::StaticIndirectShaders indirectShaders{
         {readShaderWords("static_indirect.vert.spv"), readShaderWords("static_indirect.frag.spv")},
         readShaderWords("static_indirect.comp.spv"),
         UINT32_MAX};
-    const rhi::ShadowMapConfig shadowCfg{
+    const runtime::ShadowMapConfig shadowCfg{
         readShaderWords("shadow_direct.vert.spv"),
         readShaderWords("shadow_indirect.vert.spv"),
         1024u};
-    const rhi::DeferredLighting deferredLighting{
+    const runtime::DeferredLighting deferredLighting{
         readShaderWords("fullscreen.vert.spv"),
         readShaderWords("deferred_ibl_shadow.frag.spv"),
         readShaderWords("display_sdr.frag.spv"),
@@ -562,16 +562,16 @@ TEST_CASE(
     fastBake.specularSamples = 32u;
 
     struct ParityFrames {
-        rhi::FrameScreenshot pbrAndSky;
-        rhi::FrameScreenshot translatedSky;
-        rhi::FrameScreenshot rotatedSky;
-        rhi::FrameScreenshot skySettingsUpdated;
-        rhi::FrameScreenshot emissiveView;
-        rhi::FrameScreenshot aoView;
-        rhi::FrameScreenshot sharedEditFrame;
-        rhi::FrameScreenshot overrideEditFrame;
-        rhi::FrameScreenshot deltaMoved;
-        rhi::FrameScreenshot syncWorkerFrame;
+        render::FrameScreenshot pbrAndSky;
+        render::FrameScreenshot translatedSky;
+        render::FrameScreenshot rotatedSky;
+        render::FrameScreenshot skySettingsUpdated;
+        render::FrameScreenshot emissiveView;
+        render::FrameScreenshot aoView;
+        render::FrameScreenshot sharedEditFrame;
+        render::FrameScreenshot overrideEditFrame;
+        render::FrameScreenshot deltaMoved;
+        render::FrameScreenshot syncWorkerFrame;
     };
 
     const auto runPath = [&](bool useHeap, const std::string& label) -> ParityFrames {
@@ -619,7 +619,7 @@ TEST_CASE(
             return s.environmentStatus();
         };
 
-        auto captureOne = [](runtime::RuntimeSession& s, rhi::FrameScreenshot& dst) {
+        auto captureOne = [](runtime::RuntimeSession& s, render::FrameScreenshot& dst) {
             const auto st = s.presentFrame(&dst, nullptr, false);
             REQUIRE(st.has_value());
             REQUIRE(*st == runtime::FrameStatus::Presented);
@@ -665,7 +665,7 @@ TEST_CASE(
             CHECK(dirStatus.lastPublishMs >= 0.0);
 
             // Present one warm-up frame + capture frame so timestamps and probes are harvested.
-            rhi::FrameScreenshot warmup{};
+            render::FrameScreenshot warmup{};
             captureOne(session, warmup);
             captureOne(session, out.pbrAndSky);
 
@@ -679,7 +679,7 @@ TEST_CASE(
             writeText(badScenePath, badScene.dump(2));
             auto pumpSceneFrames = [&] {
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-                rhi::FrameScreenshot frame;
+                render::FrameScreenshot frame;
                 while (session.hasPendingStaticScene() &&
                        std::chrono::steady_clock::now() < deadline) {
                     captureOne(session, frame);
@@ -778,7 +778,7 @@ TEST_CASE(
                 render::DirectionalLight offLight = *origLight;
                 offLight.intensity = 0.F;
                 REQUIRE(session.setDirectionalLight(offLight).has_value());
-                rhi::FrameScreenshot aoLowDirectOff{};
+                render::FrameScreenshot aoLowDirectOff{};
                 captureOne(session, aoLowDirectOff);
                 const float hdrLowOff = (*aoLowDirectOff.gbuffer[3].hdrColor)[0];
                 const float hdrLowOn = (*probes[3].hdrColor)[0];
@@ -793,12 +793,12 @@ TEST_CASE(
                 aoFullReq.parameters.occlusionStrength = 0.F; // AO becomes 1.0
                 REQUIRE(session.updateNodeMaterial(aoFullReq).has_value());
 
-                rhi::FrameScreenshot aoHighDirectOff{};
+                render::FrameScreenshot aoHighDirectOff{};
                 captureOne(session, aoHighDirectOff);
                 const float hdrHighOff = (*aoHighDirectOff.gbuffer[3].hdrColor)[0];
 
                 REQUIRE(session.setDirectionalLight(*origLight).has_value());
-                rhi::FrameScreenshot aoHighDirectOn{};
+                render::FrameScreenshot aoHighDirectOn{};
                 captureOne(session, aoHighDirectOn);
                 const float hdrHighOn = (*aoHighDirectOn.gbuffer[3].hdrColor)[0];
                 const float directDeltaHighAo = hdrHighOn - hdrHighOff;
@@ -858,7 +858,7 @@ TEST_CASE(
             }
 
             // 10. 8-channel Debug Views: Emissive & AmbientOcclusion.
-            REQUIRE(session.setDebugView(rhi::DebugViewMode::Emissive).has_value());
+            REQUIRE(session.setDebugView(render::DebugViewMode::Emissive).has_value());
             captureOne(session, out.emissiveView);
             const auto emOnQuad = samplePixelRgb(out.emissiveView, 0.3242F, 0.6500F);
             const auto emOnNonEm = samplePixelRgb(out.emissiveView, 0.5000F, 0.6500F);
@@ -867,14 +867,14 @@ TEST_CASE(
             CHECK(emOnNonEm[1] == 0);
             CHECK(emOnNonEm[2] == 0);
 
-            REQUIRE(session.setDebugView(rhi::DebugViewMode::AmbientOcclusion).has_value());
+            REQUIRE(session.setDebugView(render::DebugViewMode::AmbientOcclusion).has_value());
             captureOne(session, out.aoView);
             const auto aoLowPx = samplePixelRgb(out.aoView, 0.3242F, 0.6500F);
             const auto aoFullPx = samplePixelRgb(out.aoView, 0.5000F, 0.6500F);
             const auto aoBgPx = samplePixelRgb(out.aoView, 0.0500F, 0.0500F);
             CHECK(aoFullPx[0] > aoLowPx[0] + 60);
             CHECK(aoBgPx[0] == 0);
-            REQUIRE(session.setDebugView(rhi::DebugViewMode::Final).has_value());
+            REQUIRE(session.setDebugView(render::DebugViewMode::Final).has_value());
 
             // 11. Runtime material editing: SharedMaterial vs InstanceOverride + multi-field atomic
             //     rejection.
@@ -952,7 +952,7 @@ TEST_CASE(
                 auto parent = session.findSceneNode(500u);
                 REQUIRE(parent);
                 ar::scene::Transform original{parent->position, parent->rotation, parent->scale};
-                rhi::FrameScreenshot before{}, warm{}, movedSlow{}, restored{};
+                render::FrameScreenshot before{}, warm{}, movedSlow{}, restored{};
                 captureOne(session, before);
                 captureOne(session, warm);
                 auto changed = original;
@@ -1011,7 +1011,7 @@ TEST_CASE(
                 REQUIRE(st2.state == runtime::EnvironmentLoadState::Applied);
                 CHECK(st2.activeRequestId == *id2);
                 CHECK(st2.sourceLabel == "sky_warm.hdr");
-                rhi::FrameScreenshot warm3MipFrame{};
+                render::FrameScreenshot warm3MipFrame{};
                 captureOne(session, warm3MipFrame);
                 const std::string warmIdentity = st2.activeIdentity;
 
@@ -1033,7 +1033,7 @@ TEST_CASE(
                 CHECK(liveSecond.activeAssetVersion > liveFirst.activeAssetVersion);
                 CHECK(liveSecond.activeIdentity != liveFirst.activeIdentity);
                 CHECK(liveSecond.activeIdentity == warmIdentity);
-                rhi::FrameScreenshot reloaded;
+                render::FrameScreenshot reloaded;
                 captureOne(session, reloaded);
                 CHECK(reloaded.rgba == warm3MipFrame.rgba);
                 live.hdrPath = fs::absolute(root / "external.HDR");
@@ -1090,7 +1090,7 @@ TEST_CASE(
                 CHECK(rbSt.errorStage == "upload");
                 CHECK(rbSt.activeIdentity == warmIdentity);
                 CHECK(rbSt.activeAssetVersion == activeVersion);
-                rhi::FrameScreenshot afterRollback;
+                render::FrameScreenshot afterRollback;
                 captureOne(session, afterRollback);
                 CHECK(afterRollback.rgba == warm3MipFrame.rgba);
 

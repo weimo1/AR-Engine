@@ -9,10 +9,10 @@
 | 旧位置 | 目标归属 | 边界 |
 |---|---|---|
 | [FrameTimings.h](../../../engine/render/include/render/FrameTimings.h) | render/FrameTelemetryTypes.h | CPU 业务阶段、OIT 等汇总上移；[GpuTimings.h](../../../engine/rhi/include/rhi/GpuTimings.h) 原始时间保留 |
-| [FrameOutput.h](../../../engine/rhi/include/rhi/FrameOutput.h) | render 的捕获输出 | 保留底层读回字节、行距、格式，GBuffer 解码和探针语义上移 |
-| [StaticSceneDraw.h](../../../engine/rhi/include/rhi/StaticSceneDraw.h) | render 的几何、材质、光照类型 | 通用间接命令 ABI 留底层。CPU/GPU 共享布局以 shaders/shared 为准，不复制一份偏移 |
-| [PresentationSpec.h](../../../engine/rhi/include/rhi/PresentationSpec.h) 与 [Query.h](../../../engine/rhi/include/rhi/Query.h) | render::ViewDesc / runtime 启动参数 | 表面、交换链、设备能力留底层。效果开关、天空和调试通道上移 |
-| [Overlay.h](../../../engine/rhi/include/rhi/Overlay.h) | render 叠层描述与 runtime 转出 | 绘制顶点和 UI 纹理逻辑 ID 上移，底层只接普通缓冲与绑定，禁止引入 ImGui |
+| [FrameOutput.h](../../../engine/render/include/render/FrameOutput.h) | render 的捕获输出 | 保留底层读回字节、行距、格式，GBuffer 解码和探针语义上移 |
+| [StaticSceneDraw.h](../../../engine/render/include/render/StaticSceneDraw.h) | render 的几何、材质、光照类型 | 通用间接命令 ABI 留底层。CPU/GPU 共享布局以 shaders/shared 为准，不复制一份偏移 |
+| [PresentationSpec.h](../../../engine/render/include/render/PresentationSpec.h) 与 [Query.h](../../../engine/rhi/include/rhi/Query.h) | render::ViewDesc / runtime 启动参数 | 表面、交换链、设备能力留底层。效果开关、天空和调试通道上移 |
+| [OverlayTypes.h](../../../engine/render/include/render/OverlayTypes.h) | render 叠层描述与 runtime 转出 | 绘制顶点和 UI 纹理逻辑 ID 上移，底层只接普通缓冲与绑定，禁止引入 ImGui |
 
 1. 先查实际依赖。用 `rg 'rhi::(GpuFrameTimings|DirectionalLightingState|DebugViewMode)' engine editor tests` 建消费者表。已有 render 对应类型时合并，禁止同名第三份 DTO。逐项判断哪些源码还被底层使用。
 2. 先让底层方法改收窄化的资源描述，在上层做旧数据转换。再切 render、runtime、editor、测试，最后删除无消费者旧定义。兼容转换放在依赖双方的上层，禁止 rhi 头 include render。仍有外部消费者时保留旧值类型到明确的兼容截止点。

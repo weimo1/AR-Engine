@@ -15,12 +15,12 @@
 #include "render/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
 #include "render/EnvironmentUpload.h"
+#include "render/FrameOutput.h"
 #include "render/FrameTimings.h"
 #include "render/OverlayTypes.h"
-#include "rhi/FrameOutput.h"
-#include "rhi/PresentationSpec.h"
+#include "render/PresentationSpec.h"
+#include "render/StaticSceneDraw.h"
 #include "rhi/Query.h"
-#include "rhi/StaticSceneDraw.h"
 #include "runtime/FrameTypes.h"
 #include "runtime/RuntimeConfig.h"
 
@@ -32,15 +32,15 @@ struct FrameParams {
     std::uint32_t width = 0u;
     std::uint32_t height = 0u;
     std::optional<render::StaticCamera> camera{};
-    rhi::DirectionalLightingState lighting{};
+    render::DirectionalLightingState lighting{};
     float exposureEV = 0.F;
     render::PostProcessSettings postProcess{};
     render::TransparencyMode transparencyMode = render::TransparencyMode::SortedAlpha;
-    rhi::DebugViewMode debugView = rhi::DebugViewMode::Final;
+    render::DebugViewMode debugView = render::DebugViewMode::Final;
     render::SceneOutputMode outputMode = render::SceneOutputMode::Direct;
     render::SkySettings sky{};
     const render::OverlayDrawList* overlay = nullptr;
-    rhi::FrameScreenshot* screenshot = nullptr;
+    render::FrameScreenshot* screenshot = nullptr;
 };
 
 // Modern RenderGraph-backed runtime renderer composing rhi::Device, rhi::Swapchain,
@@ -50,7 +50,7 @@ class RuntimeRenderer {
 public:
     static std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> open(
         const RuntimeConfig& config,
-        const rhi::QueryConfig& query,
+        const QueryConfig& query,
         core::DiagnosticSession& diagnostics);
 
     ~RuntimeRenderer();
@@ -60,7 +60,7 @@ public:
 
     [[nodiscard]] const rhi::CapabilityReport& report() const noexcept;
 
-    [[nodiscard]] std::expected<rhi::PresentStatus, core::Error>
+    [[nodiscard]] std::expected<render::PresentStatus, core::Error>
     presentFrame(const FrameParams& params);
 
     [[nodiscard]] std::expected<void, core::Error>

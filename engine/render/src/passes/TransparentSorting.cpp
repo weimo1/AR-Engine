@@ -6,7 +6,7 @@
 #include <cmath>
 
 #include "core/Profile.h"
-#include "rhi/StaticSceneDraw.h"
+#include "render/StaticSceneDraw.h"
 #include "rhi/Types.h"
 
 namespace ar::render {
@@ -59,7 +59,7 @@ TransparentSortResult cullAndSortTransparentDraws(
             bool doubleSided = false;
             if (instance.materialIndex < materials.size()) {
                 doubleSided = (materials[instance.materialIndex].flagsAndMeta.x &
-                               rhi::kMaterialFlagDoubleSided) != 0u;
+                               kMaterialFlagDoubleSided) != 0u;
             }
             TransparentPipelineKind pipeline = TransparentPipelineKind::SingleSidedCcw;
             if (doubleSided) {

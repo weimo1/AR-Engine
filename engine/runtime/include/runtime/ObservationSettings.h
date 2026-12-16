@@ -9,7 +9,7 @@
 
 #include "core/Error.h"
 #include "render/StaticRenderInput.h"
-#include "rhi/PresentationSpec.h"
+#include "render/View.h"
 
 namespace ar::runtime {
 
@@ -23,13 +23,13 @@ struct ObservationSettings {
     render::StaticCamera camera{};
     float exposureEV = 0.F;
     render::DirectionalLight directionalLight{};
-    rhi::DebugViewMode viewMode = rhi::DebugViewMode::Final;
+    render::DebugViewMode viewMode = render::DebugViewMode::Final;
 
     bool operator==(const ObservationSettings&) const = default;
 };
 
-[[nodiscard]] std::string_view debugViewModeName(rhi::DebugViewMode mode) noexcept;
-[[nodiscard]] std::optional<rhi::DebugViewMode> parseDebugViewMode(std::string_view name) noexcept;
+[[nodiscard]] std::string_view debugViewModeName(render::DebugViewMode mode) noexcept;
+[[nodiscard]] std::optional<render::DebugViewMode> parseDebugViewMode(std::string_view name) noexcept;
 
 [[nodiscard]] std::expected<void, core::Error>
 validateObservationSettings(const ObservationSettings& settings);

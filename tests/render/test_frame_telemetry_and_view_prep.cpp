@@ -117,7 +117,7 @@ TEST_CASE(
     CHECK_FALSE(ar::render::buildCameraData(badCam, ar::rhi::Extent2D{1280u, 720u}).has_value());
 
     // Pack LightGpu with degenerate zero world direction falls back cleanly to finite up vector.
-    ar::rhi::DirectionalLightingState light{};
+    ar::render::DirectionalLightingState light{};
     light.legacyViewSpace = false;
     light.directionWorld = {0.F, 0.F, 0.F};
     light.intensity = 2.0F;

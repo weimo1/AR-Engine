@@ -6,15 +6,15 @@
 
 namespace ar::render {
 
-rhi::AttachmentProbeLayout defaultGBufferProbeLayout() {
-    return rhi::AttachmentProbeLayout{
+AttachmentProbeLayout defaultGBufferProbeLayout() {
+    return AttachmentProbeLayout{
         {{0.5F, 0.38F}, {0.5F, 0.76F}, {0.05F, 0.05F}},
         40u,
         {0u, 8u, 16u, 20u, 24u, 32u},
     };
 }
 
-rhi::DisplayPushData packDisplayPushConstants(const rhi::DisplayPushParams& params) noexcept {
+DisplayPushData packDisplayPushConstants(const DisplayPushParams& params) noexcept {
     struct DisplayPush {
         float exposureEV;
         std::uint32_t encodeSrgb;
@@ -29,25 +29,25 @@ rhi::DisplayPushData packDisplayPushConstants(const rhi::DisplayPushParams& para
         static_cast<std::uint32_t>(params.viewMode),
         params.cameraNear,
         params.cameraFar};
-    rhi::DisplayPushData result{};
+    DisplayPushData result{};
     result.size = sizeof(DisplayPush);
     std::memcpy(result.bytes.data(), &payload, sizeof(payload));
     return result;
 }
 
-rhi::PresentationSpec buildDeferredPresentationSpec(float exposureEV) {
-    rhi::PresentationSpec spec{};
+PresentationSpec buildDeferredPresentationSpec(float exposureEV) {
+    PresentationSpec spec{};
     spec.clearColor = {0.025F, 0.06F, 0.14F, 1.0F};
-    spec.depthFormat = rhi::AttachmentFormat::D32Sfloat;
+    spec.depthFormat = AttachmentFormat::D32Sfloat;
     spec.depthClear = 0.F;
     spec.depthReverseZ = true;
     spec.gbufferFormats = {
-        rhi::AttachmentFormat::Rgba8Unorm,
-        rhi::AttachmentFormat::Rgba16Sfloat,
-        rhi::AttachmentFormat::Rg8Unorm,
-        rhi::AttachmentFormat::Rgba16Sfloat,
+        AttachmentFormat::Rgba8Unorm,
+        AttachmentFormat::Rgba16Sfloat,
+        AttachmentFormat::Rg8Unorm,
+        AttachmentFormat::Rgba16Sfloat,
     };
-    spec.hdrFormat = rhi::AttachmentFormat::Rgba16Sfloat;
+    spec.hdrFormat = AttachmentFormat::Rgba16Sfloat;
     spec.displayExposureEV = exposureEV;
     spec.buildDisplayPush = &packDisplayPushConstants;
     spec.probes = defaultGBufferProbeLayout();
@@ -69,8 +69,8 @@ float halfToFloat(std::uint16_t bits) noexcept {
     return (bits & 0x8000u) ? -magnitude : magnitude;
 }
 
-std::vector<rhi::GBufferProbe> decodeGBufferProbes(
-    const rhi::RawProbeCapture& raw,
+std::vector<GBufferProbe> decodeGBufferProbes(
+    const RawProbeCapture& raw,
     std::uint32_t width,
     std::uint32_t height,
     const StaticCamera* camera) {
@@ -96,7 +96,7 @@ std::vector<rhi::GBufferProbe> decodeGBufferProbes(
     const float widthF = static_cast<float>(width);
     const float heightF = static_cast<float>(height);
 
-    std::vector<rhi::GBufferProbe> decoded(raw.pixels.size());
+    std::vector<GBufferProbe> decoded(raw.pixels.size());
     for (std::size_t i = 0; i < raw.pixels.size(); ++i) {
         auto& output = decoded[i];
         output.pixel = raw.pixels[i];

@@ -984,33 +984,33 @@ TEST_CASE(
         ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
     const ar::render::EnvironmentUpload envUpload{
         envPacked.diffuse, envPacked.specular, envPacked.brdf};
-    const ar::rhi::TriangleShaders directShaders{
+    const ar::runtime::TriangleShaders directShaders{
         readSpvWords(shaderDir / "gbuffer.vert.spv"),
         readSpvWords(shaderDir / "gbuffer_bindless.frag.spv")};
-    const ar::rhi::StaticIndirectShaders indirectShaders{
+    const ar::runtime::StaticIndirectShaders indirectShaders{
         {readSpvWords(shaderDir / "static_indirect.vert.spv"),
          readSpvWords(shaderDir / "static_indirect.frag.spv")},
         readSpvWords(shaderDir / "static_indirect.comp.spv"),
         UINT32_MAX};
-    const ar::rhi::ShadowMapConfig shadowCfg{
+    const ar::runtime::ShadowMapConfig shadowCfg{
         readSpvWords(shaderDir / "shadow_direct.vert.spv"),
         readSpvWords(shaderDir / "shadow_indirect.vert.spv"),
         1024u};
-    const ar::rhi::DeferredLighting deferredLighting{
+    const ar::runtime::DeferredLighting deferredLighting{
         readSpvWords(shaderDir / "fullscreen.vert.spv"),
         readSpvWords(shaderDir / "deferred_ibl_shadow.frag.spv"),
         readSpvWords(shaderDir / "display_sdr.frag.spv"),
         0.F,
         true,
         shadowCfg};
-    const ar::rhi::OverlayShaders overlayShaders{
+    const ar::render::OverlayShaders overlayShaders{
         readSpvWords(shaderDir / "overlay.vert.spv"), readSpvWords(shaderDir / "overlay.frag.spv")};
 
     struct WorkbenchRunResult {
-        ar::rhi::FrameScreenshot directBaseline;
-        ar::rhi::FrameScreenshot workbenchShot;
-        ar::rhi::FrameScreenshot f11PureShot;
-        ar::rhi::FrameScreenshot postProcessShot;
+        ar::render::FrameScreenshot directBaseline;
+        ar::render::FrameScreenshot workbenchShot;
+        ar::render::FrameScreenshot f11PureShot;
+        ar::render::FrameScreenshot postProcessShot;
         ar::render::ViewportRect sceneViewRect;
     };
 
@@ -1156,7 +1156,7 @@ TEST_CASE(
             }
             CHECK(sawFontTex);
             CHECK(sawViewportTex);
-            ar::rhi::FrameScreenshot* targetShot = (f == 1) ? &out.workbenchShot : nullptr;
+            ar::render::FrameScreenshot* targetShot = (f == 1) ? &out.workbenchShot : nullptr;
             REQUIRE(session.presentFrame(targetShot, &steadyActions.drawList, true).has_value());
             const auto curVp = session.viewportSnapshot();
             if (steadyActions.requestedViewport.width != curVp.width ||

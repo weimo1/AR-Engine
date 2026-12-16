@@ -65,7 +65,7 @@ ar::runtime::ObservationSettings sampleSettings() {
     settings.directionalLight = ar::render::defaultDirectionalLight();
     settings.directionalLight.intensity = 4.25F;
     settings.directionalLight.castShadows = true;
-    settings.viewMode = ar::rhi::DebugViewMode::ViewNormal;
+    settings.viewMode = ar::render::DebugViewMode::ViewNormal;
     return settings;
 }
 
@@ -74,7 +74,7 @@ ar::runtime::ObservationSettings sampleSettings() {
 TEST_CASE(
     "ObservationSettings round-trips all 6 view modes and rejects corrupt or mismatched presets",
     "[runtime-observation-settings]") {
-    using ar::rhi::DebugViewMode;
+    using ar::render::DebugViewMode;
     using ar::runtime::debugViewModeName;
     using ar::runtime::loadObservationSettings;
     using ar::runtime::ObservationSettings;

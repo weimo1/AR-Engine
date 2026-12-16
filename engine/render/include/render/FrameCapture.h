@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/Error.h"
+#include "render/PresentationSpec.h"
 #include "render/RenderGraph.h"
 #include "render/RenderPipeline.h"
 #include "render/RenderWorld.h"
@@ -16,7 +17,6 @@
 #include "rhi/Buffer.h"
 #include "rhi/Device.h"
 #include "rhi/Image.h"
-#include "rhi/PresentationSpec.h"
 #include "rhi/Queue.h"
 
 namespace ar::render {
@@ -30,7 +30,7 @@ struct CaptureRequest {
     rhi::Extent2D sceneExtent{};
     CameraData camera{};
     const RenderPipelineOutputs* sceneOutputs = nullptr;
-    const rhi::AttachmentProbeLayout* probeLayout = nullptr;
+    const AttachmentProbeLayout* probeLayout = nullptr;
     std::shared_ptr<const WorldSceneSnapshot> scene{};
     std::uint32_t indirectCapacity = 0u;
     std::optional<std::uint32_t> cpuVisibleCountOverride{};
@@ -45,7 +45,7 @@ struct CaptureResult {
     std::uint32_t sceneHeight = 0u;
     CameraData camera{};
     std::vector<std::uint8_t> rgba;
-    std::optional<rhi::RawProbeCapture> rawProbes;
+    std::optional<RawProbeCapture> rawProbes;
     struct IndirectVisibility {
         std::uint32_t visible = 0u;
         std::vector<std::uint64_t> drawnIds;

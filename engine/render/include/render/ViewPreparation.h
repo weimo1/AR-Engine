@@ -10,9 +10,9 @@
 #include "LightGpu.h"
 #include "core/Error.h"
 #include "render/StaticRenderInput.h"
+#include "render/StaticSceneDraw.h"
 #include "render/View.h"
 #include "rhi/Image.h"
-#include "rhi/StaticSceneDraw.h"
 
 namespace ar::render {
 
@@ -26,7 +26,7 @@ struct alignas(16) PackedLightGpu {
 buildCameraData(const StaticCamera& camera, rhi::Extent2D extent);
 
 [[nodiscard]] PackedLightGpu packLightGpu(
-    const rhi::DirectionalLightingState& lighting,
+    const DirectionalLightingState& lighting,
     const CameraData& camera,
     float skyIntensity,
     std::uint32_t envSpecularMipCount) noexcept;

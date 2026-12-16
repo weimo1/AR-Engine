@@ -97,7 +97,7 @@ std::optional<core::Error> validateModeRequest(const RuntimeConfig& config) {
         core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, "unknown query mode");
 }
 
-bool isQueryOnly(const rhi::QueryConfig& query) noexcept {
+bool isQueryOnly(const QueryConfig& query) noexcept {
     return !query.createGraphicsDevice && !query.presentation && !query.triangleShaders &&
            !query.enableScreenshot && !query.enableSetBinding && !query.enableSetBindingSample &&
            !query.verifyBindingRetirement && !query.enableStaticScene && !query.enableGBuffer &&
@@ -164,10 +164,10 @@ struct RuntimeSession::Impl {
         }
     }
 
-    std::expected<rhi::DirectionalLightingState, core::Error> buildLightingState(
+    std::expected<render::DirectionalLightingState, core::Error> buildLightingState(
         const render::EffectiveDirectionalLight& effective,
         const render::SceneWorldBounds& bounds) const {
-        rhi::DirectionalLightingState state{};
+        render::DirectionalLightingState state{};
         if (effective.legacyViewSpace) {
             return state;
         }
@@ -321,7 +321,7 @@ RuntimeSession::start(const RuntimeConfig& config) {
         initialLighting.pcfRadiusTexels = query.deferredLighting->shadow->pcfRadiusTexels;
         session->scenes.initializeLighting(initialLighting);
     }
-    if (query.staticIndirect && query.staticIndirect->cullMode == rhi::StaticCullMode::CpuFrustum &&
+    if (query.staticIndirect && query.staticIndirect->cullMode == render::StaticCullMode::CpuFrustum &&
         !query.staticIndirect->cpuCull) {
         query.staticIndirect->cpuCull = render::cullStaticSceneCpu;
     }
@@ -455,7 +455,7 @@ const rhi::CapabilityReport& RuntimeSession::report() const noexcept {
 }
 
 std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
-    rhi::FrameScreenshot* screenshot, const render::OverlayDrawList* overlay, bool pollEvents) {
+    render::FrameScreenshot* screenshot, const render::OverlayDrawList* overlay, bool pollEvents) {
     if (m_impl->closed) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -693,8 +693,8 @@ RuntimeSession::setDirectionalLight(const render::DirectionalLight& light) {
     }
 
     if (!effective->castShadows &&
-        m_impl->frames.settings().debugView == rhi::DebugViewMode::ShadowDepth) {
-        m_impl->frames.acceptDebugView(rhi::DebugViewMode::Final);
+        m_impl->frames.settings().debugView == render::DebugViewMode::ShadowDepth) {
+        m_impl->frames.acceptDebugView(render::DebugViewMode::Final);
     }
     if (m_impl->diagnostics) {
         const char* message =
@@ -824,14 +824,14 @@ render::TransparencyMode RuntimeSession::activeTransparencyMode() const noexcept
     return m_impl->frames.settings().transparencyMode;
 }
 
-std::expected<void, core::Error> RuntimeSession::setDebugView(rhi::DebugViewMode mode) {
+std::expected<void, core::Error> RuntimeSession::setDebugView(render::DebugViewMode mode) {
     if (m_impl->closed || !m_impl->hasBackend()) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
             "no active render session"));
     }
-    if (mode == rhi::DebugViewMode::ShadowDepth && !shadowsAvailable()) {
+    if (mode == render::DebugViewMode::ShadowDepth && !shadowsAvailable()) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Capability,
@@ -843,7 +843,7 @@ std::expected<void, core::Error> RuntimeSession::setDebugView(rhi::DebugViewMode
             core::ErrorStage::Capability,
             "deferred lighting is not active"));
     }
-    if (static_cast<std::uint32_t>(mode) >= rhi::kDebugViewModeCount) {
+    if (static_cast<std::uint32_t>(mode) >= render::kDebugViewModeCount) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidArguments,
             core::ErrorStage::Validation,
@@ -853,7 +853,7 @@ std::expected<void, core::Error> RuntimeSession::setDebugView(rhi::DebugViewMode
     return {};
 }
 
-rhi::DebugViewMode RuntimeSession::activeDebugView() const noexcept {
+render::DebugViewMode RuntimeSession::activeDebugView() const noexcept {
     return m_impl->frames.settings().debugView;
 }
 
@@ -876,7 +876,7 @@ RuntimeSession::applyObservationSettings(const ObservationSettings& settings) {
             core::ErrorStage::Capability,
             "preset enables shadows but this session started without directional shadows"));
     }
-    if (settings.viewMode == rhi::DebugViewMode::ShadowDepth &&
+    if (settings.viewMode == render::DebugViewMode::ShadowDepth &&
         !settings.directionalLight.castShadows) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidArguments,
@@ -912,7 +912,7 @@ RuntimeSession::applyObservationSettings(const ObservationSettings& settings) {
             core::ErrorStage::Validation,
             "exposureEV must be finite"));
     }
-    if (static_cast<std::uint32_t>(settings.viewMode) >= rhi::kDebugViewModeCount) {
+    if (static_cast<std::uint32_t>(settings.viewMode) >= render::kDebugViewModeCount) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidArguments,
             core::ErrorStage::Validation,

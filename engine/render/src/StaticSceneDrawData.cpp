@@ -88,16 +88,16 @@ buildDrawMaterial(const StaticDraw& draw, std::uint32_t fallbackMaterialId) {
 
     std::uint32_t flags = 0u;
     if (src.normalTexture.has_value()) {
-        flags |= rhi::kMaterialFlagHasNormalMap;
+        flags |= kMaterialFlagHasNormalMap;
     }
     if (src.emissiveTexture.has_value()) {
-        flags |= rhi::kMaterialFlagHasEmissiveMap;
+        flags |= kMaterialFlagHasEmissiveMap;
     }
     if (src.occlusionTexture.has_value()) {
-        flags |= rhi::kMaterialFlagHasOcclusionMap;
+        flags |= kMaterialFlagHasOcclusionMap;
     }
     if (doubleSided) {
-        flags |= rhi::kMaterialFlagDoubleSided;
+        flags |= kMaterialFlagDoubleSided;
     }
     out.flags = flags;
     out.materialId = draw.materialId != 0u ? draw.materialId : fallbackMaterialId;

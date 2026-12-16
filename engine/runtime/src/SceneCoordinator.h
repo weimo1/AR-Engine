@@ -2,7 +2,7 @@
 #include <variant>
 #include "runtime/StaticSceneSession.h"
 #include "render/DirectionalShadow.h"
-#include "rhi/StaticSceneDraw.h"
+#include "render/StaticSceneDraw.h"
 #include "core/Error.h"
 
 namespace ar::runtime::detail {
@@ -16,7 +16,7 @@ struct PreparedLighting {
     std::uint64_t expectedContentRevision = 0u;
     scene::DirectionalLight source{};
     render::EffectiveDirectionalLight effective{};
-    rhi::DirectionalLightingState state{};
+    render::DirectionalLightingState state{};
 };
 
 struct PreparedObservation {
@@ -28,7 +28,7 @@ struct ScenePublication {
     std::optional<render::StaticCamera> camera;
     std::optional<render::SceneWorldBounds> bounds;
     std::optional<render::EffectiveDirectionalLight> light;
-    rhi::DirectionalLightingState lighting{};
+    render::DirectionalLightingState lighting{};
     std::uint32_t instanceCount = 0;
 };
 struct SetNodeVisibility {
@@ -125,7 +125,7 @@ public:
     // on failure neither camera nor lighting is mutated.
     [[nodiscard]] std::expected<bool, core::Error>
     publishObservation(const PreparedObservation& candidate, LightingIntent intent);
-    void initializeLighting(const rhi::DirectionalLightingState& state) noexcept {
+    void initializeLighting(const render::DirectionalLightingState& state) noexcept {
         m_published.lighting = state;
     }
 
