@@ -63,6 +63,8 @@ void main() {
 
     float viewDist = max(-viewPos.z, 1e-3);
     vec3 viewDir = normalize(-viewPos);
+    // Tiny normal bias prevents depth-quantization self-occlusion on tilted flat surfaces.
+    vec3 originPos = viewPos + viewN * (viewDist * 1e-3);
 
     float radius = max(pc.params.radiusMeters, 1e-3);
     float projScale = 0.5 * float(extent.y) * abs(frame.proj[1][1]);
@@ -75,7 +77,7 @@ void main() {
     float noiseJitter = interleavedGradientNoise(vec2(pixel) + vec2(17.0, 31.0));
 
     float visibilitySum = 0.0;
-    float weightSum = 0.0;
+    int validSlices = 0;
 
     for (int slice = 0; slice < kSliceCount; ++slice) {
         float phi = (float(slice) + noiseAngle) * (kPi / float(kSliceCount));
@@ -116,7 +118,7 @@ void main() {
                     float sDepth = arFetch2D(pc.params.depthSlot, sPix, 0).r;
                     vec3 sPos;
                     if (arReconstructViewPosition(arPixelToUv(sPix, extent), sDepth, invProj, sPos)) {
-                        vec3 delta = sPos - viewPos;
+                        vec3 delta = sPos - originPos;
                         float distSq = dot(delta, delta);
                         if (distSq > 1e-6) {
                             float dist = sqrt(distSq);
@@ -138,7 +140,7 @@ void main() {
                     float sDepth = arFetch2D(pc.params.depthSlot, sPix, 0).r;
                     vec3 sPos;
                     if (arReconstructViewPosition(arPixelToUv(sPix, extent), sDepth, invProj, sPos)) {
-                        vec3 delta = sPos - viewPos;
+                        vec3 delta = sPos - originPos;
                         float distSq = dot(delta, delta);
                         if (distSq > 1e-6) {
                             float dist = sqrt(distSq);
@@ -158,9 +160,11 @@ void main() {
         h2 = clamp(h2, n - kHalfPi, n + kHalfPi);
 
         visibilitySum += projNormalLen * gtaoIntegrateArc(h1, h2, n);
-        weightSum += projNormalLen;
+        ++validSlices;
     }
 
-    float rawAo = (weightSum > 1e-5) ? clamp(visibilitySum / weightSum, 0.0, 1.0) : 1.0;
+    // Jimenez et al. 2016: (1/pi) * integral ||n_p(phi)|| * integrateArc(n-pi/2, n+pi/2, n) dphi == 1.
+    // Divide by slice count (not sum(projNormalLen)) so tilted planes do not overestimate visibility.
+    float rawAo = (validSlices > 0) ? clamp(visibilitySum / float(validSlices), 0.0, 1.0) : 1.0;
     aoOut = pow(rawAo, max(pc.params.strength, 0.0));
 }

@@ -29,6 +29,13 @@ void main() {
     float nearPlane = max(frame.nearFarAndFlags.x, 1e-4);
     float farPlane = max(frame.nearFarAndFlags.y, nearPlane + 1e-3);
     float centerLinearZ = arLinearizeDepthReverseZ(centerDepth, nearPlane, farPlane);
+    float invProjX = 1.0 / max(abs(frame.proj[0][0]), 1e-6);
+    float invProjY = 1.0 / max(abs(frame.proj[1][1]), 1e-6);
+    vec2 centerNdc = arUvToNdc(arPixelToUv(pixel, extent));
+    vec3 centerViewPos = vec3(
+        centerNdc.x * invProjX * centerLinearZ,
+        centerNdc.y * invProjY * centerLinearZ,
+        -centerLinearZ);
 
     vec3 centerNormal = arFetch2D(pc.params.normalSlot, pixel, 0).xyz;
     float cnLenSq = dot(centerNormal, centerNormal);
@@ -38,6 +45,7 @@ void main() {
     }
 
     float centerAo = arFetch2D(pc.params.rawAoSlot, pixel, 0).r;
+    float planeSigma = max(centerLinearZ * 0.03, 0.015);
     float depthSigma = max(centerLinearZ * 0.04, 0.02);
 
     float aoSum = centerAo;
@@ -57,8 +65,20 @@ void main() {
                 continue;
             }
             float sLinearZ = arLinearizeDepthReverseZ(sDepth, nearPlane, farPlane);
-            float depthDiff = abs(sLinearZ - centerLinearZ);
-            float wDepth = exp(-depthDiff / depthSigma);
+            float wDepth = 1.0;
+            if (hasCenterNormal) {
+                // Plane-distance weight preserves smooth tilted walls while rejecting depth steps.
+                vec2 sNdc = arUvToNdc(arPixelToUv(sPix, extent));
+                vec3 sViewPos = vec3(
+                    sNdc.x * invProjX * sLinearZ,
+                    sNdc.y * invProjY * sLinearZ,
+                    -sLinearZ);
+                float planeDist = abs(dot(sViewPos - centerViewPos, centerNormal));
+                wDepth = exp(-planeDist / planeSigma);
+            } else {
+                float depthDiff = abs(sLinearZ - centerLinearZ);
+                wDepth = exp(-depthDiff / depthSigma);
+            }
 
             float wNormal = 1.0;
             if (hasCenterNormal) {

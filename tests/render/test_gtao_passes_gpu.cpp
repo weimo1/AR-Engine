@@ -596,3 +596,445 @@ TEST_CASE(
         harness.closeAndVerifyClean();
     }
 }
+
+TEST_CASE(
+    "GtaoPass handles tilted planes, detached occluder anti-halo, screen edges, and debug view",
+    "[render-gtao-parity]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "gtao-quality-heap"
+                                                           : "gtao-quality-set",
+            backend);
+        auto& device = *harness.device;
+        render::PassPrepareContext baseCtx(device);
+        REQUIRE(baseCtx.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers shared;
+        REQUIRE(shared.prepare(baseCtx).has_value());
+        render::PassPrepareContext sharedCtx = baseCtx.withSharedSamplers(shared.slots());
+
+        render::GtaoPass gtaoPass;
+        REQUIRE(gtaoPass.prepare(sharedCtx).has_value());
+        render::DeferredLightingPass lightingPass;
+        REQUIRE(lightingPass.prepare(sharedCtx).has_value());
+
+        core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto command = device.createCommandContext();
+        REQUIRE(command);
+
+        constexpr std::uint32_t kWidth = 64u;
+        constexpr std::uint32_t kHeight = 64u;
+        constexpr std::size_t kPixelCount = std::size_t{kWidth} * std::size_t{kHeight};
+        constexpr float kNear = 0.1F;
+        constexpr float kFar = 100.0F;
+        const glm::mat4 view{1.0F};
+        const glm::mat4 proj = ar::core::perspectiveReverseZ(1.04719755F, 1.0F, kNear, kFar);
+        const glm::mat4 viewProj = proj * view;
+        const glm::mat4 invViewProj = glm::inverse(viewProj);
+
+        auto depthOf = [&](float zView) -> float {
+            const glm::vec4 c = proj * glm::vec4(0.0F, 0.0F, zView, 1.0F);
+            return c.z / c.w;
+        };
+        auto packF16 = [](float v) -> std::uint16_t {
+            std::uint32_t bits = 0u;
+            std::memcpy(&bits, &v, sizeof(bits));
+            const std::uint32_t sign = (bits >> 16u) & 0x8000u;
+            const std::int32_t exp = static_cast<std::int32_t>((bits >> 23u) & 0xFFu) - 127 + 15;
+            const std::uint32_t mant = bits & 0x7FFFFFu;
+            if (exp <= 0) {
+                return static_cast<std::uint16_t>(sign);
+            }
+            if (exp >= 31) {
+                return static_cast<std::uint16_t>(sign | 0x7C00u);
+            }
+            return static_cast<std::uint16_t>(
+                sign | (static_cast<std::uint32_t>(exp) << 10u) | (mant >> 13u));
+        };
+
+        auto runScenario = [&](const std::vector<float>& depthData,
+                               const std::vector<std::uint16_t>& normalHalf,
+                               bool debugVisualize,
+                               std::vector<std::uint8_t>& outAo,
+                               std::vector<std::array<float, 4>>& outHdr) {
+            gpu::FrameGpu frameGpu{};
+            frameGpu.view = view;
+            frameGpu.proj = proj;
+            frameGpu.viewProj = viewProj;
+            frameGpu.invViewProj = invViewProj;
+            frameGpu.viewportAndInvExtent = {
+                float(kWidth), float(kHeight), 1.0F / float(kWidth), 1.0F / float(kHeight)};
+            frameGpu.nearFarAndFlags = {kNear, kFar, 1.0F, 0.0F};
+
+            gpu::LightGpu lightGpu{};
+            lightGpu.directionAndIntensity = {0.0F, 0.0F, 1.0F, 3.0F};
+            lightGpu.colorAndShadowBias = {1.0F, 0.5F, 0.25F, 0.0F};
+            lightGpu.envParams = {0.0F, 0.0F, 0.0F, 1.0F};
+
+            std::vector<std::uint8_t> baseData(kPixelCount * 4u, 200u);
+            std::vector<std::uint8_t> matData(kPixelCount * 2u, 128u);
+            std::vector<std::uint16_t> emissiveHalf(kPixelCount * 4u, 0u);
+            for (std::size_t i = 0u; i < kPixelCount; ++i) {
+                emissiveHalf[i * 4u + 0u] = packF16(2.0F);
+                emissiveHalf[i * 4u + 3u] = packF16(1.0F);
+            }
+
+            auto makeBuf = [&](std::size_t bytes, rhi::BufferUsage usage, rhi::MemoryDomain dom) {
+                auto b = device.buffers().create({bytes, usage, dom});
+                REQUIRE(b.has_value());
+                return *b;
+            };
+            const auto frameBuf = makeBuf(
+                sizeof(gpu::FrameGpu),
+                rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::UniformBuffer |
+                    rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto lightBuf = makeBuf(
+                sizeof(gpu::LightGpu),
+                rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::UniformBuffer |
+                    rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto depthUp = makeBuf(
+                depthData.size() * sizeof(float),
+                rhi::BufferUsage::TransferSrc,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto normUp = makeBuf(
+                normalHalf.size() * sizeof(std::uint16_t),
+                rhi::BufferUsage::TransferSrc,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto baseUp = makeBuf(
+                baseData.size(), rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+            const auto matUp =
+                makeBuf(matData.size(), rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+            const auto emisUp = makeBuf(
+                emissiveHalf.size() * sizeof(std::uint16_t),
+                rhi::BufferUsage::TransferSrc,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto aoRb =
+                makeBuf(kPixelCount, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu);
+            const auto hdrRb = makeBuf(
+                kPixelCount * 4u * sizeof(std::uint16_t),
+                rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::GpuToCpu);
+
+            REQUIRE(device.buffers()
+                        .write(frameBuf, 0u, std::as_bytes(std::span{&frameGpu, 1u}))
+                        .has_value());
+            REQUIRE(device.buffers()
+                        .write(lightBuf, 0u, std::as_bytes(std::span{&lightGpu, 1u}))
+                        .has_value());
+            REQUIRE(device.buffers()
+                        .write(depthUp, 0u, std::as_bytes(std::span{depthData}))
+                        .has_value());
+            REQUIRE(device.buffers()
+                        .write(normUp, 0u, std::as_bytes(std::span{normalHalf}))
+                        .has_value());
+            REQUIRE(
+                device.buffers().write(baseUp, 0u, std::as_bytes(std::span{baseData})).has_value());
+            REQUIRE(
+                device.buffers().write(matUp, 0u, std::as_bytes(std::span{matData})).has_value());
+            REQUIRE(device.buffers()
+                        .write(emisUp, 0u, std::as_bytes(std::span{emissiveHalf}))
+                        .has_value());
+
+            REQUIRE(device.beginFrame());
+            arena.reset();
+            graph.reset(arena);
+
+            render::FrameBlackboard bb{};
+            bb.samplers = shared.slots();
+            bb.frameCameraUbo = graph.importBuffer(
+                "FrameUbo",
+                device.buffers(),
+                frameBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            bb.lightUbo = graph.importBuffer(
+                "LightUbo",
+                device.buffers(),
+                lightBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+
+            render::RgTextureDesc depthDesc{};
+            depthDesc.width = kWidth;
+            depthDesc.height = kHeight;
+            depthDesc.format = rhi::Format::D32Sfloat;
+            render::RgTextureDesc normDesc{};
+            normDesc.width = kWidth;
+            normDesc.height = kHeight;
+            normDesc.format = rhi::Format::Rgba16Float;
+            render::RgTextureDesc baseDesc{};
+            baseDesc.width = kWidth;
+            baseDesc.height = kHeight;
+            baseDesc.format = rhi::Format::Rgba8Unorm;
+            render::RgTextureDesc matDesc{};
+            matDesc.width = kWidth;
+            matDesc.height = kHeight;
+            matDesc.format = rhi::Format::Rg8Unorm;
+
+            bb.gbuffer.depth = graph.createTexture("GbDepth", depthDesc);
+            bb.gbuffer.normal = graph.createTexture("GbNorm", normDesc);
+            bb.gbuffer.baseColor = graph.createTexture("GbBase", baseDesc);
+            bb.gbuffer.material = graph.createTexture("GbMat", matDesc);
+            bb.gbuffer.emissiveAo = graph.createTexture("GbEmisAo", normDesc);
+
+            auto impDepthUp = graph.importBuffer(
+                "DepthUp",
+                device.buffers(),
+                depthUp,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            auto impNormUp = graph.importBuffer(
+                "NormUp",
+                device.buffers(),
+                normUp,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            auto impBaseUp = graph.importBuffer(
+                "BaseUp",
+                device.buffers(),
+                baseUp,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            auto impMatUp = graph.importBuffer(
+                "MatUp",
+                device.buffers(),
+                matUp,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            auto impEmisUp = graph.importBuffer(
+                "EmisUp",
+                device.buffers(),
+                emisUp,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+
+            struct UploadGb {
+                render::RgTransferBuffer bDepth, bNorm, bBase, bMat, bEmis;
+                render::RgTransferTexture tDepth, tNorm, tBase, tMat, tEmis;
+            };
+            graph.addTransferPass<UploadGb>(
+                "UploadQualityGBuffer",
+                [&](render::TransferPassBuilder& b, UploadGb& d) {
+                    d.bDepth = b.readBuffer(impDepthUp);
+                    d.bNorm = b.readBuffer(impNormUp);
+                    d.bBase = b.readBuffer(impBaseUp);
+                    d.bMat = b.readBuffer(impMatUp);
+                    d.bEmis = b.readBuffer(impEmisUp);
+                    auto wD = b.writeTexture(
+                        bb.gbuffer.depth,
+                        render::RgSubresourceRange{rhi::ImageAspect::Depth, 0u, 1u, 0u, 1u});
+                    bb.gbuffer.depth = wD.texture;
+                    d.tDepth = wD.token;
+                    auto wN = b.writeTexture(bb.gbuffer.normal);
+                    bb.gbuffer.normal = wN.texture;
+                    d.tNorm = wN.token;
+                    auto wB = b.writeTexture(bb.gbuffer.baseColor);
+                    bb.gbuffer.baseColor = wB.texture;
+                    d.tBase = wB.token;
+                    auto wM = b.writeTexture(bb.gbuffer.material);
+                    bb.gbuffer.material = wM.texture;
+                    d.tMat = wM.token;
+                    auto wE = b.writeTexture(bb.gbuffer.emissiveAo);
+                    bb.gbuffer.emissiveAo = wE.texture;
+                    d.tEmis = wE.token;
+                },
+                [](render::TransferContext& ctx, const UploadGb& d) {
+                    const rhi::BufferImageCopyRegion depthReg{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Depth,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kWidth, kHeight, 1u}};
+                    const rhi::BufferImageCopyRegion colorReg{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Color,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kWidth, kHeight, 1u}};
+                    ctx.copyBufferToImage(d.bDepth, d.tDepth, std::span{&depthReg, 1u});
+                    ctx.copyBufferToImage(d.bNorm, d.tNorm, std::span{&colorReg, 1u});
+                    ctx.copyBufferToImage(d.bBase, d.tBase, std::span{&colorReg, 1u});
+                    ctx.copyBufferToImage(d.bMat, d.tMat, std::span{&colorReg, 1u});
+                    ctx.copyBufferToImage(d.bEmis, d.tEmis, std::span{&colorReg, 1u});
+                });
+
+            render::PostProcessSettings pp{};
+            pp.gtaoEnabled = true;
+            pp.gtaoRadiusMeters = 1.0F;
+            pp.gtaoStrength = 1.0F;
+            pp.gtaoFalloff = 0.65F;
+            pp.gtaoDebugVisualize = debugVisualize;
+            REQUIRE(gtaoPass.addToGraph(graph, bb, pp).has_value());
+            auto hdrTex = lightingPass.addToGraph(
+                graph, bb, {kWidth, kHeight}, std::nullopt, 0.002F, 1.0F, debugVisualize);
+            REQUIRE(hdrTex.has_value());
+
+            auto impAoRb = graph.importBuffer(
+                "AoRb",
+                device.buffers(),
+                aoRb,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            auto impHdrRb = graph.importBuffer(
+                "HdrRb",
+                device.buffers(),
+                hdrRb,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            struct ReadbackOut {
+                render::RgTransferTexture ao, hdr;
+                render::RgTransferBuffer bAo, bHdr;
+            };
+            graph.addTransferPass<ReadbackOut>(
+                "ReadbackQuality",
+                [&](render::TransferPassBuilder& b, ReadbackOut& d) {
+                    d.ao = b.readTexture(bb.post.screenSpaceAo);
+                    d.bAo = b.writeBuffer(impAoRb).token;
+                    d.hdr = b.readTexture(*hdrTex);
+                    d.bHdr = b.writeBuffer(impHdrRb).token;
+                },
+                [](render::TransferContext& ctx, const ReadbackOut& d) {
+                    const rhi::BufferImageCopyRegion reg{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Color,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kWidth, kHeight, 1u}};
+                    ctx.copyImageToBuffer(d.ao, d.bAo, std::span{&reg, 1u});
+                    ctx.copyImageToBuffer(d.hdr, d.bHdr, std::span{&reg, 1u});
+                });
+
+            REQUIRE(graph.compile().has_value());
+            auto sp = graph.executeAndSubmit(device, **command, cache);
+            REQUIRE(sp.has_value());
+            device.endFrame(*sp);
+            REQUIRE(device.queues().wait(*sp).has_value());
+
+            outAo.assign(kPixelCount, 0u);
+            REQUIRE(device.buffers().invalidate(aoRb).has_value());
+            REQUIRE(device.buffers()
+                        .read(aoRb, 0u, std::as_writable_bytes(std::span{outAo}))
+                        .has_value());
+            REQUIRE(device.buffers().invalidate(hdrRb).has_value());
+            std::vector<std::uint16_t> hdrHalf(kPixelCount * 4u);
+            REQUIRE(device.buffers()
+                        .read(hdrRb, 0u, std::as_writable_bytes(std::span{hdrHalf}))
+                        .has_value());
+            outHdr.resize(kPixelCount);
+            for (std::size_t i = 0u; i < kPixelCount; ++i) {
+                outHdr[i] = {
+                    render::halfToFloat(hdrHalf[i * 4u + 0u]),
+                    render::halfToFloat(hdrHalf[i * 4u + 1u]),
+                    render::halfToFloat(hdrHalf[i * 4u + 2u]),
+                    render::halfToFloat(hdrHalf[i * 4u + 3u])};
+            }
+
+            graph.clear();
+            cache.clear(device.binding());
+            for (auto b :
+                 {frameBuf, lightBuf, depthUp, normUp, baseUp, matUp, emisUp, aoRb, hdrRb}) {
+                REQUIRE(device.buffers().destroy(b).has_value());
+            }
+        };
+
+        auto aoAt = [](const std::vector<std::uint8_t>& buf, std::uint32_t x, std::uint32_t y) {
+            return static_cast<float>(buf[std::size_t{y} * kWidth + x]) / 255.0F;
+        };
+
+        // Scenario A: Open 45-degree tilted plane (normal = normalize(-1, 0, 1)) + sky band.
+        // Verifies correct Jimenez slice normalization, zero self-occlusion, smooth plane-aware
+        // bilateral filtering, screen edges, and isolated gtaoDebugVisualize output.
+        {
+            std::vector<float> depthData(kPixelCount, 0.0F);
+            std::vector<std::uint16_t> normalHalf(kPixelCount * 4u, 0u);
+            const glm::vec3 n45 = glm::normalize(glm::vec3(-1.0F, 0.0F, 1.0F));
+            for (std::uint32_t y = 0u; y < kHeight; ++y) {
+                for (std::uint32_t x = 0u; x < kWidth; ++x) {
+                    const std::size_t idx = std::size_t{y} * kWidth + x;
+                    if (y < 4u) {
+                        depthData[idx] = 0.0F;
+                        continue;
+                    }
+                    const float rx =
+                        (2.0F * (static_cast<float>(x) + 0.5F) / float(kWidth) - 1.0F) / proj[0][0];
+                    // Plane: -x + z = -4.0 (normal = normalize(-1, 0, 1)), view ray x = -rx * z
+                    // => z * (1.0 + rx) = -4.0.
+                    const float zView = -4.0F / (1.0F + rx);
+                    depthData[idx] = depthOf(zView);
+                    normalHalf[idx * 4u + 0u] = packF16(n45.x);
+                    normalHalf[idx * 4u + 1u] = packF16(n45.y);
+                    normalHalf[idx * 4u + 2u] = packF16(n45.z);
+                    normalHalf[idx * 4u + 3u] = packF16(1.0F);
+                }
+            }
+            std::vector<std::uint8_t> ao;
+            std::vector<std::array<float, 4>> hdrDebug;
+            runScenario(depthData, normalHalf, true, ao, hdrDebug);
+
+            // Open 45-degree plane remains unoccluded and smooth across interior & screen edges.
+            const float centerAo = aoAt(ao, 32u, 32u);
+            const float leftEdgeAo = aoAt(ao, 0u, 32u);
+            const float rightEdgeAo = aoAt(ao, 63u, 32u);
+            const float bottomEdgeAo = aoAt(ao, 32u, 63u);
+            CHECK(centerAo >= 0.94F);
+            CHECK(leftEdgeAo >= 0.90F);
+            CHECK(rightEdgeAo >= 0.90F);
+            CHECK(bottomEdgeAo >= 0.90F);
+
+            // Debug visualization outputs pure grayscale AO isolated from direct/emissive lighting,
+            // and background pixels (y = 1) render exact white (1, 1, 1).
+            const auto& bgPix = hdrDebug[std::size_t{1u} * kWidth + 32u];
+            CHECK(std::fabs(bgPix[0] - 1.0F) < 1e-3F);
+            CHECK(std::fabs(bgPix[1] - 1.0F) < 1e-3F);
+            CHECK(std::fabs(bgPix[2] - 1.0F) < 1e-3F);
+            const auto& fgPix = hdrDebug[std::size_t{32u} * kWidth + 32u];
+            CHECK(std::fabs(fgPix[0] - centerAo) < 0.02F);
+            CHECK(std::fabs(fgPix[1] - fgPix[0]) < 1e-3F);
+            CHECK(std::fabs(fgPix[2] - fgPix[0]) < 1e-3F);
+        }
+
+        // Scenario B: Detached foreground occluder at z = -1.5 in front of a back wall at z = -4.0
+        // (separation 2.5m > radius 1.0m). Background wall adjacent to the silhouette must not
+        // suffer a dark halo from the distant foreground object.
+        {
+            std::vector<float> depthData(kPixelCount, 0.0F);
+            std::vector<std::uint16_t> normalHalf(kPixelCount * 4u, 0u);
+            for (std::uint32_t y = 0u; y < kHeight; ++y) {
+                for (std::uint32_t x = 0u; x < kWidth; ++x) {
+                    const std::size_t idx = std::size_t{y} * kWidth + x;
+                    const bool inOccluder = (x >= 20u && x < 44u && y >= 20u && y < 44u);
+                    depthData[idx] = depthOf(inOccluder ? -1.5F : -4.0F);
+                    normalHalf[idx * 4u + 0u] = packF16(0.0F);
+                    normalHalf[idx * 4u + 1u] = packF16(0.0F);
+                    normalHalf[idx * 4u + 2u] = packF16(1.0F);
+                    normalHalf[idx * 4u + 3u] = packF16(1.0F);
+                }
+            }
+            std::vector<std::uint8_t> ao;
+            std::vector<std::array<float, 4>> hdr;
+            runScenario(depthData, normalHalf, false, ao, hdr);
+
+            // Adjacent background wall pixels right outside the foreground silhouette (x=19, x=44).
+            CHECK(aoAt(ao, 19u, 32u) >= 0.95F);
+            CHECK(aoAt(ao, 44u, 32u) >= 0.95F);
+            CHECK(aoAt(ao, 32u, 19u) >= 0.95F);
+            CHECK(aoAt(ao, 32u, 44u) >= 0.95F);
+        }
+
+        command->reset();
+        lightingPass.release(device.binding());
+        gtaoPass.release();
+        shared.release(device.binding());
+        harness.closeAndVerifyClean();
+    }
+}
