@@ -8,8 +8,12 @@ objects for the current configuration exist, which is only possible if every tra
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
+
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"\s*$')
+PUBLIC_MODULES = ("core", "platform", "assets", "scene", "rhi", "render", "runtime")
 
 EXPECTED_STEMS = (
     "header_assets_requests",
@@ -27,11 +31,19 @@ EXPECTED_STEMS = (
     "header_diagnostics",
     "header_core_profile",
     "header_core_job_system",
-    "header_core_utils",
+    "header_core_assert",
+    "header_core_bit_flags",
+    "header_core_bounds",
+    "header_core_clock",
+    "header_core_color",
     "header_core_cvar",
+    "header_core_hash",
     "header_core_math",
     "header_core_handle",
+    "header_core_slot_pool",
     "header_core_memory",
+    "header_core_thread_affinity",
+    "header_core_uuid",
     "header_rhi_loader_source",
     "header_rhi_capabilities",
     "header_rhi_handles",
@@ -102,11 +114,63 @@ EXPECTED_STEMS = (
 )
 
 
+def verify_probe_coverage(repo_root: Path) -> list[str]:
+    errors: list[str] = []
+    public_headers: set[str] = set()
+    for module in PUBLIC_MODULES:
+        include_dir = repo_root / "engine" / module / "include"
+        if include_dir.is_dir():
+            for header in sorted(include_dir.rglob("*.h")):
+                public_headers.add(header.relative_to(include_dir).as_posix())
+
+    probe_dir = repo_root / "tests" / "public_headers"
+    probe_stems: set[str] = set()
+    covered_headers: dict[str, list[str]] = {}
+    for probe in sorted(probe_dir.glob("*.cpp")):
+        probe_stems.add(probe.stem)
+        includes = [
+            match.group(1)
+            for line in probe.read_text(encoding="utf-8").splitlines()
+            if (match := INCLUDE_RE.match(line))
+        ]
+        if len(includes) != 1:
+            errors.append(
+                f"probe {probe.name} must include exactly 1 public header, found {len(includes)}: {includes}"
+            )
+            continue
+        covered_headers.setdefault(includes[0], []).append(probe.name)
+
+    expected_set = set(EXPECTED_STEMS)
+    if len(expected_set) != len(EXPECTED_STEMS):
+        errors.append("EXPECTED_STEMS contains duplicate entries")
+    missing_from_expected = sorted(probe_stems - expected_set)
+    extra_in_expected = sorted(expected_set - probe_stems)
+    if missing_from_expected:
+        errors.append(f"probe .cpp missing from EXPECTED_STEMS: {missing_from_expected}")
+    if extra_in_expected:
+        errors.append(f"EXPECTED_STEMS entries missing probe .cpp: {extra_in_expected}")
+
+    missing_headers = sorted(public_headers - set(covered_headers))
+    if missing_headers:
+        errors.append(f"public headers without standalone probe: {missing_headers}")
+    duplicate_headers = {h: files for h, files in covered_headers.items() if len(files) > 1}
+    if duplicate_headers:
+        errors.append(f"public headers covered by multiple probes: {duplicate_headers}")
+    return errors
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--search-root", required=True)
     parser.add_argument("--configuration", default="")
     args = parser.parse_args(argv)
+
+    repo_root = Path(__file__).resolve().parents[1]
+    coverage_errors = verify_probe_coverage(repo_root)
+    if coverage_errors:
+        for err in coverage_errors:
+            print(f"public-headers: error: {err}", file=sys.stderr)
+        return 1
 
     root = Path(args.search_root)
     if not root.is_dir():

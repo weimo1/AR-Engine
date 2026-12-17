@@ -323,11 +323,19 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_diagnostics.cpp
     public_headers/header_core_profile.cpp
     public_headers/header_core_job_system.cpp
-    public_headers/header_core_utils.cpp
+    public_headers/header_core_assert.cpp
+    public_headers/header_core_bit_flags.cpp
+    public_headers/header_core_bounds.cpp
+    public_headers/header_core_clock.cpp
+    public_headers/header_core_color.cpp
     public_headers/header_core_cvar.cpp
+    public_headers/header_core_hash.cpp
     public_headers/header_core_math.cpp
     public_headers/header_core_handle.cpp
+    public_headers/header_core_slot_pool.cpp
     public_headers/header_core_memory.cpp
+    public_headers/header_core_thread_affinity.cpp
+    public_headers/header_core_uuid.cpp
     public_headers/header_rhi_loader_source.cpp
     public_headers/header_rhi_capabilities.cpp
     public_headers/header_rhi_handles.cpp
