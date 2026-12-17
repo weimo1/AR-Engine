@@ -80,7 +80,7 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 
 ### 架构收口与工程交付（T129–T130）
 
-- [ ] T129 架构最终收口（工程进行中，待针对性复核）：核实 `CommandService::onSceneGenerationChanged`/`clear`/`cancelPendingEdits` 与 `StaticSceneSession::cancelAllMeshPrefetches` 取消责任并补齐 Pending 预取期间切换场景回归（不遗留订阅、不发布迟到节点、不污染历史、无重复取消）；完善 `scripts/check_cpp_quality.py` 相对 include 规范化与 `--worktree`（含未跟踪源码）检查及单测；同步 TASK/OpenSpec/模块文档并按职责拆分工作区提交。
+- [x] T129 架构最终收口（DSH 针对性复核 PASS，`c1b362b..41f486b`）：核实 `CommandService::onSceneGenerationChanged`/`clear`/`cancelPendingEdits` 与 `StaticSceneSession::cancelAllMeshPrefetches` 取消责任并在 `test_editor_workbench.cpp` 补齐 Pending 预取期间切换场景回归（不遗留订阅、不发布迟到节点、不污染历史、无重复取消）；完善 `scripts/check_cpp_quality.py` 相对 include 规范化与 `--worktree`（含未跟踪源码）检查及单测（5/5 通过）；同步 TASK/OpenSpec/模块文档并按职责拆分 7 笔提交（`f5f2ead`..`41f486b`）。
 - [ ] T130 工程交付：核对 `main`、`origin/main` 与当前重构分支真实关系，保留全部重构历史与现有改动，获推送授权后合并并推送 `main`，核实 GitHub Actions 触发、构建与测试结果（含 T105 远端核验），对最终干净提交树重新记录构建身份与门禁证据。
 
 ### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
