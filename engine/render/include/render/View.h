@@ -93,9 +93,9 @@ struct PostProcessSettings {
            s.bloomMipCount >= 1u && s.bloomMipCount <= 8u &&
            static_cast<std::uint32_t>(s.toneMapMode) < kToneMapModeCount &&
            std::isfinite(s.gtaoRadiusMeters) && s.gtaoRadiusMeters > 0.0F &&
-           s.gtaoRadiusMeters <= 16.0F && std::isfinite(s.gtaoStrength) &&
-           s.gtaoStrength >= 0.0F && s.gtaoStrength <= 4.0F && std::isfinite(s.gtaoFalloff) &&
-           s.gtaoFalloff >= 0.0F && s.gtaoFalloff <= 1.0F;
+           s.gtaoRadiusMeters <= 16.0F && std::isfinite(s.gtaoStrength) && s.gtaoStrength >= 0.0F &&
+           s.gtaoStrength <= 4.0F && std::isfinite(s.gtaoFalloff) && s.gtaoFalloff >= 0.0F &&
+           s.gtaoFalloff <= 1.0F;
 }
 
 struct CameraData {

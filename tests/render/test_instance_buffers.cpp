@@ -650,7 +650,13 @@ TEST_CASE(
             std::memcpy(&row, bytes.data(), 160);
             CHECK(row.modelMatrix[3].x == 0);
             CHECK(frozen->instances()[0].modelMatrix[3].x == 0);
+            // Repeating identical instance data must not copy either dense stream.
+            const auto beforeReplay = (*world)->snapshot();
+            REQUIRE((*world)->applyDelta(edit));
             const auto accepted = (*world)->snapshot();
+            CHECK(accepted->instances().data() == beforeReplay->instances().data());
+            CHECK(accepted->instances(true).data() == beforeReplay->instances(true).data());
+            CHECK(accepted->objectIds().data() == beforeReplay->objectIds().data());
             auto invalid = edit;
             invalid.upserts[0].modelMatrix.fill(0);
             CHECK_FALSE((*world)->applyDelta(invalid));
@@ -747,7 +753,14 @@ TEST_CASE(
             render::StaticSceneDelta d64{};
             d64.localLights = lights64;
             REQUIRE((*world)->supportsDelta(d64));
+            const auto beforeLights = (*world)->snapshot();
+            REQUIRE_FALSE(beforeLights->instances().empty());
             REQUIRE((*world)->applyDelta(d64));
+            const auto afterLights = (*world)->snapshot();
+            CHECK(beforeLights->localLights().empty());
+            CHECK(afterLights->localLights().size() == render::kMaxLocalLights);
+            CHECK(afterLights->instances().data() == beforeLights->instances().data());
+            CHECK(afterLights->objectIds().data() == beforeLights->objectIds().data());
             CHECK((*world)->candidateUploads().geometryBytes == 0u);
             CHECK((*world)->candidateUploads().textureBytes == 0u);
             CHECK((*world)->localLights().size() == render::kMaxLocalLights);
@@ -919,6 +932,26 @@ TEST_CASE(
             CHECK((*world)->instances(false).size() == 2u);
             CHECK((*world)->instances(true).size() == 1u);
             CHECK_FALSE((*world)->findAnyInstance(3u).has_value());
+
+            // Moving a non-caster changes the main records only. Retain both snapshots.
+            const auto beforeMove = (*world)->snapshot();
+            REQUIRE(beforeMove->instances(true).size() == 1u);
+            render::StaticSceneDelta moveSibling{};
+            moveSibling.upserts = {makeDraw(2u, 2.5F, false, render::AlphaMode::Opaque)};
+            REQUIRE((*world)->applyDelta(moveSibling));
+            const auto afterMove = (*world)->snapshot();
+            CHECK(afterMove->instances().data() != beforeMove->instances().data());
+            CHECK(afterMove->instances(true).data() == beforeMove->instances(true).data());
+            REQUIRE(afterMove->objectIds().size() == afterMove->instances().size());
+            REQUIRE(afterMove->objectIds().size() == 2u);
+            for (std::size_t i = 0; i < afterMove->objectIds().size(); ++i) {
+                const auto id = afterMove->objectIds()[i];
+                CHECK(id == beforeMove->objectIds()[i]);
+                if (id == 2u) {
+                    CHECK(beforeMove->instances()[i].modelMatrix[3].x == 2.F);
+                    CHECK(afterMove->instances()[i].modelMatrix[3].x == 2.5F);
+                }
+            }
 
             // Edit ONLY #1 shared material Opaque -> Mask: #1 moves to maskCasters, #2 stays in
             // main (no shadow), #3 stays hidden.

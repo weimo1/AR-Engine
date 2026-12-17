@@ -404,17 +404,16 @@ std::expected<RgCompileStats, core::Error> RenderGraph::compile() {
     };
     std::pmr::vector<ActiveReaderNode> readerNodes(mr);
     readerNodes.reserve(totalSubresources + bufCount + 64u);
-    auto pushActiveReader = [&](std::pmr::vector<std::uint32_t>& heads,
-                                std::size_t idx,
-                                std::uint16_t passId) {
-        const std::uint32_t head = heads[idx];
-        if (head != UINT32_MAX && readerNodes[head].passId == passId) {
-            return;
-        }
-        const auto nodeIdx = static_cast<std::uint32_t>(readerNodes.size());
-        readerNodes.push_back(ActiveReaderNode{passId, head});
-        heads[idx] = nodeIdx;
-    };
+    auto pushActiveReader =
+        [&](std::pmr::vector<std::uint32_t>& heads, std::size_t idx, std::uint16_t passId) {
+            const std::uint32_t head = heads[idx];
+            if (head != UINT32_MAX && readerNodes[head].passId == passId) {
+                return;
+            }
+            const auto nodeIdx = static_cast<std::uint32_t>(readerNodes.size());
+            readerNodes.push_back(ActiveReaderNode{passId, head});
+            heads[idx] = nodeIdx;
+        };
     auto addWarEdgesFromReaders =
         [&](const std::pmr::vector<std::uint32_t>& heads, std::size_t idx, std::uint16_t writer) {
             for (std::uint32_t cur = heads[idx]; cur != UINT32_MAX; cur = readerNodes[cur].next) {

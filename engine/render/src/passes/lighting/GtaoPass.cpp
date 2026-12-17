@@ -1,4 +1,9 @@
 #include "passes/lighting/GtaoPass.h"
+#include "passes/lighting/SurfaceReads.h"
+#include "render/View.h"
+#include "passes/common/FrameBlackboard.h"
+#include "render/graph/RenderGraph.h"
+#include "render/graph/PassContext.h"
 
 #include <string>
 #include <utility>
@@ -28,10 +33,9 @@ std::expected<void, core::Error> GtaoPass::prepare(PassPrepareContext& ctx) {
     }
     m_mainPipeline = *mainPso;
     m_blurPipeline = *blurPso;
-    m_bindingEpoch =
-        (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid())
-            ? ctx.sharedSamplers()->bindingEpoch
-            : 0u;
+    m_bindingEpoch = (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid())
+                         ? ctx.sharedSamplers()->bindingEpoch
+                         : 0u;
     return {};
 }
 
@@ -99,9 +103,7 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
     const RgTexture filteredTarget = graph.createTexture("PostProcess.GtaoFiltered", aoDesc);
 
     struct GtaoMainData {
-        RgSampledTexture depth{};
-        RgSampledTexture normal{};
-        RgBufferRead frame{};
+        detail::SurfaceReads surface{};
         float radiusMeters = 0.75F;
         float strength = 1.0F;
         float falloff = 0.65F;
@@ -113,9 +115,7 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
         "GtaoMain",
         [&](RasterPassBuilder& b, GtaoMainData& d) {
             b.setDebugColor({0.35F, 0.75F, 0.55F, 1.0F});
-            d.depth = b.readTexture(bb.gbuffer.depth, rhi::ImageAspect::Depth);
-            d.normal = b.readTexture(bb.gbuffer.normal);
-            d.frame = b.readBuffer(bb.frameCameraUbo, rhi::ShaderStage::Fragment);
+            d.surface = detail::SurfaceReads::declare(b, bb.gbuffer, bb.frameCameraUbo);
             d.radiusMeters = settings.gtaoRadiusMeters;
             d.strength = settings.gtaoStrength;
             d.falloff = settings.gtaoFalloff;
@@ -124,9 +124,7 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
         [mainPso](RasterContext& ctx, const GtaoMainData& d) {
             const auto area = ctx.renderArea();
             gpu::RenderGtaoPushParams push{};
-            push.depthSlot = ctx.sampledSlot(d.depth);
-            push.normalSlot = ctx.sampledSlot(d.normal);
-            push.frameSlot = ctx.bufferSlot(d.frame);
+            d.surface.bind(ctx, push);
             push.outputWidth = area.extent.width;
             push.outputHeight = area.extent.height;
             push.radiusMeters = d.radiusMeters;
@@ -149,9 +147,7 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
 
     struct GtaoBlurData {
         RgSampledTexture rawAo{};
-        RgSampledTexture depth{};
-        RgSampledTexture normal{};
-        RgBufferRead frame{};
+        detail::SurfaceReads surface{};
     };
 
     RgTexture filteredOut{};
@@ -161,9 +157,7 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
         [&](RasterPassBuilder& b, GtaoBlurData& d) {
             b.setDebugColor({0.45F, 0.85F, 0.65F, 1.0F});
             d.rawAo = b.readTexture(rawOut);
-            d.depth = b.readTexture(bb.gbuffer.depth, rhi::ImageAspect::Depth);
-            d.normal = b.readTexture(bb.gbuffer.normal);
-            d.frame = b.readBuffer(bb.frameCameraUbo, rhi::ShaderStage::Fragment);
+            d.surface = detail::SurfaceReads::declare(b, bb.gbuffer, bb.frameCameraUbo);
             filteredOut =
                 b.writeColor(0u, filteredTarget, rhi::LoadOp::DontCare, rhi::StoreOp::Store);
         },
@@ -171,9 +165,7 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
             const auto area = ctx.renderArea();
             gpu::RenderGtaoBlurPushParams push{};
             push.rawAoSlot = ctx.sampledSlot(d.rawAo);
-            push.depthSlot = ctx.sampledSlot(d.depth);
-            push.normalSlot = ctx.sampledSlot(d.normal);
-            push.frameSlot = ctx.bufferSlot(d.frame);
+            d.surface.bind(ctx, push);
             push.outputWidth = area.extent.width;
             push.outputHeight = area.extent.height;
             ctx.bindPipeline(blurPso);

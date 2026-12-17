@@ -13,6 +13,12 @@
 #include "render/RenderWorld.h"
 
 namespace ar::render {
+// Immutable CPU draw order. Object IDs and records always use the same dense index.
+struct FrozenInstances {
+    std::vector<gpu::InstanceGpu> records;
+    std::vector<std::uint64_t> ids;
+};
+
 struct InstanceUploadRange {
     std::uint32_t firstInstance = 0;
     std::uint32_t count = 0;
@@ -72,6 +78,7 @@ public:
     [[nodiscard]] std::optional<RenderInstanceHandle> find(std::uint64_t objectId) const;
     [[nodiscard]] std::optional<std::uint32_t> indexOf(RenderInstanceHandle handle) const;
     [[nodiscard]] std::optional<gpu::InstanceGpu> read(RenderInstanceHandle handle) const;
+    [[nodiscard]] std::shared_ptr<const FrozenInstances> freeze() const;
     [[nodiscard]] std::uint32_t size() const noexcept;
     [[nodiscard]] std::uint32_t frameSlots() const noexcept;
     // Pure snapshot: no acknowledgement, upload or queue wait. fullUpload is used after allocation.

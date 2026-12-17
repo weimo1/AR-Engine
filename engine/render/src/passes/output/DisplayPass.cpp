@@ -95,8 +95,7 @@ RgTexture DisplayPass::addToGraph(
     };
 
     const DebugViewMode mode = view.config.debugView;
-    const bool gtaoDebugVis = mode == DebugViewMode::Final &&
-                              view.config.postProcess.gtaoEnabled &&
+    const bool gtaoDebugVis = mode == DebugViewMode::Final && view.config.postProcess.gtaoEnabled &&
                               view.config.postProcess.gtaoStrength > 0.0F &&
                               view.config.postProcess.gtaoDebugVisualize;
     const DebugViewMode shaderViewMode = gtaoDebugVis ? DebugViewMode::BaseColor : mode;

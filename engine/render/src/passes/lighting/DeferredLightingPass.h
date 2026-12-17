@@ -6,9 +6,6 @@
 #include <optional>
 
 #include "core/Error.h"
-#include "passes/common/FrameBlackboard.h"
-#include "render/graph/PassContext.h"
-#include "render/graph/RenderGraph.h"
 #include "render/graph/RenderGraphTypes.h"
 #include "render/frame/RenderPipelineTypes.h"
 #include "rhi/Binding.h"
@@ -16,6 +13,9 @@
 #include "rhi/Types.h"
 
 namespace ar::render {
+class PassPrepareContext;
+class RenderGraph;
+struct FrameBlackboard;
 
 struct DeferredLightingInputs {
     GBufferOutputs gbuffer{};

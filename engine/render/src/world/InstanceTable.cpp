@@ -258,6 +258,20 @@ std::optional<gpu::InstanceGpu> InstanceTable::read(RenderInstanceHandle handle)
     const auto i = s.identities.indexOf(handle);
     return i ? std::optional{s.pack(*i)} : std::nullopt;
 }
+std::shared_ptr<const FrozenInstances> InstanceTable::freeze() const {
+    const auto& state = *m_impl;
+    state.thread.assertOwnerThread();
+    const auto rows = state.identities.values();
+    auto frozen = std::make_shared<FrozenInstances>();
+    frozen->records.reserve(rows.size());
+    frozen->ids.reserve(rows.size());
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        frozen->records.push_back(state.pack(i));
+        frozen->ids.push_back(rows[i].id);
+    }
+    return frozen;
+}
+
 std::uint32_t InstanceTable::size() const noexcept {
     m_impl->thread.assertOwnerThread();
     return static_cast<std::uint32_t>(m_impl->models.size());

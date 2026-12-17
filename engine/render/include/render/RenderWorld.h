@@ -101,8 +101,7 @@ public:
     void cancelFrame() noexcept;
     [[nodiscard]] std::expected<WorldFrame, core::Error> publishedFrame(std::uint32_t) const;
     [[nodiscard]] std::shared_ptr<const EnvironmentResources> environment() const noexcept;
-    [[nodiscard]] std::expected<void, core::Error>
-    replaceEnvironment(const EnvironmentUpload&);
+    [[nodiscard]] std::expected<void, core::Error> replaceEnvironment(const EnvironmentUpload&);
 
 private:
     struct Impl;

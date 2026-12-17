@@ -63,7 +63,8 @@ public:
     void release(rhi::Device& device) noexcept;
 
     // Copies UI vertices into the reusable staging buffer.
-    static void convertVertices(std::span<const OverlayVertex> src, std::vector<OverlayVertex>& dst);
+    static void
+    convertVertices(std::span<const OverlayVertex> src, std::vector<OverlayVertex>& dst);
 
 private:
     struct TextureSlot {

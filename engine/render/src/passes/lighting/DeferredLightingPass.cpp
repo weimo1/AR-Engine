@@ -1,4 +1,8 @@
 #include "passes/lighting/DeferredLightingPass.h"
+#include "passes/lighting/SurfaceReads.h"
+#include "passes/common/FrameBlackboard.h"
+#include "render/graph/RenderGraph.h"
+#include "render/graph/PassContext.h"
 #include "passes/common/EffectPass.h"
 #include "passes/common/FullscreenPipeline.h"
 #include <algorithm>
@@ -175,12 +179,10 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     auto target = graph.createTexture("LightingHDR", desc);
     RgTexture output{};
     struct PassData {
+        detail::SurfaceReads surface{};
         TextureInput baseColor{};
-        TextureInput viewNormal{};
         TextureInput metallicRoughness{};
         TextureInput emissiveAo{};
-        TextureInput sceneDepth{};
-        BufferInput frameCamera{};
         BufferInput light{};
         BufferInput localLights{};
         TextureInput shadowDepth{};
@@ -194,12 +196,10 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     graph.addRasterPass<PassData>(
         "DeferredLighting",
         [&](RasterPassBuilder& b, PassData& d) {
+            d.surface = detail::SurfaceReads::declare(b, inputs.gbuffer, inputs.frame);
             d.baseColor = b.readTexture(inputs.gbuffer.baseColor);
-            d.viewNormal = b.readTexture(inputs.gbuffer.normal);
             d.metallicRoughness = b.readTexture(inputs.gbuffer.material);
             d.emissiveAo = b.readTexture(inputs.gbuffer.emissiveAo);
-            d.sceneDepth = b.readTexture(inputs.gbuffer.depth, rhi::ImageAspect::Depth);
-            d.frameCamera = b.readBuffer(inputs.frame, rhi::ShaderStage::Fragment);
             d.light = b.readBuffer(inputs.light, rhi::ShaderStage::Fragment);
             if (inputs.localLightCount > 0u) {
                 d.localLights = b.readBuffer(inputs.localLights, rhi::ShaderStage::Fragment);
@@ -224,12 +224,10 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
         },
         [pipeline, samplers, inputs](RasterContext& context, const PassData& d) {
             gpu::RenderLightingPushParams push{};
+            d.surface.bind(context, push);
             push.baseSlot = context.sampledSlot(d.baseColor);
-            push.normalSlot = context.sampledSlot(d.viewNormal);
             push.materialSlot = context.sampledSlot(d.metallicRoughness);
             push.emissiveSlot = context.sampledSlot(d.emissiveAo);
-            push.depthSlot = context.sampledSlot(d.sceneDepth);
-            push.frameSlot = context.bufferSlot(d.frameCamera);
             push.lightSlot = context.bufferSlot(d.light);
             push.localLightCount = inputs.localLightCount;
             push.localLightsSlot =

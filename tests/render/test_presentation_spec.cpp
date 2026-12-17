@@ -61,7 +61,8 @@ TEST_CASE(
     CHECK(camFar == Catch::Approx(50.F));
 
     const auto srgbPush = spec.buildDisplayPush(
-        ar::render::DisplayPushParams{-2.25F, true, ar::render::DebugViewMode::MainDepth, 0.25F, 120.F});
+        ar::render::DisplayPushParams{
+            -2.25F, true, ar::render::DebugViewMode::MainDepth, 0.25F, 120.F});
     REQUIRE(srgbPush.size == 20u);
     std::memcpy(&exposure, srgbPush.bytes.data(), sizeof(exposure));
     std::memcpy(&encodeSrgb, srgbPush.bytes.data() + 4, sizeof(encodeSrgb));

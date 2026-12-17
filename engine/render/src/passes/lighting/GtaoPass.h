@@ -4,14 +4,14 @@
 #include <expected>
 
 #include "core/Error.h"
-#include "passes/common/FrameBlackboard.h"
-#include "render/graph/PassContext.h"
-#include "render/graph/RenderGraph.h"
 #include "render/graph/RenderGraphTypes.h"
-#include "render/View.h"
 #include "rhi/Handles.h"
 
 namespace ar::render {
+class PassPrepareContext;
+class RenderGraph;
+struct FrameBlackboard;
+struct PostProcessSettings;
 
 // Autonomous 2-stage Ground Truth Ambient Occlusion pass (E1c):
 //   Stage 1 (GtaoMain): spatial horizon-based GTAO in view space (R8Unorm, render_gtao.frag).

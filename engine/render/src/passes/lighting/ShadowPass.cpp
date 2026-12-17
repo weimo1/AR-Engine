@@ -1,4 +1,6 @@
 #include "passes/lighting/ShadowPass.h"
+#include "render/graph/RenderGraph.h"
+#include "render/graph/PassContext.h"
 #include "InstanceGpu.h"
 
 #include <algorithm>

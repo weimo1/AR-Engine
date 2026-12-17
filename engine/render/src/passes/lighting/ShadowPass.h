@@ -6,14 +6,14 @@
 
 #include "core/Error.h"
 #include "render/lighting/DirectionalShadow.h"
-#include "render/graph/PassContext.h"
-#include "render/graph/RenderGraph.h"
 #include "render/graph/RenderGraphTypes.h"
 #include "render/frame/RenderPipelineTypes.h"
 #include "rhi/Binding.h"
 #include "rhi/Handles.h"
 
 namespace ar::render {
+class PassPrepareContext;
+class RenderGraph;
 
 // Dual-variant directional shadow pass:
 // - Opaque casters execute on the pure depth-only pipeline (position-only, no FS, zero alpha

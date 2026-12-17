@@ -263,8 +263,7 @@ RgExecutionReceipt::~RgExecutionReceipt() noexcept {
 }
 
 RgExecutionReceipt::RgExecutionReceipt(RgExecutionReceipt&& other) noexcept
-    : m_device(std::exchange(other.m_device, nullptr)),
-      m_queueRole(other.m_queueRole),
+    : m_device(std::exchange(other.m_device, nullptr)), m_queueRole(other.m_queueRole),
       m_uniqueImages(std::move(other.m_uniqueImages)),
       m_uniqueBuffers(std::move(other.m_uniqueBuffers)) {
     other.m_uniqueImages.clear();

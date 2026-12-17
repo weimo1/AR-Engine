@@ -11,8 +11,7 @@ namespace ar::render {
 
 // Builds reusable per-instance culling records from packed scene draw data so per-frame CPU
 // frustum culling operates over a compact, contiguous array with zero allocations.
-[[nodiscard]] std::vector<CpuCullInstance>
-buildCpuCullInstances(const StaticSceneDrawData& scene);
+[[nodiscard]] std::vector<CpuCullInstance> buildCpuCullInstances(const StaticSceneDrawData& scene);
 
 // Tests local AABBs against the 6 Reverse-Z clip half-spaces of (scaleX(viewProj, inverseAspect) *
 // modelMatrix), matching shaders/static_indirect.comp exactly. Writes up to outCommands.size()

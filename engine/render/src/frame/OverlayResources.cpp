@@ -106,8 +106,7 @@ OverlayResources::registerTexture(rhi::Device& device, const OverlayTextureDesc&
     }
 
     std::uint32_t freeSlot = kOverlayTextureCapacity;
-    for (std::uint32_t i = kOverlayUserTextureBaseIndex; i < kOverlayTextureCapacity;
-         ++i) {
+    for (std::uint32_t i = kOverlayUserTextureBaseIndex; i < kOverlayTextureCapacity; ++i) {
         if (!m_textures[i].occupied) {
             freeSlot = i;
             break;
