@@ -16,7 +16,7 @@ E1b、分层架构重构 P0/P1、T119–T122 与全引擎架构重构 **T123–T
 - [x] T104 收口非隔离 glTF 导入事务：保留默认独立目录策略，非隔离分支改为两阶段事务（主文件与全部依赖先全量暂存、统一原子发布带覆盖备份与失败逆序回滚）；新增非隔离成功/冲突跳过/覆盖零临时文件残留及缺依赖原子拒绝测试，Debug 增量零警告与编辑器 6/6 用例通过。
   - 默认独立目录策略保留。非隔离模式必须完整暂存主文件与依赖、失败恢复旧资产；若不支持则在任何写入前明确拒绝，不维持名义事务。
   - 验证依赖复制/发布失败不留下新主文件或部分旧依赖被替换，冲突策略与结果提示一致。
-- [ ] T105 修复当前 Workflow checks 并核验最终输入（本地已完成：已补齐 R5b“持久数据与模块边界”与 R5c“路径与关闭”Scenario 并派生更新 spec，`workflow.py check` 111 文档 / 878 链接 PASS；待授权推送后核对远端三项 CI 全绿再勾选）。
+- [x] T105 修复当前 Workflow checks 并核验最终输入（已完成：补齐 R5b/R5c Scenario 并派生 spec；已在 `main` 提交 `81688ee` 上经 GitHub Actions `Engine CI` run `50002865996` 核实三项 CI 全绿：`cpp-quality` 10s、`workflow-checks` 57s、`p0-cpu-build` 21m11s，证据产物 `p0-cpu-evidence-50002865996-1`）。
   - 为 R5b“持久数据与模块边界”、R5c“路径与关闭”补足符合实际语义的 Scenario，按既有工具派生，不手工改 source hash 或降低校验。
   - 运行项目/严格规范检查及受影响验证；经授权推送后核对同一提交的三项 CI。修复前不将远端状态写为全绿。
 - [ ] T106 [人工] 确认编辑器与资产工作流收口，后续优先完善引擎渲染功能。
@@ -81,7 +81,7 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 ### 架构收口与工程交付（T129–T130）
 
 - [x] T129 架构最终收口（DSH 针对性复核 PASS，`c1b362b..41f486b`）：核实 `CommandService::onSceneGenerationChanged`/`clear`/`cancelPendingEdits` 与 `StaticSceneSession::cancelAllMeshPrefetches` 取消责任并在 `test_editor_workbench.cpp` 补齐 Pending 预取期间切换场景回归（不遗留订阅、不发布迟到节点、不污染历史、无重复取消）；完善 `scripts/check_cpp_quality.py` 相对 include 规范化与 `--worktree`（含未跟踪源码）检查及单测（5/5 通过）；同步 TASK/OpenSpec/模块文档并按职责拆分 7 笔提交（`f5f2ead`..`41f486b`）。
-- [ ] T130 工程交付：核对 `main`、`origin/main` 与当前重构分支真实关系，保留全部重构历史与现有改动，获推送授权后合并并推送 `main`，核实 GitHub Actions 触发、构建与测试结果（含 T105 远端核验），对最终干净提交树重新记录构建身份与门禁证据。
+- [x] T130 工程交付（已完成）：已核对 `origin/main ← main ← refactor/t123-baseline` 全线性零分叉，快进合并并推送 `main`（`8a93a19` → 修复 OpenSpec strict 500 字符阈值的 `81688ee`）；本机双配置干净门禁 14/14 命令（Debug/RelWithDebInfo 各 166/166）通过，远端 GitHub Actions `Engine CI` run `50002865996`（`workflow_dispatch` on `81688ee`）三项全绿（`cpp-quality` 10s、`workflow-checks` 57s、`p0-cpu-build` 21m11s）；同步补齐双语 `README.md`/`README.zh-CN.md`。T106 人工验收继续保留原状态。
 
 ### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
 
