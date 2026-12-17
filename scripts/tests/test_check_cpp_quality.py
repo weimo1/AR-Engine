@@ -42,7 +42,7 @@ class SourceChecks(unittest.TestCase):
     def test_module_layering_and_editor_boundaries(self):
         self.assertEqual(
             list(quality.check_source("engine/rhi/include/rhi/Bad.h", ['#include "render/View.h"'], {1})),
-            [(1, "error", "rhi must not reverse-depend on render or runtime")],
+            [(1, "error", "rhi must not depend on disallowed engine module")],
         )
         self.assertEqual(
             list(quality.check_source("engine/render/src/Bad.cpp", ['#include <vulkan/vulkan.h>'], {1})),
@@ -50,7 +50,7 @@ class SourceChecks(unittest.TestCase):
         )
         self.assertEqual(
             list(quality.check_source("engine/render/src/Bad.cpp", ['#include "runtime/Session.h"'], {1})),
-            [(1, "error", "render must not reverse-depend on runtime")],
+            [(1, "error", "render must not depend on disallowed engine module")],
         )
         self.assertEqual(
             list(quality.check_source("editor/app/Bad.cpp", ['#include "rhi/Device.h"', '#include "render/graph/RenderGraph.h"'], {1, 2})),
@@ -67,7 +67,7 @@ class SourceChecks(unittest.TestCase):
                 ['#include "../../render/include/render/View.h"'],
                 {1},
             )),
-            [(1, "error", "rhi must not reverse-depend on render or runtime")],
+            [(1, "error", "rhi must not depend on disallowed engine module")],
         )
         self.assertEqual(
             list(quality.check_source(
@@ -76,7 +76,7 @@ class SourceChecks(unittest.TestCase):
                 {1, 2},
             )),
             [
-                (1, "error", "render must not reverse-depend on runtime"),
+                (1, "error", "render must not depend on disallowed engine module"),
                 (2, "error", "render must not include Vulkan headers"),
             ],
         )
@@ -94,6 +94,29 @@ class SourceChecks(unittest.TestCase):
                 (2, "error", "editor must not directly include render/graph/RenderGraph.h"),
             ],
         )
+
+    def test_public_header_leaks_pass_autonomy_and_retired_headers(self):
+        self.assertEqual(
+            list(quality.check_source(
+                "engine/scene/include/scene/Bad.h",
+                ['#include <entt/entt.hpp>'],
+                {1},
+            )),
+            [(1, "error", "public header must not leak third-party implementation headers")],
+        )
+        self.assertEqual(
+            list(quality.check_source(
+                "engine/render/src/passes/lighting/BadPass.cpp",
+                ['#include "rhi/Device.h"', '#include "render/RenderPasses.h"'],
+                {1, 2},
+            )),
+            [
+                (1, "error", "effect pass must not directly include low-level RHI device/queue/swapchain headers"),
+                (2, "error", "retired aggregate header must not be reintroduced"),
+            ],
+        )
+        with self.assertRaises(ValueError):
+            quality.validate_rules_acyclic({"a": ["b"], "b": ["a"]})
 
     def test_worktree_mode_collects_modified_and_untracked_cpp(self):
         with tempfile.TemporaryDirectory() as raw:

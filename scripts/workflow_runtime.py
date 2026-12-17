@@ -99,7 +99,8 @@ def check_commands(tools_root: Path) -> list[list[str]]:
     return [[sys.executable, "scripts/workflow.py", "check"],
                 [sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-v"],
                 ["node", str(tools_root / "node_modules/@fission-ai/openspec/bin/openspec.js"),
-                 "validate", "--all", "--strict", "--no-interactive", "--json"]]
+                 "validate", "--all", "--strict", "--no-interactive", "--json"],
+                [sys.executable, "scripts/validation/project_integrity.py"]]
 
 
 def check_output(number: int, stdout: bytes, stderr: bytes, root: Path) -> dict:

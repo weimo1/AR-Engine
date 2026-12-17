@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "module_allowed_dependencies": {
+    "core": [],
+    "platform": ["core"],
+    "assets": ["core"],
+    "scene": [],
+    "rhi": ["core"],
+    "render": ["core", "assets", "rhi"],
+    "runtime": ["core", "platform", "assets", "scene", "rhi", "render"]
+  },
+  "vulkan_forbidden_modules": [
+    "core",
+    "platform",
+    "assets",
+    "scene",
+    "render"
+  ],
+  "public_header_forbidden_third_party": [
+    "vulkan/",
+    "volk.h",
+    "vk_mem_alloc.h",
+    "entt/",
+    "imgui.h",
+    "ImGuizmo.h",
+    "GLFW/",
+    "spdlog/",
+    "nlohmann/",
+    "fastgltf/",
+    "stb_image.h"
+  ],
+  "editor_forbidden_includes": {
+    "rhi/Device.h": "editor must not directly include rhi/Device.h",
+    "render/graph/RenderGraph.h": "editor must not directly include render/graph/RenderGraph.h"
+  },
+  "pass_autonomy": {
+    "effect_pass_directories": [
+      "engine/render/src/passes/geometry/",
+      "engine/render/src/passes/lighting/",
+      "engine/render/src/passes/atmosphere/",
+      "engine/render/src/passes/transparency/",
+      "engine/render/src/passes/postprocess/",
+      "engine/render/src/passes/output/"
+    ],
+    "forbidden_includes": [
+      "rhi/Device.h",
+      "rhi/Queue.h",
+      "rhi/Swapchain.h"
+    ]
+  },
+  "retired_aggregate_headers": [
+    "render/RenderPasses.h",
+    "render/ScenePasses.h",
+    "render/EffectPass.h",
+    "render/MipChainPass.h",
+    "render/StaticSceneRenderer.h"
+  ]
+}
