@@ -664,7 +664,8 @@ std::expected<SwapchainStatus, core::Error> Swapchain::present(std::uint32_t ima
     pi.pSwapchains = &m_impl->swapchain;
     pi.pImageIndices = &imageIndex;
 
-    const VkResult res = detail::RhiAccess::impl(*m_impl->queues).presentQueue(QueueType::Graphics, pi);
+    const VkResult res =
+        detail::RhiAccess::impl(*m_impl->queues).presentQueue(QueueType::Graphics, pi);
     m_impl->hasPendingAcquire = false;
     m_impl->acquiredImageIndex = UINT32_MAX;
     // Per Vulkan spec (VK_KHR_swapchain + VK_KHR_swapchain_maintenance1), the semaphore wait

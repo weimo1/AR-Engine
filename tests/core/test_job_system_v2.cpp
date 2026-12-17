@@ -674,8 +674,8 @@ TEST_CASE(
         std::binary_semaphore bgRelease{0};
         JobSubmitDesc bgDesc{};
         bgDesc.lane = JobLane::Background;
-        auto gate = jobs.submitTask<void>(
-            bgDesc, [&](const CancelToken&) -> std::expected<void, Error> {
+        auto gate =
+            jobs.submitTask<void>(bgDesc, [&](const CancelToken&) -> std::expected<void, Error> {
                 bgEntered.release();
                 bgRelease.acquire();
                 return {};
@@ -721,8 +721,8 @@ TEST_CASE(
         std::binary_semaphore bgRelease{0};
         JobSubmitDesc bgDesc{};
         bgDesc.lane = JobLane::Background;
-        auto gate = jobs.submitTask<void>(
-            bgDesc, [&](const CancelToken&) -> std::expected<void, Error> {
+        auto gate =
+            jobs.submitTask<void>(bgDesc, [&](const CancelToken&) -> std::expected<void, Error> {
                 bgEntered.release();
                 bgRelease.acquire();
                 return {};

@@ -279,8 +279,8 @@ std::expected<SyncPoint, core::Error> QueueScheduler::Impl::submitCommands(
     return SyncPoint{pq.id, signalValue};
 }
 
-VkResult QueueScheduler::Impl::presentQueue(
-    QueueType role, const VkPresentInfoKHR& presentInfo) noexcept {
+VkResult
+QueueScheduler::Impl::presentQueue(QueueType role, const VkPresentInfoKHR& presentInfo) noexcept {
     const PhysicalQueueId physId = roleInfos[static_cast<std::size_t>(role)].physicalId;
     if (physId == kInvalidPhysicalQueueId || physId >= physicalCount) {
         return VK_ERROR_DEVICE_LOST;
