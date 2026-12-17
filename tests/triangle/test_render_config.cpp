@@ -57,7 +57,9 @@ std::string readText(const fs::path& path) {
 
 } // namespace
 
-TEST_CASE("RenderConfigStore layered workflow: baseline, project, user, save, clear", "[editor-render-config]") {
+TEST_CASE(
+    "RenderConfigStore layered workflow: baseline, project, user, save, clear",
+    "[editor-render-config]") {
     const TempDir dir("ar_rcfg_workflow");
     const fs::path projectIni = dir.path / "config" / "rendering.ini";
     const fs::path userIni = dir.path / "output" / "editor" / "config" / "user.ini";
@@ -66,8 +68,8 @@ TEST_CASE("RenderConfigStore layered workflow: baseline, project, user, save, cl
     // 1. Missing files -> standard baseline (Bloom disabled, matches PostProcessSettings{}).
     {
         ar::app::RenderConfigStore store;
-        const auto loaded = store.load(
-            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        const auto loaded =
+            store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
         CHECK(loaded.resolved == ar::render::PostProcessSettings{});
         CHECK(loaded.errors.empty());
         CHECK(loaded.warnings.empty());
@@ -75,10 +77,9 @@ TEST_CASE("RenderConfigStore layered workflow: baseline, project, user, save, cl
     }
 
     // 2. Project enables Bloom at 0.30, User overrides to 0.45.
-    const std::string projectContent =
-        "[Bloom]\n"
-        "r.bloom.enabled=true\n"
-        "r.bloom.intensity=0.30\n";
+    const std::string projectContent = "[Bloom]\n"
+                                       "r.bloom.enabled=true\n"
+                                       "r.bloom.intensity=0.30\n";
     writeBinary(projectIni, projectContent);
     writeBinary(userIni, "[Bloom]\nr.bloom.intensity=0.45\n");
 
@@ -106,13 +107,14 @@ TEST_CASE("RenderConfigStore layered workflow: baseline, project, user, save, cl
     store.commitStagedEdit(*staged);
     active = staged->candidate;
     CHECK(store.hasUnsavedChanges());
-    CHECK(store.snapshot().findKey("r.bloom.intensity")->source ==
-          ar::app::ConfigValueSource::SessionEdit);
+    CHECK(
+        store.snapshot().findKey("r.bloom.intensity")->source ==
+        ar::app::ConfigValueSource::SessionEdit);
 
     {
         ar::app::RenderConfigStore reopened;
-        const auto reloaded = reopened.load(
-            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        const auto reloaded =
+            reopened.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
         CHECK(reloaded.resolved.bloomIntensity == Catch::Approx(0.45F));
     }
 
@@ -122,8 +124,8 @@ TEST_CASE("RenderConfigStore layered workflow: baseline, project, user, save, cl
     CHECK(readText(projectIni) == projectContent);
     {
         ar::app::RenderConfigStore reopened;
-        const auto reloaded = reopened.load(
-            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        const auto reloaded =
+            reopened.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
         CHECK(reloaded.resolved.bloomEnabled == true);
         CHECK(reloaded.resolved.bloomIntensity == Catch::Approx(0.60F));
     }
@@ -136,24 +138,27 @@ TEST_CASE("RenderConfigStore layered workflow: baseline, project, user, save, cl
     REQUIRE(store.saveUserIni().has_value());
     {
         ar::app::RenderConfigStore reopened;
-        const auto reloaded = reopened.load(
-            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        const auto reloaded =
+            reopened.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
         CHECK(reloaded.resolved.bloomEnabled == true);
         CHECK(reloaded.resolved.bloomIntensity == Catch::Approx(0.30F));
-        CHECK(reopened.snapshot().findKey("r.bloom.intensity")->source ==
-              ar::app::ConfigValueSource::ProjectIni);
+        CHECK(
+            reopened.snapshot().findKey("r.bloom.intensity")->source ==
+            ar::app::ConfigValueSource::ProjectIni);
     }
 }
 
-TEST_CASE("RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, and atomic rollback",
-          "[editor-render-config]") {
+TEST_CASE(
+    "RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, and atomic rollback",
+    "[editor-render-config]") {
     const TempDir dir("ar_rcfg_edge");
     const fs::path utf8Subdir = dir.path / fs::path(u8"中文配置目录");
     const fs::path projectIni = utf8Subdir / "rendering.ini";
     const fs::path userIni = utf8Subdir / "user.ini";
     const fs::path defaultIni = utf8Subdir / "default.ini";
 
-    // UTF-8 BOM + CRLF + whitespace + unknown key + valid GTAO radiusMeters=8 (wider than UI slider)
+    // UTF-8 BOM + CRLF + whitespace + unknown key + valid GTAO radiusMeters=8 (wider than UI
+    // slider)
     const std::string bomCrlf =
         "\xEF\xBB\xBF"
         "; comment line\r\n"
@@ -179,8 +184,9 @@ TEST_CASE("RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, a
     // Saving preserves unknown key verbatim.
     REQUIRE(store.saveUserIni().has_value());
     const std::string savedText = readText(userIni);
-    CHECK(savedText.find("r.future.experimentalFlag = custom_value # inline text stays value") !=
-          std::string::npos);
+    CHECK(
+        savedText.find("r.future.experimentalFlag = custom_value # inline text stays value") !=
+        std::string::npos);
 
     // Invalid key at the end rejects the ENTIRE layer (no partial settings applied).
     writeBinary(
@@ -212,15 +218,15 @@ TEST_CASE("RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, a
     CHECK(dupLayer.resolved.bloomIntensity == Catch::Approx(0.25F));
 
     // NaN / negative / invalid suffix / integer overflow all rejected.
-    for (const char* badLine : {
-             "r.bloom.threshold=NaN\n",
-             "r.bloom.threshold=inf\n",
-             "r.bloom.threshold=-0.1\n",
-             "r.bloom.threshold=1.0abc\n",
-             "r.gtao.radiusMeters=0\n",
-             "r.bloom.mipCount=0\n",
-             "r.bloom.mipCount=9\n",
-             "r.bloom.enabled=1\n"}) {
+    for (const char* badLine :
+         {"r.bloom.threshold=NaN\n",
+          "r.bloom.threshold=inf\n",
+          "r.bloom.threshold=-0.1\n",
+          "r.bloom.threshold=1.0abc\n",
+          "r.gtao.radiusMeters=0\n",
+          "r.bloom.mipCount=0\n",
+          "r.bloom.mipCount=9\n",
+          "r.bloom.enabled=1\n"}) {
         writeBinary(userIni, badLine);
         const auto res =
             store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
@@ -247,8 +253,8 @@ TEST_CASE("RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, a
     const auto staged = store.stagePostProcessEdit(validLoad.resolved, edited);
     REQUIRE(staged.has_value());
     store.commitStagedEdit(*staged);
-    const auto failedSave = store.saveUserIni(
-        [](const fs::path&, const fs::path&) -> std::expected<void, std::string> {
+    const auto failedSave =
+        store.saveUserIni([](const fs::path&, const fs::path&) -> std::expected<void, std::string> {
             return std::unexpected("injected replace failure");
         });
     CHECK_FALSE(failedSave.has_value());
@@ -261,11 +267,11 @@ TEST_CASE("RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, a
     CHECK(readText(userIni).find("0.9") != std::string::npos);
 
     // Invalid UTF-8 byte sequences are rejected cleanly and mark user.ini corrupted.
-    for (const std::string badUtf8 : {
-             std::string("[Bloom]\nr.bloom.enabled=true\n; \xFF\xFE\n"),
-             std::string("[Bloom]\n; \xC0\xAF overlong\n"),
-             std::string("[Bloom]\n; \xED\xA0\x80 surrogate\n"),
-             std::string("[Bloom]\n; \xE4\xB8 truncated\n")}) {
+    for (const std::string badUtf8 :
+         {std::string("[Bloom]\nr.bloom.enabled=true\n; \xFF\xFE\n"),
+          std::string("[Bloom]\n; \xC0\xAF overlong\n"),
+          std::string("[Bloom]\n; \xED\xA0\x80 surrogate\n"),
+          std::string("[Bloom]\n; \xE4\xB8 truncated\n")}) {
         writeBinary(userIni, badUtf8);
         const auto badRes =
             store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
@@ -274,8 +280,8 @@ TEST_CASE("RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, a
         CHECK_FALSE(store.saveUserIni().has_value());
     }
 
-    // Saving payload that exceeds kMaxIniFileBytes (e.g. near-limit unknown keys + new user override)
-    // is rejected before replacing disk file, preserving old file and unsaved state.
+    // Saving payload that exceeds kMaxIniFileBytes (e.g. near-limit unknown keys + new user
+    // override) is rejected before replacing disk file, preserving old file and unsaved state.
     {
         std::string nearLimit;
         nearLimit.reserve(ar::app::kMaxIniFileBytes);
@@ -310,7 +316,8 @@ TEST_CASE("RenderConfigStore validates UTF-8, BOM, CRLF, unknown keys, bounds, a
         CHECK(readText(userIni) == nearLimit);
     }
 
-    // Cached snapshot reference stays stable across repeated reads and does not bump revision on no-op.
+    // Cached snapshot reference stays stable across repeated reads and does not bump revision on
+    // no-op.
     {
         fs::remove(userIni);
         const auto clean =

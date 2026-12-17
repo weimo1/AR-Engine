@@ -60,7 +60,10 @@ RenderConfigStore::RenderConfigStore() {
         const core::CVarValue defVal = readManagedPostProcessField(factory, desc.key);
         if (desc.isBool) {
             static_cast<void>(m_registry.registerBool(
-                desc.key, std::get<bool>(defVal), desc.description, core::CVarFlags::EditorVisible));
+                desc.key,
+                std::get<bool>(defVal),
+                desc.description,
+                core::CVarFlags::EditorVisible));
         } else if (desc.isInt) {
             static_cast<void>(m_registry.registerInt(
                 desc.key,
@@ -70,8 +73,7 @@ RenderConfigStore::RenderConfigStore() {
                 desc.description,
                 core::CVarFlags::EditorVisible));
         } else {
-            const float upper =
-                desc.hasMax ? desc.maxFloat : (std::numeric_limits<float>::max)();
+            const float upper = desc.hasMax ? desc.maxFloat : (std::numeric_limits<float>::max)();
             static_cast<void>(m_registry.registerFloat(
                 desc.key,
                 std::get<float>(defVal),
@@ -200,9 +202,8 @@ std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stageClear
     staged.targetKey = std::string(key);
     staged.candidate = resolveWithMaps(currentActive, nextSessionOv, nextSessionClr);
     staged.anyEffectiveValueChange = (staged.candidate != currentActive);
-    staged.anySourceChange =
-        (oldSrc != newSrc) || (nextSessionOv != m_sessionOverrides) ||
-        (nextSessionClr != m_sessionClearedKeys);
+    staged.anySourceChange = (oldSrc != newSrc) || (nextSessionOv != m_sessionOverrides) ||
+                             (nextSessionClr != m_sessionClearedKeys);
     staged.anyManagedChange = staged.anyEffectiveValueChange || staged.anySourceChange;
     return staged;
 }

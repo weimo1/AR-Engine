@@ -17,6 +17,19 @@ namespace {
 
 using namespace ar::app;
 
+template <class T>
+concept CanDeleteNode = requires(T& edits) { edits.removeNode(1u); };
+template <class T>
+concept CanEditMaterial = requires(T& edits, const ar::runtime::MaterialEditRequest& request) {
+    edits.updateNodeMaterial(request);
+};
+static_assert(
+    CanDeleteNode<IHierarchyEdits> && !CanDeleteNode<IMaterialEdits> &&
+    !CanDeleteNode<INodeEdits> && !CanDeleteNode<ISceneQueries>);
+static_assert(
+    CanEditMaterial<IMaterialEdits> && !CanEditMaterial<IHierarchyEdits> &&
+    !CanEditMaterial<INodeEdits> && !CanEditMaterial<ISceneQueries>);
+
 class InMemoryCommandBackend final : public ICommandBackend {
 public:
     std::uint64_t generation = 1u;
@@ -181,7 +194,8 @@ public:
         return {};
     }
 
-    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error> spawnMeshNode(
+    std::expected<std::optional<ar::runtime::SceneNodeDetails>, ar::core::Error> pollMeshSpawn(
+        std::uint64_t&,
         const std::filesystem::path&,
         std::string_view,
         const ar::scene::Transform&,
@@ -194,6 +208,7 @@ public:
                 std::nullopt});
     }
 
+    void cancelMeshSpawn(std::uint64_t) override {}
     std::expected<ar::runtime::SceneNodeDetails, ar::core::Error> spawnLightNode(
         const ar::scene::LocalLight& light,
         std::string_view name,
@@ -335,7 +350,7 @@ TEST_CASE(
             tx.key = "drag_10";
             tx.sceneGeneration = 1u;
             tx.applyLatest = [target](CommandEnv& e) -> std::expected<void, ar::core::Error> {
-                auto r = e.backend.updateNodeTransform(
+                auto r = e.nodes.updateNodeTransform(
                     {1u, 10u, target.position, target.rotation, target.scale});
                 if (!r) {
                     return std::unexpected(r.error());
@@ -343,7 +358,7 @@ TEST_CASE(
                 return {};
             };
             tx.revertToInitial = [initial](CommandEnv& e) -> std::expected<void, ar::core::Error> {
-                auto r = e.backend.updateNodeTransform(
+                auto r = e.nodes.updateNodeTransform(
                     {1u, 10u, initial.position, initial.rotation, initial.scale});
                 if (!r) {
                     return std::unexpected(r.error());
@@ -456,7 +471,7 @@ TEST_CASE(
         tx.key = "name";
         tx.sceneGeneration = 1;
         tx.applyLatest = [](CommandEnv& e) -> std::expected<void, ar::core::Error> {
-            auto r = e.backend.renameNode(10, "After");
+            auto r = e.nodes.renameNode(10, "After");
             if (!r) {
                 return std::unexpected(r.error());
             }
@@ -467,7 +482,7 @@ TEST_CASE(
                 failRevert = false;
                 return std::unexpected(error());
             }
-            auto r = e.backend.renameNode(10, "Hero");
+            auto r = e.nodes.renameNode(10, "Hero");
             if (!r) {
                 return std::unexpected(r.error());
             }
@@ -675,9 +690,10 @@ TEST_CASE(
         ar::scene::Transform before{};
         auto after = before;
         after.position[0] = x;
-        tx.applyLatest = [id, after](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
-            auto r = e.backend.updateNodeTransform(
-                {1u, id, after.position, after.rotation, after.scale});
+        tx.applyLatest = [id,
+                          after](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+            auto r =
+                e.nodes.updateNodeTransform({1u, id, after.position, after.rotation, after.scale});
             if (!r) {
                 return std::unexpected(r.error());
             }
@@ -685,7 +701,7 @@ TEST_CASE(
         };
         tx.revertToInitial =
             [id, before](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
-            auto r = e.backend.updateNodeTransform(
+            auto r = e.nodes.updateNodeTransform(
                 {1u, id, before.position, before.rotation, before.scale});
             if (!r) {
                 return std::unexpected(r.error());
@@ -730,7 +746,7 @@ TEST_CASE(
     preview.applyLatest = [](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
         ar::scene::Transform t{};
         t.position[0] = 1;
-        auto r = e.backend.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
+        auto r = e.nodes.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
         if (!r) {
             return std::unexpected(r.error());
         }
@@ -738,7 +754,7 @@ TEST_CASE(
     };
     preview.revertToInitial = [](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
         ar::scene::Transform t{};
-        auto r = e.backend.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
+        auto r = e.nodes.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
         if (!r) {
             return std::unexpected(r.error());
         }
@@ -783,7 +799,7 @@ TEST_CASE(
     preview.applyLatest = [](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
         ar::scene::Transform t{};
         t.position[0] = 1;
-        auto r = e.backend.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
+        auto r = e.nodes.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
         if (!r) {
             return std::unexpected(r.error());
         }
@@ -791,7 +807,7 @@ TEST_CASE(
     };
     preview.revertToInitial = [](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
         ar::scene::Transform t{};
-        auto r = e.backend.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
+        auto r = e.nodes.updateNodeTransform({1u, 10u, t.position, t.rotation, t.scale});
         if (!r) {
             return std::unexpected(r.error());
         }

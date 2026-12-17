@@ -13,9 +13,9 @@ TransformEditCmd::TransformEditCmd(
     : m_sceneGeneration(sceneGeneration), m_objectId(objectId), m_before(before), m_after(after),
       m_label(std::move(label)) {}
 
-std::expected<void, core::Error>
-TransformEditCmd::applyTransform(CommandEnv& env, const scene::Transform& transform) {
-    const auto current = env.backend.findSceneNode(m_objectId);
+std::expected<void, core::Error> TransformEditCmd::applyTransform(
+    const ISceneQueries& queries, INodeEdits& edits, const scene::Transform& transform) {
+    const auto current = queries.findSceneNode(m_objectId);
     if (!current) {
         return std::unexpected(
             core::Error{
@@ -30,7 +30,7 @@ TransformEditCmd::applyTransform(CommandEnv& env, const scene::Transform& transf
     req.position = transform.position;
     req.rotation = transform.rotation;
     req.scale = transform.scale;
-    auto edited = env.backend.updateNodeTransform(req);
+    auto edited = edits.updateNodeTransform(req);
     if (!edited) {
         return std::unexpected(edited.error());
     }
@@ -38,11 +38,11 @@ TransformEditCmd::applyTransform(CommandEnv& env, const scene::Transform& transf
 }
 
 std::expected<void, core::Error> TransformEditCmd::execute(CommandEnv& env) {
-    return applyTransform(env, m_after);
+    return applyTransform(env.queries, env.nodes, m_after);
 }
 
 std::expected<void, core::Error> TransformEditCmd::undo(CommandEnv& env) {
-    return applyTransform(env, m_before);
+    return applyTransform(env.queries, env.nodes, m_before);
 }
 
 } // namespace ar::app

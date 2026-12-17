@@ -162,8 +162,7 @@ void RenderSettingsPanel::onDraw(
 
         if (ImGui::CollapsingHeader("Post-Processing", ImGuiTreeNodeFlags_DefaultOpen)) {
             const auto drawKeyControls = [&](std::string_view key) {
-                const auto* ksnap =
-                    input.renderConfig ? input.renderConfig->findKey(key) : nullptr;
+                const auto* ksnap = input.renderConfig ? input.renderConfig->findKey(key) : nullptr;
                 if (!ksnap) {
                     return;
                 }

@@ -114,8 +114,8 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
     }
     if (actions.requestResetRenderKeyToInherited) {
         const auto currentPp = session.activePostProcess();
-        auto staged =
-            renderConfig.stageClearUserOverride(*actions.requestResetRenderKeyToInherited, currentPp);
+        auto staged = renderConfig.stageClearUserOverride(
+            *actions.requestResetRenderKeyToInherited, currentPp);
         if (!staged) {
             shell.setStatus(false, staged.error());
         } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {

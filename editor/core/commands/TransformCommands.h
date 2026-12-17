@@ -27,8 +27,8 @@ public:
     [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) override;
 
 private:
-    [[nodiscard]] std::expected<void, core::Error>
-    applyTransform(CommandEnv& env, const scene::Transform& transform);
+    [[nodiscard]] std::expected<void, core::Error> applyTransform(
+        const ISceneQueries& queries, INodeEdits& edits, const scene::Transform& transform);
 
     std::uint64_t m_sceneGeneration = 0u;
     std::uint64_t m_objectId = 0u;

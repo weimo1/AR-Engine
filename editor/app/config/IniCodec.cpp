@@ -147,8 +147,9 @@ ParsedIniLayer parseRenderIniFile(const fs::path& path) {
     const auto fileSize = fs::file_size(path, ec);
     if (ec || fileSize > kMaxIniFileBytes) {
         out.ok = false;
-        out.errors.push_back(ConfigIssue{
-            path, 0u, {}, "config file exceeds size limit (256 KiB) or cannot be sized"});
+        out.errors.push_back(
+            ConfigIssue{
+                path, 0u, {}, "config file exceeds size limit (256 KiB) or cannot be sized"});
         return out;
     }
 
@@ -207,8 +208,7 @@ ParsedIniLayer parseRenderIniFile(const fs::path& path) {
                     out.errors.push_back(
                         ConfigIssue{path, lineNumber, {}, "malformed INI section header"});
                 } else {
-                    const std::string_view sec =
-                        trimAscii(trimmed.substr(1u, trimmed.size() - 2u));
+                    const std::string_view sec = trimAscii(trimmed.substr(1u, trimmed.size() - 2u));
                     if (sec.empty()) {
                         out.ok = false;
                         out.errors.push_back(
@@ -233,31 +233,39 @@ ParsedIniLayer parseRenderIniFile(const fs::path& path) {
                         ++keyCount;
                         if (keyCount > kMaxIniKeyCount) {
                             out.ok = false;
-                            out.errors.push_back(ConfigIssue{
-                                path, lineNumber, std::string(key), "key count exceeds 2048"});
+                            out.errors.push_back(
+                                ConfigIssue{
+                                    path, lineNumber, std::string(key), "key count exceeds 2048"});
                             break;
                         }
                         if (!seenKeys.emplace(key).second) {
                             out.ok = false;
-                            out.errors.push_back(ConfigIssue{
-                                path, lineNumber, std::string(key), "duplicate key in INI layer"});
+                            out.errors.push_back(
+                                ConfigIssue{
+                                    path,
+                                    lineNumber,
+                                    std::string(key),
+                                    "duplicate key in INI layer"});
                         } else if (const auto* desc = findRenderConfigDescriptor(key)) {
                             auto parsed = parseRenderConfigValue(*desc, valText);
                             if (!parsed) {
                                 out.ok = false;
-                                out.errors.push_back(ConfigIssue{
-                                    path, lineNumber, std::string(key), parsed.error()});
+                                out.errors.push_back(
+                                    ConfigIssue{
+                                        path, lineNumber, std::string(key), parsed.error()});
                             } else {
                                 out.knownOverrides.emplace_back(std::string(key), *parsed);
                             }
                         } else {
-                            out.warnings.push_back(ConfigIssue{
-                                path,
-                                lineNumber,
-                                std::string(key),
-                                "unknown config key ignored and preserved verbatim"});
-                            out.unknownEntries.push_back(UnknownIniEntry{
-                                currentSection, std::string(key), std::string(trimmed)});
+                            out.warnings.push_back(
+                                ConfigIssue{
+                                    path,
+                                    lineNumber,
+                                    std::string(key),
+                                    "unknown config key ignored and preserved verbatim"});
+                            out.unknownEntries.push_back(
+                                UnknownIniEntry{
+                                    currentSection, std::string(key), std::string(trimmed)});
                         }
                     }
                 }
@@ -322,9 +330,7 @@ std::expected<void, std::string> validateSerializedIniPayload(std::string_view t
 }
 
 std::expected<void, std::string> atomicWriteIniFile(
-    const fs::path& path,
-    std::string_view text,
-    const IniAtomicReplaceFn& replaceOverride) {
+    const fs::path& path, std::string_view text, const IniAtomicReplaceFn& replaceOverride) {
     if (auto valid = validateSerializedIniPayload(text); !valid) {
         return std::unexpected(valid.error());
     }

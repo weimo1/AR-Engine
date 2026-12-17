@@ -49,8 +49,7 @@ using IniAtomicReplaceFn = std::function<std::expected<void, std::string>(
 
 // Re-validates a serialized INI payload against UTF-8, size, line-length, and key-count limits so
 // every successfully saved file is guaranteed reloadable by parseRenderIniFile().
-[[nodiscard]] std::expected<void, std::string>
-validateSerializedIniPayload(std::string_view text);
+[[nodiscard]] std::expected<void, std::string> validateSerializedIniPayload(std::string_view text);
 
 [[nodiscard]] std::expected<void, std::string> atomicWriteIniFile(
     const std::filesystem::path& path,

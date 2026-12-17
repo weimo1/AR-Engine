@@ -25,22 +25,29 @@ class RuntimeSession;
 
 namespace ar::app {
 
-// Minimal authoritative scene/material mutation backend used by IEditorCommand.
-// Concrete production implementation forwards to runtime::RuntimeSession; CPU unit tests
-// can supply a lightweight in-memory backend with zero GPU or window dependencies.
-class ICommandBackend {
+// Commands borrow narrow capabilities. The runtime adapter is assembled once at the UI boundary.
+class ISceneQueries {
 public:
-    virtual ~ICommandBackend() = default;
-
+    virtual ~ISceneQueries() = default;
     [[nodiscard]] virtual std::uint64_t activeSceneGeneration() const noexcept = 0;
-
     [[nodiscard]] virtual std::optional<runtime::SceneNodeDetails>
     findSceneNode(std::uint64_t objectId) const = 0;
     [[nodiscard]] virtual std::optional<runtime::MaterialSnapshot>
     findNodeMaterial(std::uint64_t objectId) const = 0;
+    [[nodiscard]] virtual std::optional<runtime::SceneSubtreeSnapshot>
+    captureSubtreeSnapshot(std::uint64_t objectId) const = 0;
+};
 
+class IMaterialEdits {
+public:
+    virtual ~IMaterialEdits() = default;
     [[nodiscard]] virtual std::expected<runtime::MaterialSnapshot, core::Error>
     updateNodeMaterial(const runtime::MaterialEditRequest& request) = 0;
+};
+
+class INodeEdits {
+public:
+    virtual ~INodeEdits() = default;
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
     updateNodeLight(const runtime::LightEditRequest& request) = 0;
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
@@ -49,16 +56,24 @@ public:
     setNodeVisibility(std::uint64_t objectId, bool visible, bool castShadows) = 0;
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
     renameNode(std::uint64_t objectId, std::string_view name) = 0;
+};
+
+class IHierarchyEdits {
+public:
+    virtual ~IHierarchyEdits() = default;
     [[nodiscard]] virtual std::expected<void, core::Error> setNodeParent(
         std::uint64_t objectId,
         std::uint64_t parentId,
         scene::ReparentMode mode,
         std::optional<scene::Transform> localTransform = std::nullopt) = 0;
-    [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error> spawnMeshNode(
+    [[nodiscard]] virtual std::expected<std::optional<runtime::SceneNodeDetails>, core::Error>
+    pollMeshSpawn(
+        std::uint64_t& ticket,
         const std::filesystem::path& assetRef,
         std::string_view name,
         const scene::Transform& localTransform,
         runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) = 0;
+    virtual void cancelMeshSpawn(std::uint64_t ticket) = 0;
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error> spawnLightNode(
         const scene::LocalLight& light,
         std::string_view name,
@@ -68,10 +83,16 @@ public:
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error> duplicateNode(
         std::uint64_t objectId, runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) = 0;
     [[nodiscard]] virtual std::expected<void, core::Error> removeNode(std::uint64_t objectId) = 0;
-    [[nodiscard]] virtual std::optional<runtime::SceneSubtreeSnapshot>
-    captureSubtreeSnapshot(std::uint64_t objectId) const = 0;
     [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
     restoreSubtreeSnapshot(const runtime::SceneSubtreeSnapshot& snapshot) = 0;
+};
+
+class ICommandBackend : public ISceneQueries,
+                        public IMaterialEdits,
+                        public INodeEdits,
+                        public IHierarchyEdits {
+public:
+    ~ICommandBackend() override = default;
 };
 
 // Adapts runtime::RuntimeSession to ICommandBackend without taking ownership.
@@ -100,11 +121,14 @@ public:
         std::uint64_t parentId,
         scene::ReparentMode mode,
         std::optional<scene::Transform> localTransform = std::nullopt) override;
-    [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error> spawnMeshNode(
+    [[nodiscard]] std::expected<std::optional<runtime::SceneNodeDetails>, core::Error>
+    pollMeshSpawn(
+        std::uint64_t& ticket,
         const std::filesystem::path& assetRef,
         std::string_view name,
         const scene::Transform& localTransform,
         runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) override;
+    void cancelMeshSpawn(std::uint64_t ticket) override;
     [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error> spawnLightNode(
         const scene::LocalLight& light,
         std::string_view name,
@@ -124,12 +148,21 @@ private:
 };
 
 struct CommandEnv {
-    ICommandBackend& backend;
+    using MaterialRemaps = std::vector<std::pair<std::uint64_t, std::uint32_t>>;
+    CommandEnv(ICommandBackend& backend, EditorSelection& selected, MaterialRemaps remaps = {})
+        : queries(backend), materials(backend), nodes(backend), hierarchy(backend),
+          selection(selected), remappedMaterialIds(std::move(remaps)) {}
+    const ISceneQueries& queries;
+    IMaterialEdits& materials;
+    INodeEdits& nodes;
+    IHierarchyEdits& hierarchy;
     EditorSelection& selection;
     // Filled by subtree-restore commands so CommandService can remap cached material IDs
     // in sibling commands on the same undo stack.
-    std::vector<std::pair<std::uint64_t, std::uint32_t>> remappedMaterialIds;
+    MaterialRemaps remappedMaterialIds;
 };
+
+enum class CommandProgress { Pending, Committed };
 
 class IEditorCommand {
 public:
@@ -138,6 +171,15 @@ public:
     [[nodiscard]] virtual std::string_view label() const noexcept = 0;
     [[nodiscard]] virtual std::uint64_t sceneGeneration() const noexcept = 0;
 
+    // Only the queue may suspend first execution. History and compound commands stay synchronous.
+    virtual std::expected<CommandProgress, core::Error> advance(CommandEnv& env) {
+        auto executed = execute(env);
+        if (!executed) {
+            return std::unexpected(std::move(executed.error()));
+        }
+        return CommandProgress::Committed;
+    }
+    virtual void cancelPending(CommandEnv&) {}
     [[nodiscard]] virtual std::expected<void, core::Error> execute(CommandEnv& env) = 0;
     [[nodiscard]] virtual std::expected<void, core::Error> undo(CommandEnv& env) = 0;
 
@@ -201,6 +243,9 @@ public:
 
     explicit CommandService(std::size_t maxDepth = kDefaultMaxUndoDepth) noexcept;
 
+    // Scene switches release runtime mesh prefetches in StaticSceneSession::cancelAllMeshPrefetches
+    // before advancing sceneGeneration; this clears only editor-side queues/history without
+    // issuing duplicate runtime cancellations. Same-scene shutdown uses cancelPendingEdits(env).
     void onSceneGenerationChanged(std::uint64_t generation) noexcept;
 
     // Deferred queue API (called during UI panel onDraw; executed in frame-end flush).
@@ -240,8 +285,11 @@ public:
     [[nodiscard]] std::string_view nextUndoLabel() const noexcept;
     [[nodiscard]] std::string_view nextRedoLabel() const noexcept;
 
+    [[nodiscard]] bool hasPendingCommands() const noexcept {
+        return !m_pendingQueue.empty();
+    }
     [[nodiscard]] bool isDirty() const noexcept {
-        if (m_dirty || m_externalDirty) {
+        if (m_dirty || m_externalDirty || hasPendingCommands()) {
             return true;
         }
         for (const auto& preview : m_previews) {
@@ -272,7 +320,7 @@ private:
     bool m_dirty = false;
     bool m_externalDirty = false;
 
-    std::vector<std::unique_ptr<IEditorCommand>> m_pendingQueue;
+    std::deque<std::unique_ptr<IEditorCommand>> m_pendingQueue;
     std::size_t m_pendingUndoCount = 0u;
     std::size_t m_pendingRedoCount = 0u;
 

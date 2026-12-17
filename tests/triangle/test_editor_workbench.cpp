@@ -21,7 +21,9 @@
 
 #include <algorithm>
 #include <array>
+#include "editor/core/DocumentService.h"
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -209,13 +211,25 @@ public:
         std::optional<ar::scene::Transform> t = std::nullopt) override {
         return commandResult(s.setNodeParent(id, parent, mode, {}, t));
     }
-    std::expected<ar::runtime::SceneNodeDetails, ar::core::Error> spawnMeshNode(
+    std::expected<std::optional<ar::runtime::SceneNodeDetails>, ar::core::Error> pollMeshSpawn(
+        std::uint64_t& ticket,
         const fs::path& path,
         std::string_view n,
         const ar::scene::Transform& t,
         ar::runtime::SceneSubtreeSnapshot* snapshot = nullptr) override {
+        if (ticket == 0u) {
+            auto start = commandResult(s.requestMeshPrefetch(path));
+            if (!start) {
+                return std::unexpected(start.error());
+            }
+            ticket = *start;
+            return std::optional<ar::runtime::SceneNodeDetails>{};
+        }
         return commandResult(
-            s.spawnMeshNode(path, std::string(n), t, ar::scene::kNoParent, {}, snapshot));
+            s.pollSpawnMeshNode(ticket, std::string(n), t, ar::scene::kNoParent, {}, snapshot));
+    }
+    void cancelMeshSpawn(std::uint64_t ticket) override {
+        s.cancelMeshPrefetch(ticket);
     }
     std::expected<ar::runtime::SceneNodeDetails, ar::core::Error> spawnLightNode(
         const ar::scene::LocalLight& light,
@@ -1088,7 +1102,8 @@ TEST_CASE(
         REQUIRE(session.emitDiagnostic(diagEv).has_value());
 
         shell.setSelection({outline.sceneGeneration, 101u});
-        REQUIRE(session.setSceneOutputMode(ar::render::SceneOutputMode::EditorViewport).has_value());
+        REQUIRE(
+            session.setSceneOutputMode(ar::render::SceneOutputMode::EditorViewport).has_value());
 
         const auto makeFrameInput = [&](bool pressF11) {
             ar::app::EditorFrameInput fi{};
@@ -1216,7 +1231,8 @@ TEST_CASE(
         REQUIRE_FALSE(f11Back.pureViewportMode);
         REQUIRE(f11Back.modeChanged);
         REQUIRE_FALSE(f11Back.drawList.commands.empty());
-        REQUIRE(session.setSceneOutputMode(ar::render::SceneOutputMode::EditorViewport).has_value());
+        REQUIRE(
+            session.setSceneOutputMode(ar::render::SceneOutputMode::EditorViewport).has_value());
         REQUIRE(session.presentFrame(nullptr, &f11Back.drawList, true).has_value());
 
         shell.saveStateNow();
@@ -1809,7 +1825,7 @@ TEST_CASE(
         preview.sceneGeneration = session.sceneGeneration();
         preview.applyLatest =
             [&, target = *local](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
-            auto r = e.backend.updateNodeTransform(
+            auto r = e.nodes.updateNodeTransform(
                 {session.sceneGeneration(), 20u, target.position, target.rotation, target.scale});
             if (!r) {
                 return std::unexpected(r.error());
@@ -1818,7 +1834,7 @@ TEST_CASE(
         };
         preview.revertToInitial =
             [&](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
-            auto r = e.backend.updateNodeTransform(
+            auto r = e.nodes.updateNodeTransform(
                 {session.sceneGeneration(),
                  20u,
                  startLocal.position,
@@ -1856,7 +1872,7 @@ TEST_CASE(
     preview.key = "scale";
     preview.sceneGeneration = session.sceneGeneration();
     preview.applyLatest = [&](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
-        auto r = e.backend.updateNodeTransform(
+        auto r = e.nodes.updateNodeTransform(
             {session.sceneGeneration(), 20u, scaled->position, scaled->rotation, scaled->scale});
         if (!r) {
             return std::unexpected(r.error());
@@ -1864,7 +1880,7 @@ TEST_CASE(
         return {};
     };
     preview.revertToInitial = [&](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
-        auto r = e.backend.updateNodeTransform(
+        auto r = e.nodes.updateNodeTransform(
             {session.sceneGeneration(), 20u, moved.position, moved.rotation, moved.scale});
         if (!r) {
             return std::unexpected(r.error());
@@ -2433,7 +2449,34 @@ TEST_CASE(
         const auto countBefore = session.sceneOutline().nodes.size();
         ar::app::enqueueSceneNodeActions(history, gen, actions);
         CHECK(session.sceneOutline().nodes.size() == countBefore);
+        const auto historyBefore = history.undoCount();
         flush();
+        REQUIRE(history.hasPendingCommands());
+        CHECK(history.isDirty());
+        CHECK(history.undoCount() == historyBefore);
+        CHECK(session.sceneOutline().nodes.size() == countBefore);
+        bool wrotePending = false;
+        const ar::app::DocumentService pendingDocument("pending.json");
+        CHECK_FALSE(pendingDocument.save(
+            history, env, [&](const auto&) -> std::expected<void, ar::core::Error> {
+                wrotePending = true;
+                return {};
+            }));
+        CHECK_FALSE(wrotePending);
+        CHECK(history.hasPendingCommands());
+        REQUIRE(history.cancelPendingEdits(env));
+        CHECK_FALSE(history.hasPendingCommands());
+        CHECK(history.undoCount() == historyBefore);
+        ar::app::enqueueSceneNodeActions(history, gen, actions);
+        flush();
+        REQUIRE(history.hasPendingCommands());
+        const auto importDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (history.hasPendingCommands() && std::chrono::steady_clock::now() < importDeadline) {
+            flush();
+            std::this_thread::yield();
+        }
+        REQUIRE_FALSE(history.hasPendingCommands());
+        CHECK(history.undoCount() == historyBefore + 1u);
         const auto spawnedId = selection.objectId;
         REQUIRE(session.findSceneNode(spawnedId));
         history.requestUndo();
@@ -2482,6 +2525,31 @@ TEST_CASE(
         const auto fAct = shell.tick(fi);
         REQUIRE(fAct.requestedFocusNode.has_value());
         CHECK(*fAct.requestedFocusNode == targetId);
+
+        // Switching scenes while a mesh prefetch is pending clears queues/history without
+        // publishing a late node or leaving a stale runtime prefetch behind.
+        actions = {};
+        actions.requestedSpawnMesh =
+            ar::app::EditorSpawnMeshRequest{"pillar.gltf", "PendingBeforeSwitch", {}};
+        ar::app::enqueueSceneNodeActions(history, gen, actions);
+        flush();
+        REQUIRE(history.hasPendingCommands());
+        REQUIRE(session.open(showroomScene).has_value());
+        const auto switchedGen = session.sceneGeneration();
+        REQUIRE(switchedGen != gen);
+        const auto switchedNodeCount = session.sceneOutline().nodes.size();
+        for (int frame = 0; frame < 4; ++frame) {
+            flush();
+            std::this_thread::yield();
+        }
+        CHECK_FALSE(history.hasPendingCommands());
+        CHECK(history.undoCount() == 0u);
+        CHECK(history.redoCount() == 0u);
+        CHECK_FALSE(history.isDirty());
+        CHECK(session.sceneOutline().nodes.size() == switchedNodeCount);
+        for (const auto& outlineNode : session.sceneOutline().nodes) {
+            CHECK(outlineNode.name != "PendingBeforeSwitch");
+        }
     }
 }
 

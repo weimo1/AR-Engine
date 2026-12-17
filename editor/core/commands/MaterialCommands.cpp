@@ -18,8 +18,11 @@ MaterialEditCmd::MaterialEditCmd(
       m_wasInstanceOverride(wasInstanceOverride) {}
 
 std::expected<void, core::Error> MaterialEditCmd::applyParams(
-    CommandEnv& env, const runtime::MaterialParameters& params, runtime::MaterialEditScope scope) {
-    const auto current = env.backend.findNodeMaterial(m_objectId);
+    const ISceneQueries& queries,
+    IMaterialEdits& edits,
+    const runtime::MaterialParameters& params,
+    runtime::MaterialEditScope scope) {
+    const auto current = queries.findNodeMaterial(m_objectId);
     if (!current) {
         return std::unexpected(
             core::Error{
@@ -34,7 +37,7 @@ std::expected<void, core::Error> MaterialEditCmd::applyParams(
     req.expectedMaterialId = current->materialId;
     req.scope = scope;
     req.parameters = params;
-    auto edited = env.backend.updateNodeMaterial(req);
+    auto edited = edits.updateNodeMaterial(req);
     if (!edited) {
         return std::unexpected(edited.error());
     }
@@ -43,15 +46,17 @@ std::expected<void, core::Error> MaterialEditCmd::applyParams(
 }
 
 std::expected<void, core::Error> MaterialEditCmd::execute(CommandEnv& env) {
-    return applyParams(env, m_after, m_scope);
+    return applyParams(env.queries, env.materials, m_after, m_scope);
 }
 
 std::expected<void, core::Error> MaterialEditCmd::undo(CommandEnv& env) {
     if (m_scope == runtime::MaterialEditScope::RestoreShared) {
-        return applyParams(env, m_before, runtime::MaterialEditScope::InstanceOverride);
+        return applyParams(
+            env.queries, env.materials, m_before, runtime::MaterialEditScope::InstanceOverride);
     }
     return applyParams(
-        env,
+        env.queries,
+        env.materials,
         m_before,
         m_scope == runtime::MaterialEditScope::InstanceOverride && !m_wasInstanceOverride
             ? runtime::MaterialEditScope::RestoreShared
@@ -78,7 +83,7 @@ PreviewTransaction makeMaterialPreview(
             CommandEnv& env,
             runtime::MaterialEditScope useScope,
             const runtime::MaterialParameters& parameters) -> std::expected<void, core::Error> {
-        const auto current = env.backend.findNodeMaterial(initial.objectId);
+        const auto current = env.queries.findNodeMaterial(initial.objectId);
         if (!current) {
             return std::unexpected(
                 core::Error{
@@ -93,7 +98,7 @@ PreviewTransaction makeMaterialPreview(
         request.expectedMaterialId = current->materialId;
         request.scope = useScope;
         request.parameters = parameters;
-        auto changed = env.backend.updateNodeMaterial(request);
+        auto changed = env.materials.updateNodeMaterial(request);
         if (!changed) {
             return std::unexpected(changed.error());
         }

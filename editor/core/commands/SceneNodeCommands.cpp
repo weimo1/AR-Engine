@@ -9,12 +9,12 @@ namespace {
 
 std::expected<void, core::Error>
 restoreSubtreeAndSelect(CommandEnv& env, const runtime::SceneSubtreeSnapshot& snapshot) {
-    auto restored = env.backend.restoreSubtreeSnapshot(snapshot);
+    auto restored = env.hierarchy.restoreSubtreeSnapshot(snapshot);
     if (!restored) {
         return std::unexpected(restored.error());
     }
     for (const auto& n : snapshot.nodes) {
-        if (const auto mat = env.backend.findNodeMaterial(n.id)) {
+        if (const auto mat = env.queries.findNodeMaterial(n.id)) {
             env.remappedMaterialIds.emplace_back(n.id, mat->materialId);
         }
     }
@@ -38,11 +38,11 @@ VisibilityEditCmd::VisibilityEditCmd(
       m_afterCastShadows(afterCastShadows) {}
 
 std::expected<void, core::Error> VisibilityEditCmd::execute(CommandEnv& env) {
-    return env.backend.setNodeVisibility(m_objectId, m_afterVisible, m_afterCastShadows);
+    return env.nodes.setNodeVisibility(m_objectId, m_afterVisible, m_afterCastShadows);
 }
 
 std::expected<void, core::Error> VisibilityEditCmd::undo(CommandEnv& env) {
-    return env.backend.setNodeVisibility(m_objectId, m_beforeVisible, m_beforeCastShadows);
+    return env.nodes.setNodeVisibility(m_objectId, m_beforeVisible, m_beforeCastShadows);
 }
 
 // ---- RenameNodeCmd ----
@@ -56,7 +56,7 @@ RenameNodeCmd::RenameNodeCmd(
       m_afterName(std::move(afterName)) {}
 
 std::expected<void, core::Error> RenameNodeCmd::execute(CommandEnv& env) {
-    auto ok = env.backend.renameNode(m_objectId, m_afterName);
+    auto ok = env.nodes.renameNode(m_objectId, m_afterName);
     if (!ok) {
         return std::unexpected(ok.error());
     }
@@ -64,7 +64,7 @@ std::expected<void, core::Error> RenameNodeCmd::execute(CommandEnv& env) {
 }
 
 std::expected<void, core::Error> RenameNodeCmd::undo(CommandEnv& env) {
-    auto ok = env.backend.renameNode(m_objectId, m_beforeName);
+    auto ok = env.nodes.renameNode(m_objectId, m_beforeName);
     if (!ok) {
         return std::unexpected(ok.error());
     }
@@ -84,12 +84,12 @@ ReparentNodeCmd::ReparentNodeCmd(
       m_beforeLocal(beforeLocal), m_afterParentId(afterParentId), m_afterLocal(afterLocal) {}
 
 std::expected<void, core::Error> ReparentNodeCmd::execute(CommandEnv& env) {
-    return env.backend.setNodeParent(
+    return env.hierarchy.setNodeParent(
         m_objectId, m_afterParentId, scene::ReparentMode::KeepLocal, m_afterLocal);
 }
 
 std::expected<void, core::Error> ReparentNodeCmd::undo(CommandEnv& env) {
-    return env.backend.setNodeParent(
+    return env.hierarchy.setNodeParent(
         m_objectId, m_beforeParentId, scene::ReparentMode::KeepLocal, m_beforeLocal);
 }
 
@@ -110,7 +110,7 @@ LightEditCmd::applyLight(CommandEnv& env, const std::optional<scene::LocalLight>
     req.sceneGeneration = m_sceneGeneration;
     req.objectId = m_objectId;
     req.light = value;
-    auto updated = env.backend.updateNodeLight(req);
+    auto updated = env.nodes.updateNodeLight(req);
     if (!updated) {
         return std::unexpected(updated.error());
     }
@@ -135,7 +135,7 @@ PreviewTransaction makeLightPreview(
     const auto apply = [sceneGeneration, objectId](
                            CommandEnv& env,
                            const scene::LocalLight& value) -> std::expected<void, core::Error> {
-        const auto cur = env.backend.findSceneNode(objectId);
+        const auto cur = env.queries.findSceneNode(objectId);
         if (!cur) {
             return std::unexpected(
                 core::Error{
@@ -148,7 +148,7 @@ PreviewTransaction makeLightPreview(
         req.sceneGeneration = sceneGeneration;
         req.objectId = objectId;
         req.light = value;
-        auto updated = env.backend.updateNodeLight(req);
+        auto updated = env.nodes.updateNodeLight(req);
         if (!updated) {
             return std::unexpected(updated.error());
         }
@@ -199,18 +199,45 @@ public:
         }
         return "Edit Node";
     }
+    std::expected<CommandProgress, core::Error> advance(CommandEnv& env) override {
+        if (m_action != NodeAction::Spawn || m_initialized) {
+            return IEditorCommand::advance(env);
+        }
+        auto ready = env.hierarchy.pollMeshSpawn(m_ticket, asset, name, transform, &m_snapshot);
+        if (!ready) {
+            return std::unexpected(std::move(ready.error()));
+        }
+        if (!ready->has_value()) {
+            return CommandProgress::Pending;
+        }
+        m_id = (**ready).id;
+        m_initialized = true;
+        env.selection = {m_generation, m_id};
+        return CommandProgress::Committed;
+    }
+    void cancelPending(CommandEnv& env) override {
+        if (m_ticket != 0u) {
+            env.hierarchy.cancelMeshSpawn(m_ticket);
+            m_ticket = 0u;
+        }
+    }
     std::expected<void, core::Error> execute(CommandEnv& env) override {
         if (m_action == NodeAction::Spawn || m_action == NodeAction::SpawnLight ||
             m_action == NodeAction::Duplicate) {
             if (m_initialized) {
                 return restoreSubtreeAndSelect(env, m_snapshot);
             }
-            std::expected<runtime::SceneNodeDetails, core::Error> result =
-                m_action == NodeAction::Spawn
-                    ? env.backend.spawnMeshNode(asset, name, transform, &m_snapshot)
-                    : (m_action == NodeAction::SpawnLight
-                           ? env.backend.spawnLightNode(light, name, transform, parent, &m_snapshot)
-                           : env.backend.duplicateNode(m_id, &m_snapshot));
+            if (m_action == NodeAction::Spawn) {
+                return std::unexpected(
+                    core::Error{
+                        core::ErrorCategory::InvalidState,
+                        core::ErrorStage::Validation,
+                        "mesh creation requires the deferred queue"});
+            }
+            auto result =
+                m_action == NodeAction::SpawnLight
+                    ? env.hierarchy.spawnLightNode(light, name, transform, parent, &m_snapshot)
+                    : env.hierarchy.duplicateNode(m_id, &m_snapshot);
             if (!result) {
                 return std::unexpected(result.error());
             }
@@ -220,7 +247,7 @@ public:
             return {};
         }
         if (!m_initialized) {
-            const auto before = env.backend.findSceneNode(m_id);
+            const auto before = env.queries.findSceneNode(m_id);
             if (!before) {
                 return std::unexpected(
                     core::Error{
@@ -230,7 +257,7 @@ public:
             }
             m_before = *before;
             if (m_action == NodeAction::Delete) {
-                auto snapshot = env.backend.captureSubtreeSnapshot(m_id);
+                auto snapshot = env.queries.captureSubtreeSnapshot(m_id);
                 if (!snapshot) {
                     return std::unexpected(
                         core::Error{
@@ -242,7 +269,7 @@ public:
             }
         }
         if (m_action == NodeAction::Delete) {
-            if (auto removed = env.backend.removeNode(m_id); !removed) {
+            if (auto removed = env.hierarchy.removeNode(m_id); !removed) {
                 return removed;
             }
             for (const auto& node : m_snapshot.nodes) {
@@ -252,11 +279,11 @@ public:
                 }
             }
         } else if (m_action == NodeAction::Rename) {
-            if (auto renamed = env.backend.renameNode(m_id, name); !renamed) {
+            if (auto renamed = env.nodes.renameNode(m_id, name); !renamed) {
                 return std::unexpected(renamed.error());
             }
         } else {
-            auto result = env.backend.setNodeParent(
+            auto result = env.hierarchy.setNodeParent(
                 m_id,
                 parent,
                 m_initialized ? scene::ReparentMode::KeepLocal : scene::ReparentMode::KeepWorld,
@@ -265,7 +292,7 @@ public:
                 return result;
             }
             if (!m_initialized) {
-                const auto after = env.backend.findSceneNode(m_id);
+                const auto after = env.queries.findSceneNode(m_id);
                 transform = {after->position, after->rotation, after->scale};
             }
         }
@@ -275,7 +302,7 @@ public:
     std::expected<void, core::Error> undo(CommandEnv& env) override {
         if (m_action == NodeAction::Spawn || m_action == NodeAction::SpawnLight ||
             m_action == NodeAction::Duplicate) {
-            if (auto removed = env.backend.removeNode(m_id); !removed) {
+            if (auto removed = env.hierarchy.removeNode(m_id); !removed) {
                 return removed;
             }
             for (const auto& node : m_snapshot.nodes) {
@@ -290,13 +317,13 @@ public:
             return restoreSubtreeAndSelect(env, m_snapshot);
         }
         if (m_action == NodeAction::Rename) {
-            auto renamed = env.backend.renameNode(m_id, m_before.name);
+            auto renamed = env.nodes.renameNode(m_id, m_before.name);
             if (!renamed) {
                 return std::unexpected(renamed.error());
             }
             return {};
         }
-        return env.backend.setNodeParent(
+        return env.hierarchy.setNodeParent(
             m_id,
             m_before.parentId,
             scene::ReparentMode::KeepLocal,
@@ -306,6 +333,7 @@ public:
 private:
     std::uint64_t m_generation;
     NodeAction m_action;
+    std::uint64_t m_ticket = 0u;
     std::uint64_t m_id;
     bool m_initialized = false;
     runtime::SceneNodeDetails m_before{};

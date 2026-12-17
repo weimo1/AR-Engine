@@ -111,7 +111,7 @@ void InspectorPanel::onDraw(
                 tx.sceneGeneration = gen;
                 tx.applyLatest = [gen, objId, editTransform](
                                      CommandEnv& env) -> std::expected<void, core::Error> {
-                    const auto cur = env.backend.findSceneNode(objId);
+                    const auto cur = env.queries.findSceneNode(objId);
                     if (!cur) {
                         return {};
                     }
@@ -121,7 +121,7 @@ void InspectorPanel::onDraw(
                     req.position = editTransform.position;
                     req.rotation = editTransform.rotation;
                     req.scale = editTransform.scale;
-                    auto res = env.backend.updateNodeTransform(req);
+                    auto res = env.nodes.updateNodeTransform(req);
                     if (!res) {
                         return std::unexpected(res.error());
                     }
@@ -129,7 +129,7 @@ void InspectorPanel::onDraw(
                 };
                 tx.revertToInitial = [gen, objId, initialTransform](
                                          CommandEnv& env) -> std::expected<void, core::Error> {
-                    const auto cur = env.backend.findSceneNode(objId);
+                    const auto cur = env.queries.findSceneNode(objId);
                     if (!cur) {
                         return {};
                     }
@@ -139,7 +139,7 @@ void InspectorPanel::onDraw(
                     req.position = initialTransform.position;
                     req.rotation = initialTransform.rotation;
                     req.scale = initialTransform.scale;
-                    auto res = env.backend.updateNodeTransform(req);
+                    auto res = env.nodes.updateNodeTransform(req);
                     if (!res) {
                         return std::unexpected(res.error());
                     }

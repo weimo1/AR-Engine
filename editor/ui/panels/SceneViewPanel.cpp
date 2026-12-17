@@ -380,7 +380,7 @@ void SceneViewPanel::onDraw(
                         tx.sceneGeneration = gen;
                         tx.applyLatest = [gen, objId, targetLocal](
                                              CommandEnv& env) -> std::expected<void, core::Error> {
-                            const auto cur = env.backend.findSceneNode(objId);
+                            const auto cur = env.queries.findSceneNode(objId);
                             if (!cur) {
                                 return {};
                             }
@@ -390,7 +390,7 @@ void SceneViewPanel::onDraw(
                             req.position = targetLocal.position;
                             req.rotation = targetLocal.rotation;
                             req.scale = targetLocal.scale;
-                            auto res = env.backend.updateNodeTransform(req);
+                            auto res = env.nodes.updateNodeTransform(req);
                             if (!res) {
                                 return std::unexpected(res.error());
                             }
@@ -399,7 +399,7 @@ void SceneViewPanel::onDraw(
                         tx.revertToInitial =
                             [gen, objId, initialLocal](
                                 CommandEnv& env) -> std::expected<void, core::Error> {
-                            const auto cur = env.backend.findSceneNode(objId);
+                            const auto cur = env.queries.findSceneNode(objId);
                             if (!cur) {
                                 return {};
                             }
@@ -409,7 +409,7 @@ void SceneViewPanel::onDraw(
                             req.position = initialLocal.position;
                             req.rotation = initialLocal.rotation;
                             req.scale = initialLocal.scale;
-                            auto res = env.backend.updateNodeTransform(req);
+                            auto res = env.nodes.updateNodeTransform(req);
                             if (!res) {
                                 return std::unexpected(res.error());
                             }

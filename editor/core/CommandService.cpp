@@ -56,13 +56,17 @@ std::expected<void, core::Error> RuntimeCommandBackend::setNodeParent(
     return m_session.setNodeParent(objectId, parentId, mode, localTransform);
 }
 
-std::expected<runtime::SceneNodeDetails, core::Error> RuntimeCommandBackend::spawnMeshNode(
+void RuntimeCommandBackend::cancelMeshSpawn(std::uint64_t ticket) {
+    m_session.cancelMeshSpawn(ticket);
+}
+std::expected<std::optional<runtime::SceneNodeDetails>, core::Error>
+RuntimeCommandBackend::pollMeshSpawn(
+    std::uint64_t& ticket,
     const std::filesystem::path& assetRef,
     std::string_view name,
     const scene::Transform& localTransform,
     runtime::SceneSubtreeSnapshot* undoSnapshot) {
-    return m_session.spawnMeshNode(
-        assetRef, std::string(name), localTransform, scene::kNoParent, undoSnapshot);
+    return m_session.pollMeshSpawn(ticket, assetRef, name, localTransform, undoSnapshot);
 }
 
 std::expected<runtime::SceneNodeDetails, core::Error> RuntimeCommandBackend::spawnLightNode(
@@ -218,7 +222,7 @@ void CommandService::requestCancelPreview() noexcept {
 
 CommandFlushResult CommandService::flush(CommandEnv& env) {
     CommandFlushResult result{};
-    const std::uint64_t activeGen = env.backend.activeSceneGeneration();
+    const std::uint64_t activeGen = env.queries.activeSceneGeneration();
     onSceneGenerationChanged(activeGen);
 
     // 1. Finish older preview owners before applying a different control's transaction.
@@ -270,30 +274,45 @@ CommandFlushResult CommandService::flush(CommandEnv& env) {
     }
 
     // 2. Execute queued single-step commands serially.
-    auto queued = std::move(m_pendingQueue);
-    m_pendingQueue.clear();
-    for (auto& cmd : queued) {
+    // Keep FIFO order across frames. No later command or undo can overtake a pending import.
+    auto remaining = m_pendingQueue.size();
+    while (remaining > 0u) {
+        --remaining;
+        auto& cmd = m_pendingQueue.front();
         if (!cmd) {
+            m_pendingQueue.pop_front();
             continue;
         }
         if (cmd->sceneGeneration() != activeGen) {
             result.anyFailed = true;
             result.statusOk = false;
             result.statusMessage = "Command rejected: stale scene generation";
+            cmd->cancelPending(env);
+            m_pendingQueue.pop_front();
             continue;
         }
         env.remappedMaterialIds.clear();
-        if (auto ok = cmd->execute(env); !ok) {
+        const auto progress = cmd->advance(env);
+        if (progress && *progress == CommandProgress::Pending) {
+            if (!result.anyFailed) {
+                result.statusMessage = "Loading " + std::string(cmd->label());
+            }
+            return result;
+        }
+        auto finished = std::move(cmd);
+        m_pendingQueue.pop_front();
+        if (!progress) {
+            finished->cancelPending(env);
             result.anyFailed = true;
             result.statusOk = false;
-            result.statusMessage = ok.error().message;
+            result.statusMessage = progress.error().message;
             continue;
         }
         if (!env.remappedMaterialIds.empty()) {
             propagateMaterialRemap(env.remappedMaterialIds);
         }
-        const std::string labelCopy(cmd->label());
-        pushCommitted(std::move(cmd));
+        const std::string labelCopy(finished->label());
+        pushCommitted(std::move(finished));
         ++result.executedCount;
         result.statusOk = true;
         result.statusMessage = labelCopy;
@@ -367,10 +386,13 @@ CommandFlushResult CommandService::flush(CommandEnv& env) {
 }
 
 std::expected<void, core::Error> CommandService::cancelPendingEdits(CommandEnv& env) {
+    for (auto& cmd : m_pendingQueue) {
+        cmd->cancelPending(env);
+    }
     m_pendingQueue.clear();
     m_pendingUndoCount = 0;
     m_pendingRedoCount = 0;
-    const auto generation = env.backend.activeSceneGeneration();
+    const auto generation = env.queries.activeSceneGeneration();
     while (!m_previews.empty()) {
         auto& preview = m_previews.front();
         if (preview.applied && preview.sceneGeneration == generation && preview.revertToInitial) {

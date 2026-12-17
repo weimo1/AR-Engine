@@ -33,7 +33,8 @@ public:
 
 private:
     [[nodiscard]] std::expected<void, core::Error> applyParams(
-        CommandEnv& env,
+        const ISceneQueries& queries,
+        IMaterialEdits& edits,
         const runtime::MaterialParameters& params,
         runtime::MaterialEditScope scope);
 

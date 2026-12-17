@@ -19,6 +19,10 @@ public:
         if (m_path.empty() || !writer) {
             return reject("No scene save destination");
         }
+        // EditorActions already flushed this frame. Never advance a pending import twice.
+        if (commands.hasPendingCommands()) {
+            return reject("An edit is still pending. Save again when it finishes.");
+        }
         commands.requestCommitPreview();
         const auto result = commands.flush(env);
         if (earlierCommandFailed || result.anyFailed || commands.hasActivePreview()) {
