@@ -12,8 +12,8 @@ import unittest
 import xml.etree.ElementTree as ElementTree
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-import p0_ci_preflight as preflight
-import workflow_p0 as p0
+from ci import check_toolchain as preflight
+from validation import build_validation as p0
 
 CHANGE = "bootstrap-engine-p0"
 
@@ -125,7 +125,7 @@ class TableSchemaTests(unittest.TestCase):
                 p0.load_table(Path(directory) / "absent.json")
 
     def test_repository_table_is_valid(self):
-        table = p0.load_table(Path(__file__).parents[2] / "workflow/p0-checks.json")
+        table = p0.load_table(Path(__file__).parents[2] / "workflow/build-checks.json")
         self.assertEqual(table["change"], CHANGE)
         ctest = [command for command in table["commands"] if command["parser_id"] == "ctest-junit"]
         self.assertEqual(len(ctest), 2)

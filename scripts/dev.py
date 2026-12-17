@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-import workflow_p0 as p0
+from validation import build_validation as p0
 from build_checks import load_local_paths
 
 REPO = Path(__file__).resolve().parent.parent
@@ -37,7 +37,7 @@ def run(argv: list[str], env: dict[str, str]) -> None:
 
 def configure(config: str, env: dict[str, str]) -> None:
     """Identity sidecar + CMake configure, taken from the gate's command table."""
-    table = p0.load_table(REPO / 'workflow' / 'p0-checks.json')
+    table = p0.load_table(REPO / 'workflow' / 'build-checks.json')
     values = p0.substitutions(REPO, OUT, env)
     commands = {command['id']: command for command in table['commands']}
     ids = [f'identity-{config}', f'configure-{config}']

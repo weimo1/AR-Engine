@@ -62,7 +62,7 @@ endif()
 
 if(NOT AR_BUILD_IDENTITY_FILE)
     message(FATAL_ERROR
-        "AR_BUILD_IDENTITY_FILE is required. Run scripts/p0_build_identity.py prepare first.")
+        "AR_BUILD_IDENTITY_FILE is required. Run scripts/validation/build_identity.py prepare first.")
 endif()
 
 if(NOT AR_EXPECTED_CONFIGURATION)

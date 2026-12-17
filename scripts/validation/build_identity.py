@@ -27,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 TRIPLET = "x64-windows-static-md"
 GENERATOR = "Visual Studio 18 2026"
@@ -43,10 +43,12 @@ INCLUDE_GLOBS = (
     "shaders/**/*",
     "tests/**/*",
     "scripts/compile_shader.py",
-    "scripts/p0_build_identity.py",
     "scripts/build_checks.py",
-    "scripts/workflow_p0.py",
-    "workflow/p0-checks.json",
+    "scripts/validation/**/*",
+    "scripts/ci/**/*",
+    "workflow/build-checks.json",
+    "workflow/toolchain.json",
+    "workflow/architecture-rules.json",
 )
 
 # The command table and its runner are build inputs: changing which commands, arguments or

@@ -1,7 +1,7 @@
 # Generates the compiled build identity for one configuration.
 #
 # The single input is AR_BUILD_IDENTITY_FILE: the sidecar written by
-# scripts/p0_build_identity.py prepare. CMake never invents identity values; anything
+# scripts/validation/build_identity.py prepare. CMake never invents identity values; anything
 # missing or inconsistent stops the configure step.
 
 function(_ar_escape_cpp_string out value)
@@ -125,7 +125,7 @@ function(ar_add_build_info target)
         message(FATAL_ERROR
             "build identity sidecar records build_options.test_hooks=${sidecar_test_hooks} but "
             "AR_ENABLE_TEST_HOOKS='${AR_ENABLE_TEST_HOOKS}'; regenerate the sidecar with "
-            "scripts/p0_build_identity.py prepare --test-hooks on|off to match this build")
+            "scripts/validation/build_identity.py prepare --test-hooks on|off to match this build")
     endif()
 
     _ar_escape_cpp_string(cpp_build_id "${build_id}")

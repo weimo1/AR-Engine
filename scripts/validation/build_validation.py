@@ -47,7 +47,7 @@ COMMAND_FIELDS = {
 }
 TABLE_FIELDS = {
     "schema_version", "change", "output_root", "output_root_exception", "snapshot",
-    "snapshot_note", "commands",
+    "snapshot_note", "test_contract", "commands",
 }
 MAX_TIMEOUT_SECONDS = 3600
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -65,6 +65,42 @@ def canonical_bytes(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
+def _expand_test_contract(data: dict) -> None:
+    contract = data.get("test_contract")
+    if contract is None:
+        return
+    if not isinstance(contract, dict):
+        raise TableError("test_contract must be a JSON object")
+    required = contract.get("required_cases")
+    gpu_cases = contract.get("gpu_cases", [])
+    config_extra = contract.get("config_extra_cases", {})
+    if not isinstance(required, list) or not required or not all(isinstance(c, str) and c for c in required):
+        raise TableError("test_contract.required_cases must be a non-empty list of test names")
+    if len(set(required)) != len(required):
+        raise TableError("test_contract.required_cases contains duplicate entries")
+    if not isinstance(gpu_cases, list) or not all(isinstance(c, str) and c for c in gpu_cases):
+        raise TableError("test_contract.gpu_cases must be a list of test names")
+    if len(set(gpu_cases)) != len(gpu_cases):
+        raise TableError("test_contract.gpu_cases contains duplicate entries")
+    unknown_gpu = sorted(set(gpu_cases) - set(required))
+    if unknown_gpu:
+        raise TableError(f"test_contract.gpu_cases not in required_cases: {', '.join(unknown_gpu)}")
+    if not isinstance(config_extra, dict):
+        raise TableError("test_contract.config_extra_cases must be an object")
+
+    for command in data["commands"]:
+        if command.get("parser_id") != "ctest-junit":
+            continue
+        if "expected_cases" not in command:
+            cfg = command["id"].removeprefix("ctest-")
+            extras = config_extra.get(cfg, [])
+            if not isinstance(extras, list) or not all(isinstance(c, str) and c for c in extras):
+                raise TableError(f"test_contract.config_extra_cases[{cfg!r}] must be a list of test names")
+            command["expected_cases"] = list(required) + list(extras)
+        if "gpu_cases" not in command:
+            command["gpu_cases"] = list(gpu_cases)
+
+
 def load_table(path: Path) -> dict:
     if not path.is_file():
         raise TableError(f"no command table at {path}; verification is blocked until it exists")
@@ -72,6 +108,8 @@ def load_table(path: Path) -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         raise TableError(f"command table is not valid JSON: {error}") from error
+    if isinstance(data, dict) and isinstance(data.get("commands"), list):
+        _expand_test_contract(data)
     validate_table(data)
     return data
 

@@ -21,7 +21,7 @@ C++23 / Vulkan 1.4 独立渲染引擎（毕设）。渲染优先，编辑器后�
      python scripts/build_checks.py
      ```
 
-     全量门禁要求：两配置（Debug / RelWithDebInfo）干净重编零警告、CTest 全过。新增用例要登记到 `workflow/p0-checks.json` 的 `expected_cases`；需要真实 Vulkan 加载器或显卡的用例另加 CTest 标签 `gpu` 并列入同一处的 `gpu_cases`，云端用 `--no-gpu` 跳过它们。本机依赖路径脚本会自动从 `CMakeUserPresets.json` 读取。
+     全量门禁要求：两配置（Debug / RelWithDebInfo）干净重编零警告、CTest 全过。新增用例要登记到 `workflow/build-checks.json` 的 `test_contract.required_cases`；需要真实 Vulkan 加载器或显卡的用例另加 CTest 标签 `gpu` 并列入同一处的 `gpu_cases`，云端用 `--no-gpu` 跳过它们。本机依赖路径脚本会自动从 `CMakeUserPresets.json` 读取。
    - **评审阻断项修复复核**：只做受影响配置/目标的增量编译（零警告）并重跑受影响的 CTest 用例即可，**不再重跑全量 `--clean-first` 双配置门禁**。
 5. 验收通过后，只暂存本批差异，直接把本批暂存差异（`git diff --cached` 与暂存树哈希）、适用方案和实测证据转交 DSH 独立代码审查对话（**严禁**再生成 `.ar-workflow/reviews/` 全量快照包、副本源码或 `ocr.git`）。详细入口见 [评审与交付](docs/workflow/SDD与CodeReview接入指南.md#评审与交付)。
 6. 独立评审通过且阻断项已处理后，才在 TASK.md 勾选并写一行结果，按 [提交规范](docs/standards/Git提交信息规范.md) 提交（`type(scope): 摘要` + Why/What/Tests/Refs）。只提交本任务的文件，不用 `--no-verify`。

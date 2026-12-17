@@ -427,7 +427,7 @@ add_test(NAME build-identity
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/check_build_identity.py"
         --probe "$<TARGET_FILE:ar_identity_probe>"
         --python "${Python3_EXECUTABLE}"
-        --identity-script "${PROJECT_SOURCE_DIR}/scripts/p0_build_identity.py"
+        --identity-script "${PROJECT_SOURCE_DIR}/scripts/validation/build_identity.py"
         --snapshot "${PROJECT_SOURCE_DIR}"
         --output-root "${AR_P0_OUTPUT_ROOT}"
         --metadata-dir "${AR_P0_OUTPUT_ROOT}/metadata"

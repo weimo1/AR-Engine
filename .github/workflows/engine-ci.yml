@@ -107,22 +107,22 @@ jobs:
 
       - name: Install pinned CMake
         shell: pwsh
-        run: ./scripts/ci/install_cmake.ps1 -WorkspaceRoot "$env:GITHUB_WORKSPACE"
+        run: ./scripts/ci/install_cmake.ps1 -WorkspaceRoot "$env:GITHUB_WORKSPACE" -ToolchainFile workflow/toolchain.json
 
       - name: Record runner image and check the pinned toolchain
         shell: pwsh
-        run: python scripts/p0_ci_preflight.py --expectations workflow/p0-toolchain-expectations.json --output build/logs/ci-preflight.json --log build/logs/ci-preflight.log --deps-root build/deps --github-env $env:GITHUB_ENV
+        run: python scripts/ci/check_toolchain.py --expectations workflow/toolchain.json --output build/logs/ci-preflight.json --log build/logs/ci-preflight.log --deps-root build/deps --github-env $env:GITHUB_ENV
 
       - name: Install pinned Vulkan SDK shader tools
         shell: pwsh
-        run: ./scripts/ci/install_vulkan_sdk.ps1 -WorkspaceRoot "$env:GITHUB_WORKSPACE"
+        run: ./scripts/ci/install_vulkan_sdk.ps1 -WorkspaceRoot "$env:GITHUB_WORKSPACE" -ToolchainFile workflow/toolchain.json
 
       - name: Restore vcpkg binary archives
         id: vcpkg
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/ar-vcpkg-binaries
-          key: ar-vcpkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'workflow/p0-toolchain-expectations.json') }}
+          key: ar-vcpkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'workflow/toolchain.json') }}
 
       - name: Restore dependencies, build both configurations and run CTest
         shell: pwsh
@@ -141,7 +141,7 @@ jobs:
           name: engine-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             build/logs/ci-preflight.*
-            build/logs/p0-checks/**
+            build/logs/validation/**
             build/metadata/**
             build/identity/**
           if-no-files-found: warn

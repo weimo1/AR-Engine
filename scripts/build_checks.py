@@ -13,7 +13,8 @@ import os
 import sys
 from pathlib import Path
 
-import workflow_p0 as p0
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from validation import build_validation as p0
 
 
 def build_commands(table: dict) -> list[str]:
@@ -113,7 +114,7 @@ def load_local_paths(repo_root: Path) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", default=None,
-                        help="command table path (default: <repo>/workflow/p0-checks.json)")
+                        help="command table path (default: <repo>/workflow/build-checks.json)")
     parser.add_argument("--output-root", default=None,
                         help="root for ${OUT} (default: <repo>/build)")
     mode = parser.add_mutually_exclusive_group()
@@ -136,7 +137,7 @@ def main(argv: list[str]) -> int:
         parser.error('--test-file is only used with --phase test')
 
     repo_root = Path(__file__).resolve().parent.parent
-    table_path = Path(args.manifest) if args.manifest else repo_root / "workflow" / "p0-checks.json"
+    table_path = Path(args.manifest) if args.manifest else repo_root / "workflow" / "build-checks.json"
     output_root = Path(args.output_root).resolve() if args.output_root else repo_root / "build"
 
     load_local_paths(repo_root)

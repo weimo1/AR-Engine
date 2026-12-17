@@ -25,11 +25,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def fail(message: str, code: int = 1) -> "NoReturn":
-    print(f"p0_ci_preflight: error: {message}", file=sys.stderr)
+    print(f"check_toolchain: error: {message}", file=sys.stderr)
     raise SystemExit(code)
 
 

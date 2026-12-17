@@ -67,7 +67,7 @@ TEST_PROMPT = """你是 AR Engine 的测试工程师，工作区 {root}。先读
 
 要求：
 1. 按“验收”在 tests/ 下写 Catch2 用例，用例名与任务里的 CTest 名一致，并登记到
-   tests/CMakeLists.txt 和 workflow/p0-checks.json 的 expected_cases。
+   tests/CMakeLists.txt 和 workflow/build-checks.json 的 test_contract。
 2. 断言写可观察行为，覆盖主路径和真实会遇到的失败，不堆穷举矩阵。
 3. 不修改 engine/ 下的实现；需要的公开接口按任务目标和相邻模块的约定假定，写在测试里。
 4. 此时编译失败是预期的，不要运行门禁，不要提交。

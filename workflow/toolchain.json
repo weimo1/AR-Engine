@@ -16,6 +16,18 @@
     "generator": "Visual Studio 18 2026",
     "triplet": "x64-windows-static-md"
   },
+  "downloads": {
+    "cmake": {
+      "version": "4.2.1",
+      "url": "https://github.com/Kitware/CMake/releases/download/v4.2.1/cmake-4.2.1-windows-x86_64.zip",
+      "sha256": "dfc2b2afac257555e3b9ce375b12b2883964283a366c17fec96cf4d17e4f1677"
+    },
+    "vulkan_sdk": {
+      "version": "1.4.363.0",
+      "url": "https://vulkan.lunarg.com/sdk/download/1.4.363.0/windows/vulkan_sdk.exe",
+      "sha256": "94A82D378F7A5E3E54C9DB7D2FB7016AF136E14AC0A18DBF0F2F67A36352D141"
+    }
+  },
   "policy": "缺项、主版本漂移或低于最低要求即失败；msvc_toolset 与 cl_version 要求同主版本且不低于本文件记录的最低版本（允许 runner 常规小版本安全更新），其余项精确匹配；实际版本仍完整写入 build/logs/ci-preflight.log 与 ci-preflight.json 留证。",
   "notes": [
     "vcpkg 工具提交只记录不设门槛：仓库在 vcpkg-configuration.json 固定 registry baseline，runner 自带 vcpkg 的提交可能不同，差异随依赖记录一并留证。",
