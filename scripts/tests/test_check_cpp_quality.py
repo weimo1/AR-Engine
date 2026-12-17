@@ -2,6 +2,8 @@
 
 import importlib.util
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 
@@ -57,3 +59,61 @@ class SourceChecks(unittest.TestCase):
                 (2, "error", "editor must not directly include render/graph/RenderGraph.h"),
             ],
         )
+
+    def test_relative_include_normalization_catches_bypasses(self):
+        self.assertEqual(
+            list(quality.check_source(
+                "engine/rhi/src/Bad.cpp",
+                ['#include "../../render/include/render/View.h"'],
+                {1},
+            )),
+            [(1, "error", "rhi must not reverse-depend on render or runtime")],
+        )
+        self.assertEqual(
+            list(quality.check_source(
+                "engine/render/src/Bad.cpp",
+                ['#include "./runtime/RuntimeSession.h"', '#include "../vulkan/vulkan.h"'],
+                {1, 2},
+            )),
+            [
+                (1, "error", "render must not reverse-depend on runtime"),
+                (2, "error", "render must not include Vulkan headers"),
+            ],
+        )
+        self.assertEqual(
+            list(quality.check_source(
+                "editor/app/Bad.cpp",
+                [
+                    '#include "../../engine/rhi/include/rhi/Device.h"',
+                    '#include "render/graph/../graph/RenderGraph.h"',
+                ],
+                {1, 2},
+            )),
+            [
+                (1, "error", "editor must not directly include rhi/Device.h"),
+                (2, "error", "editor must not directly include render/graph/RenderGraph.h"),
+            ],
+        )
+
+    def test_worktree_mode_collects_modified_and_untracked_cpp(self):
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            subprocess.check_call(["git", "init", "-q"], cwd=repo)
+            subprocess.check_call(["git", "config", "user.email", "test@example.com"], cwd=repo)
+            subprocess.check_call(["git", "config", "user.name", "Test"], cwd=repo)
+            tracked = repo / "engine" / "rhi" / "src" / "Keep.cpp"
+            tracked.parent.mkdir(parents=True, exist_ok=True)
+            tracked.write_text("int ok = 1;\n", encoding="utf-8")
+            subprocess.check_call(["git", "add", "."], cwd=repo)
+            subprocess.check_call(["git", "commit", "-q", "-m", "init"], cwd=repo)
+
+            tracked.write_text('#include "../../render/include/render/View.h"\nint ok = 1;\n', encoding="utf-8")
+            untracked = repo / "editor" / "app" / "NewBad.cpp"
+            untracked.parent.mkdir(parents=True, exist_ok=True)
+            untracked.write_text('#include "rhi/Device.h"\n', encoding="utf-8")
+
+            targets = quality.collect_targets(None, worktree=True, cwd=repo)
+            by_path = {name: changed for name, changed, _ in targets}
+            self.assertIn("engine/rhi/src/Keep.cpp", by_path)
+            self.assertIn("editor/app/NewBad.cpp", by_path)
+            self.assertEqual(by_path["editor/app/NewBad.cpp"], {1})
