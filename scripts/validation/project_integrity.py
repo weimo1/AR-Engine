@@ -17,8 +17,9 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ENGINE_MODULES = ("core", "platform", "assets", "scene", "rhi", "render", "runtime")
-PRODUCT_SHADER_CATEGORIES = ("geometry", "lighting", "atmosphere", "transparency", "postprocess", "output")
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import check_cpp_quality as quality
+
 SHADER_STAGE_SUFFIXES = {".vert", ".frag", ".comp"}
 CI_SCRIPT_REF_RE = re.compile(r"(?:\./)?(scripts/[A-Za-z0-9_./-]+\.(?:py|ps1))")
 
@@ -32,16 +33,23 @@ def _load_module(name: str, path: Path):
     return module
 
 
-def check_architecture_rules(repo_root: Path) -> list[str]:
-    rules_path = repo_root / "workflow" / "architecture-rules.json"
-    if not rules_path.is_file():
-        return [f"missing architecture rules file: {rules_path}"]
-    try:
-        quality = _load_module("ar_check_cpp_quality", repo_root / "scripts" / "check_cpp_quality.py")
-        quality.load_rules(rules_path)
-    except Exception as exc:
-        return [f"invalid architecture-rules.json: {exc}"]
-    return []
+def check_engine_sources(repo_root: Path) -> list[str]:
+    """Check all production sources even when only the architecture rules changed."""
+    errors = []
+    modules = quality.DEFAULT_RULES["module_allowed_dependencies"]
+    for base in ("engine", "editor"):
+        for source in sorted((repo_root / base).rglob("*")):
+            if source.suffix not in quality.CPP_EXTENSIONS or not source.is_file() or source.is_symlink():
+                continue
+            relative = source.relative_to(repo_root)
+            if base == "engine" and len(relative.parts) >= 3 and relative.parts[1] not in modules:
+                errors.append(f"{relative.as_posix()}: missing module in architecture-rules.json")
+                continue
+            lines = source.read_text(encoding="utf-8-sig").splitlines()
+            for line, severity, message in quality.check_source(relative.as_posix(), lines, range(1, len(lines) + 1)):
+                if severity == "error":
+                    errors.append(f"{relative.as_posix()}:{line}: {message}")
+    return errors
 
 
 def check_public_header_probes(repo_root: Path) -> list[str]:
@@ -85,39 +93,50 @@ def check_shader_manifest(repo_root: Path) -> list[str]:
         if not (shader_root / source).is_file():
             errors.append(f"shader entry '{shader_id}' references missing source: shaders/{source}")
 
-    for category in PRODUCT_SHADER_CATEGORIES:
-        cat_dir = shader_root / category
-        if not cat_dir.is_dir():
+    for file_path in sorted(shader_root.rglob("*")):
+        rel = file_path.relative_to(shader_root)
+        if rel.parts[0] == "tests" or file_path.suffix not in SHADER_STAGE_SUFFIXES:
             continue
-        for file_path in sorted(cat_dir.iterdir()):
-            if file_path.is_file() and file_path.suffix in SHADER_STAGE_SUFFIXES:
-                rel = file_path.relative_to(shader_root).as_posix()
-                if rel not in registered_sources:
-                    errors.append(f"unregistered product shader source: shaders/{rel}")
+        if file_path.is_file() and rel.as_posix() not in registered_sources:
+            errors.append(f"unregistered product shader source: shaders/{rel.as_posix()}")
     return errors
+
+
+def _listed_sources(path: Path) -> set[str]:
+    """Read explicit source tokens in the repository's CMake lists, ignoring comments."""
+    text = re.sub(r"#\[(=*)\[.*?\]\1\]", "", path.read_text(encoding="utf-8"), flags=re.S)
+    tokens = re.findall(r'#[^\n]*|"([^"]*)"|([^#\s();"]+)', text)
+    paths = (quoted or bare for quoted, bare in tokens)
+    return {token.removeprefix("${CMAKE_CURRENT_SOURCE_DIR}/").removeprefix("./")
+            for token in paths if token.endswith(".cpp")}
 
 
 def check_cmake_sources(repo_root: Path) -> list[str]:
     errors: list[str] = []
-    for mod in ENGINE_MODULES:
+    for mod in quality.DEFAULT_RULES["module_allowed_dependencies"]:
         mod_dir = repo_root / "engine" / mod
         cmake_path = mod_dir / "CMakeLists.txt"
         src_dir = mod_dir / "src"
-        if not cmake_path.is_file() or not src_dir.is_dir():
+        if not src_dir.is_dir():
             continue
-        cmake_text = cmake_path.read_text(encoding="utf-8")
+        if not cmake_path.is_file():
+            errors.append(f"missing engine/{mod}/CMakeLists.txt")
+            continue
+        sources = _listed_sources(cmake_path)
         for cpp in sorted(src_dir.rglob("*.cpp")):
             rel = cpp.relative_to(mod_dir).as_posix()
-            if rel not in cmake_text:
+            if rel not in sources:
                 errors.append(f"engine/{mod}/{rel} is not listed in engine/{mod}/CMakeLists.txt")
 
     editor_dir = repo_root / "editor"
     editor_cmake = editor_dir / "CMakeLists.txt"
+    if editor_dir.is_dir() and not editor_cmake.is_file():
+        errors.append("missing editor/CMakeLists.txt")
     if editor_cmake.is_file():
-        cmake_text = editor_cmake.read_text(encoding="utf-8")
+        sources = _listed_sources(editor_cmake)
         for cpp in sorted(editor_dir.rglob("*.cpp")):
             rel = cpp.relative_to(editor_dir).as_posix()
-            if rel not in cmake_text:
+            if rel not in sources:
                 errors.append(f"editor/{rel} is not listed in editor/CMakeLists.txt")
     return errors
 
@@ -128,8 +147,9 @@ def check_ci_workflow(repo_root: Path) -> list[str]:
     if not workflow_path.is_file():
         return [f"missing primary CI workflow: {workflow_path}"]
     text = workflow_path.read_text(encoding="utf-8")
+    jobs = set(re.findall(r"^  ([a-z][a-z0-9-]*:)\s*$", text, re.M))
     for required_token in ("code-quality:", "project-validation:", "windows-build-and-tests:", "ci-summary:"):
-        if required_token not in text:
+        if required_token not in jobs:
             errors.append(f"engine-ci.yml missing required job '{required_token.rstrip(':')}'")
     for ref in sorted(set(CI_SCRIPT_REF_RE.findall(text))):
         if not (repo_root / ref).is_file():
@@ -139,7 +159,7 @@ def check_ci_workflow(repo_root: Path) -> list[str]:
 
 def run_all(repo_root: Path = REPO_ROOT) -> list[str]:
     errors: list[str] = []
-    errors.extend(check_architecture_rules(repo_root))
+    errors.extend(check_engine_sources(repo_root))
     errors.extend(check_public_header_probes(repo_root))
     errors.extend(check_shader_manifest(repo_root))
     errors.extend(check_cmake_sources(repo_root))

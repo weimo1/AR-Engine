@@ -1,6 +1,6 @@
 """Build and test the project using a configured command table.
 
-The table is schema-checked and executed by scripts/workflow_p0.py for local runs and CI.
+The table is schema-checked and executed by scripts/validation/build_validation.py for local runs and CI.
 Paths use ${REPO}, ${OUT}, ${VCPKG_ROOT} and ${DEPS}; ${OUT} defaults to
 <repo>/build. Observed exit codes and timings go to <output>/logs/validation/results.json.
 """

@@ -32,3 +32,30 @@ class ProjectIntegrityTests(unittest.TestCase):
             (root / "engine" / "core" / "src" / "Orphan.cpp").write_text("int b;\n", encoding="utf-8")
             cmake_errors = pi.check_cmake_sources(root)
             self.assertEqual(cmake_errors, ["engine/core/src/Orphan.cpp is not listed in engine/core/CMakeLists.txt"])
+
+    def test_nested_shader_and_commented_out_cpp_are_not_registered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shader = root / "shaders" / "lighting" / "ao" / "new.comp"
+            shader.parent.mkdir(parents=True)
+            shader.touch()
+            (root / "shaders/main.vert").touch()
+            (root / "shaders/shaders.json").write_text(json.dumps({
+                "shaders": [{"id": "main", "source": "main.vert"}]}))
+            self.assertTrue(pi.check_shader_manifest(root))
+            (root / "editor").mkdir()
+            (root / "editor/Foo.cpp").touch()
+            (root / "editor/CMakeLists.txt").write_text("set(srcs OtherFoo.cpp) # Foo.cpp\n")
+            self.assertTrue(pi.check_cmake_sources(root))
+
+    def test_architecture_checks_existing_files_and_unknown_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "engine/core/src/Old.cpp"
+            source.parent.mkdir(parents=True)
+            source.write_text('#include "render/View.h"')
+            self.assertTrue(any("Old.cpp:1" in e for e in pi.check_engine_sources(root)))
+            unknown = root / "engine/newmodule/src/New.cpp"
+            unknown.parent.mkdir(parents=True)
+            unknown.touch()
+            self.assertTrue(any("newmodule" in e for e in pi.check_engine_sources(root)))

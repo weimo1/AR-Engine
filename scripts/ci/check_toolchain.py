@@ -1,8 +1,8 @@
-"""Preflight the cloud runner image and the pinned P0 toolchain.
+"""Preflight the cloud runner image and the pinned toolchain.
 
 The P0 CPU workflow must not claim cloud verification on a different compiler, SDK or CMake
 than the ones recorded by tasks.md 1.1. This script records what the runner actually has,
-compares it with workflow/p0-toolchain-expectations.json and fails on any missing item or
+compares it with workflow/toolchain.json and fails on any missing item or
 mismatch so the difference is visible in the uploaded log instead of being absorbed silently.
 
 It also picks the vcpkg root with the same order the command table's record-toolchain step
@@ -79,7 +79,7 @@ def visual_studio_instances(vswhere: Path) -> list[dict]:
 
 
 def find_vcpkg_root(instances: list[dict]) -> tuple[Path | None, list[str]]:
-    """Mirror p0_build_identity.find_vcpkg: Visual Studio bundled vcpkg wins."""
+    """Mirror build_identity.find_vcpkg: Visual Studio bundled vcpkg wins."""
     alternatives: list[str] = []
     for instance in instances:
         candidate = Path(instance["installationPath"]) / "VC/vcpkg"
@@ -289,7 +289,7 @@ def preflight(args: argparse.Namespace) -> int:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--expectations", default=str(REPO_ROOT / "workflow/p0-toolchain-expectations.json"))
+    parser.add_argument("--expectations", default=str(REPO_ROOT / "workflow/toolchain.json"))
     parser.add_argument("--output", default=str(REPO_ROOT / "build/logs/ci-preflight.json"))
     parser.add_argument("--log", default=str(REPO_ROOT / "build/logs/ci-preflight.log"))
     parser.add_argument("--deps-root", default="")

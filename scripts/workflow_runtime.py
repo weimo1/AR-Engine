@@ -222,7 +222,7 @@ def dispatch(args, root: Path) -> None:
     with operation_lock(root):
         if args.command == "ci":
             checks(root, root, root / "build/temp/workflow-ci")
-            print("PASS: shared workflow checks (documents, Python tests and OpenSpec)")
+            print("PASS: shared workflow checks (documents, Python tests, OpenSpec and project integrity)")
         elif args.command == "commit-check":
             commit_check(root)
         else:

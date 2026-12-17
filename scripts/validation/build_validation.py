@@ -1,6 +1,6 @@
-"""Command-table verification for the P0 change.
+"""Command-table verification for Engine CI.
 
-This module turns ``workflow/p0-checks.json`` into the actual verification of the P0 slice:
+This module turns ``workflow/build-checks.json`` into the actual verification of the engine:
 
 * the table is schema-validated, so a free-form shell string, an unknown placeholder, a missing
   command, a bad dependency order or a non-declared exit field is rejected before anything runs;
@@ -9,7 +9,7 @@ This module turns ``workflow/p0-checks.json`` into the actual verification of th
   CTest JUnit results are compared against the cases the table declares as required, identity
   output is compared against the sidecar and the recorded dependency manifest, and compiler
   command lines are counted per flag;
-* observed exit codes and timings land in ``<output>/logs/p0-checks/results.json``, which is an
+* observed exit codes and timings land in ``<output>/logs/validation/results.json``, which is an
   output, not a build input: the table itself stays a stable declaration.
 
 The module never grants remote merge permission and never replaces the independent review.
@@ -37,6 +37,7 @@ PARSERS = (
     "cmake-configure",
     "msbuild-log",
     "msbuild-cl",
+    "ctest-inventory",
     "ctest-junit",
 )
 CAPABILITY_SOURCES = ("system_loader", "fixture_loader", "fixture_vulkan_api", None)
@@ -71,6 +72,9 @@ def _expand_test_contract(data: dict) -> None:
         return
     if not isinstance(contract, dict):
         raise TableError("test_contract must be a JSON object")
+    unknown = set(contract) - {"required_cases", "gpu_cases", "config_extra_cases"}
+    if unknown:
+        raise TableError(f"unknown test_contract fields: {sorted(unknown)}")
     required = contract.get("required_cases")
     gpu_cases = contract.get("gpu_cases", [])
     config_extra = contract.get("config_extra_cases", {})
@@ -88,17 +92,45 @@ def _expand_test_contract(data: dict) -> None:
     if not isinstance(config_extra, dict):
         raise TableError("test_contract.config_extra_cases must be an object")
 
+    # Freeze the full inventory before --no-gpu narrows the execution list.
+    expanded = []
+    configurations = set()
     for command in data["commands"]:
+        if not isinstance(command, dict):
+            raise TableError("each command must be an object")
         if command.get("parser_id") != "ctest-junit":
+            expanded.append(command)
             continue
-        if "expected_cases" not in command:
-            cfg = command["id"].removeprefix("ctest-")
-            extras = config_extra.get(cfg, [])
-            if not isinstance(extras, list) or not all(isinstance(c, str) and c for c in extras):
-                raise TableError(f"test_contract.config_extra_cases[{cfg!r}] must be a list of test names")
-            command["expected_cases"] = list(required) + list(extras)
-        if "gpu_cases" not in command:
-            command["gpu_cases"] = list(gpu_cases)
+        if "expected_cases" in command or "gpu_cases" in command:
+            raise TableError("CTest commands cannot override the shared test_contract")
+        argv = command.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
+            raise TableError("missing CTest argv")
+        cfg = _flag_after(argv, "-C")
+        directory = _flag_after(argv, "--test-dir")
+        if not cfg or not directory or cfg in configurations or command.get("id") != f"ctest-{cfg}":
+            raise TableError("expected one ctest-<config> command per configuration with --test-dir and -C")
+        configurations.add(cfg)
+        extras = config_extra.get(cfg, [])
+        if not isinstance(extras, list) or not all(isinstance(c, str) and c for c in extras):
+            raise TableError(f"test_contract.config_extra_cases[{cfg!r}] must be a list of test names")
+        command["expected_cases"] = required + extras
+        command["gpu_cases"] = list(gpu_cases)
+        if not command.get("required") or "depends_on" not in command:
+            raise TableError("shared CTest commands must be required and declare dependencies")
+        inventory = {
+            **command,
+            "id": f"inventory-{cfg}",
+            "argv": [argv[0], "--test-dir", directory, "-C", cfg, "--show-only=json-v1"],
+            "parser_id": "ctest-inventory",
+            "timeout_seconds": 60,
+            "required": True,
+        }
+        command["depends_on"] = [inventory["id"]]
+        expanded.extend((inventory, command))
+    if not configurations or set(config_extra) - configurations:
+        raise TableError("missing CTest command or unknown test_contract configuration")
+    data["commands"] = expanded
 
 
 def load_table(path: Path) -> dict:
@@ -137,7 +169,7 @@ def validate_table(data: object) -> None:
         for dependency in command["depends_on"]:
             if dependency not in seen:
                 raise TableError(f"command {command['id']}: depends_on references unknown {dependency}")
-            if seen[dependency] > index:
+            if seen[dependency] >= index:
                 raise TableError(
                     f"command {command['id']}: depends on {dependency}, which is declared later; "
                     "the table order must already be a valid dependency order")
@@ -199,13 +231,13 @@ def validate_command(command: object, index: int, seen: dict[str, int]) -> None:
                     f"only {', '.join(PLACEHOLDERS)} are expanded")
     expected_cases = command.get("expected_cases")
     if expected_cases is not None:
-        if parser_id != "ctest-junit":
-            raise TableError(f"command {command_id}: expected_cases is only meaningful for ctest-junit")
+        if parser_id not in {"ctest-junit", "ctest-inventory"}:
+            raise TableError(f"command {command_id}: expected_cases is only meaningful for CTest")
         if (not isinstance(expected_cases, list) or not expected_cases
                 or len(set(expected_cases)) != len(expected_cases)
                 or not all(isinstance(item, str) and NAME_PATTERN.match(item) for item in expected_cases)):
             raise TableError(f"command {command_id}: expected_cases must be unique test-case names")
-    elif parser_id == "ctest-junit":
+    elif parser_id in {"ctest-junit", "ctest-inventory"}:
         raise TableError(
             f"command {command_id}: ctest-junit requires the expected_cases it must cover")
     # Cases carrying the CTest label `gpu`: they need a real Vulkan loader or device, so a
@@ -529,7 +561,21 @@ def parse_ctest_junit(command: dict, argv: list[str], log: str, root: Path) -> d
     return {"cases": {name: cases[name] for name in expected}, "junit": junit.as_posix()}
 
 
+def parse_ctest_inventory(command: dict, argv: list[str], log: str, root: Path) -> dict:
+    from .test_inventory import validate_inventory
+
+    data = json.loads(log)
+    if not isinstance(data, dict) or not isinstance(data.get("tests"), list):
+        raise ValueError("invalid CTest inventory")
+    contract = {"required_cases": command["expected_cases"], "gpu_cases": command["gpu_cases"]}
+    errors = validate_inventory(data, contract)
+    if errors:
+        raise ValueError("; ".join(errors))
+    return {"registered": len(data["tests"]), "gpu": len(command["gpu_cases"])}
+
+
 PARSER_FUNCTIONS = {
+    "ctest-inventory": parse_ctest_inventory,
     "json-toolchain": parse_json_toolchain,
     "json-dependencies": parse_json_dependencies,
     "json-identity": parse_json_identity,
@@ -553,7 +599,11 @@ def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict
         unknown = sorted(set(only) - known)
         if unknown:
             raise TableError(f"unknown command id(s): {', '.join(unknown)}")
-        commands = [command for command in commands if command["id"] in set(only)]
+        selected = set(only)
+        for command in commands:
+            if command["id"] in selected and command["parser_id"] == "ctest-junit":
+                selected.update(dep for dep in command["depends_on"] if dep.startswith("inventory-"))
+        commands = [command for command in commands if command["id"] in selected]
 
     results: dict = {
         "schema_version": SCHEMA_VERSION,
@@ -574,12 +624,16 @@ def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict
         started = time.monotonic()
         wrapper_exit = 0
         child_exit: int | None = None
-        output = ""
+        output = stderr = ""
         try:
             completed = subprocess.run(
                 argv, cwd=cwd, env=child_environment, capture_output=True, text=False,
                 timeout=float(command["timeout_seconds"]), check=False)
-            output = decode_output(completed.stdout) + decode_output(completed.stderr)
+            output = decode_output(completed.stdout)
+            stderr = decode_output(completed.stderr)
+            if command["parser_id"] != "ctest-inventory":
+                output += stderr
+                stderr = ""
             child_exit = int(completed.returncode)
         except subprocess.TimeoutExpired as expired:
             output = decode_output(expired.stdout) + decode_output(expired.stderr)
@@ -588,7 +642,7 @@ def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict
         log_path = log_dir / f"{command_id}.log"
         log_path.write_text(
             f"# {command_id}\n# argv: {argv}\n# cwd: {cwd}\n"
-            f"# wrapper_exit: {wrapper_exit}\n# child_exit: {child_exit}\n\n{output}",
+            f"# wrapper_exit: {wrapper_exit}\n# child_exit: {child_exit}\n\n{output}{stderr}",
             encoding="utf-8", newline="\n")
 
         detail: dict = {}

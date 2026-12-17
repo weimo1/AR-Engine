@@ -93,7 +93,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       vcpkg_cache_hit: ${{ steps.vcpkg.outputs.cache-hit }}
-      artifact_name: engine-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+      artifact_id: ${{ steps.evidence.outputs.artifact-id }}
     steps:
       - name: Check out the source under test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,18 +132,10 @@ jobs:
           New-Item -ItemType Directory -Path $cache -Force | Out-Null
           $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
           python scripts/build_checks.py --no-gpu
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/validation/test_inventory.py --build-dir build/Debug --config Debug
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/validation/test_inventory.py --build-dir build/RelWithDebInfo --config RelWithDebInfo
           exit $LASTEXITCODE
 
-      - name: Write build and test summary
-        if: always()
-        shell: pwsh
-        run: python scripts/ci/write_summary.py build --commit "$env:GITHUB_SHA" --build-root build --cache-hit "${{ steps.vcpkg.outputs.cache-hit }}" --artifact-name "engine-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}" --output "$env:GITHUB_STEP_SUMMARY"
-
       - name: Upload build and test evidence
+        id: evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -155,6 +147,11 @@ jobs:
             build/identity/**
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Write build and test summary
+        if: always()
+        shell: pwsh
+        run: python scripts/ci/write_summary.py build --commit "$env:GITHUB_SHA" --build-root build --cache-hit "${{ steps.vcpkg.outputs.cache-hit }}" --artifact-id "${{ steps.evidence.outputs.artifact-id }}" --output "$env:GITHUB_STEP_SUMMARY"
 
   ci-summary:
     name: CI Summary
@@ -178,7 +175,7 @@ jobs:
           BUILD_REQUESTED: ${{ needs.code-quality.outputs.build }}
           SKIP_REASON: ${{ needs.code-quality.outputs.skip_reason }}
           CACHE_HIT: ${{ needs.windows-build-and-tests.outputs.vcpkg_cache_hit }}
-          ARTIFACT_NAME: ${{ needs.windows-build-and-tests.outputs.artifact_name }}
+          ARTIFACT_ID: ${{ needs.windows-build-and-tests.outputs.artifact_id }}
         run: |
           python scripts/ci/write_summary.py workflow \
             --commit "$GITHUB_SHA" \
@@ -189,5 +186,5 @@ jobs:
             --build-requested "$BUILD_REQUESTED" \
             --skip-reason "$SKIP_REASON" \
             --cache-hit "$CACHE_HIT" \
-            --artifact-name "$ARTIFACT_NAME" \
+            --artifact-id "$ARTIFACT_ID" \
             --output "$GITHUB_STEP_SUMMARY"

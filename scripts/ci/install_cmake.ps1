@@ -1,22 +1,20 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$WorkspaceRoot,
-    [string]$Version = '4.2.1',
-    [string]$DownloadUrl = 'https://github.com/Kitware/CMake/releases/download/v4.2.1/cmake-4.2.1-windows-x86_64.zip',
-    [string]$ExpectedSha256 = 'dfc2b2afac257555e3b9ce375b12b2883964283a366c17fec96cf4d17e4f1677',
-    [string]$ToolchainFile = ''
+    [Parameter(Mandatory = $true)]
+    [string]$ToolchainFile
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($ToolchainFile -and (Test-Path -LiteralPath $ToolchainFile -PathType Leaf)) {
-    $cfg = Get-Content -LiteralPath $ToolchainFile -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($cfg.downloads -and $cfg.downloads.cmake) {
-        $Version = $cfg.downloads.cmake.version
-        $DownloadUrl = $cfg.downloads.cmake.url
-        $ExpectedSha256 = $cfg.downloads.cmake.sha256
-    }
+$cfg = Get-Content -LiteralPath $ToolchainFile -Raw -Encoding utf8 | ConvertFrom-Json
+$download = $cfg.downloads.cmake
+$Version = $download.version
+$DownloadUrl = $download.url
+$ExpectedSha256 = $download.sha256
+if ($Version -notmatch '^\d+(\.\d+)+$' -or $DownloadUrl -notmatch '^https://' -or $ExpectedSha256 -notmatch '^[0-9a-f]{64}$') {
+    throw "Invalid pinned download in $ToolchainFile"
 }
 
 $toolDir = Join-Path $WorkspaceRoot 'build/tools/cmake'

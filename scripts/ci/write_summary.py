@@ -68,12 +68,16 @@ def _fmt_duration(seconds: float | int | None) -> str:
     return f"{mins}m {rem:02d}s" if mins else f"{rem}s"
 
 
+def _failure_reason(command: dict) -> str:
+    return command.get("reason") or f"exit {command.get('child_exit')}"
+
+
 def render_build_summary(
     *,
     commit_sha: str,
     build_root: Path,
     cache_hit: str,
-    artifact_name: str,
+    artifact_id: str,
 ) -> str:
     results = _read_json(build_root / "logs" / "validation" / "results.json")
     preflight = _read_json(build_root / "logs" / "ci-preflight.json")
@@ -88,8 +92,8 @@ def render_build_summary(
         "",
         f"- **Commit**: `{commit_sha}`",
         f"- **vcpkg Cache Hit**: `{cache_hit or 'unknown'}`",
-        f"- **Evidence Artifact**: `{artifact_name or 'none'}`",
-        "- **GPU Tests**: Excluded in cloud CPU runner (`--no-gpu`; verified locally on Vulkan 1.4/1.3 GPU)",
+        f"- **Evidence Artifact ID**: `{artifact_id or 'none'}`",
+        "- **GPU Tests**: Excluded in cloud CPU runner (`--no-gpu`; no GPU result in this run)",
     ]
     if id_debug or id_rel:
         dbg_id = (id_debug or {}).get("build_id", "N/A")[:12]
@@ -110,12 +114,14 @@ def render_build_summary(
         "| --- | --- | --- |",
     ])
 
-    def _build_cell(cfg: str) -> str:
-        c = cmd_by_id.get(f"clcmd-{cfg}") or cmd_by_id.get(f"build-{cfg}")
+    def _command_cell(c: dict | None) -> str:
         if not c:
             return "not run"
-        status = "PASS" if c.get("passed") else f"FAIL (exit {c.get('child_exit')})"
+        status = "PASS" if c.get("passed") else f"FAIL ({_failure_reason(c)})"
         return f"{status} ({_fmt_duration(c.get('elapsed_seconds'))})"
+
+    def _build_cell(cfg: str) -> str:
+        return _command_cell(cmd_by_id.get(f"clcmd-{cfg}") or cmd_by_id.get(f"build-{cfg}"))
 
     def _warn_cell(cfg: str) -> str:
         c = cmd_by_id.get(f"clcmd-{cfg}") or cmd_by_id.get(f"build-{cfg}")
@@ -146,15 +152,16 @@ def render_build_summary(
 
     lines.append(f"| Build | {_build_cell('Debug')} | {_build_cell('RelWithDebInfo')} |")
     lines.append(f"| Compiler Diagnostics | {_warn_cell('Debug')} | {_warn_cell('RelWithDebInfo')} |")
+    lines.append(f"| CTest Inventory | {_command_cell(cmd_by_id.get('inventory-Debug'))} | {_command_cell(cmd_by_id.get('inventory-RelWithDebInfo'))} |")
     lines.append(f"| CPU Tests | {_test_cell(junit_debug)} | {_test_cell(junit_rel)} |")
-    lines.append(f"| Shader Pipeline | {_case_status(junit_debug, 'shader-pipeline')} | {_case_status(junit_rel, 'shader-pipeline')} |")
-    lines.append(f"| Public Headers (95/95) | {_case_status(junit_debug, 'public-headers')} | {_case_status(junit_rel, 'public-headers')} |")
+    lines.append(f"| Shader Pipeline | {_case_status(junit_debug, 'shader-build-pipeline')} | {_case_status(junit_rel, 'shader-build-pipeline')} |")
+    lines.append(f"| Public Headers | {_case_status(junit_debug, 'public-headers')} | {_case_status(junit_rel, 'public-headers')} |")
 
     failed_cmds = [c for c in (results or {}).get("commands", []) if not c.get("passed")]
     if failed_cmds:
         lines.extend(["", "### Failed Commands", ""])
         for c in failed_cmds:
-            lines.append(f"- `{c.get('id')}`: exit `{c.get('child_exit')}` (log: `{c.get('log', 'N/A')}`)")
+            lines.append(f"- `{c.get('id')}`: `{_failure_reason(c)}` (log: `{c.get('log', 'N/A')}`)")
 
     all_failed_cases = []
     for cfg, junit in (("Debug", junit_debug), ("RelWithDebInfo", junit_rel)):
@@ -173,6 +180,11 @@ def render_build_summary(
     return "\n".join(lines) + "\n"
 
 
+def _intentional_skip(event, quality, validation, requested, reason):
+    return (event in {"push", "pull_request"} and quality == validation == "success"
+            and requested == "false" and bool(reason.strip()))
+
+
 def render_workflow_summary(
     *,
     commit_sha: str,
@@ -183,16 +195,16 @@ def render_workflow_summary(
     build_requested: str,
     skip_reason: str,
     cache_hit: str,
-    artifact_name: str,
+    artifact_id: str,
 ) -> str:
     def _windows_note() -> str:
         if windows_build == "skipped":
-            if build_requested.lower() == "false":
+            if _intentional_skip(event_name, code_quality, project_validation, build_requested, skip_reason):
                 return f"Intentional skip: {skip_reason or 'docs-only change'}"
             return "Not executed: blocked by upstream job failure or cancellation"
         if windows_build == "cancelled":
             return "Cancelled before completion"
-        return f"vcpkg cache hit: `{cache_hit or 'unknown'}`, evidence: `{artifact_name or 'none'}`"
+        return f"vcpkg cache hit: `{cache_hit or 'unknown'}`, artifact ID: `{artifact_id or 'none'}`"
 
     lines = [
         "## Engine CI Summary",
@@ -217,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--commit", default="")
     b.add_argument("--build-root", type=Path, default=Path("build"))
     b.add_argument("--cache-hit", default="")
-    b.add_argument("--artifact-name", default="")
+    b.add_argument("--artifact-id", default="")
     b.add_argument("--output", type=Path, required=True)
 
     w = sub.add_parser("workflow")
@@ -229,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--build-requested", default="true")
     w.add_argument("--skip-reason", default="")
     w.add_argument("--cache-hit", default="")
-    w.add_argument("--artifact-name", default="")
+    w.add_argument("--artifact-id", default="")
     w.add_argument("--output", type=Path, required=True)
 
     args = parser.parse_args(argv)
@@ -238,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             commit_sha=args.commit,
             build_root=args.build_root,
             cache_hit=args.cache_hit,
-            artifact_name=args.artifact_name,
+            artifact_id=args.artifact_id,
         )
     else:
         text = render_workflow_summary(
@@ -250,11 +262,16 @@ def main(argv: list[str] | None = None) -> int:
             build_requested=args.build_requested,
             skip_reason=args.skip_reason,
             cache_hit=args.cache_hit,
-            artifact_name=args.artifact_name,
+            artifact_id=args.artifact_id,
         )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
+    if args.mode == "workflow":
+        if args.windows_build == "skipped":
+            return int(not _intentional_skip(args.event, args.code_quality, args.project_validation,
+                                             args.build_requested, args.skip_reason))
+        return int(not (args.code_quality == args.project_validation == args.windows_build == "success"))
     return 0
 
 

@@ -1,6 +1,7 @@
 """Regression tests for the incremental C++ quality checks."""
 
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -140,3 +141,11 @@ class SourceChecks(unittest.TestCase):
             self.assertIn("engine/rhi/src/Keep.cpp", by_path)
             self.assertIn("editor/app/NewBad.cpp", by_path)
             self.assertEqual(by_path["editor/app/NewBad.cpp"], {1})
+
+    def test_rule_lists_must_not_be_strings(self):
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "rules.json"
+            rules = dict(quality.DEFAULT_RULES, retired_aggregate_headers="render/ScenePasses.h")
+            path.write_text(json.dumps(rules), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "retired_aggregate_headers"):
+                quality.load_rules(path)

@@ -1,22 +1,20 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$WorkspaceRoot,
-    [string]$Version = '1.4.363.0',
-    [string]$DownloadUrl = 'https://vulkan.lunarg.com/sdk/download/1.4.363.0/windows/vulkan_sdk.exe',
-    [string]$ExpectedSha256 = '94A82D378F7A5E3E54C9DB7D2FB7016AF136E14AC0A18DBF0F2F67A36352D141',
-    [string]$ToolchainFile = ''
+    [Parameter(Mandatory = $true)]
+    [string]$ToolchainFile
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($ToolchainFile -and (Test-Path -LiteralPath $ToolchainFile -PathType Leaf)) {
-    $cfg = Get-Content -LiteralPath $ToolchainFile -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($cfg.downloads -and $cfg.downloads.vulkan_sdk) {
-        $Version = $cfg.downloads.vulkan_sdk.version
-        $DownloadUrl = $cfg.downloads.vulkan_sdk.url
-        $ExpectedSha256 = $cfg.downloads.vulkan_sdk.sha256
-    }
+$cfg = Get-Content -LiteralPath $ToolchainFile -Raw -Encoding utf8 | ConvertFrom-Json
+$download = $cfg.downloads.vulkan_sdk
+$Version = $download.version
+$DownloadUrl = $download.url
+$ExpectedSha256 = $download.sha256
+if ($Version -notmatch '^\d+(\.\d+)+$' -or $DownloadUrl -notmatch '^https://' -or $ExpectedSha256 -notmatch '^[0-9a-f]{64}$') {
+    throw "Invalid pinned download in $ToolchainFile"
 }
 
 $toolDir = Join-Path $WorkspaceRoot 'build/tools/vulkan'

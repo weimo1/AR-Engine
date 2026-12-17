@@ -21,7 +21,24 @@ VULKAN_HEADERS = re.compile(r"^(?:vulkan/|volk\.h$|vk_mem_alloc\.h$)")
 
 def load_rules(path: Path = DEFAULT_RULES_PATH) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
-    validate_rules_acyclic(data["module_allowed_dependencies"])
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        raise ValueError("unsupported architecture rules schema")
+    graph = data.get("module_allowed_dependencies")
+    if not isinstance(graph, dict) or not graph:
+        raise ValueError("architecture rules need an engine dependency graph")
+    lists = {**graph, **{key: data.get(key) for key in (
+        "public_header_forbidden_third_party", "retired_aggregate_headers", "vulkan_forbidden_modules")}}
+    passes = data.get("pass_autonomy")
+    if not isinstance(passes, dict) or not isinstance(data.get("editor_forbidden_includes"), dict):
+        raise ValueError("missing pass or editor architecture rules")
+    for key in ("effect_pass_directories", "forbidden_includes"):
+        lists[key] = passes.get(key)
+    for key, values in lists.items():
+        if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
+            raise ValueError(f"{key} must be a list of nonempty strings")
+    if set(data["vulkan_forbidden_modules"]) - set(graph):
+        raise ValueError("unknown module in vulkan_forbidden_modules")
+    validate_rules_acyclic(graph)
     return data
 
 

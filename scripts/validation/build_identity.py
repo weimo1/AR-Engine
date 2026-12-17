@@ -1,4 +1,4 @@
-"""Build identity records and verification for AR Engine P0.
+"""Build identity records and verification for AR Engine.
 
 Subcommands (all deterministic, offline except record-dependencies):
 
@@ -91,7 +91,7 @@ def read_json(path: Path) -> object:
 
 
 def fail(message: str, code: int = 1) -> "NoReturn":
-    print(f"p0_build_identity: error: {message}", file=sys.stderr)
+    print(f"build_identity: error: {message}", file=sys.stderr)
     raise SystemExit(code)
 
 
@@ -444,7 +444,7 @@ def prepare(args: argparse.Namespace) -> int:
 
 def compare(label: str, expected: object, actual: object) -> bool:
     if expected != actual:
-        print(f"p0_build_identity: mismatch in {label}", file=sys.stderr)
+        print(f"build_identity: mismatch in {label}", file=sys.stderr)
         print(f"  recorded: {expected!r}", file=sys.stderr)
         print(f"  current:  {actual!r}", file=sys.stderr)
         return False
