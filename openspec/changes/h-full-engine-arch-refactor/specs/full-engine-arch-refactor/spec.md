@@ -1,4 +1,4 @@
-<!-- Generated from proposal.md; source-sha256: 3cfc5e2f2656ba94f10be6a6945a36a83558b408e1cce0aa0c7ac6723e15e99d. Do not edit. -->
+<!-- Generated from proposal.md; source-sha256: 924d18f7fdbdbf603cd52328befc2296d2e5133112ecffa9b0a4435786e410b8. Do not edit. -->
 
 ## Purpose
 
@@ -27,9 +27,16 @@
 - **WHEN** 在核心 Pass 中途、可选 OIT 与第二种输出格式准备时分别注入失败；在 `RenderGraph` 构造多读者后接覆盖写的测试图与未提交 `RgExecutionReceipt`；在单队列与双路径下验证 Swapchain 呈现与 Resize
 - **THEN** 同组后续 Pass 不执行且旧格式保持可用；多读者 WAR 顺序正确且无瞬态槽泄漏；`rhi` 公开头零反向依赖 `render`/`runtime` 且双配置编译与 GPU 回归全过
 
-### Requirement: Pass 自治、Render 模块物理目录重构、Shader 参数分治与全仓边界门禁（T126–T128）
-效果 Pass SHALL 以 `GtaoPass` 为首个样例按效果类别组织为独立私有头文件与实现（位于 `src/passes/<category>/` 且头与实现相邻），核销 `RenderPasses.h` 与 `ScenePasses.h`；`engine/render/include/render/` SHALL 按根目录核心入口（`Renderer.h`、`RenderPipeline.h`、`RenderWorld.h`、`View.h`）与领域子目录（`graph/`、`scene/`、`lighting/`、`frame/`、`presentation/`）分层组织，内部实现头经直接与传递消费者审计后下沉 `src/`，不新增无必要转发头与大型聚合头，并同步更新 CMake、公开头探针、VS 目录与 clangd；`ar_shader_reflect` SHALL 覆盖全部生产 PushConstant DTO 并自动校验零遗漏，各效果参数拆分至效果目录同时保留 `shaders.json` 逻辑 ID；有测试价值的旧 Shader SHALL 迁入 `shaders/tests/` 并在全部消费者迁移后清理无使用旧实现；全部公开头 SHALL 实现 100% 自包含探针覆盖并接受单向依赖静态检查。
+### Requirement: Pass 自治与 Render 模块物理目录重构（T126）
+效果 Pass SHALL 以 `GtaoPass` 为首个样例按效果类别组织为独立私有头文件与实现（位于 `src/passes/<category>/` 且头与实现相邻），核销 `RenderPasses.h` 与 `ScenePasses.h`；`engine/render/include/render/` SHALL 按 4 个根目录核心入口（`Renderer.h`、`RenderPipeline.h`、`RenderWorld.h`、`View.h`）与 5 个领域子目录（`graph/`、`scene/`、`lighting/`、`frame/`、`presentation/`）组织，内部实现头下沉 `src/`，不新增无必要转发头与大聚合头。
 
-#### Scenario: GTAO 独立迁移、反射全覆盖与双配置全量门禁验收
-- **WHEN** 迁移 `GtaoPass` 及全部 Pass、拆分 PushConstants 并执行 `ar_shader_reflect` 覆盖校验、迁移 legacy Shader 消费者并运行双配置干净门禁与公开头探针
-- **THEN** GTAO 开关裁剪、Heap/Set 对照、热重载失败保旧、安装包与双配置全量 CTest 全部通过，公开头 100% 独立编译通过且无反向依赖违规
+#### Scenario: GTAO 独立迁移与 Render 物理目录分层验收
+- **WHEN** 迁移 `GtaoPass` 及全部 20 个 Pass、下沉内部实现头并重组 `engine/render/include/render/` 后同步 CMake、公开头探针、VS 目录与 clangd
+- **THEN** GTAO 开关裁剪、Heap/Set 对照、热重载失败保旧与全量回归均通过，根目录仅保留 4 个核心入口头
+
+### Requirement: Shader 参数分治、测试 Shader 迁移与全仓边界门禁（T127–T128）
+`ar_shader_reflect` SHALL 覆盖全部生产 PushConstant DTO 并自动校验零遗漏，各效果参数拆分至 `shaders/shared/params/` 且保留 `shaders.json` 逻辑 ID；有测试价值的旧 Shader SHALL 迁入 `shaders/tests/` 并在不删减测试的前提下移除旧目录；全部公开头 SHALL 实现 100% 1-to-1 自包含探针覆盖，并接受 `check_cpp_quality.py` 规范化路径后的单向依赖静态检查。
+
+#### Scenario: 反射全覆盖、测试 Shader 迁移与双配置门禁验收
+- **WHEN** 拆分 PushConstants 与产品 Shader 目录并执行 `ar_shader_reflect` 覆盖校验、迁移旧测试 Shader 至 `shaders/tests/` 并运行公开头探针与双配置干净门禁
+- **THEN** 全部生产 PushConstant 覆盖零遗漏、95/95 公开头独立编译通过、无反向依赖违规且双配置全量 CTest 全部通过
