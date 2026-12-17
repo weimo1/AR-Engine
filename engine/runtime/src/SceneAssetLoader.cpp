@@ -331,8 +331,8 @@ std::expected<std::uint64_t, StaticSceneError> SceneAssetLoader::beginMeshPrefet
     return id;
 }
 
-SceneAssetLoader::MeshPrefetchPoll SceneAssetLoader::pollMeshPrefetch(
-    std::uint64_t requestId, std::uint64_t currentSceneGeneration) {
+SceneAssetLoader::MeshPrefetchPoll
+SceneAssetLoader::pollMeshPrefetch(std::uint64_t requestId, std::uint64_t currentSceneGeneration) {
     const auto it = m_prefetches.find(requestId);
     if (it == m_prefetches.end()) {
         return MeshPrefetchPoll{MeshPrefetchState::Unknown, {}, std::nullopt, std::nullopt};
@@ -361,8 +361,7 @@ SceneAssetLoader::MeshPrefetchPoll SceneAssetLoader::pollMeshPrefetch(
             MeshPrefetchState::Failed,
             ref,
             std::nullopt,
-            StaticSceneError{
-                StaticSceneStage::Asset, ref, "mesh prefetch snapshot unavailable"}};
+            StaticSceneError{StaticSceneStage::Asset, ref, "mesh prefetch snapshot unavailable"}};
     }
     if (snapshot->state == assets::AssetRequestState::Pending) {
         return MeshPrefetchPoll{

@@ -3017,8 +3017,9 @@ TEST_CASE(
         return {0.5F + 0.5F * ndcX, 0.5F - 0.5F * ndcY};
     };
 
-    const auto samplePatchLuma =
-        [](const render::FrameScreenshot& frame, const std::array<float, 2>& uv, int radius) -> float {
+    const auto samplePatchLuma = [](const render::FrameScreenshot& frame,
+                                    const std::array<float, 2>& uv,
+                                    int radius) -> float {
         REQUIRE(uv[0] > 0.02F);
         REQUIRE(uv[0] < 0.98F);
         REQUIRE(uv[1] > 0.02F);
@@ -3665,14 +3666,15 @@ TEST_CASE(
     CHECK(frontSphereDepth[0] > wallDepth[0] + 10.F);
 
     // ShadowDepth (1:1 centered): center contains geometry values distinct from dark letterbox.
-    const auto& shadowImg = setRun.views[static_cast<std::size_t>(render::DebugViewMode::ShadowDepth)];
+    const auto& shadowImg =
+        setRun.views[static_cast<std::size_t>(render::DebugViewMode::ShadowDepth)];
     const auto letterbox = sampleRgb(shadowImg, 0.02F, 0.50F);
     const auto shadowCenter = sampleRgb(shadowImg, 0.50F, 0.50F);
     CHECK(shadowCenter[0] > letterbox[0] + 20.F);
 
     // Exposure +2 EV makes Final brighter than 0 EV on lit center sphere.
-    const auto finalCenter =
-        sampleRgb(setRun.views[static_cast<std::size_t>(render::DebugViewMode::Final)], 0.50F, 0.593F);
+    const auto finalCenter = sampleRgb(
+        setRun.views[static_cast<std::size_t>(render::DebugViewMode::Final)], 0.50F, 0.593F);
     const auto brightCenter = sampleRgb(setRun.brightFinal, 0.50F, 0.593F);
     CHECK(
         brightCenter[0] + brightCenter[1] + brightCenter[2] >
@@ -3686,8 +3688,8 @@ TEST_CASE(
         25.F / 180.F);
     CHECK(overlayPixel[1] > baseAtQuad[1] + 120.F);
     const auto overlayOutside = sampleRgb(setRun.withOverlay, 0.75F, 0.75F);
-    const auto baseOutside =
-        sampleRgb(setRun.views[static_cast<std::size_t>(render::DebugViewMode::Final)], 0.75F, 0.75F);
+    const auto baseOutside = sampleRgb(
+        setRun.views[static_cast<std::size_t>(render::DebugViewMode::Final)], 0.75F, 0.75F);
     CHECK(overlayOutside == baseOutside);
 
     // GPU Timestamps harvested for every submitted frame with monotonic frame numbers.
@@ -3814,7 +3816,7 @@ TEST_CASE(
         config.query.staticIndirect = runtime::StaticIndirectShaders{
             indirectGraphics,
             cullMode == render::StaticCullMode::GpuCompute ? indirectCompute
-                                                        : std::vector<std::uint32_t>{},
+                                                           : std::vector<std::uint32_t>{},
             capacity,
             cullMode,
             nullptr,
@@ -4202,7 +4204,9 @@ TEST_CASE(
         list.commands.push_back(cmd);
     };
 
-    const auto pixelAt = [](const render::FrameScreenshot& frame, std::uint32_t x, std::uint32_t y) {
+    const auto pixelAt = [](const render::FrameScreenshot& frame,
+                            std::uint32_t x,
+                            std::uint32_t y) {
         const std::size_t idx = (static_cast<std::size_t>(y) * frame.width + x) * 4u;
         return std::array<int, 3>{
             static_cast<int>(frame.rgba[idx]),

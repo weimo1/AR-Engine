@@ -29,7 +29,8 @@ struct ObservationSettings {
 };
 
 [[nodiscard]] std::string_view debugViewModeName(render::DebugViewMode mode) noexcept;
-[[nodiscard]] std::optional<render::DebugViewMode> parseDebugViewMode(std::string_view name) noexcept;
+[[nodiscard]] std::optional<render::DebugViewMode>
+parseDebugViewMode(std::string_view name) noexcept;
 
 [[nodiscard]] std::expected<void, core::Error>
 validateObservationSettings(const ObservationSettings& settings);

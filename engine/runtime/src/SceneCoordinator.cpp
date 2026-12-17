@@ -85,55 +85,7 @@ std::expected<bool, core::Error> SceneCoordinator::pollOpen(const Prepare& prepa
     }
     return *opened;
 }
-std::expected<void, core::Error>
-SceneCoordinator::editGeometry(const SceneGeometryEdit& edit, const Prepare& prepare) {
-    if (!m_session) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Capability,
-                "no active static scene session"});
-    }
-    std::optional<ScenePublication> publication;
-    std::optional<core::Error> renderError;
-    StaticSceneSession::PrepareRender bridge =
-        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
-        auto ready = prepare(view.input, view.delta, false, false);
-        if (!ready) {
-            renderError = ready.error();
-            return std::unexpected(
-                StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
-        }
-        publication = std::move(*ready);
-        return {};
-    };
-    auto result = std::visit(
-        [&](const auto& command) {
-            using T = std::decay_t<decltype(command)>;
-            if constexpr (std::is_same_v<T, SetNodeVisibility>) {
-                return m_session->setNodeVisibility(
-                    command.id, command.visible, command.castShadows, bridge);
-            } else if constexpr (std::is_same_v<T, SetNodeTransform>) {
-                return m_session->setNodeTransform(command.id, command.value, bridge);
-            } else {
-                return m_session->setNodeParent(
-                    command.id, command.parent, command.mode, bridge, command.localTransform);
-            }
-        },
-        edit);
-    if (!result) {
-        return std::unexpected(
-            renderError ? std::move(*renderError)
-                        : core::Error{
-                              core::ErrorCategory::InvalidArguments,
-                              core::ErrorStage::Validation,
-                              result.error().message});
-    }
-    if (publication) {
-        m_published = std::move(*publication);
-    }
-    return {};
-}
+
 std::expected<MaterialSnapshot, core::Error> SceneCoordinator::updateMaterial(
     const MaterialEditRequest& request, const PrepareMaterial& prepare) {
     if (!m_session) {
@@ -145,8 +97,7 @@ std::expected<MaterialSnapshot, core::Error> SceneCoordinator::updateMaterial(
     }
     std::optional<core::Error> renderError;
     auto result = m_session->updateNodeMaterial(
-        request,
-        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+        request, [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
             auto ready = prepare(view.input, view.delta);
             if (!ready) {
                 renderError = ready.error();
@@ -165,8 +116,10 @@ std::expected<MaterialSnapshot, core::Error> SceneCoordinator::updateMaterial(
     }
     return *result;
 }
-std::expected<SceneNodeDetails, core::Error>
-SceneCoordinator::updateNodeLight(const LightEditRequest& request, const Prepare& prepare) {
+// Only publish coordinator state after the authoritative scene accepted the edit.
+// A pending asynchronous edit produces no publication and leaves the current view intact.
+template <class T, class Edit>
+std::expected<T, core::Error> SceneCoordinator::publishEdit(const Prepare& prepare, Edit&& edit) {
     if (!m_session) {
         return std::unexpected(
             core::Error{
@@ -176,18 +129,16 @@ SceneCoordinator::updateNodeLight(const LightEditRequest& request, const Prepare
     }
     std::optional<ScenePublication> publication;
     std::optional<core::Error> renderError;
-    auto result = m_session->updateNodeLight(
-        request,
-        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(view.input, view.delta, false, false);
-            if (!ready) {
-                renderError = ready.error();
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
-            }
-            publication = std::move(*ready);
-            return {};
-        });
+    auto result = edit([&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+        auto ready = prepare(view.input, view.delta, false, false);
+        if (!ready) {
+            renderError = std::move(ready.error());
+            return std::unexpected(
+                StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
+        }
+        publication = std::move(*ready);
+        return {};
+    });
     if (!result) {
         return std::unexpected(
             renderError ? std::move(*renderError)
@@ -199,7 +150,64 @@ SceneCoordinator::updateNodeLight(const LightEditRequest& request, const Prepare
     if (publication) {
         m_published = std::move(*publication);
     }
-    return *result;
+    if constexpr (!std::is_void_v<T>) {
+        return std::move(*result);
+    } else {
+        return {};
+    }
+}
+
+std::expected<SceneNodeDetails, core::Error>
+SceneCoordinator::updateTransform(const TransformEditRequest& request, const Prepare& prepare) {
+    if (request.sceneGeneration != generation()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "stale sceneGeneration in transform edit request"});
+    }
+    const scene::Transform target{request.position, request.rotation, request.scale};
+    if (auto updated = editGeometry(SetNodeTransform{request.objectId, target}, prepare);
+        !updated) {
+        return std::unexpected(std::move(updated.error()));
+    }
+    const auto details = findNode(request.objectId);
+    if (!details) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "transformed node disappeared"});
+    }
+    return *details;
+}
+
+std::expected<void, core::Error>
+SceneCoordinator::editGeometry(const SceneGeometryEdit& edit, const Prepare& prepare) {
+    return publishEdit<void>(prepare, [&](const StaticSceneSession::PrepareRender& bridge) {
+        return std::visit(
+            [&](const auto& command) {
+                using T = std::decay_t<decltype(command)>;
+                if constexpr (std::is_same_v<T, SetNodeVisibility>) {
+                    return m_session->setNodeVisibility(
+                        command.id, command.visible, command.castShadows, bridge);
+                } else if constexpr (std::is_same_v<T, SetNodeTransform>) {
+                    return m_session->setNodeTransform(command.id, command.value, bridge);
+                } else {
+                    return m_session->setNodeParent(
+                        command.id, command.parent, command.mode, bridge, command.localTransform);
+                }
+            },
+            edit);
+    });
+}
+
+std::expected<SceneNodeDetails, core::Error>
+SceneCoordinator::updateNodeLight(const LightEditRequest& request, const Prepare& prepare) {
+    return publishEdit<SceneNodeDetails>(
+        prepare, [&](const StaticSceneSession::PrepareRender& bridge) {
+            return m_session->updateNodeLight(request, bridge);
+        });
 }
 std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnLightNode(
     const scene::LocalLight& light,
@@ -208,49 +216,17 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnLightNode(
     std::uint64_t parentId,
     const Prepare& prepare,
     SceneSubtreeSnapshot* undoSnapshot) {
-    if (!m_session) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Capability,
-                "no active static scene session"});
-    }
-    std::optional<ScenePublication> publication;
-    std::optional<core::Error> renderError;
-    auto result = m_session->spawnLightNode(
-        light,
-        std::move(name),
-        localTransform,
-        parentId,
-        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(view.input, view.delta, false, false);
-            if (!ready) {
-                renderError = ready.error();
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
-            }
-            publication = std::move(*ready);
-            return {};
-        },
-        undoSnapshot);
-    if (!result) {
-        return std::unexpected(
-            renderError ? std::move(*renderError)
-                        : core::Error{
-                              core::ErrorCategory::InvalidArguments,
-                              core::ErrorStage::Validation,
-                              result.error().message});
-    }
-    if (publication) {
-        m_published = std::move(*publication);
-    }
-    return *result;
+    return publishEdit<SceneNodeDetails>(
+        prepare, [&](const StaticSceneSession::PrepareRender& bridge) {
+            return m_session->spawnLightNode(
+                light, std::move(name), localTransform, parentId, bridge, undoSnapshot);
+        });
 }
-std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnMeshNode(
+std::expected<std::optional<SceneNodeDetails>, core::Error> SceneCoordinator::pollMeshSpawn(
+    std::uint64_t& ticket,
     const std::filesystem::path& assetRef,
-    std::string name,
+    std::string_view name,
     const scene::Transform& localTransform,
-    std::uint64_t parentId,
     const Prepare& prepare,
     SceneSubtreeSnapshot* undoSnapshot) {
     if (!m_session) {
@@ -260,36 +236,45 @@ std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnMeshNode(
                 core::ErrorStage::Capability,
                 "no active static scene session"});
     }
-    std::optional<ScenePublication> publication;
-    std::optional<core::Error> renderError;
-    auto result = m_session->spawnMeshNode(
-        assetRef,
-        std::move(name),
-        localTransform,
-        parentId,
-        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(view.input, view.delta, false, false);
-            if (!ready) {
-                renderError = ready.error();
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, assetRef, renderError->message});
-            }
-            publication = std::move(*ready);
-            return {};
-        },
-        undoSnapshot);
-    if (!result) {
-        return std::unexpected(
-            renderError ? std::move(*renderError)
-                        : core::Error{
-                              core::ErrorCategory::InvalidArguments,
-                              core::ErrorStage::Validation,
-                              result.error().message});
+    if (ticket == 0u) {
+        auto started = m_session->requestMeshPrefetch(assetRef);
+        if (!started) {
+            return std::unexpected(sceneError(started.error()));
+        }
+        ticket = *started;
+        return std::optional<SceneNodeDetails>{};
     }
-    if (publication) {
-        m_published = std::move(*publication);
+    auto result = publishEdit<std::optional<SceneNodeDetails>>(
+        prepare, [&](const StaticSceneSession::PrepareRender& bridge) {
+            return m_session->pollSpawnMeshNode(
+                ticket, std::string(name), localTransform, scene::kNoParent, bridge, undoSnapshot);
+        });
+    if (!result || result->has_value()) {
+        if (!result) {
+            m_session->cancelMeshPrefetch(ticket);
+        }
+        ticket = 0u;
     }
-    return *result;
+    return result;
+}
+void SceneCoordinator::cancelMeshSpawn(std::uint64_t ticket) {
+    if (m_session && ticket != 0u) {
+        m_session->cancelMeshPrefetch(ticket);
+    }
+}
+
+std::expected<SceneNodeDetails, core::Error> SceneCoordinator::spawnMeshNode(
+    const std::filesystem::path& assetRef,
+    std::string name,
+    const scene::Transform& localTransform,
+    std::uint64_t parentId,
+    const Prepare& prepare,
+    SceneSubtreeSnapshot* undoSnapshot) {
+    return publishEdit<SceneNodeDetails>(
+        prepare, [&](const StaticSceneSession::PrepareRender& bridge) {
+            return m_session->spawnMeshNode(
+                assetRef, std::move(name), localTransform, parentId, bridge, undoSnapshot);
+        });
 }
 std::expected<SceneNodeDetails, core::Error>
 SceneCoordinator::renameNode(std::uint64_t id, std::string name) {
@@ -312,75 +297,16 @@ SceneCoordinator::renameNode(std::uint64_t id, std::string name) {
 }
 std::expected<SceneNodeDetails, core::Error> SceneCoordinator::duplicateNode(
     std::uint64_t id, const Prepare& prepare, SceneSubtreeSnapshot* undoSnapshot) {
-    if (!m_session) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Capability,
-                "no active static scene session"});
-    }
-    std::optional<ScenePublication> publication;
-    std::optional<core::Error> renderError;
-    auto result = m_session->duplicateNode(
-        id,
-        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(view.input, view.delta, false, false);
-            if (!ready) {
-                renderError = ready.error();
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
-            }
-            publication = std::move(*ready);
-            return {};
-        },
-        undoSnapshot);
-    if (!result) {
-        return std::unexpected(
-            renderError ? std::move(*renderError)
-                        : core::Error{
-                              core::ErrorCategory::InvalidArguments,
-                              core::ErrorStage::Validation,
-                              result.error().message});
-    }
-    if (publication) {
-        m_published = std::move(*publication);
-    }
-    return *result;
+    return publishEdit<SceneNodeDetails>(
+        prepare, [&](const StaticSceneSession::PrepareRender& bridge) {
+            return m_session->duplicateNode(id, bridge, undoSnapshot);
+        });
 }
 std::expected<void, core::Error>
 SceneCoordinator::removeNode(std::uint64_t id, const Prepare& prepare) {
-    if (!m_session) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Capability,
-                "no active static scene session"});
-    }
-    std::optional<ScenePublication> publication;
-    std::optional<core::Error> renderError;
-    auto result = m_session->removeNode(
-        id, [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(view.input, view.delta, false, false);
-            if (!ready) {
-                renderError = ready.error();
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
-            }
-            publication = std::move(*ready);
-            return {};
-        });
-    if (!result) {
-        return std::unexpected(
-            renderError ? std::move(*renderError)
-                        : core::Error{
-                              core::ErrorCategory::InvalidArguments,
-                              core::ErrorStage::Validation,
-                              result.error().message});
-    }
-    if (publication) {
-        m_published = std::move(*publication);
-    }
-    return {};
+    return publishEdit<void>(prepare, [&](const StaticSceneSession::PrepareRender& bridge) {
+        return m_session->removeNode(id, bridge);
+    });
 }
 std::optional<SceneSubtreeSnapshot>
 SceneCoordinator::captureSubtreeSnapshot(std::uint64_t rootId) const {
@@ -388,39 +314,10 @@ SceneCoordinator::captureSubtreeSnapshot(std::uint64_t rootId) const {
 }
 std::expected<SceneNodeDetails, core::Error> SceneCoordinator::restoreSubtreeSnapshot(
     const SceneSubtreeSnapshot& snapshot, const Prepare& prepare) {
-    if (!m_session) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Capability,
-                "no active static scene session"});
-    }
-    std::optional<ScenePublication> publication;
-    std::optional<core::Error> renderError;
-    auto result = m_session->restoreSubtreeSnapshot(
-        snapshot,
-        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(view.input, view.delta, false, false);
-            if (!ready) {
-                renderError = ready.error();
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
-            }
-            publication = std::move(*ready);
-            return {};
+    return publishEdit<SceneNodeDetails>(
+        prepare, [&](const StaticSceneSession::PrepareRender& bridge) {
+            return m_session->restoreSubtreeSnapshot(snapshot, bridge);
         });
-    if (!result) {
-        return std::unexpected(
-            renderError ? std::move(*renderError)
-                        : core::Error{
-                              core::ErrorCategory::InvalidArguments,
-                              core::ErrorStage::Validation,
-                              result.error().message});
-    }
-    if (publication) {
-        m_published = std::move(*publication);
-    }
-    return *result;
 }
 std::expected<bool, core::Error>
 SceneCoordinator::publishLighting(const PreparedLighting& candidate, LightingIntent intent) {

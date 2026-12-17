@@ -136,6 +136,18 @@ struct RuntimeSession::Impl {
     [[nodiscard]] bool hasBackend() const noexcept {
         return modern != nullptr || querySession != nullptr;
     }
+    // Scene edits that publish render data share this precondition. Read-only queries,
+    // local renames and persistence keep their weaker requirements.
+    [[nodiscard]] std::expected<void, core::Error> requireSceneEdit() const {
+        if (closed || !scenes.hasSession() || !hasBackend()) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "no active static scene session"));
+        }
+        return {};
+    }
+
     [[nodiscard]] bool backendShadowsEnabled() const noexcept {
         return modern != nullptr && modern->shadowMappingEnabled();
     }
@@ -321,7 +333,8 @@ RuntimeSession::start(const RuntimeConfig& config) {
         initialLighting.pcfRadiusTexels = query.deferredLighting->shadow->pcfRadiusTexels;
         session->scenes.initializeLighting(initialLighting);
     }
-    if (query.staticIndirect && query.staticIndirect->cullMode == render::StaticCullMode::CpuFrustum &&
+    if (query.staticIndirect &&
+        query.staticIndirect->cullMode == render::StaticCullMode::CpuFrustum &&
         !query.staticIndirect->cpuCull) {
         query.staticIndirect->cpuCull = render::cullStaticSceneCpu;
     }
@@ -1160,11 +1173,8 @@ std::optional<std::uint64_t> RuntimeSession::pickNodeByRay(
 
 std::expected<MaterialSnapshot, core::Error>
 RuntimeSession::updateNodeMaterial(const MaterialEditRequest& request) {
-    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.updateMaterial(
         request,
@@ -1175,75 +1185,61 @@ RuntimeSession::updateNodeMaterial(const MaterialEditRequest& request) {
 
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::updateNodeLight(const LightEditRequest& request) {
-    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.updateNodeLight(request, m_impl->scenePrepare());
 }
 
 std::expected<void, core::Error>
 RuntimeSession::setNodeVisibility(std::uint64_t id, bool visible, bool castShadows) {
-    if (m_impl->closed || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.editGeometry(
         detail::SetNodeVisibility{id, visible, castShadows}, m_impl->scenePrepare());
 }
 std::expected<void, core::Error>
 RuntimeSession::setNodeTransform(std::uint64_t id, const scene::Transform& transform) {
-    if (m_impl->closed || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.editGeometry(
         detail::SetNodeTransform{id, transform}, m_impl->scenePrepare());
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::updateNodeTransform(const TransformEditRequest& request) {
-    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
-    if (request.sceneGeneration != m_impl->scenes.generation()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidArguments,
-            core::ErrorStage::Validation,
-            "stale sceneGeneration in transform edit request"));
-    }
-    const scene::Transform target{request.position, request.rotation, request.scale};
-    if (auto updated = setNodeTransform(request.objectId, target); !updated) {
-        return std::unexpected(std::move(updated.error()));
-    }
-    const auto details = findSceneNode(request.objectId);
-    if (!details) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Validation,
-            "transformed node disappeared"));
-    }
-    return *details;
+    return m_impl->scenes.updateTransform(request, m_impl->scenePrepare());
 }
+std::expected<std::optional<SceneNodeDetails>, core::Error> RuntimeSession::pollMeshSpawn(
+    std::uint64_t& ticket,
+    const std::filesystem::path& assetRef,
+    std::string_view name,
+    const scene::Transform& localTransform,
+    SceneSubtreeSnapshot* undoSnapshot) {
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
+    }
+    return m_impl->scenes.pollMeshSpawn(
+        ticket, assetRef, name, localTransform, m_impl->scenePrepare(), undoSnapshot);
+}
+void RuntimeSession::cancelMeshSpawn(std::uint64_t ticket) {
+    if (!m_impl->closed) {
+        m_impl->scenes.cancelMeshSpawn(ticket);
+    }
+}
+
 std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnMeshNode(
     const std::filesystem::path& assetRef,
     std::string name,
     const scene::Transform& localTransform,
     std::uint64_t parentId,
     SceneSubtreeSnapshot* undoSnapshot) {
-    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.spawnMeshNode(
         assetRef, std::move(name), localTransform, parentId, m_impl->scenePrepare(), undoSnapshot);
@@ -1254,11 +1250,8 @@ std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnLightNode(
     const scene::Transform& localTransform,
     std::uint64_t parentId,
     SceneSubtreeSnapshot* undoSnapshot) {
-    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.spawnLightNode(
         light, std::move(name), localTransform, parentId, m_impl->scenePrepare(), undoSnapshot);
@@ -1275,20 +1268,14 @@ RuntimeSession::renameNode(std::uint64_t id, std::string name) {
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::duplicateNode(std::uint64_t id, SceneSubtreeSnapshot* undoSnapshot) {
-    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.duplicateNode(id, m_impl->scenePrepare(), undoSnapshot);
 }
 std::expected<void, core::Error> RuntimeSession::removeNode(std::uint64_t id) {
-    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.removeNode(id, m_impl->scenePrepare());
 }
@@ -1301,11 +1288,8 @@ RuntimeSession::captureSubtreeSnapshot(std::uint64_t rootId) const {
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::restoreSubtreeSnapshot(const SceneSubtreeSnapshot& snapshot) {
-    if (m_impl->closed || !m_impl->scenes.hasSession() || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.restoreSubtreeSnapshot(snapshot, m_impl->scenePrepare());
 }
@@ -1314,11 +1298,8 @@ std::expected<void, core::Error> RuntimeSession::setNodeParent(
     std::uint64_t parent,
     scene::ReparentMode mode,
     std::optional<scene::Transform> localTransform) {
-    if (m_impl->closed || !m_impl->hasBackend()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
+    if (auto ready = m_impl->requireSceneEdit(); !ready) {
+        return std::unexpected(std::move(ready.error()));
     }
     return m_impl->scenes.editGeometry(
         detail::SetNodeParent{id, parent, mode, localTransform}, m_impl->scenePrepare());
@@ -1381,7 +1362,8 @@ EnvironmentStatus RuntimeSession::environmentStatus() const noexcept {
     return m_impl->assets.status();
 }
 
-std::expected<void, core::Error> RuntimeSession::setSkySettings(const render::SkySettings& settings) {
+std::expected<void, core::Error>
+RuntimeSession::setSkySettings(const render::SkySettings& settings) {
     if (m_impl->closed || !m_impl->modern) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,

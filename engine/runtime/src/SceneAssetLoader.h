@@ -40,7 +40,8 @@ public:
     loadSingleMesh(const std::filesystem::path& reference);
     std::expected<std::uint64_t, StaticSceneError>
     beginMeshPrefetch(const std::filesystem::path& reference, std::uint64_t sceneGeneration);
-    MeshPrefetchPoll pollMeshPrefetch(std::uint64_t requestId, std::uint64_t currentSceneGeneration);
+    MeshPrefetchPoll
+    pollMeshPrefetch(std::uint64_t requestId, std::uint64_t currentSceneGeneration);
     void cancelMeshPrefetch(std::uint64_t requestId);
     void cancelAllMeshPrefetches();
     [[nodiscard]] bool hasPendingMeshPrefetches() const noexcept {

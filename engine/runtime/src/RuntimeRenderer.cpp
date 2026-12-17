@@ -124,8 +124,7 @@ std::filesystem::path resolveShaderDirectory(const std::filesystem::path& config
     return configured;
 }
 
-rhi::CapabilityReport
-buildCapabilityReport(const rhi::DeviceCaps& caps, const QueryConfig& query) {
+rhi::CapabilityReport buildCapabilityReport(const rhi::DeviceCaps& caps, const QueryConfig& query) {
     rhi::CapabilityReport report{};
     const std::uint32_t loaderApi = caps.loaderApiVersion;
     const std::uint32_t requestedApi =
@@ -639,9 +638,7 @@ std::optional<core::Error> validateQueryConfig(const QueryConfig& config) {
 }
 
 std::expected<std::unique_ptr<RuntimeRenderer>, rhi::QueryFailure> RuntimeRenderer::open(
-    const RuntimeConfig& config,
-    const QueryConfig& query,
-    core::DiagnosticSession& diagnostics) {
+    const RuntimeConfig& config, const QueryConfig& query, core::DiagnosticSession& diagnostics) {
     if (auto invalid = validateQueryConfig(query)) {
         rhi::QueryFailure failure{};
         failure.error = std::move(*invalid);

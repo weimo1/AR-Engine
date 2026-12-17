@@ -1,4 +1,5 @@
 #pragma once
+#include <string_view>
 #include <variant>
 #include "runtime/StaticSceneSession.h"
 #include "render/lighting/DirectionalShadow.h"
@@ -61,11 +62,23 @@ public:
     std::expected<std::uint64_t, core::Error>
     requestOpen(const std::filesystem::path&, bool verifyRollback);
     std::expected<bool, core::Error> pollOpen(const Prepare&);
+    std::expected<SceneNodeDetails, core::Error>
+    updateTransform(const TransformEditRequest&, const Prepare&);
     std::expected<void, core::Error> editGeometry(const SceneGeometryEdit&, const Prepare&);
     std::expected<MaterialSnapshot, core::Error>
     updateMaterial(const MaterialEditRequest&, const PrepareMaterial&);
     std::expected<SceneNodeDetails, core::Error>
     updateNodeLight(const LightEditRequest&, const Prepare&);
+    // Start with ticket 0. Empty success means pending. Keep arguments fixed until
+    // completion or cancellation. Only a successful publication creates an undo snapshot.
+    [[nodiscard]] std::expected<std::optional<SceneNodeDetails>, core::Error> pollMeshSpawn(
+        std::uint64_t& ticket,
+        const std::filesystem::path& assetRef,
+        std::string_view name,
+        const scene::Transform& localTransform,
+        const Prepare& prepare,
+        SceneSubtreeSnapshot* undoSnapshot);
+    void cancelMeshSpawn(std::uint64_t ticket);
     std::expected<SceneNodeDetails, core::Error> spawnMeshNode(
         const std::filesystem::path& assetRef,
         std::string name,
@@ -130,6 +143,8 @@ public:
     }
 
 private:
+    template <class T, class Edit>
+    std::expected<T, core::Error> publishEdit(const Prepare& prepare, Edit&& edit);
     std::unique_ptr<StaticSceneSession> m_session;
     std::filesystem::path m_pendingSource;
     bool m_verifyRollback = false;

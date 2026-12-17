@@ -1,4 +1,5 @@
 #pragma once
+#include <string_view>
 
 #include <cstdint>
 #include <expected>
@@ -152,6 +153,15 @@ public:
     setNodeTransform(std::uint64_t id, const scene::Transform&);
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
     updateNodeTransform(const TransformEditRequest& request);
+    // Start with ticket 0. Empty success means pending. Keep arguments fixed until
+    // completion or cancellation. Only a successful publication creates an undo snapshot.
+    [[nodiscard]] std::expected<std::optional<SceneNodeDetails>, core::Error> pollMeshSpawn(
+        std::uint64_t& ticket,
+        const std::filesystem::path& assetRef,
+        std::string_view name,
+        const scene::Transform& localTransform,
+        SceneSubtreeSnapshot* undoSnapshot);
+    void cancelMeshSpawn(std::uint64_t ticket);
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error> spawnMeshNode(
         const std::filesystem::path& assetRef,
         std::string name,
@@ -192,7 +202,8 @@ public:
     requestEnvironment(const EnvironmentRequest& request);
     bool pollEnvironmentUpdates();
     [[nodiscard]] EnvironmentStatus environmentStatus() const noexcept;
-    [[nodiscard]] std::expected<void, core::Error> setSkySettings(const render::SkySettings& settings);
+    [[nodiscard]] std::expected<void, core::Error>
+    setSkySettings(const render::SkySettings& settings);
     [[nodiscard]] render::SkySettings activeSkySettings() const noexcept;
 
     // Checks loaded manifest shaders against on-disk .armeta/.spv and transactionally reloads

@@ -952,8 +952,8 @@ TEST_CASE(
 
     // Spawning a mesh node calls SceneAssetLoader::loadSingleMesh(); its pump must not
     // mark the in-flight requestOpen's subscriptions as Stale.
-    auto spawned = session.spawnMeshNode(
-        "pillar.gltf", "SpawnDuringPendingOpen", ar::scene::Transform{});
+    auto spawned =
+        session.spawnMeshNode("pillar.gltf", "SpawnDuringPendingOpen", ar::scene::Transform{});
     REQUIRE(spawned.has_value());
     REQUIRE(session.hasPendingOpen());
 
@@ -974,7 +974,12 @@ TEST_CASE(
     std::optional<ar::runtime::SceneNodeDetails> asyncSpawned;
     for (int i = 0; i < 500 && !asyncSpawned; ++i) {
         auto polled = session.pollSpawnMeshNode(
-            *prefetchId, "AsyncPrefetched", ar::scene::Transform{}, ar::scene::kNoParent, {}, &asyncUndo);
+            *prefetchId,
+            "AsyncPrefetched",
+            ar::scene::Transform{},
+            ar::scene::kNoParent,
+            {},
+            &asyncUndo);
         REQUIRE(polled.has_value());
         asyncSpawned = *polled;
     }
