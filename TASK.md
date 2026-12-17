@@ -87,10 +87,10 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 
 按 OpenSpec `ci-engineering-refactor` 执行，清退 P0 阶段命名并建立长期架构与测试完整性门禁（不改动渲染算法与编辑器业务）：
 
-- [ ] CI-1 命名治理、工作流组织与触发范围（`engine-ci.yml` 四阶段拆分、工具安装脚本抽离至 `scripts/ci/`、纯文档触发范围优化与 README 徽章同步）。
-- [ ] CI-2 架构规则表与工程完整性检查（`workflow/architecture-rules.json`、`check_cpp_quality.py` 规则加载、`scripts/validation/project_integrity.py` 接入 `workflow.py ci`）。
-- [ ] CI-3 测试契约去重、构建脚本与工具链整理（`workflow/toolchain.json`、`workflow/build-checks.json` 共享 `test_contract`、`scripts/validation/test_inventory.py` 基于 `ctest --show-only=json-v1` 交叉校验、清退 `p0-*` 命名并保持公开命令稳定）。
-- [ ] CI-4 CI Summary、失败诊断、文档与最终验证（`scripts/ci/write_summary.py` 全状态摘要、Python 单测、文档同步、双配置门禁与统一 DSH 评审）。
+- [ ] CI-1 命名治理、工作流组织与触发范围（`ce8d8b6` · 工程已完成，待统一 DSH 评审）：迁移至 `engine-ci.yml` 四阶段、抽离 `scripts/ci/install_{cmake,vulkan_sdk}.ps1`、纯文档触发范围覆盖双语 README、同步徽章与文档。
+- [ ] CI-2 架构规则表与工程完整性检查（`923e4ab` · 工程已完成，待统一 DSH 评审）：新增 `workflow/architecture-rules.json`、`check_cpp_quality.py` 规则加载与环检测、`scripts/validation/project_integrity.py` 接入 `workflow.py ci`。
+- [ ] CI-3 测试契约去重、构建脚本与工具链整理（`82dbca0` · 工程已完成，待统一 DSH 评审）：清退 `p0-*` 命名至 `workflow/{toolchain,build-checks}.json` 与 `scripts/{ci,validation}/`，引入共享 `test_contract` 与 `test_inventory.py`（`ctest --show-only=json-v1` 交叉校验），保持公开 CLI 命令不变。
+- [ ] CI-4 CI Summary、失败诊断、文档与最终验证（工程已完成，待本机 `python scripts/build_checks.py` 与统一 DSH 评审）：新增 `scripts/ci/write_summary.py` 全状态结构化摘要与 `test_ci_summary.py`，完成 `workflow.py ci` 全套验证。
 
 ### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
 

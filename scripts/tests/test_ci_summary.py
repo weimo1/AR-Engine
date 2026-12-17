@@ -1,0 +1,87 @@
+"""Regression tests for scripts/ci/write_summary.py."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+from ci import write_summary
+
+
+class CiSummaryTests(unittest.TestCase):
+    def test_build_summary_passing_and_failing_cases(self):
+        with tempfile.TemporaryDirectory() as raw:
+            build_root = Path(raw)
+            val_dir = build_root / "logs" / "validation"
+            val_dir.mkdir(parents=True)
+            (build_root / "identity" / "Debug").mkdir(parents=True)
+            (build_root / "identity" / "Debug" / "build-identity.json").write_text(
+                json.dumps({"build_id": "abcdef1234567890"}), encoding="utf-8"
+            )
+            (val_dir / "results.json").write_text(
+                json.dumps({
+                    "commands": [
+                        {"id": "clcmd-Debug", "passed": True, "child_exit": 0, "elapsed_seconds": 125},
+                        {"id": "clcmd-RelWithDebInfo", "passed": False, "child_exit": 1, "elapsed_seconds": 90, "log": "clcmd-Rel.log"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            (val_dir / "ctest-Debug.xml").write_text(
+                '<testsuite tests="101" failures="1" skipped="0">'
+                '<testcase name="public-headers"/>'
+                '<testcase name="shader-pipeline"><failure message="drift"/></testcase>'
+                '</testsuite>',
+                encoding="utf-8",
+            )
+            md = write_summary.render_build_summary(
+                commit_sha="1234567890abcdef",
+                build_root=build_root,
+                cache_hit="true",
+                artifact_name="engine-ci-evidence-1-1",
+            )
+            self.assertIn("2m 05s", md)
+            self.assertIn("FAIL (exit 1)", md)
+            self.assertIn("100/101 passed (1 failed, 0 skipped)", md)
+            self.assertIn("`Debug`: `shader-pipeline`", md)
+            self.assertIn("`clcmd-RelWithDebInfo`", md)
+
+    def test_build_summary_survives_missing_artifacts(self):
+        with tempfile.TemporaryDirectory() as raw:
+            md = write_summary.render_build_summary(
+                commit_sha="deadbeef",
+                build_root=Path(raw),
+                cache_hit="",
+                artifact_name="",
+            )
+            self.assertIn("results.json", md)
+            self.assertIn("not run", md)
+
+    def test_workflow_summary_distinguishes_intentional_and_blocked_skips(self):
+        intentional = write_summary.render_workflow_summary(
+            commit_sha="aaa",
+            event_name="push",
+            code_quality="success",
+            project_validation="success",
+            windows_build="skipped",
+            build_requested="false",
+            skip_reason="docs-only change",
+            cache_hit="",
+            artifact_name="",
+        )
+        self.assertIn("Intentional skip: docs-only change", intentional)
+
+        blocked = write_summary.render_workflow_summary(
+            commit_sha="bbb",
+            event_name="push",
+            code_quality="failure",
+            project_validation="success",
+            windows_build="skipped",
+            build_requested="true",
+            skip_reason="",
+            cache_hit="",
+            artifact_name="",
+        )
+        self.assertIn("Not executed: blocked by upstream job failure or cancellation", blocked)
