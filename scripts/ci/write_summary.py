@@ -40,16 +40,23 @@ def _parse_junit(path: Path) -> dict | None:
     failures = int(suite.attrib.get("failures", "0")) + int(suite.attrib.get("errors", "0"))
     skipped = int(suite.attrib.get("skipped", "0"))
     failed_cases: list[str] = []
+    case_statuses: dict[str, str] = {}
     for case in suite.findall(".//testcase"):
+        name = case.attrib.get("name", "<unnamed>")
         if case.find("failure") is not None or case.find("error") is not None:
-            name = case.attrib.get("name", "<unnamed>")
             failed_cases.append(name)
+            case_statuses[name] = "failed"
+        elif case.find("skipped") is not None:
+            case_statuses[name] = "skipped"
+        else:
+            case_statuses[name] = "passed"
     return {
         "total": total,
         "passed": max(0, total - failures - skipped),
         "failures": failures,
         "skipped": skipped,
         "failed_cases": failed_cases,
+        "case_statuses": case_statuses,
     }
 
 
@@ -114,10 +121,11 @@ def render_build_summary(
         c = cmd_by_id.get(f"clcmd-{cfg}") or cmd_by_id.get(f"build-{cfg}")
         if not c:
             return "N/A"
-        details = c.get("details") or {}
-        if "warnings" in details or "errors" in details:
-            return f"{details.get('warnings', 0)} warn / {details.get('errors', 0)} err"
-        return "0 warn / 0 err" if c.get("passed") else "see log"
+        detail = c.get("detail")
+        counts = detail.get("counts") if isinstance(detail, dict) else None
+        if isinstance(counts, dict) and ("warnings" in counts or "errors" in counts):
+            return f"{counts.get('warnings', 0)} warn / {counts.get('errors', 0)} err"
+        return "unknown (see log)"
 
     def _test_cell(junit: dict | None) -> str:
         if not junit:
@@ -127,7 +135,14 @@ def render_build_summary(
     def _case_status(junit: dict | None, case_name: str) -> str:
         if not junit:
             return "not run"
-        return "FAIL" if case_name in junit["failed_cases"] else "PASS"
+        status = junit.get("case_statuses", {}).get(case_name)
+        if status == "passed":
+            return "PASS"
+        if status == "failed":
+            return "FAIL"
+        if status == "skipped":
+            return "SKIP"
+        return "MISSING"
 
     lines.append(f"| Build | {_build_cell('Debug')} | {_build_cell('RelWithDebInfo')} |")
     lines.append(f"| Compiler Diagnostics | {_warn_cell('Debug')} | {_warn_cell('RelWithDebInfo')} |")

@@ -28,7 +28,7 @@ def make_command(**overrides):
         "child_exit": None,
         "parser_id": "msbuild-log",
         "required": True,
-        "output_dir": "${OUT}/logs/p0-checks",
+        "output_dir": "${OUT}/logs/validation",
         "expected_capability_source": None,
         "depends_on": [],
     }
@@ -449,7 +449,7 @@ class RunnerTests(unittest.TestCase):
         table = make_table([failing])
         with self.assertRaises(ValueError):
             p0.run_table(table, self.root, self.output, self.environment)
-        results = json.loads((self.output / "logs/p0-checks/results.json").read_text(encoding="utf-8"))
+        results = json.loads((self.output / "logs/validation/results.json").read_text(encoding="utf-8"))
         self.assertEqual(results["status"], "failed")
         self.assertEqual(results["commands"][0]["child_exit"], 3)
 

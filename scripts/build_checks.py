@@ -2,7 +2,7 @@
 
 The table is schema-checked and executed by scripts/workflow_p0.py for local runs and CI.
 Paths use ${REPO}, ${OUT}, ${VCPKG_ROOT} and ${DEPS}; ${OUT} defaults to
-<repo>/build. Observed exit codes and timings go to <output>/logs/p0-checks/results.json.
+<repo>/build. Observed exit codes and timings go to <output>/logs/validation/results.json.
 """
 
 from __future__ import annotations

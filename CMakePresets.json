@@ -68,7 +68,7 @@
       "configuration": "Debug",
       "output": {
         "outputOnFailure": true,
-        "outputJUnitFile": "${sourceDir}/build/logs/p0-checks/ctest-Debug.xml"
+        "outputJUnitFile": "${sourceDir}/build/logs/validation/ctest-Debug.xml"
       },
       "execution": {
         "noTestsAction": "error"
@@ -80,7 +80,7 @@
       "configuration": "RelWithDebInfo",
       "output": {
         "outputOnFailure": true,
-        "outputJUnitFile": "${sourceDir}/build/logs/p0-checks/ctest-RelWithDebInfo.xml"
+        "outputJUnitFile": "${sourceDir}/build/logs/validation/ctest-RelWithDebInfo.xml"
       },
       "execution": {
         "noTestsAction": "error"

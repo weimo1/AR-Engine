@@ -1,7 +1,7 @@
 """Daily build shortcuts: incremental, clean rebuild, fresh tree, shaders only, clean.
 
-Not a gate: output streams to the console and nothing is written to logs/p0-checks.
-Configure reuses the identity/configure commands from workflow/p0-checks.json, so the
+Not a gate: output streams to the console and nothing is written to logs/validation.
+Configure reuses the identity/configure commands from workflow/build-checks.json, so the
 build trees stay identical to what scripts/build_checks.py produces.
 
   python scripts/dev.py build   [-c debug|release|all] [--test] [--no-gpu]   incremental

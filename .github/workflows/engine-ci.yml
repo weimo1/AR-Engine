@@ -132,6 +132,10 @@ jobs:
           New-Item -ItemType Directory -Path $cache -Force | Out-Null
           $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
           python scripts/build_checks.py --no-gpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/validation/test_inventory.py --build-dir build/Debug --config Debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/validation/test_inventory.py --build-dir build/RelWithDebInfo --config RelWithDebInfo
           exit $LASTEXITCODE
 
       - name: Write build and test summary

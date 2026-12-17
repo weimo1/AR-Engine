@@ -23,16 +23,35 @@ class CiSummaryTests(unittest.TestCase):
             (val_dir / "results.json").write_text(
                 json.dumps({
                     "commands": [
-                        {"id": "clcmd-Debug", "passed": True, "child_exit": 0, "elapsed_seconds": 125},
-                        {"id": "clcmd-RelWithDebInfo", "passed": False, "child_exit": 1, "elapsed_seconds": 90, "log": "clcmd-Rel.log"},
+                        {
+                            "id": "clcmd-Debug",
+                            "passed": True,
+                            "child_exit": 0,
+                            "elapsed_seconds": 125,
+                            "detail": {"configuration": "Debug", "counts": {"warnings": 3, "errors": 0}},
+                        },
+                        {
+                            "id": "clcmd-RelWithDebInfo",
+                            "passed": False,
+                            "child_exit": 1,
+                            "elapsed_seconds": 90,
+                            "log": "clcmd-Rel.log",
+                            "detail": {"configuration": "RelWithDebInfo", "counts": {"warnings": 1, "errors": 2}},
+                        },
                     ]
                 }),
                 encoding="utf-8",
             )
             (val_dir / "ctest-Debug.xml").write_text(
-                '<testsuite tests="101" failures="1" skipped="0">'
-                '<testcase name="public-headers"/>'
+                '<testsuite tests="101" failures="1" skipped="1">'
+                '<testcase name="public-headers"><skipped/></testcase>'
                 '<testcase name="shader-pipeline"><failure message="drift"/></testcase>'
+                '</testsuite>',
+                encoding="utf-8",
+            )
+            (val_dir / "ctest-RelWithDebInfo.xml").write_text(
+                '<testsuite tests="100" failures="0" skipped="0">'
+                '<testcase name="shader-pipeline"/>'
                 '</testsuite>',
                 encoding="utf-8",
             )
@@ -44,7 +63,11 @@ class CiSummaryTests(unittest.TestCase):
             )
             self.assertIn("2m 05s", md)
             self.assertIn("FAIL (exit 1)", md)
-            self.assertIn("100/101 passed (1 failed, 0 skipped)", md)
+            self.assertIn("3 warn / 0 err", md)
+            self.assertIn("1 warn / 2 err", md)
+            self.assertIn("99/101 passed (1 failed, 1 skipped)", md)
+            self.assertIn("| Shader Pipeline | FAIL | PASS |", md)
+            self.assertIn("| Public Headers (95/95) | SKIP | MISSING |", md)
             self.assertIn("`Debug`: `shader-pipeline`", md)
             self.assertIn("`clcmd-RelWithDebInfo`", md)
 

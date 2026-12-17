@@ -544,7 +544,7 @@ def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict
               only: list[str] | None = None) -> dict:
     """Execute the table and return the evidence the runners persist."""
     values = substitutions(repo_root, output_root, environment)
-    log_dir = output_root / "logs" / "p0-checks"
+    log_dir = output_root / "logs" / "validation"
     log_dir.mkdir(parents=True, exist_ok=True)
     results_path = log_dir / "results.json"
     commands = table["commands"]
