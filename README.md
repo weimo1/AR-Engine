@@ -1,6 +1,6 @@
 # AR Engine
 
-[![Engine CI](https://github.com/weimo1/AR-Engine/actions/workflows/p0-cpu-build.yml/badge.svg?branch=main)](https://github.com/weimo1/AR-Engine/actions/workflows/p0-cpu-build.yml)
+[![Engine CI](https://github.com/weimo1/AR-Engine/actions/workflows/engine-ci.yml/badge.svg?branch=main)](https://github.com/weimo1/AR-Engine/actions/workflows/engine-ci.yml)
 ![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white)
 ![Vulkan](https://img.shields.io/badge/Vulkan-1.4%20%2F%201.3-AC162C?logo=vulkan&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?logo=windows&logoColor=white)

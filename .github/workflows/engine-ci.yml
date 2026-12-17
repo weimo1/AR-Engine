@@ -1,0 +1,186 @@
+name: Engine CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  code-quality:
+    name: Code Quality
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
+      skip_reason: ${{ steps.scope.outputs.skip_reason }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Determine the tested range and Windows build scope
+        id: scope
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="${BEFORE:-HEAD^}"
+          # A new branch, unavailable force-push base or root commit gets a full check.
+          if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+            base=$(git hash-object -w -t tree --stdin </dev/null)
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          build=true
+          skip_reason=""
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            # Conservative default: only skip Windows build when every change is pure docs/specs/README.
+            if git diff --quiet --no-renames "$base" HEAD -- . \
+              ':!docs/**' ':!openspec/**' ':!TASK.md' ':!README.md' ':!README.zh-CN.md'; then
+              build=false
+              skip_reason="docs-only change (README/docs/openspec/TASK.md)"
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "skip_reason=$skip_reason" >> "$GITHUB_OUTPUT"
+          echo "Base: $base | Head: $GITHUB_SHA | Windows build: $build" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install the pinned formatter
+        run: |
+          python -m pip install --only-binary=:all: --no-deps clang-format==21.1.6
+      - name: Check changed C++ code and architecture boundaries
+        env:
+          BASE: ${{ steps.scope.outputs.base }}
+        run: python scripts/check_cpp_quality.py "$BASE"
+
+  project-validation:
+    name: Project Validation
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.14.0'
+          cache: npm
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - name: Restore OpenSpec and OCR for offline tests
+        shell: pwsh
+        run: ./scripts/setup-workflow.ps1
+      - name: Validate documents, OpenSpec, integrity and Python tests
+        shell: pwsh
+        run: python scripts/workflow.py ci
+
+  windows-build-and-tests:
+    name: Windows Build & Tests
+    needs: [code-quality, project-validation]
+    if: needs.code-quality.outputs.build == 'true'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
+    outputs:
+      vcpkg_cache_hit: ${{ steps.vcpkg.outputs.cache-hit }}
+      artifact_name: engine-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out the source under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Python for the recorded scripts
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Install pinned CMake
+        shell: pwsh
+        run: ./scripts/ci/install_cmake.ps1 -WorkspaceRoot "$env:GITHUB_WORKSPACE"
+
+      - name: Record runner image and check the pinned toolchain
+        shell: pwsh
+        run: python scripts/p0_ci_preflight.py --expectations workflow/p0-toolchain-expectations.json --output build/logs/ci-preflight.json --log build/logs/ci-preflight.log --deps-root build/deps --github-env $env:GITHUB_ENV
+
+      - name: Install pinned Vulkan SDK shader tools
+        shell: pwsh
+        run: ./scripts/ci/install_vulkan_sdk.ps1 -WorkspaceRoot "$env:GITHUB_WORKSPACE"
+
+      - name: Restore vcpkg binary archives
+        id: vcpkg
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/ar-vcpkg-binaries
+          key: ar-vcpkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'workflow/p0-toolchain-expectations.json') }}
+
+      - name: Restore dependencies, build both configurations and run CTest
+        shell: pwsh
+        # The hosted runner has no Vulkan loader, so the cases labelled gpu stay local.
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'ar-vcpkg-binaries'
+          New-Item -ItemType Directory -Path $cache -Force | Out-Null
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
+          python scripts/build_checks.py --no-gpu
+          exit $LASTEXITCODE
+
+      - name: Upload build and test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/logs/ci-preflight.*
+            build/logs/p0-checks/**
+            build/metadata/**
+            build/identity/**
+          if-no-files-found: warn
+          retention-days: 30
+
+  ci-summary:
+    name: CI Summary
+    needs: [code-quality, project-validation, windows-build-and-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Summarize workflow outcomes
+        env:
+          CODE_QUALITY_RESULT: ${{ needs.code-quality.result }}
+          PROJECT_VALIDATION_RESULT: ${{ needs.project-validation.result }}
+          WINDOWS_BUILD_RESULT: ${{ needs.windows-build-and-tests.result }}
+          BUILD_REQUESTED: ${{ needs.code-quality.outputs.build }}
+          SKIP_REASON: ${{ needs.code-quality.outputs.skip_reason }}
+          CACHE_HIT: ${{ needs.windows-build-and-tests.outputs.vcpkg_cache_hit }}
+          ARTIFACT_NAME: ${{ needs.windows-build-and-tests.outputs.artifact_name }}
+        run: |
+          {
+            echo "## Engine CI Summary"
+            echo ""
+            echo "- **Commit**: \`$GITHUB_SHA\`"
+            echo "- **Event**: \`$GITHUB_EVENT_NAME\`"
+            echo ""
+            echo "| Job | Status | Notes |"
+            echo "| --- | --- | --- |"
+            echo "| Code Quality | \`$CODE_QUALITY_RESULT\` | Formatting & architecture boundaries |"
+            echo "| Project Validation | \`$PROJECT_VALIDATION_RESULT\` | Docs, OpenSpec, integrity & Python tests |"
+            if [[ "$WINDOWS_BUILD_RESULT" == "skipped" ]]; then
+              if [[ "$BUILD_REQUESTED" == "false" ]]; then
+                echo "| Windows Build & Tests | \`skipped\` | Intentional: ${SKIP_REASON:-docs-only change} |"
+              else
+                echo "| Windows Build & Tests | \`skipped\` | Blocked by upstream job failure or cancellation |"
+              fi
+            else
+              echo "| Windows Build & Tests | \`$WINDOWS_BUILD_RESULT\` | vcpkg cache hit: \`${CACHE_HIT:-unknown}\`, artifact: \`${ARTIFACT_NAME:-none}\` |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

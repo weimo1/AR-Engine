@@ -83,6 +83,15 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 - [x] T129 架构最终收口（DSH 针对性复核 PASS，`c1b362b..41f486b`）：核实 `CommandService::onSceneGenerationChanged`/`clear`/`cancelPendingEdits` 与 `StaticSceneSession::cancelAllMeshPrefetches` 取消责任并在 `test_editor_workbench.cpp` 补齐 Pending 预取期间切换场景回归（不遗留订阅、不发布迟到节点、不污染历史、无重复取消）；完善 `scripts/check_cpp_quality.py` 相对 include 规范化与 `--worktree`（含未跟踪源码）检查及单测（5/5 通过）；同步 TASK/OpenSpec/模块文档并按职责拆分 7 笔提交（`f5f2ead`..`41f486b`）。
 - [x] T130 工程交付（已完成）：已核对 `origin/main ← main ← refactor/t123-baseline` 全线性零分叉，快进合并并推送 `main`（`8a93a19` → 修复 OpenSpec strict 500 字符阈值的 `81688ee`）；本机双配置干净门禁 14/14 命令（Debug/RelWithDebInfo 各 166/166）通过，远端 GitHub Actions `Engine CI` run `50002865996`（`workflow_dispatch` on `81688ee`）三项全绿（`cpp-quality` 10s、`workflow-checks` 57s、`p0-cpu-build` 21m11s）；同步补齐双语 `README.md`/`README.zh-CN.md`。T106 人工验收继续保留原状态。
 
+### CI 与工程验证体系重构（CI-1–CI-4）
+
+按 OpenSpec `ci-engineering-refactor` 执行，清退 P0 阶段命名并建立长期架构与测试完整性门禁（不改动渲染算法与编辑器业务）：
+
+- [ ] CI-1 命名治理、工作流组织与触发范围（`engine-ci.yml` 四阶段拆分、工具安装脚本抽离至 `scripts/ci/`、纯文档触发范围优化与 README 徽章同步）。
+- [ ] CI-2 架构规则表与工程完整性检查（`workflow/architecture-rules.json`、`check_cpp_quality.py` 规则加载、`scripts/validation/project_integrity.py` 接入 `workflow.py ci`）。
+- [ ] CI-3 测试契约去重、构建脚本与工具链整理（`workflow/toolchain.json`、`workflow/build-checks.json` 共享 `test_contract`、`scripts/validation/test_inventory.py` 基于 `ctest --show-only=json-v1` 交叉校验、清退 `p0-*` 命名并保持公开命令稳定）。
+- [ ] CI-4 CI Summary、失败诊断、文档与最终验证（`scripts/ci/write_summary.py` 全状态摘要、Python 单测、文档同步、双配置门禁与统一 DSH 评审）。
+
 ### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
 
 按 [开发路线](docs/开发路线.md#3-执行顺序与阶段出口) 恢复渲染算法开发：

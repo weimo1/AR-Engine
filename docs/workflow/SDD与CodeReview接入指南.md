@@ -86,7 +86,7 @@ DSH 按 [独立代码评审规程](DSH独立代码评审规程.md) 直接在仓�
 
 ### GitHub Actions 操作
 
-远程 CI 优先使用已登录的 GitHub CLI（`gh`）。获得推送授权后，用 `git push` 发布提交。推送到 main 和 PR 触发一次 Engine CI。cpp-quality 与 workflow-checks 并行，通过后 p0-cpu-build 才执行 Windows 双配置构建与非 GPU 测试。仅 docs/、openspec/ 或 TASK.md 的改动跳过构建。手动触发按最近一次提交检查 C++，始终申请构建。同一 PR 更新时取消旧运行，main 和手动运行独立保留。预检和构建证据合并保留 30 天。需要补跑 CPU 构建时，使用 `gh workflow run p0-cpu-build.yml --ref main` 手动触发。用 `gh run list --commit <完整提交 SHA>` 和 `gh run view <run-id>` 核对运行对应的提交，使用 `gh run watch <run-id> --exit-status` 等待结果。失败时用 `gh run view <run-id> --log-failed` 查失败日志，需要产物时用 `gh run download <run-id>` 下载到仓库的 build/ 目录。
+远程 CI 优先使用已登录的 GitHub CLI（`gh`）。获得推送授权后，用 `git push` 发布提交。推送到 main 和 PR 触发一次 Engine CI（`.github/workflows/engine-ci.yml`）。`Code Quality` 与 `Project Validation` 并行，通过后 `Windows Build & Tests` 才执行 Windows 双配置构建与非 GPU 测试，最终由 `CI Summary` 汇总结果。仅 `docs/`、`openspec/`、`TASK.md`、`README.md`、`README.zh-CN.md` 的改动跳过构建；未知文件或手动触发始终执行构建。同一 PR 更新时取消旧运行，main 和手动运行独立保留。预检和构建证据合并保留 30 天。需要补跑 CPU 构建时，使用 `gh workflow run engine-ci.yml --ref main` 手动触发。用 `gh run list --commit <完整提交 SHA>` 和 `gh run view <run-id>` 核对运行对应的提交，使用 `gh run watch <run-id> --exit-status` 等待结果。失败时用 `gh run view <run-id> --log-failed` 查失败日志，需要产物时用 `gh run download <run-id>` 下载到仓库的 build/ 目录。
 
 
 ## Token 用量记录
