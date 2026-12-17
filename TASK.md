@@ -1,12 +1,12 @@
 # 项目总任务
 
-更新：2026-12-16。唯一执行队列；整体目标、阶段顺序与长期方向只看 [开发路线](docs/开发路线.md)。执行规则见 [AGENTS.md](AGENTS.md)。
+更新：2026-12-17。唯一执行队列；整体目标、阶段顺序与长期方向只看 [开发路线](docs/开发路线.md)。执行规则见 [AGENTS.md](AGENTS.md)。
 
 ## 当前状态
 
-E1b、分层架构重构 P0/P1 和 T119–T122 已完成。首版空间 GTAO 与双边滤波已在 `8baf1b1` 落地，E1c 综合验收仍待完成。T105 远端核验和 T106 人工验收保留原状态。
+E1b、分层架构重构 P0/P1、T119–T122 与全引擎架构重构 **T123–T128（含联合复核补修）** 均已完成并通过最终 DSH 统一独立评审 **PASS**（双配置 clean-first 14/14 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项，input_hash `bccd3a5746272818a70885c802b09484b34704cf0128a4c536a5c2a1edd646b1`）。T105 远端核验和 T106 人工验收保留原状态。
 
-当前开发从 **T123** 开始，按 [全引擎设计](docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md) 依次推进。仅本轮方案与排期已确定，实现与验收分开记录。
+当前执行 **T129**（架构最终收口），随后 **T130**（工程交付与远端 CI 核验），之后恢复 **T131–T138** 渲染算法开发（E1c GTAO/后处理验收与 E4b 稳定四级 CSM）。实现与验收分开记录。
 
 ## 任务队列
 
@@ -70,14 +70,31 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 
 按 [全引擎架构与头文件边界](docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md) 执行。以[通用设计准则](docs/standards/软件架构与代码设计准则.md)为基础。沿用现有单库与六层 RHI，先稳定行为，再逐步移除旧依赖。
 
-- [x] T123（H1）已完成全引擎源码审计、三条核心调用链与依赖基线梳理，输出定稿文档 [11-T123全引擎架构审计与目标设计](docs/架构重塑/分层改进/11-T123全引擎架构审计与目标设计.md) 并建立 OpenSpec 变更 `h-full-engine-arch-refactor`；外部独立审阅确认 4 项关键取舍（7 个 RHI 业务 DTO 迁出后直删、`StaticSceneRenderer.h` 迁入 `tests/support/render/`、legacy Shader 先立全量消费者清单并迁测试项至 `shaders/tests/`、C01–C11 区分缺陷/风险/契约按模块子提交处理）。工程已完成，待阶段统一 DSH 评审。
-- [ ] T124（H2 · 工程已完成，待原生终端复测与阶段统一 DSH 评审）落地 `8186ea3`（Escape 未保存守卫）、`284b5ca`（轻值头拆离/AssetFileImport/StaticSceneRenderer 迁测试夹具，编辑器 `RenderGraph.h`/`Device.h` 依赖 22/26→0/27）、`7369a1d`（CVar 移动安全）、`5e61305`（ScenePrepareView 与 C08）、`12cf940`（loadSingleMesh 跨代 pump 隔离）、`d83d6b8`/`4815ae4`/`12e3ab5`（分层 INI+CVar 配置系统拆分为 Schema/IniCodec/RenderConfig、UTF-8 与保存容量终检、缓存快照借用）、`40853f8`（T123 第十节对齐与移除 `ICommandBackend::setNodeTransform`）及本批非阻塞异步网格预取与代次校验提交（C07）；双配置增量编译零警告，继续推进 T125。
-- [ ] T125（H3 · 工程完成且 `python scripts/build_checks.py` 双配置干净全量 166/166 门禁已通过，待 DSH 复审）分 8 个可独立回退子提交落地：`3b55020`（T125.1 QueueScheduler present 锁外部同步 + Swapchain 信号量安全复用）、`63b3cf3`（T125.2 RenderGraph 多读者 WAR 边 + 全局单调 graphGen + RgExecutionReceipt RAII）、`b14c80a`（T125.3 `RenderPipelineTypes.h`、Pimpl、`PassPrepareContext` 解耦、顺序短路与逆序回滚及失败注入测试）、`98d5822`（T125.4 `ViewWork` 透明模式校验 + `ViewWork.h` 脱重头）、`2f18b09` & `093e0ee`（T125.5 统一 `DebugViewMode`，7 个 RHI 业务 DTO 迁出并直删旧头，`rhi/Query.h` 仅留纯硬件查询）、`7ef7bbe`、`aaddcf8` & `361a8fa`（T125 收口：`test_render_scene_passes.cpp` generation 对齐、`RenderPipeline` 删除移动语义、`Renderer::activeFrameSlot()` + `ViewWork` 帧槽/过期帧校验、`QueueScheduler::lastSubmitted()` 保守退役 Receipt、`check_public_headers.py` 同步）。
+- [x] T123（H1 · 最终 DSH 统一评审 PASS）已完成全引擎源码审计、三条核心调用链与依赖基线梳理，输出定稿文档 [11-T123全引擎架构审计与目标设计](docs/架构重塑/分层改进/11-T123全引擎架构审计与目标设计.md) 并建立 OpenSpec 变更 `h-full-engine-arch-refactor`；外部独立审阅确认 4 项关键取舍（7 个 RHI 业务 DTO 迁出后直删、`StaticSceneRenderer.h` 迁入 `tests/support/render/`、legacy Shader 先立全量消费者清单并迁测试项至 `shaders/tests/`、C01–C11 区分缺陷/风险/契约按模块子提交处理）。
+- [x] T124（H2 · 最终 DSH 统一评审 PASS）落地 `8186ea3`（Escape 未保存守卫）、`284b5ca`（轻值头拆离/AssetFileImport/StaticSceneRenderer 迁测试夹具，编辑器 `RenderGraph.h`/`Device.h` 依赖 22/26→0/27）、`7369a1d`（CVar 移动安全）、`5e61305`（ScenePrepareView 与 C08）、`12cf940`（loadSingleMesh 跨代 pump 隔离）、`d83d6b8`/`4815ae4`/`12e3ab5`（分层 INI+CVar 配置系统拆分为 Schema/IniCodec/RenderConfig、UTF-8 与保存容量终检、缓存快照借用）、`40853f8`（T123 第十节对齐与移除 `ICommandBackend::setNodeTransform`）及非阻塞异步网格预取与代次校验（C07）；已随 `50694ed..c1b362b` + 联合补修通过最终双配置 166/166 门禁与 DSH 统一评审 PASS。
+- [x] T125（H3 · 最终 DSH 统一评审 PASS）分 8 个可独立回退子提交落地：`3b55020`（T125.1 QueueScheduler present 锁外部同步 + Swapchain 信号量安全复用）、`63b3cf3`（T125.2 RenderGraph 多读者 WAR 边 + 全局单调 graphGen + RgExecutionReceipt RAII）、`b14c80a`（T125.3 `RenderPipelineTypes.h`、Pimpl、`PassPrepareContext` 解耦、顺序短路与逆序回滚及失败注入测试）、`98d5822`（T125.4 `ViewWork` 透明模式校验 + `ViewWork.h` 脱重头）、`2f18b09` & `093e0ee`（T125.5 统一 `DebugViewMode`，7 个 RHI 业务 DTO 迁出并直删旧头，`rhi/Query.h` 仅留纯硬件查询）、`7ef7bbe`、`aaddcf8` & `361a8fa`（T125 收口：`test_render_scene_passes.cpp` generation 对齐、`RenderPipeline` 删除移动语义、`Renderer::activeFrameSlot()` + `ViewWork` 帧槽/过期帧校验、`QueueScheduler::lastSubmitted()` 保守退役 Receipt、`check_public_headers.py` 同步）；已随最终双配置 166/166 门禁与 DSH 统一评审 PASS。
 - [x] T126（H4 · DSH 独立评审 PASS）分 4 个可独立回退子提交落地：`90e896f`（T126.1 `src/passes/lighting/GtaoPass.{h,cpp}`）、`46640f9`（T126.2 全部 20 个 Pass 拆入 `src/passes/{common,geometry,lighting,atmosphere,transparency,postprocess,output}/`，删除 `RenderPasses.h`/`ScenePasses.h`/`EffectPass.h`/`MipChainPass.h`）、`62bb4ee`（T126.3 下沉 `InstanceTable`/`InstanceBuffers`/`MaterialPool`/`MeshPool` 至 `src/world/`、`FrameBlackboard` 至 `src/passes/common/`）与 `636c5ac`（T126.4 重组 `engine/render/include/render/` 为 4 个根核心头 + 5 个领域子目录）；双配置全量 166/166 门禁零警告通过，DSH 复核 `361a8fa..68d8b2b` PASS。
 - [x] T127（H5 · DSH 独立评审 PASS）分 2 个可独立回退子提交落地：`20e5a03`（T127.1 补全 `tools/shader_reflect/main.cpp` 全部 7 个漏注册生产 PushConstant DTO 并在 `tests/triangle/check_shader_reflect.py` 新增 `AR_GPU_PUSH_STRUCT` 全覆盖校验）与 `a21ad6f`（T127.2 将 `PushConstants.h` 拆分为 `shaders/shared/params/*Params.h`，21 个产品 Shader 归入 6 个效果目录，保持逻辑 ID 与 ABI 不变）；双配置全量 166/166 门禁零警告通过，DSH 复核 `361a8fa..68d8b2b` PASS。
 - [x] T128（H6 · DSH 独立评审 PASS）落地 `75f054b`/`ef25394`（T128.1 全部 27 个测试 Shader 从 `shaders/legacy/` 迁入 `shaders/tests/`，零删减测试）、`f2efbd7`/`68d8b2b`（T128.2 + B1 修复：95/95 公开头严格 1-to-1 独立编译探针 + `check_public_headers.py` 自动覆盖守卫 + `check_cpp_quality.py` 全引擎单向依赖与编辑器头边界检查）及 `7b55869`（T128.3 去重 `render` 重复 `source_group`，核对 VS 目录树与 `.clangd`）；双配置全量 166/166 门禁及 `public-headers` 复测零警告通过，DSH 复核 `361a8fa..68d8b2b` PASS。
+- [x] T124–T128 联合复核补修（最终 DSH 统一评审 PASS）：编辑器拖放/双击异步预取与命令能力隔离、场景编辑统一发布与回滚、实例流按需复制、Pass 初始化逆序释放与按视图构图（`ViewBuilder`）/共享表面读取（`SurfaceReads`）、渲染 GPU 测试按效果领域分组拆分；双配置 clean-first 全量门禁 14/14 命令（Debug 166/166、RelWithDebInfo 166/166、GPU 每配置 65 项、零警告零错误，input_hash `bccd3a5746272818a70885c802b09484b34704cf0128a4c536a5c2a1edd646b1`）与最终 DSH 统一评审 PASS。
 
-随后恢复 E1c 剩余验收、E4b 稳定四级 CSM、展示场景与毕业实验。时域历史和增量 RenderWorld 保持独立排期。
+### 架构收口与工程交付（T129–T130）
+
+- [ ] T129 架构最终收口（工程进行中，待针对性复核）：核实 `CommandService::onSceneGenerationChanged`/`clear`/`cancelPendingEdits` 与 `StaticSceneSession::cancelAllMeshPrefetches` 取消责任并补齐 Pending 预取期间切换场景回归（不遗留订阅、不发布迟到节点、不污染历史、无重复取消）；完善 `scripts/check_cpp_quality.py` 相对 include 规范化与 `--worktree`（含未跟踪源码）检查及单测；同步 TASK/OpenSpec/模块文档并按职责拆分工作区提交。
+- [ ] T130 工程交付：核对 `main`、`origin/main` 与当前重构分支真实关系，保留全部重构历史与现有改动，获推送授权后合并并推送 `main`，核实 GitHub Actions 触发、构建与测试结果（含 T105 远端核验），对最终干净提交树重新记录构建身份与门禁证据。
+
+### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
+
+按 [开发路线](docs/开发路线.md#3-执行顺序与阶段出口) 恢复渲染算法开发：
+
+- [ ] T131（E1c）GTAO 综合画质与性能验收：核对已有空间 GTAO 与双边滤波（Reverse-Z 视空间重建、法线空间/地平角积分、半径/衰减/屏幕边界、双边滤波/漏光/光晕/移动闪烁、对直接光/自发光/IBL 影响、Sponza/材质实验室/复杂模型对照、关闭裁剪、GPU 分项计时与设置保存重开）。
+- [ ] T132（E1c）Bloom / FXAA / ACES / Exposure 数值边界与设置持久化验收。
+- [ ] T133（E1c）FeatureTest 图形效果验证场景。
+- [ ] T134（E1c）CPU / GPU / 显存及编辑性能基线测量。
+- [ ] T135（E4b）稳定四级 CSM：级联分割、纹素对齐与光源视锥体计算。
+- [ ] T136（E4b）稳定四级 CSM：逐级阴影剔除与 4 层 Shadow Depth 生产。
+- [ ] T137（E4b）稳定四级 CSM：级联选择、PCF 与跨级混合接入延迟光照及透明前向。
+- [ ] T138（E4b）稳定四级 CSM：固定路径移动相机验收、单级对照、各级耗时与 Set/Heap 回归。
 
 ## 2026-12-06 编辑器整体审查：收口前修复
 
@@ -109,8 +126,8 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 
 
 - GpuDrivenDemoPass 的 multiDrawIndirect/maxDrawIndirectCount 设备边界及旧用例替代覆盖映射需要复核；正常 RTX 样例不证明所有设备均支持。
-- RHI 业务 DTO 彻底清退（将 `GpuFrameTimings`/`CpuFrameTimings`/`DebugViewMode`/`SkySettings`/`DirectionalLightingState`/`OverlayDrawList`/`StaticCullMode` 从 `rhi` 上移至 `render` 并保留兼容层）、多视图 `PassSample::viewId` 与 `ViewWork`/`ViewDesc` 统一请求，按真实消费者需要排入后续切片（T116 已完成源码单向 `#include` 反向依赖门禁与 `SharedSamplers` epoch 生命周期，未宣称业务 DTO 清退已全部完成）。
-- CPU 编辑/快照、缩略图与导入成本先量化；模型预览当前为 CPU 软件绘制，正式离屏预览按外观一致性或性能需求推进。
+- RHI 业务 DTO 彻底清退已于 T125 完成；多视图 `PassSample::viewId` 与 `ViewWork`/`ViewDesc` 统一请求按真实消费者需要排入后续切片。
+- 异步创建模型的 `parentId` 能力、`InstanceTable` 首写整表复制与 CPU 编辑成本量化（含快照/缩略图/导入成本）按后续真实消费者与 T134 实测基线推进，不在架构收口阶段提前扩建；模型预览当前为 CPU 软件绘制，正式离屏预览按外观一致性或性能需求推进。
 - 后处理设置持久化归 E1c。资源重新导入、选中轮廓/线框、多选/吸附等按展示场景暴露的需求排入后续切片。
 - 其余历史评审观察和未补签的人工状态保留在下方历史快照；相关模块再次修改前，按范围复核，不能因归档视为已修复。
 

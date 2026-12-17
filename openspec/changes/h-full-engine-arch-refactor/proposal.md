@@ -59,3 +59,4 @@
 - **主责模块**：`engine/{core,assets,scene,rhi,render,runtime}`、`editor`、`shaders`、`tools/shader_reflect`、`tests`。
 - **长期设计依据**：[10-全引擎架构与头文件边界](../../../docs/架构重塑/分层改进/10-全引擎架构与头文件边界.md)、[11-T123全引擎架构审计与目标设计](../../../docs/架构重塑/分层改进/11-T123全引擎架构审计与目标设计.md)、[12-INI与CVar配置系统实施方案](../../../docs/架构重塑/分层改进/12-INI与CVar配置系统实施方案.md)。
 - **检查办法**：切片阶段执行 Debug / RelWithDebInfo 增量构建（零警告）+ 受影响 CTest；涉及 CMake / Shader 管线或 T128 收口执行双配置干净门禁 `python scripts/build_checks.py` 与 DSH 独立评审。
+- **阶段收口状态（2026-12-17）**：T123–T128 及联合复核补修已完成双配置 clean-first 全量门禁（14/14 命令、Debug/RelWithDebInfo 各 166/166、零警告零错误，input_hash `bccd3a5746272818a70885c802b09484b34704cf0128a4c536a5c2a1edd646b1`）并通过最终 DSH 统一独立评审 **PASS**；T129 补充异步预取切场回归与 `check_cpp_quality.py` 相对路径规范化/工作区扫描并按职责拆批提交。
