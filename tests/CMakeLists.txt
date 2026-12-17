@@ -497,6 +497,12 @@ add_executable(ar_render_tests
     render/test_free_camera.cpp
     render/test_presentation_spec.cpp
     render/test_render_graph_v2.cpp
+    render/RenderGraphTestSupport.h
+    render/test_geometry_passes_gpu.cpp
+    render/test_lighting_passes_gpu.cpp
+    render/test_pipeline_passes_gpu.cpp
+    render/test_transparency_passes_gpu.cpp
+    render/test_gtao_passes_gpu.cpp
     render/test_render_display_and_overlay.cpp
     render/test_render_scene_passes.cpp
     render/test_static_scene_draw_data.cpp
