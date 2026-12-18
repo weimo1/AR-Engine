@@ -3,6 +3,7 @@
 #include "passes/common/FrameBlackboard.h"
 #include "render/graph/RenderGraph.h"
 #include "render/graph/PassContext.h"
+#include "passes/common/CheckedGraphPass.h"
 #include "passes/common/EffectPass.h"
 #include "passes/common/FullscreenPipeline.h"
 #include "passes/common/PassInputContracts.h"
@@ -235,6 +236,9 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
             return std::unexpected(ok.error());
         }
     }
+    if (graph.hasSetupError()) {
+        return std::unexpected(*graph.setupError());
+    }
     RgTextureDesc desc{};
     desc.format = rhi::Format::Rgba16Float;
     desc.width = extent.width;
@@ -256,7 +260,8 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     };
     const auto pipeline = m_pipeline;
     const auto samplers = m_samplerSlots;
-    graph.addRasterPass<PassData>(
+    const auto passResult = addCheckedRasterPass<PassData>(
+        graph,
         "DeferredLighting",
         [&](RasterPassBuilder& b, PassData& d) {
             d.surface = detail::SurfaceReads::declare(b, inputs.gbuffer, inputs.frame);
@@ -321,6 +326,9 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
             context.pushConstants(push);
             context.draw(3);
         });
+    if (!passResult) {
+        return std::unexpected(passResult.error());
+    }
     return output;
 }
 

@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "core/Error.h"
+#include "passes/common/CheckedGraphPass.h"
 #include "passes/common/FrameBlackboard.h"
 #include "render/graph/PassContext.h"
 #include "render/graph/RenderGraph.h"
@@ -179,7 +180,8 @@ protected:
         const std::array<float, 4> color = debugColor();
         auto recordCallback = std::forward<RecordFn>(recordFn);
 
-        const std::uint16_t passId = graph.addRasterPass<PassData>(
+        return addCheckedRasterPass<PassData>(
+            graph,
             RgName{name()},
             [&setupFn, color](RasterPassBuilder& builder, PassData& data) {
                 builder.setDebugColor(color);
@@ -191,18 +193,6 @@ protected:
                 FullscreenPassExec execHelper(ctx, pso, samplers);
                 record(execHelper, data);
             });
-
-        if (graph.hasSetupError()) {
-            return std::unexpected(*graph.setupError());
-        }
-        if (passId == kInvalidRgResourceId) {
-            return std::unexpected(
-                core::Error{
-                    core::ErrorCategory::InvalidState,
-                    core::ErrorStage::Validation,
-                    std::string(name()) + " failed to register raster pass in RenderGraph"});
-        }
-        return passId;
     }
 
 private:
@@ -381,7 +371,8 @@ protected:
         const std::array<float, 4> color = debugColor();
         auto recordCallback = std::forward<RecordFn>(recordFn);
 
-        const std::uint16_t passId = graph.addComputePass<PassData>(
+        return addCheckedComputePass<PassData>(
+            graph,
             RgName{name()},
             [&setupFn, color](ComputePassBuilder& builder, PassData& data) {
                 builder.setDebugColor(color);
@@ -393,18 +384,6 @@ protected:
                 ComputePassExec execHelper(ctx, pso, samplers);
                 record(execHelper, data);
             });
-
-        if (graph.hasSetupError()) {
-            return std::unexpected(*graph.setupError());
-        }
-        if (passId == kInvalidRgResourceId) {
-            return std::unexpected(
-                core::Error{
-                    core::ErrorCategory::InvalidState,
-                    core::ErrorStage::Validation,
-                    std::string(name()) + " failed to register compute pass in RenderGraph"});
-        }
-        return passId;
     }
 
 private:

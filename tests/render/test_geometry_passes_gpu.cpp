@@ -119,6 +119,7 @@ TEST_CASE(
                             rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
                     const auto output = cull.addToGraph(
                         graph, render::GpuCullInputs{rgInstances, rgFrame, count, capacity});
+                    REQUIRE(output.has_value());
                     struct CopyData {
                         render::RgTransferBuffer commands;
                         render::RgTransferBuffer counts;
@@ -127,8 +128,8 @@ TEST_CASE(
                     static_cast<void>(graph.addTransferPass<CopyData>(
                         "CullReadback",
                         [&](render::TransferPassBuilder& builder, CopyData& data) {
-                            data.commands = builder.readBuffer(output.commands);
-                            data.counts = builder.readBuffer(output.counts);
+                            data.commands = builder.readBuffer(output->commands);
+                            data.counts = builder.readBuffer(output->counts);
                             data.readback = builder.writeBuffer(rgReadback).token;
                         },
                         [capacity](render::TransferContext& ctx, const CopyData& data) {
@@ -182,6 +183,50 @@ TEST_CASE(
                     }
                 }
             }
+        }
+        // Verify GpuCullPass input contracts and checked registration failure propagation.
+        {
+            render::GpuCullPass unprepared;
+            arena.reset();
+            graph.reset(arena);
+            const auto unprepErr = unprepared.addToGraph(graph, {});
+            REQUIRE_FALSE(unprepErr);
+            CHECK(unprepErr.error().category == core::ErrorCategory::InvalidState);
+
+            const auto okFrame = graph.createBuffer("Frame", {sizeof(gpu::FrameGpu)});
+            const auto shortInstances =
+                graph.createBuffer("ShortInstances", {sizeof(gpu::InstanceGpu) - 4u});
+            const auto okInstances =
+                graph.createBuffer("OkInstances", {sizeof(gpu::InstanceGpu) * 2u});
+
+            // Instance prefix too small -> InvalidArguments naming instances.
+            const auto shortErr =
+                cull.addToGraph(graph, render::GpuCullInputs{shortInstances, okFrame, 1u, 1u});
+            REQUIRE_FALSE(shortErr);
+            CHECK(shortErr.error().category == core::ErrorCategory::InvalidArguments);
+            CHECK(shortErr.error().message.find("GpuCullPass.instances") != std::string::npos);
+
+            // Zero instances still requires a valid instances buffer handle.
+            const auto zeroInvalidErr =
+                cull.addToGraph(graph, render::GpuCullInputs{render::RgBuffer{}, okFrame, 0u, 0u});
+            REQUIRE_FALSE(zeroInvalidErr);
+            CHECK(zeroInvalidErr.error().category == core::ErrorCategory::InvalidArguments);
+
+            // Cross-graph handle is rejected.
+            core::FrameLinearArena otherArena(64u * 1024u, core::MemoryTag::RenderWorld);
+            render::RenderGraph otherGraph;
+            otherGraph.reset(otherArena);
+            const auto foreignFrame =
+                otherGraph.createBuffer("ForeignFrame", {sizeof(gpu::FrameGpu)});
+            const auto foreignErr =
+                cull.addToGraph(graph, render::GpuCullInputs{okInstances, foreignFrame, 1u, 1u});
+            REQUIRE_FALSE(foreignErr);
+            CHECK(foreignErr.error().category == core::ErrorCategory::InvalidArguments);
+
+            // Zero instances with valid handle succeeds.
+            CHECK(cull.addToGraph(graph, render::GpuCullInputs{okInstances, okFrame, 0u, 0u})
+                      .has_value());
+            graph.clear();
         }
         REQUIRE(device.waitIdle().has_value());
         bindings.clear(device.binding());
@@ -377,8 +422,10 @@ TEST_CASE(
                     graph.importBuffer(
                         "SentinelCounts", device.buffers(), sentinelCountBuffer, hostWrite)};
             } else if (indirect) {
-                geometry.indirect = cull.addToGraph(
+                auto culled = cull.addToGraph(
                     graph, {geometry.instances, geometry.frame, geometry.instanceCount, capacity});
+                REQUIRE(culled.has_value());
+                geometry.indirect = *culled;
             }
             auto invalid = geometry;
             invalid.instanceCount = 4u;
@@ -691,8 +738,10 @@ TEST_CASE(
             }
             if (mode == 1 || mode == 4) {
                 auto view = graph.importBuffer("LightView", dev.buffers(), lightFrame, host);
-                geometry.indirect =
+                auto culled =
                     cull.addToGraph(graph, {geometry.instances, view, 2, geometry.capacity});
+                REQUIRE(culled.has_value());
+                geometry.indirect = *culled;
             } else if (mode == 2 || mode == 3) {
                 geometry.indirect = render::GpuCullOutputs{
                     graph.importBuffer("Commands", dev.buffers(), cmdBuffer, host),

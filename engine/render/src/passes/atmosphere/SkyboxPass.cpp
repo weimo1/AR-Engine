@@ -1,4 +1,5 @@
 #include "passes/atmosphere/SkyboxPass.h"
+#include "passes/common/CheckedGraphPass.h"
 #include "passes/common/FullscreenPipeline.h"
 #include "passes/common/PassInputContracts.h"
 #include "FrameGpu.h"
@@ -99,7 +100,8 @@ SkyboxPass::addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const {
     RgTexture output{};
     const auto pipeline = m_pipeline;
     const auto sampler = m_samplerSlot;
-    graph.addRasterPass<Data>(
+    const auto passResult = addCheckedRasterPass<Data>(
+        graph,
         "Skybox",
         [&](RasterPassBuilder& b, Data& d) {
             d.depth = b.readTexture(inputs.depth, rhi::ImageAspect::Depth);
@@ -120,6 +122,9 @@ SkyboxPass::addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const {
             context.pushConstants(push);
             context.draw(3);
         });
+    if (!passResult) {
+        return std::unexpected(passResult.error());
+    }
     return output;
 }
 

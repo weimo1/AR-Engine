@@ -97,7 +97,7 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 按[技术方案](docs/架构重塑/分层改进/13-全引擎封装与接口设计.md)第 6 节与 [OpenSpec](openspec/changes/engine-api-encapsulation/proposal.md)执行。A 是本轮切片号，保留既有 T 编号。每批针对性验证，阶段末统一 DSH，长编译由用户执行。
 
 - [x] A1 资源契约与错误定位：新增私有 `passes/common/PassInputContracts.{h,cpp}`（`requireImage2D`/`requireColor2D`/`requireColorCube`/`requireBufferBytes`/`requireBufferElements<T>` 等，成功路径零堆分配、乘法溢出与零元素句柄保护、多 mip Cube 允许、字段级错误定位），迁移 `SkyboxPass` 与 `DeferredLightingPass` 并补 CPU/GPU 负向与多 mip 回归；双配置零警告编译、4/4 受影响 CTest（含 Set/Heap GPU 对照）与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
-- [ ] A2 受检构图。统一 Raster、Compute、Transfer 注册的首错传播及失败恢复，补 GpuCull 输入和失败反例。
+- [x] A2 受检构图：新增私有 `passes/common/CheckedGraphPass.h`（`addCheckedRasterPass`/`addCheckedComputePass`/`addCheckedTransferPass`，setup 前短路已有首错、注册后统一收敛错误并保留原始入口供底层负向测试），接入 `EffectPass`、`SkyboxPass`、`DeferredLightingPass` 与 `GpuCullPass`（返回 `std::expected<GpuCullOutputs, core::Error>` 并校验 `prepare`/缓冲前缀/零实例句柄，同步更新 `RenderPipeline`）；双配置零警告编译、5/5 受影响 CTest 与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
 - [ ] A3 几何绘制。共用 GBuffer 与 Shadow 的绘制计划、资源声明与录制，验证已知数量分批、emitted 偏移和 Mask 分组。
 - [ ] A4 效果接口。统一重复附件与视口机制，保留具名依赖、可选读集和算法差异，核对 GTAO、透明、后处理和 Shader ABI。
 - [ ] A5 Scene、Assets 和 Runtime。沿编辑与异步创建梳理权限、准备、确认和失败保旧，验证取消、重试和旧版本寿命。

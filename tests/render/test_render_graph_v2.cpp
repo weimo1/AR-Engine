@@ -37,6 +37,7 @@
 #include "rhi/Pipeline.h"
 #include "rhi/Sampler.h"
 #include "rhi/Shader.h"
+#include "passes/common/CheckedGraphPass.h"
 #include "passes/common/FrameBlackboard.h"
 
 namespace {
@@ -114,7 +115,6 @@ void operator delete(void* ptr, std::size_t, std::align_val_t) noexcept {
 }
 
 namespace {
-
 
 // Compile-time proofs that narrow contexts hide CommandContext lifecycle/barrier/cross-type APIs
 // and that pass-local access tokens cannot be forged by callers.
@@ -2077,6 +2077,102 @@ TEST_CASE(
     // because the multi-reader WAR edge R1 -> W1 exists even though R2 was declared after R1.
     graphA.addDependency(pW1, pR1);
     CHECK_FALSE(graphA.compile().has_value());
+}
+
+TEST_CASE(
+    "Checked pass registration propagates first setupError and blocks subsequent passes",
+    "[render-graph-cycle-and-uninit-reject]") {
+    struct Empty {};
+
+    // 1. Setup-time cross-graph handle failure blocks subsequent raster/compute/transfer passes.
+    {
+        core::FrameLinearArena arenaA(64u * 1024u, core::MemoryTag::RenderWorld);
+        core::FrameLinearArena arenaB(64u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graphA;
+        render::RenderGraph graphB;
+        graphA.reset(arenaA);
+        graphB.reset(arenaB);
+
+        const auto foreignBuf = graphB.createBuffer("Foreign", render::RgBufferDesc{64u});
+        const auto localBuf = graphA.createBuffer("Local", render::RgBufferDesc{64u});
+
+        const auto firstErr = render::addCheckedTransferPass<Empty>(
+            graphA,
+            "BadTransfer",
+            [&](render::TransferPassBuilder& b, Empty&) {
+                static_cast<void>(b.writeBuffer(foreignBuf));
+            },
+            [](render::TransferContext&, const Empty&) {});
+        REQUIRE_FALSE(firstErr);
+        CHECK(firstErr.error().category == core::ErrorCategory::InvalidArguments);
+        REQUIRE(graphA.setupError().has_value());
+        const auto firstMessage = firstErr.error().message;
+
+        bool subsequentRan = false;
+        const auto secondErr = render::addCheckedComputePass<Empty>(
+            graphA,
+            "BlockedCompute",
+            [&](render::ComputePassBuilder& b, Empty&) {
+                subsequentRan = true;
+                static_cast<void>(b.writeBuffer(localBuf));
+            },
+            [](render::ComputeContext&, const Empty&) {});
+        REQUIRE_FALSE(secondErr);
+        CHECK_FALSE(subsequentRan);
+        CHECK(secondErr.error().category == core::ErrorCategory::InvalidArguments);
+        CHECK(secondErr.error().message == firstMessage);
+
+        const auto thirdErr = render::addCheckedRasterPass<Empty>(
+            graphA,
+            "BlockedRaster",
+            [&](render::RasterPassBuilder&, Empty&) { subsequentRan = true; },
+            [](render::RasterContext&, const Empty&) {});
+        REQUIRE_FALSE(thirdErr);
+        CHECK_FALSE(subsequentRan);
+        CHECK(thirdErr.error().message == firstMessage);
+    }
+
+    // 2. Bounded arena exhaustion fails cleanly with OutputFailed and next frame recovers.
+    {
+        struct LargePayload {
+            std::array<std::uint64_t, 64> words{};
+        };
+        core::FrameLinearArena tinyArena(256u, core::MemoryTag::RenderWorld, 256u);
+        render::RenderGraph graph;
+        graph.reset(tinyArena);
+
+        bool setupRan = false;
+        const auto oomErr = render::addCheckedComputePass<LargePayload>(
+            graph,
+            "TooLarge",
+            [&](render::ComputePassBuilder&, LargePayload&) { setupRan = true; },
+            [](render::ComputeContext&, const LargePayload&) {});
+        REQUIRE_FALSE(oomErr);
+        CHECK_FALSE(setupRan);
+        CHECK(oomErr.error().category == core::ErrorCategory::OutputFailed);
+
+        // Next pass on the same failed graph must short-circuit with the exact same first error.
+        const auto followup = render::addCheckedTransferPass<Empty>(
+            graph,
+            "AfterOom",
+            [&](render::TransferPassBuilder&, Empty&) { setupRan = true; },
+            [](render::TransferContext&, const Empty&) {});
+        REQUIRE_FALSE(followup);
+        CHECK_FALSE(setupRan);
+        CHECK(followup.error().category == core::ErrorCategory::OutputFailed);
+
+        // Abandoning the failed graph and resetting with adequate capacity recovers.
+        core::FrameLinearArena okArena(64u * 1024u, core::MemoryTag::RenderWorld);
+        graph.clear();
+        graph.reset(okArena);
+        const auto buf = graph.createBuffer("Recovered", render::RgBufferDesc{64u});
+        const auto recovered = render::addCheckedTransferPass<Empty>(
+            graph,
+            "ClearRecovered",
+            [&](render::TransferPassBuilder& b, Empty&) { static_cast<void>(b.writeBuffer(buf)); },
+            [](render::TransferContext&, const Empty&) {});
+        REQUIRE(recovered.has_value());
+    }
 }
 
 TEST_CASE(

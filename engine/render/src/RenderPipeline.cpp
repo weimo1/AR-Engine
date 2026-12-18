@@ -329,11 +329,12 @@ struct RenderPipeline::Impl::ViewBuilder {
                     core::ErrorCategory::InvalidArguments, core::ErrorStage::Capability, message});
         }
         batch.indirectDrawCount.reset();
-        batch.indirect = passes.cull.addToGraph(
+        auto culled = passes.cull.addToGraph(
             graph, {batch.instances, camera, batch.instanceCount, batch.capacity});
-        if (graph.hasSetupError()) {
-            return std::unexpected(*graph.setupError());
+        if (!culled) {
+            return std::unexpected(culled.error());
         }
+        batch.indirect = *culled;
         return {};
     }
 

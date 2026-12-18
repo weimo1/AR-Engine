@@ -22,7 +22,8 @@ struct GpuCullInputs {
 class GpuCullPass {
 public:
     [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
-    [[nodiscard]] GpuCullOutputs addToGraph(RenderGraph& graph, const GpuCullInputs& inputs) const;
+    [[nodiscard]] std::expected<GpuCullOutputs, core::Error>
+    addToGraph(RenderGraph& graph, const GpuCullInputs& inputs) const;
     void release() noexcept;
 
 private:
