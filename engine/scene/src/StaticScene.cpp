@@ -598,41 +598,40 @@ struct StaticScene::Data {
         change.revision = revision;
     }
 
-    void markSubtreeDirty(std::uint64_t rootId) {
+    // Preorder traversal (root included, parent before children). Visitors must not mutate
+    // hierarchy structure (parent/children maps) during traversal.
+    template <typename Visitor>
+    void visitSubtreePreorder(std::uint64_t rootId, Visitor&& visitor) const {
         const auto& childrenByParent = children;
-        traversal.clear();
-        traversal.push_back(rootId);
-        while (!traversal.empty()) {
-            const std::uint64_t current = traversal.back();
-            traversal.pop_back();
-            const entt::entity entity = findEntity(current);
-            if (entity == entt::null) {
-                continue;
-            }
-            registry.get<NodeTransformComp>(entity).dirty = true;
-            markChanged(current, SceneChangeFlags::WorldTransform);
+        std::vector<std::pair<std::uint64_t, std::size_t>> stack{{rootId, 0u}};
+        while (!stack.empty()) {
+            const auto [current, depth] = stack.back();
+            stack.pop_back();
+            visitor(current, depth);
             if (const auto it = childrenByParent.find(current); it != childrenByParent.end()) {
                 for (const std::uint64_t childId : it->second) {
-                    traversal.push_back(childId);
+                    stack.emplace_back(childId, depth + 1u);
                 }
             }
         }
     }
 
-    std::size_t subtreeHeight(std::uint64_t rootId) const {
-        const auto& childrenByParent = children;
-        std::size_t maxHeight = 0u;
-        std::vector<std::pair<std::uint64_t, std::size_t>> stack{{rootId, 0u}};
-        while (!stack.empty()) {
-            const auto [current, height] = stack.back();
-            stack.pop_back();
-            maxHeight = (std::max)(maxHeight, height);
-            if (const auto it = childrenByParent.find(current); it != childrenByParent.end()) {
-                for (const std::uint64_t childId : it->second) {
-                    stack.emplace_back(childId, height + 1u);
-                }
+    void markSubtreeDirty(std::uint64_t rootId) {
+        visitSubtreePreorder(rootId, [&](std::uint64_t current, std::size_t) {
+            const entt::entity entity = findEntity(current);
+            if (entity == entt::null) {
+                return;
             }
-        }
+            registry.get<NodeTransformComp>(entity).dirty = true;
+            markChanged(current, SceneChangeFlags::WorldTransform);
+        });
+    }
+
+    std::size_t subtreeHeight(std::uint64_t rootId) const {
+        std::size_t maxHeight = 0u;
+        visitSubtreePreorder(rootId, [&](std::uint64_t, std::size_t depth) {
+            maxHeight = (std::max)(maxHeight, depth);
+        });
         return maxHeight;
     }
 

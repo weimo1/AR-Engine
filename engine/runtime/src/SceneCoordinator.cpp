@@ -5,12 +5,41 @@
 namespace ar::runtime::detail {
 namespace {
 core::Error sceneError(const StaticSceneError& error) {
+    const core::ErrorCategory category = error.stage == StaticSceneStage::Save
+                                             ? core::ErrorCategory::OutputFailed
+                                             : core::ErrorCategory::InvalidArguments;
+    const core::ErrorStage stage = error.stage == StaticSceneStage::Save
+                                       ? core::ErrorStage::Output
+                                       : core::ErrorStage::Validation;
     const auto path = error.source.u8string();
-    return {
-        core::ErrorCategory::InvalidArguments,
-        core::ErrorStage::Validation,
-        std::string(path.begin(), path.end()) + ": " + error.message,
-        std::nullopt};
+    std::string message =
+        path.empty() ? error.message : std::string(path.begin(), path.end()) + ": " + error.message;
+    return {category, stage, std::move(message), std::nullopt};
+}
+
+// Bridges StaticSceneSession's synchronous prepare callback to core::Error without losing the
+// original render error category, stage, or origin on rollback.
+template <typename Fn>
+StaticSceneSession::PrepareRender makePrepareBridge(
+    std::optional<core::Error>& capturedRenderError,
+    const std::filesystem::path& diagnosticSource,
+    Fn&& onPrepare) {
+    return [&capturedRenderError, diagnosticSource, fn = std::forward<Fn>(onPrepare)](
+               const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+        auto ready = fn(view);
+        if (!ready) {
+            capturedRenderError = std::move(ready.error());
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Asset, diagnosticSource, capturedRenderError->message});
+        }
+        return {};
+    };
+}
+
+core::Error resolveBridgeError(
+    std::optional<core::Error>& capturedRenderError, const StaticSceneError& sceneErr) {
+    return capturedRenderError ? std::move(*capturedRenderError) : sceneError(sceneErr);
 }
 
 core::Error lightingPublishError(const StaticSceneError& error, std::uint64_t sceneGen) {
@@ -64,19 +93,17 @@ std::expected<bool, core::Error> SceneCoordinator::pollOpen(const Prepare& prepa
     const auto verify = m_verifyRollback;
     std::optional<core::Error> renderError;
     std::optional<ScenePublication> publication;
-    auto opened = m_session->pollOpen(
-        [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
+    auto opened = m_session->pollOpen(makePrepareBridge(
+        renderError, source, [&](const ScenePrepareView& view) -> std::expected<void, core::Error> {
             auto ready = prepare(view.input, view.delta, true, verify);
             if (!ready) {
-                renderError = std::move(ready.error());
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, source, renderError->message});
+                return std::unexpected(std::move(ready.error()));
             }
             publication = std::move(*ready);
             return {};
-        });
+        }));
     if (!opened) {
-        m_error = renderError ? std::move(*renderError) : sceneError(opened.error());
+        m_error = resolveBridgeError(renderError, opened.error());
         return std::unexpected(*m_error);
     }
     if (*opened) {
@@ -97,22 +124,13 @@ std::expected<MaterialSnapshot, core::Error> SceneCoordinator::updateMaterial(
     }
     std::optional<core::Error> renderError;
     auto result = m_session->updateNodeMaterial(
-        request, [&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
-            auto ready = prepare(view.input, view.delta);
-            if (!ready) {
-                renderError = ready.error();
-                return std::unexpected(
-                    StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
-            }
-            return {};
-        });
+        request,
+        makePrepareBridge(
+            renderError, {}, [&](const ScenePrepareView& view) -> std::expected<void, core::Error> {
+                return prepare(view.input, view.delta);
+            }));
     if (!result) {
-        return std::unexpected(
-            renderError ? std::move(*renderError)
-                        : core::Error{
-                              core::ErrorCategory::InvalidArguments,
-                              core::ErrorStage::Validation,
-                              result.error().message});
+        return std::unexpected(resolveBridgeError(renderError, result.error()));
     }
     return *result;
 }
@@ -129,23 +147,17 @@ std::expected<T, core::Error> SceneCoordinator::publishEdit(const Prepare& prepa
     }
     std::optional<ScenePublication> publication;
     std::optional<core::Error> renderError;
-    auto result = edit([&](const ScenePrepareView& view) -> std::expected<void, StaticSceneError> {
-        auto ready = prepare(view.input, view.delta, false, false);
-        if (!ready) {
-            renderError = std::move(ready.error());
-            return std::unexpected(
-                StaticSceneError{StaticSceneStage::Asset, {}, renderError->message});
-        }
-        publication = std::move(*ready);
-        return {};
-    });
+    auto result = edit(makePrepareBridge(
+        renderError, {}, [&](const ScenePrepareView& view) -> std::expected<void, core::Error> {
+            auto ready = prepare(view.input, view.delta, false, false);
+            if (!ready) {
+                return std::unexpected(std::move(ready.error()));
+            }
+            publication = std::move(*ready);
+            return {};
+        }));
     if (!result) {
-        return std::unexpected(
-            renderError ? std::move(*renderError)
-                        : core::Error{
-                              core::ErrorCategory::InvalidArguments,
-                              core::ErrorStage::Validation,
-                              result.error().message});
+        return std::unexpected(resolveBridgeError(renderError, result.error()));
     }
     if (publication) {
         m_published = std::move(*publication);

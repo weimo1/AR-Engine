@@ -138,6 +138,15 @@ struct RuntimeSession::Impl {
     }
     // Scene edits that publish render data share this precondition. Read-only queries,
     // local renames and persistence keep their weaker requirements.
+    [[nodiscard]] std::expected<void, core::Error> requireSceneSession() const {
+        if (closed || !scenes.hasSession()) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "no active static scene session"));
+        }
+        return {};
+    }
     [[nodiscard]] std::expected<void, core::Error> requireSceneEdit() const {
         if (closed || !scenes.hasSession() || !hasBackend()) {
             return std::unexpected(makeError(
@@ -146,6 +155,20 @@ struct RuntimeSession::Impl {
                 "no active static scene session"));
         }
         return {};
+    }
+    template <typename Fn> auto withSceneEdit(Fn&& fn) {
+        using Result = std::invoke_result_t<Fn, detail::SceneCoordinator&>;
+        if (auto ready = requireSceneEdit(); !ready) {
+            return Result(std::unexpected(std::move(ready.error())));
+        }
+        return std::forward<Fn>(fn)(scenes);
+    }
+    template <typename Fn> auto withSceneSession(Fn&& fn) {
+        using Result = std::invoke_result_t<Fn, detail::SceneCoordinator&>;
+        if (auto ready = requireSceneSession(); !ready) {
+            return Result(std::unexpected(std::move(ready.error())));
+        }
+        return std::forward<Fn>(fn)(scenes);
     }
 
     [[nodiscard]] bool backendShadowsEnabled() const noexcept {
@@ -1173,46 +1196,40 @@ std::optional<std::uint64_t> RuntimeSession::pickNodeByRay(
 
 std::expected<MaterialSnapshot, core::Error>
 RuntimeSession::updateNodeMaterial(const MaterialEditRequest& request) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.updateMaterial(
-        request,
-        [&](const render::StaticRenderInput& input, const render::StaticSceneDelta* delta) {
-            return m_impl->prepareSceneInput(input, delta);
-        });
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.updateMaterial(
+            request,
+            [&](const render::StaticRenderInput& input, const render::StaticSceneDelta* delta) {
+                return m_impl->prepareSceneInput(input, delta);
+            });
+    });
 }
 
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::updateNodeLight(const LightEditRequest& request) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.updateNodeLight(request, m_impl->scenePrepare());
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.updateNodeLight(request, m_impl->scenePrepare());
+    });
 }
 
 std::expected<void, core::Error>
 RuntimeSession::setNodeVisibility(std::uint64_t id, bool visible, bool castShadows) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.editGeometry(
-        detail::SetNodeVisibility{id, visible, castShadows}, m_impl->scenePrepare());
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.editGeometry(
+            detail::SetNodeVisibility{id, visible, castShadows}, m_impl->scenePrepare());
+    });
 }
 std::expected<void, core::Error>
 RuntimeSession::setNodeTransform(std::uint64_t id, const scene::Transform& transform) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.editGeometry(
-        detail::SetNodeTransform{id, transform}, m_impl->scenePrepare());
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.editGeometry(detail::SetNodeTransform{id, transform}, m_impl->scenePrepare());
+    });
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::updateNodeTransform(const TransformEditRequest& request) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.updateTransform(request, m_impl->scenePrepare());
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.updateTransform(request, m_impl->scenePrepare());
+    });
 }
 std::expected<std::optional<SceneNodeDetails>, core::Error> RuntimeSession::pollMeshSpawn(
     std::uint64_t& ticket,
@@ -1220,11 +1237,10 @@ std::expected<std::optional<SceneNodeDetails>, core::Error> RuntimeSession::poll
     std::string_view name,
     const scene::Transform& localTransform,
     SceneSubtreeSnapshot* undoSnapshot) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.pollMeshSpawn(
-        ticket, assetRef, name, localTransform, m_impl->scenePrepare(), undoSnapshot);
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.pollMeshSpawn(
+            ticket, assetRef, name, localTransform, m_impl->scenePrepare(), undoSnapshot);
+    });
 }
 void RuntimeSession::cancelMeshSpawn(std::uint64_t ticket) {
     if (!m_impl->closed) {
@@ -1238,11 +1254,15 @@ std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnMeshNode(
     const scene::Transform& localTransform,
     std::uint64_t parentId,
     SceneSubtreeSnapshot* undoSnapshot) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.spawnMeshNode(
-        assetRef, std::move(name), localTransform, parentId, m_impl->scenePrepare(), undoSnapshot);
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.spawnMeshNode(
+            assetRef,
+            std::move(name),
+            localTransform,
+            parentId,
+            m_impl->scenePrepare(),
+            undoSnapshot);
+    });
 }
 std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnLightNode(
     const scene::LocalLight& light,
@@ -1250,34 +1270,25 @@ std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnLightNode(
     const scene::Transform& localTransform,
     std::uint64_t parentId,
     SceneSubtreeSnapshot* undoSnapshot) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.spawnLightNode(
-        light, std::move(name), localTransform, parentId, m_impl->scenePrepare(), undoSnapshot);
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.spawnLightNode(
+            light, std::move(name), localTransform, parentId, m_impl->scenePrepare(), undoSnapshot);
+    });
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::renameNode(std::uint64_t id, std::string name) {
-    if (m_impl->closed || !m_impl->scenes.hasSession()) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "no active static scene session"));
-    }
-    return m_impl->scenes.renameNode(id, std::move(name));
+    return m_impl->withSceneSession(
+        [&](detail::SceneCoordinator& sc) { return sc.renameNode(id, std::move(name)); });
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::duplicateNode(std::uint64_t id, SceneSubtreeSnapshot* undoSnapshot) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.duplicateNode(id, m_impl->scenePrepare(), undoSnapshot);
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.duplicateNode(id, m_impl->scenePrepare(), undoSnapshot);
+    });
 }
 std::expected<void, core::Error> RuntimeSession::removeNode(std::uint64_t id) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.removeNode(id, m_impl->scenePrepare());
+    return m_impl->withSceneEdit(
+        [&](detail::SceneCoordinator& sc) { return sc.removeNode(id, m_impl->scenePrepare()); });
 }
 std::optional<SceneSubtreeSnapshot>
 RuntimeSession::captureSubtreeSnapshot(std::uint64_t rootId) const {
@@ -1288,21 +1299,19 @@ RuntimeSession::captureSubtreeSnapshot(std::uint64_t rootId) const {
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::restoreSubtreeSnapshot(const SceneSubtreeSnapshot& snapshot) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.restoreSubtreeSnapshot(snapshot, m_impl->scenePrepare());
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.restoreSubtreeSnapshot(snapshot, m_impl->scenePrepare());
+    });
 }
 std::expected<void, core::Error> RuntimeSession::setNodeParent(
     std::uint64_t id,
     std::uint64_t parent,
     scene::ReparentMode mode,
     std::optional<scene::Transform> localTransform) {
-    if (auto ready = m_impl->requireSceneEdit(); !ready) {
-        return std::unexpected(std::move(ready.error()));
-    }
-    return m_impl->scenes.editGeometry(
-        detail::SetNodeParent{id, parent, mode, localTransform}, m_impl->scenePrepare());
+    return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
+        return sc.editGeometry(
+            detail::SetNodeParent{id, parent, mode, localTransform}, m_impl->scenePrepare());
+    });
 }
 
 core::LogRingSnapshot RuntimeSession::recentDiagnostics(
