@@ -71,6 +71,28 @@ private:
         FrameLoopState& state,
         runtime::FrameScreenshot& screenshot);
 
+    [[nodiscard]] std::expected<StepDisposition, core::Error> stepInteractiveStage(
+        runtime::RuntimeSession& session,
+        EditorWorkspace& workspace,
+        RenderConfigStore& renderConfig,
+        const FrameLoopConfig& config,
+        FrameLoopState& state,
+        float deltaSeconds,
+        bool capture,
+        std::optional<runtime::OverlayDrawList>& overlayDraw,
+        std::optional<runtime::ViewportRequest>& nextViewportRequest,
+        bool& polledThisFrame);
+
+    [[nodiscard]] std::expected<StepOutcome, core::Error> presentFrameStep(
+        runtime::RuntimeSession& session,
+        EditorWorkspace& workspace,
+        FrameLoopState& state,
+        std::chrono::steady_clock::time_point frameStart,
+        bool capture,
+        runtime::FrameScreenshot& screenshot,
+        const std::optional<runtime::OverlayDrawList>& overlayDraw,
+        bool polledThisFrame);
+
     std::expected<bool, core::Error> processActions(
         runtime::RuntimeSession& session,
         EditorShell& shell,

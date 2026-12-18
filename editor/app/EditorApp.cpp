@@ -232,7 +232,170 @@ ar::app::EditorFrameInput buildEditorFrameInput(
     return editorInput;
 }
 
+[[nodiscard]] std::expected<void, ar::core::Error> updateInteractiveCamera(
+    ar::runtime::RuntimeSession& session,
+    ar::app::EditorShell& editorShell,
+    ar::render::FreeCameraController& freeCamera,
+    ar::platform::CursorMode& cursorMode,
+    const ar::app::EditorFrameActions& actions,
+    float deltaSeconds) {
+    const auto input = session.sampleCameraInput();
+    if (!input) {
+        return std::unexpected(input.error());
+    }
+    if (input->escapePressed && !actions.escapeConsumed) {
+        editorShell.requestExit();
+    }
+    if (actions.desiredCursorMode != cursorMode) {
+        if (auto changed = session.setCursorMode(actions.desiredCursorMode); !changed) {
+            return std::unexpected(changed.error());
+        }
+        cursorMode = actions.desiredCursorMode;
+    }
+    const ar::render::FreeCameraInput cameraInput{
+        input->moveForward,
+        input->moveBackward,
+        input->moveLeft,
+        input->moveRight,
+        input->moveUp,
+        input->moveDown,
+        input->sprint,
+        actions.cameraRoamActive,
+        actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaX),
+        actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaY),
+        static_cast<float>(input->scrollDeltaY)};
+    const auto nextCamera = freeCamera.update(cameraInput, deltaSeconds);
+    return session.setCamera(nextCamera);
+}
+
 } // namespace
+
+std::expected<ar::app::StepDisposition, ar::core::Error> ar::app::EditorApp::stepInteractiveStage(
+    runtime::RuntimeSession& session,
+    EditorWorkspace& workspace,
+    RenderConfigStore& renderConfig,
+    const FrameLoopConfig& config,
+    FrameLoopState& state,
+    float deltaSeconds,
+    bool capture,
+    std::optional<runtime::OverlayDrawList>& overlayDraw,
+    std::optional<runtime::ViewportRequest>& nextViewportRequest,
+    bool& polledThisFrame) {
+    auto& freeCamera = workspace.camera;
+    auto& editorShell = workspace.shell;
+    if (!config.interactive || !freeCamera || !editorShell) {
+        return StepDisposition::Continue;
+    }
+
+    const auto frameInput = session.pollFrameInput();
+    if (!frameInput) {
+        return std::unexpected(frameInput.error());
+    }
+    polledThisFrame = true;
+    if (frameInput->closeRequested) {
+        session.cancelCloseRequest();
+        editorShell->requestExit();
+    }
+    if (frameInput->minimized || frameInput->framebufferSize.width == 0 ||
+        frameInput->framebufferSize.height == 0) {
+        return StepDisposition::Continue;
+    }
+
+    // 2. BuildUi: construct narrow read-only snapshot and produce frame actions & overlay.
+    EditorFrameInput editorInput = buildEditorFrameInput(
+        session,
+        *editorShell,
+        *freeCamera,
+        *frameInput,
+        deltaSeconds,
+        state.lastCpuFrameMs,
+        config.sceneRef,
+        config.options.descriptorHeap,
+        config.hasShowcaseSky,
+        config.presetDir,
+        config.assetDir,
+        renderConfig);
+    if (!config.options.frames) {
+        editorInput.sceneLibraryRoot = config.paths.content;
+    }
+    auto actions = editorShell->tick(editorInput);
+
+    // 3. ApplyEdits: execute queued commands and document/panel actions before present.
+    const auto actionResult = processActions(
+        session,
+        *editorShell,
+        renderConfig,
+        *freeCamera,
+        actions,
+        config.document,
+        config.assetDir,
+        config.paths.presets,
+        config.sceneRef,
+        workspace.initialCamera);
+    if (!actionResult) {
+        return std::unexpected(actionResult.error());
+    }
+    if (*actionResult) {
+        return StepDisposition::ExitRequested;
+    }
+    if (actions.openScene) {
+        if (editorShell->isSceneDirty() || editorShell->commands().hasActivePreview()) {
+            editorShell->setStatus(false, "Save pending edits before switching scenes.");
+        } else {
+            state.next = actions.openScene;
+            return StepDisposition::ExitRequested;
+        }
+    }
+
+    // 4. UpdateView: sample camera input, handle Escape/cursor mode, and advance camera.
+    if (auto camOk = updateInteractiveCamera(
+            session, *editorShell, *freeCamera, workspace.cursorMode, actions, deltaSeconds);
+        !camOk) {
+        return std::unexpected(camOk.error());
+    }
+
+    if (!actions.pureViewportMode) {
+        nextViewportRequest = actions.requestedViewport;
+    }
+    if (!capture && !actions.pureViewportMode && !actions.drawList.commands.empty()) {
+        overlayDraw.emplace(std::move(actions.drawList));
+    }
+    return StepDisposition::Continue;
+}
+
+std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::presentFrameStep(
+    runtime::RuntimeSession& session,
+    EditorWorkspace& workspace,
+    FrameLoopState& state,
+    std::chrono::steady_clock::time_point frameStart,
+    bool capture,
+    runtime::FrameScreenshot& screenshot,
+    const std::optional<runtime::OverlayDrawList>& overlayDraw,
+    bool polledThisFrame) {
+    AR_PROFILE_SCOPE_N("ar_engine::presentFrame");
+    const auto frame = session.presentFrame(
+        capture ? &screenshot : nullptr, overlayDraw ? &*overlayDraw : nullptr, !polledThisFrame);
+    if (!frame) {
+        return std::unexpected(frame.error());
+    }
+    const ar::runtime::FrameStatus frameStatus = *frame;
+    if (frameStatus == ar::runtime::FrameStatus::Closed) {
+        if (workspace.shell) {
+            session.cancelCloseRequest();
+            workspace.shell->requestExit();
+            return StepOutcome{StepDisposition::Continue, frameStatus};
+        }
+        return StepOutcome{StepDisposition::ExitRequested, frameStatus};
+    }
+    if (frameStatus == ar::runtime::FrameStatus::Presented) {
+        ++state.presentedFrames;
+        const auto frameEnd = std::chrono::steady_clock::now();
+        state.lastCpuFrameMs =
+            std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+        AR_PROFILE_FRAME();
+    }
+    return StepOutcome{StepDisposition::Continue, frameStatus};
+}
 
 std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFrame(
     runtime::RuntimeSession& session,
@@ -241,7 +404,7 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
     const FrameLoopConfig& config,
     FrameLoopState& state,
     runtime::FrameScreenshot& screenshot) {
-    // 1. BeginFrame: sample frame timing, decide capture target, and poll window input once.
+    // 1. BeginFrame: sample frame timing and decide capture target.
     ++state.tickCount;
     const auto frameStart = std::chrono::steady_clock::now();
     const float deltaSeconds =
@@ -255,141 +418,39 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
     std::optional<ar::runtime::ViewportRequest> nextViewportRequest;
     bool polledThisFrame = false;
 
-    auto& freeCamera = workspace.camera;
-    auto& editorShell = workspace.shell;
-    auto& cursorMode = workspace.cursorMode;
-
-    if (config.interactive && freeCamera && editorShell) {
-        const auto frameInput = session.pollFrameInput();
-        if (!frameInput) {
-            return std::unexpected(frameInput.error());
-        }
-        polledThisFrame = true;
-        if (frameInput->closeRequested) {
-            session.cancelCloseRequest();
-            editorShell->requestExit();
-        }
-        if (!frameInput->minimized && frameInput->framebufferSize.width > 0 &&
-            frameInput->framebufferSize.height > 0) {
-            // 2. BuildUi: construct narrow read-only snapshot and produce frame actions & overlay.
-            EditorFrameInput editorInput = buildEditorFrameInput(
-                session,
-                *editorShell,
-                *freeCamera,
-                *frameInput,
-                deltaSeconds,
-                state.lastCpuFrameMs,
-                config.sceneRef,
-                config.options.descriptorHeap,
-                config.hasShowcaseSky,
-                config.presetDir,
-                config.assetDir,
-                renderConfig);
-            if (!config.options.frames) {
-                editorInput.sceneLibraryRoot = config.paths.content;
-            }
-            auto actions = editorShell->tick(editorInput);
-
-            // 3. ApplyEdits: execute queued commands and document/panel actions before present.
-            const auto actionResult = processActions(
-                session,
-                *editorShell,
-                renderConfig,
-                *freeCamera,
-                actions,
-                config.document,
-                config.assetDir,
-                config.paths.presets,
-                config.sceneRef,
-                workspace.initialCamera);
-            if (!actionResult) {
-                return std::unexpected(actionResult.error());
-            }
-            if (*actionResult) {
-                return StepOutcome{StepDisposition::ExitRequested, std::nullopt};
-            }
-
-            if (actions.openScene) {
-                if (editorShell->isSceneDirty() || editorShell->commands().hasActivePreview()) {
-                    editorShell->setStatus(false, "Save pending edits before switching scenes.");
-                } else {
-                    state.next = actions.openScene;
-                    return StepOutcome{StepDisposition::ExitRequested, std::nullopt};
-                }
-            }
-
-            // 4. UpdateView: sample camera input, handle Escape/cursor mode, and advance camera.
-            const auto input = session.sampleCameraInput();
-            if (!input) {
-                return std::unexpected(input.error());
-            }
-            if (input->escapePressed && !actions.escapeConsumed) {
-                editorShell->requestExit();
-            }
-            if (actions.desiredCursorMode != cursorMode) {
-                if (auto changed = session.setCursorMode(actions.desiredCursorMode); !changed) {
-                    return std::unexpected(changed.error());
-                }
-                cursorMode = actions.desiredCursorMode;
-            }
-            const ar::render::FreeCameraInput cameraInput{
-                input->moveForward,
-                input->moveBackward,
-                input->moveLeft,
-                input->moveRight,
-                input->moveUp,
-                input->moveDown,
-                input->sprint,
-                actions.cameraRoamActive,
-                actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaX),
-                actions.discardFirstCursorDelta ? 0.F : static_cast<float>(input->cursorDeltaY),
-                static_cast<float>(input->scrollDeltaY)};
-            const auto nextCamera = freeCamera->update(cameraInput, deltaSeconds);
-            if (auto updated = session.setCamera(nextCamera); !updated) {
-                return std::unexpected(updated.error());
-            }
-
-            if (!actions.pureViewportMode) {
-                nextViewportRequest = actions.requestedViewport;
-            }
-            if (!capture && !actions.pureViewportMode && !actions.drawList.commands.empty()) {
-                overlayDraw.emplace(std::move(actions.drawList));
-            }
-        }
+    // 2–4. Interactive stages: PollInput -> BuildUi -> ApplyEdits -> UpdateView.
+    const auto interactive = stepInteractiveStage(
+        session,
+        workspace,
+        renderConfig,
+        config,
+        state,
+        deltaSeconds,
+        capture,
+        overlayDraw,
+        nextViewportRequest,
+        polledThisFrame);
+    if (!interactive) {
+        return std::unexpected(interactive.error());
+    }
+    if (*interactive == StepDisposition::ExitRequested) {
+        return StepOutcome{StepDisposition::ExitRequested, std::nullopt};
     }
 
     // 5. RenderAndPresent: submit frame with optional capture target and UI overlay.
-    ar::runtime::FrameStatus frameStatus = ar::runtime::FrameStatus::Paused;
-    {
-        AR_PROFILE_SCOPE_N("ar_engine::presentFrame");
-        const auto frame = session.presentFrame(
-            capture ? &screenshot : nullptr,
-            overlayDraw ? &*overlayDraw : nullptr,
-            !polledThisFrame);
-        if (!frame) {
-            return std::unexpected(frame.error());
-        }
-        frameStatus = *frame;
-        if (frameStatus == ar::runtime::FrameStatus::Closed) {
-            if (editorShell) {
-                session.cancelCloseRequest();
-                editorShell->requestExit();
-                return StepOutcome{StepDisposition::Continue, frameStatus};
-            }
-            return StepOutcome{StepDisposition::ExitRequested, frameStatus};
-        }
-        if (frameStatus == ar::runtime::FrameStatus::Presented) {
-            ++state.presentedFrames;
-            const auto frameEnd = std::chrono::steady_clock::now();
-            state.lastCpuFrameMs =
-                std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
-            AR_PROFILE_FRAME();
-        }
+    const auto presented = presentFrameStep(
+        session, workspace, state, frameStart, capture, screenshot, overlayDraw, polledThisFrame);
+    if (!presented) {
+        return std::unexpected(presented.error());
+    }
+    if (presented->disposition == StepDisposition::ExitRequested ||
+        presented->presentStatus == ar::runtime::FrameStatus::Closed) {
+        return *presented;
     }
 
     // 6. Post-present maintenance: executed for both Presented and Paused; skipped on Closed/Error.
     workspace.afterPresent(session, nextViewportRequest);
-    return StepOutcome{StepDisposition::Continue, frameStatus};
+    return *presented;
 }
 
 int ar::app::EditorApp::run(
