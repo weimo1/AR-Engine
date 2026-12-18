@@ -8,6 +8,8 @@
 #include <cstddef>
 #include "MaterialGpu.h"
 #include "params/LightingParams.h"
+#include "passes/common/CheckedGraphPass.h"
+#include "passes/geometry/GeometryDrawPlan.h"
 #include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {
@@ -112,11 +114,6 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
     const SceneGeometryInputs& casters,
     const DirectionalShadowView& light,
     std::optional<SceneGeometryInputs> maskCasters) const {
-    const auto invalid = [](const char* message) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, message});
-    };
     if (!m_pipeline.valid() || !m_alphaMaskPipeline.valid() || m_samplerSlot == 0u) {
         return std::unexpected(
             core::Error{
@@ -124,103 +121,37 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 core::ErrorStage::Validation,
                 "ShadowPass requires successful prepare"});
     }
-    const auto hasBytes = [&](RgBuffer buffer, std::uint64_t size) {
-        auto extent = graph.bufferSize(buffer);
-        return extent && *extent >= size;
-    };
     if (light.resolution < kMinShadowResolution || light.resolution > kMaxShadowResolution ||
         !std::ranges::all_of(
             light.lightViewProj, [](float value) { return std::isfinite(value); })) {
-        return invalid("ShadowPass light or geometry extent is invalid");
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "ShadowPass light or geometry extent is invalid"});
     }
 
-    const auto validateCasters =
-        [&](const SceneGeometryInputs& group,
-            bool requireMaterials,
-            bool& outBatchedKnownIndirect) -> std::expected<void, core::Error> {
-        if ((group.instanceCount != 0u && (group.vertexCount == 0u || group.indexCount == 0u)) ||
-            !hasBytes(
-                group.vertices, std::uint64_t{group.vertexCount} * sizeof(PackedStaticVertex)) ||
-            !hasBytes(group.indices, std::uint64_t{group.indexCount} * sizeof(std::uint32_t)) ||
-            !hasBytes(
-                group.instances, std::uint64_t{group.instanceCount} * sizeof(gpu::InstanceGpu))) {
-            return invalid("ShadowPass light or geometry extent is invalid");
-        }
-        if (requireMaterials && group.instanceCount != 0u) {
-            if (group.materialCount == 0u ||
-                !hasBytes(
-                    group.materials,
-                    std::uint64_t{group.materialCount} * sizeof(gpu::MaterialGpu)) ||
-                !group.materialTextures.valid()) {
-                return invalid("ShadowPass alpha-mask material buffer or texture group is invalid");
-            }
-        }
-        outBatchedKnownIndirect =
-            group.indirect && group.indirectDrawCount.has_value() &&
-            (*group.indirectDrawCount > m_maxIndirectDraws || !group.indirect->counts.valid());
-        if (group.indirect) {
-            if (!m_supportsIndirect || m_maxIndirectDraws == 0u) {
-                return std::unexpected(
-                    core::Error{
-                        core::ErrorCategory::InvalidState,
-                        core::ErrorStage::Capability,
-                        "ShadowPass indexed indirect count is unavailable"});
-            }
-            if (group.indirectDrawCount.has_value() && *group.indirectDrawCount > group.capacity) {
-                return invalid("ShadowPass indirect draw count exceeds capacity");
-            }
-            if ((!outBatchedKnownIndirect && group.capacity > m_maxIndirectDraws) ||
-                !hasBytes(
-                    group.indirect->commands,
-                    std::uint64_t{group.capacity} * sizeof(SceneDrawCommand)) ||
-                (!outBatchedKnownIndirect && !hasBytes(group.indirect->counts, 8u))) {
-                return invalid("ShadowPass indirect capacity exceeds its buffer or device limit");
-            }
-        } else {
-            for (const auto& draw : group.directDraws) {
-                if (draw.firstIndex > group.indexCount ||
-                    draw.indexCount > group.indexCount - draw.firstIndex ||
-                    draw.firstInstance > group.instanceCount ||
-                    draw.instanceCount > group.instanceCount - draw.firstInstance) {
-                    return invalid("ShadowPass direct draw is outside geometry");
-                }
-            }
-        }
-        return {};
-    };
-
-    bool opaqueBatchedKnownIndirect = false;
-    if (auto ok = validateCasters(casters, false, opaqueBatchedKnownIndirect); !ok) {
-        return std::unexpected(ok.error());
+    const IndirectDrawCaps indirectCaps{m_supportsIndirect, m_maxIndirectDraws};
+    const bool hasOpaqueDraws = casters.instanceCount != 0u;
+    auto opaquePlan =
+        buildGeometryDrawPlan(graph, "ShadowPass", casters, indirectCaps, false, hasOpaqueDraws);
+    if (!opaquePlan) {
+        return std::unexpected(std::move(opaquePlan.error()));
     }
 
     const bool hasMaskCasters = maskCasters.has_value() && maskCasters->instanceCount != 0u;
-    bool maskBatchedKnownIndirect = false;
+    std::optional<GeometryDrawPlan> maskPlan;
     if (maskCasters.has_value()) {
-        if (auto ok = validateCasters(*maskCasters, hasMaskCasters, maskBatchedKnownIndirect);
-            !ok) {
-            return std::unexpected(ok.error());
+        auto builtMaskPlan = buildGeometryDrawPlan(
+            graph, "ShadowPass.mask", *maskCasters, indirectCaps, hasMaskCasters, hasMaskCasters);
+        if (!builtMaskPlan) {
+            return std::unexpected(std::move(builtMaskPlan.error()));
         }
+        maskPlan = *builtMaskPlan;
     }
 
-    const bool hasOpaqueDraws = casters.instanceCount != 0u;
-    const bool opaqueIsIndirect = casters.indirect.has_value();
-    const bool maskIsIndirect = hasMaskCasters && maskCasters->indirect.has_value();
-    FrameArray<SceneDrawCommand> frozenOpaqueDraws{};
-    if (hasOpaqueDraws && !opaqueIsIndirect) {
-        auto copied = graph.copyToFrame(casters.directDraws, "Shadow");
-        if (!copied) {
-            return std::unexpected(std::move(copied.error()));
-        }
-        frozenOpaqueDraws = *copied;
-    }
-    FrameArray<SceneDrawCommand> frozenMaskDraws{};
-    if (hasMaskCasters && !maskIsIndirect) {
-        auto copied = graph.copyToFrame(maskCasters->directDraws, "ShadowMask");
-        if (!copied) {
-            return std::unexpected(std::move(copied.error()));
-        }
-        frozenMaskDraws = *copied;
+    if (graph.hasSetupError()) {
+        return std::unexpected(*graph.setupError());
     }
     RgTextureDesc desc{};
     desc.width = light.resolution;
@@ -231,53 +162,28 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
         RgVertexBuffer vertices{};
         RgIndexBuffer indices{};
         RgBufferRead instances{};
-        RgIndirectBuffer commands{}, counts{};
-        FrameArray<SceneDrawCommand> directDraws{};
+        GeometryDrawBindings draws{};
 
         RgVertexBuffer maskVertices{};
         RgIndexBuffer maskIndices{};
         RgBufferRead maskInstances{};
         RgBufferRead maskMaterials{};
-        RgIndirectBuffer maskCommands{}, maskCounts{};
-        FrameArray<SceneDrawCommand> maskDirectDraws{};
+        GeometryDrawBindings maskDraws{};
     };
-    struct GroupDrawConfig {
-        bool isIndirect = false;
-        bool batchedKnownIndirect = false;
-        std::uint32_t capacity = 0u;
-        std::uint32_t indirectDrawCount = 0u;
-    };
-    const GroupDrawConfig opaqueConfig{
-        opaqueIsIndirect,
-        opaqueBatchedKnownIndirect,
-        casters.capacity,
-        casters.indirectDrawCount.value_or(0u)};
-    const GroupDrawConfig maskConfig{
-        maskIsIndirect,
-        maskBatchedKnownIndirect,
-        hasMaskCasters ? maskCasters->capacity : 0u,
-        hasMaskCasters ? maskCasters->indirectDrawCount.value_or(0u) : 0u};
     RgTexture output{};
     const auto depthPipeline = m_pipeline;
     const auto maskPipeline = m_alphaMaskPipeline;
     const auto samplerSlot = m_samplerSlot;
-    const auto maxIndirectDraws = m_maxIndirectDraws;
     const auto lightViewProj = light.lightViewProj;
-    const std::uint16_t passId = graph.addRasterPass<Data>(
+    const auto passResult = addCheckedRasterPass<Data>(
+        graph,
         "Shadow",
         [&](RasterPassBuilder& builder, Data& data) {
             if (hasOpaqueDraws) {
                 data.vertices = builder.useVertexBuffer(casters.vertices);
                 data.indices = builder.useIndexBuffer(casters.indices);
                 data.instances = builder.readBuffer(casters.instances, rhi::ShaderStage::Vertex);
-                if (opaqueIsIndirect) {
-                    data.commands = builder.useIndirectBuffer(casters.indirect->commands);
-                    if (!opaqueBatchedKnownIndirect) {
-                        data.counts = builder.useIndirectBuffer(casters.indirect->counts);
-                    }
-                } else {
-                    data.directDraws = frozenOpaqueDraws;
-                }
+                data.draws = declareGeometryDrawPlan(builder, *opaquePlan);
             }
             if (hasMaskCasters) {
                 const auto& mask = *maskCasters;
@@ -290,14 +196,7 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 data.maskInstances = builder.readBuffer(mask.instances, rhi::ShaderStage::Vertex);
                 data.maskMaterials = builder.readBuffer(mask.materials, rhi::ShaderStage::Fragment);
                 builder.readBindlessGroup(mask.materialTextures);
-                if (maskIsIndirect) {
-                    data.maskCommands = builder.useIndirectBuffer(mask.indirect->commands);
-                    if (!maskBatchedKnownIndirect) {
-                        data.maskCounts = builder.useIndirectBuffer(mask.indirect->counts);
-                    }
-                } else {
-                    data.maskDirectDraws = frozenMaskDraws;
-                }
+                data.maskDraws = declareGeometryDrawPlan(builder, *maskPlan);
             }
             output = builder.writeDepth(
                 target,
@@ -305,15 +204,8 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 rhi::StoreOp::Store,
                 rhi::ClearDepthStencilValue{1.F, 0});
         },
-        [depthPipeline,
-         maskPipeline,
-         samplerSlot,
-         lightViewProj,
-         maxIndirectDraws,
-         hasOpaqueDraws,
-         hasMaskCasters,
-         opaqueConfig,
-         maskConfig](RasterContext& context, const Data& data) {
+        [depthPipeline, maskPipeline, samplerSlot, lightViewProj, hasOpaqueDraws, hasMaskCasters](
+            RasterContext& context, const Data& data) {
             // Standard-Z light projection uses a positive viewport, matching the consumer's
             // lightNdc.xy * 0.5 + 0.5. Main-view negative-height viewport is independent.
             const auto area = context.renderArea();
@@ -324,40 +216,6 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                  static_cast<float>(area.extent.height),
                  0.F,
                  1.F});
-
-            const auto recordDraws = [&](const GroupDrawConfig& config,
-                                         RgIndirectBuffer commands,
-                                         RgIndirectBuffer counts,
-                                         const FrameArray<SceneDrawCommand>& directDraws) {
-                if (config.isIndirect) {
-                    if (config.batchedKnownIndirect) {
-                        const std::uint32_t total = config.indirectDrawCount;
-                        std::uint32_t offset = 0u;
-                        while (offset < total) {
-                            const std::uint32_t chunk =
-                                (std::min)(maxIndirectDraws, total - offset);
-                            context.drawIndexedIndirect(
-                                commands,
-                                static_cast<std::uint64_t>(offset) * sizeof(SceneDrawCommand),
-                                chunk,
-                                sizeof(SceneDrawCommand));
-                            offset += chunk;
-                        }
-                    } else if (config.capacity != 0u) {
-                        context.drawIndexedIndirectCount(
-                            commands, 0u, counts, 4u, config.capacity, sizeof(SceneDrawCommand));
-                    }
-                } else {
-                    for (const auto& draw : context.readArray(directDraws)) {
-                        context.drawIndexed(
-                            draw.indexCount,
-                            draw.instanceCount,
-                            draw.firstIndex,
-                            draw.vertexOffset,
-                            draw.firstInstance);
-                    }
-                }
-            };
 
             // 1. Pure depth-only pipeline for opaque shadow casters (no FS, zero alpha sampling).
             if (hasOpaqueDraws) {
@@ -370,7 +228,7 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 context.bindVertexBuffer(0u, data.vertices);
                 context.bindIndexBuffer(data.indices);
                 context.pushConstants(push);
-                recordDraws(opaqueConfig, data.commands, data.counts, data.directDraws);
+                recordGeometryDrawPlan(context, data.draws);
             }
 
             // 2. Cutout depth pipeline for Alpha-Mask shadow casters (position + UV + alpha
@@ -385,18 +243,11 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 context.bindVertexBuffer(0u, data.maskVertices);
                 context.bindIndexBuffer(data.maskIndices);
                 context.pushConstants(push);
-                recordDraws(maskConfig, data.maskCommands, data.maskCounts, data.maskDirectDraws);
+                recordGeometryDrawPlan(context, data.maskDraws);
             }
         });
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
-    }
-    if (passId == kInvalidRgResourceId) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "ShadowPass failed to register raster pass in RenderGraph"});
+    if (!passResult) {
+        return std::unexpected(passResult.error());
     }
     return output;
 }

@@ -98,7 +98,7 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 
 - [x] A1 资源契约与错误定位：新增私有 `passes/common/PassInputContracts.{h,cpp}`（`requireImage2D`/`requireColor2D`/`requireColorCube`/`requireBufferBytes`/`requireBufferElements<T>` 等，成功路径零堆分配、乘法溢出与零元素句柄保护、多 mip Cube 允许、字段级错误定位），迁移 `SkyboxPass` 与 `DeferredLightingPass` 并补 CPU/GPU 负向与多 mip 回归；双配置零警告编译、4/4 受影响 CTest（含 Set/Heap GPU 对照）与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
 - [x] A2 受检构图：新增私有 `passes/common/CheckedGraphPass.h`（`addCheckedRasterPass`/`addCheckedComputePass`/`addCheckedTransferPass`，setup 前短路已有首错、注册后统一收敛错误并保留原始入口供底层负向测试），接入 `EffectPass`、`SkyboxPass`、`DeferredLightingPass` 与 `GpuCullPass`（返回 `std::expected<GpuCullOutputs, core::Error>` 并校验 `prepare`/缓冲前缀/零实例句柄，同步更新 `RenderPipeline`）；双配置零警告编译、5/5 受影响 CTest 与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
-- [ ] A3 几何绘制。共用 GBuffer 与 Shadow 的绘制计划、资源声明与录制，验证已知数量分批、emitted 偏移和 Mask 分组。
+- [x] A3 几何绘制：新增私有 `passes/geometry/GeometryDrawPlan.{h,cpp}`（统一 `Direct`/`BatchedIndirect`/`IndirectCount` 决策、缓冲与范围校验、冻结绘制数组、声明与录制，保留过期/跨图 `counts` 拒绝不降级与具名间接常量），迁移 `GBufferPass`（-114 行）与 `ShadowPass`（-149 行，保留 Opaque/Mask VB/IB 去重与 Opaque 不读材质）并补纯 CPU 决策表测试；双配置零警告编译、5/5 受影响 CTest（含 Set/Heap GPU 与镂空阴影对照）与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
 - [ ] A4 效果接口。统一重复附件与视口机制，保留具名依赖、可选读集和算法差异，核对 GTAO、透明、后处理和 Shader ABI。
 - [ ] A5 Scene、Assets 和 Runtime。沿编辑与异步创建梳理权限、准备、确认和失败保旧，验证取消、重试和旧版本寿命。
 - [ ] A6 Core、RHI 与帧执行。保护预约回滚、提交点和呈现恢复，覆盖失败交错与分槽复用。

@@ -5,11 +5,13 @@
 #include <string>
 #include <type_traits>
 #include <catch2/catch_test_macros.hpp>
+#include "FrameGpu.h"
 #include "passes/atmosphere/SkyboxPass.h"
 #include "passes/common/MipChainPass.h"
 #include "passes/common/PassInputContracts.h"
 #include "passes/geometry/CpuCullReference.h"
 #include "passes/geometry/GBufferPass.h"
+#include "passes/geometry/GeometryDrawPlan.h"
 #include "passes/lighting/DeferredLightingPass.h"
 #include "passes/lighting/ShadowPass.h"
 #include "passes/transparency/OitPasses.h"
@@ -57,6 +59,147 @@ TEST_CASE(
 }
 
 static_assert(!std::is_copy_constructible_v<ar::render::GBufferPass>);
+
+TEST_CASE(
+    "buildGeometryDrawPlan selects Direct, BatchedIndirect, and IndirectCount with strict bounds",
+    "[render-gbuffer-input-validation]") {
+    ar::core::FrameLinearArena arena(64u * 1024u, ar::core::MemoryTag::RenderWorld);
+    ar::render::RenderGraph graph;
+    graph.reset(arena);
+
+    auto makeValidInputs = [&]() {
+        ar::render::SceneGeometryInputs in{};
+        in.vertices = graph.createBuffer("V", {sizeof(ar::render::PackedStaticVertex) * 4u});
+        in.indices = graph.createBuffer("I", {sizeof(std::uint32_t) * 6u});
+        in.instances = graph.createBuffer("Inst", {sizeof(ar::gpu::InstanceGpu) * 4u});
+        in.materials = graph.createBuffer("Mat", {sizeof(ar::gpu::MaterialGpu) * 2u});
+        in.frame = graph.createBuffer("Frame", {sizeof(ar::gpu::FrameGpu)});
+        in.vertexCount = 4u;
+        in.indexCount = 6u;
+        in.instanceCount = 4u;
+        in.materialCount = 2u;
+        return in;
+    };
+
+    const ar::render::IndirectDrawCaps caps{true, 4u};
+
+    // 1. Direct path: freezes commands into arena; mutating source span afterwards does not affect
+    //    frozen FrameArray; out-of-range index/instance draws are rejected.
+    {
+        auto in = makeValidInputs();
+        std::array<ar::render::SceneDrawCommand, 2> mutableDraws{
+            ar::render::SceneDrawCommand{3u, 1u, 0u, 0, 0u},
+            ar::render::SceneDrawCommand{3u, 1u, 3u, 0, 1u},
+        };
+        in.directDraws = mutableDraws;
+        auto plan = ar::render::buildGeometryDrawPlan(graph, "TestDirect", in, caps, false);
+        REQUIRE(plan.has_value());
+        CHECK(plan->mode == ar::render::GeometryDrawMode::Direct);
+        // Mutate caller span after freezing; frozen copy remains bound to graph arena.
+        mutableDraws[0].indexCount = 999u;
+        CHECK(plan->frozenDirectDraws.size() == 2u);
+        CHECK(plan->frozenDirectDraws.owner() == graph.identity());
+        CHECK(graph.frameCopiedBytes() >= 2u * sizeof(ar::render::SceneDrawCommand));
+
+        // Out-of-bounds direct draw rejected (subtraction overflow safe).
+        const std::array<ar::render::SceneDrawCommand, 1> badDraw{
+            ar::render::SceneDrawCommand{4u, 1u, 3u, 0, 0u}};
+        in.directDraws = badDraw;
+        const auto badRes = ar::render::buildGeometryDrawPlan(graph, "TestDirect", in, caps, false);
+        REQUIRE_FALSE(badRes);
+        CHECK(badRes.error().category == ar::core::ErrorCategory::InvalidArguments);
+    }
+
+    // 2. BatchedIndirect: known drawCount > maxDrawIndirectCount OR omitted counts handle.
+    {
+        auto in = makeValidInputs();
+        in.capacity = 7u;
+        in.indirectDrawCount = 7u; // Exceeds caps.maxDrawIndirectCount (4) -> 4 + 3 tail batch.
+        const auto cmds = graph.createBuffer("Cmds7", {sizeof(ar::render::SceneDrawCommand) * 7u});
+        const auto cnts = graph.createBuffer("Cnts", {8u});
+        in.indirect = ar::render::GpuCullOutputs{cmds, cnts};
+
+        auto plan = ar::render::buildGeometryDrawPlan(graph, "TestBatched", in, caps, false);
+        REQUIRE(plan.has_value());
+        CHECK(plan->mode == ar::render::GeometryDrawMode::BatchedIndirect);
+        CHECK(plan->drawCount == 7u);
+        CHECK(plan->maxBatchSize == 4u);
+
+        // Known count within limit but omitted counts handle -> BatchedIndirect.
+        in.indirectDrawCount = 3u;
+        in.indirect = ar::render::GpuCullOutputs{cmds, ar::render::RgBuffer{}};
+        auto planNoCounts =
+            ar::render::buildGeometryDrawPlan(graph, "TestBatchedNoCounts", in, caps, false);
+        REQUIRE(planNoCounts.has_value());
+        CHECK(planNoCounts->mode == ar::render::GeometryDrawMode::BatchedIndirect);
+        CHECK(planNoCounts->drawCount == 3u);
+
+        // drawCount > capacity rejected.
+        in.indirectDrawCount = 8u;
+        const auto overCap =
+            ar::render::buildGeometryDrawPlan(graph, "TestOverCap", in, caps, false);
+        REQUIRE_FALSE(overCap);
+        CHECK(overCap.error().category == ar::core::ErrorCategory::InvalidArguments);
+
+        // Unsupported indirect caps rejected with InvalidState/Capability.
+        in.indirectDrawCount = 3u;
+        const auto noCaps = ar::render::buildGeometryDrawPlan(
+            graph, "TestNoCaps", in, ar::render::IndirectDrawCaps{false, 0u}, false);
+        REQUIRE_FALSE(noCaps);
+        CHECK(noCaps.error().category == ar::core::ErrorCategory::InvalidState);
+        CHECK(noCaps.error().stage == ar::core::ErrorStage::Capability);
+    }
+
+    // 3. IndirectCount: known count <= maxDrawIndirectCount with valid counts, or unknown count.
+    //    Stale/foreign counts handle must be rejected, NEVER silently degraded to BatchedIndirect.
+    {
+        auto in = makeValidInputs();
+        in.capacity = 4u;
+        in.indirectDrawCount = 3u;
+        const auto cmds = graph.createBuffer("Cmds4", {sizeof(ar::render::SceneDrawCommand) * 4u});
+        const auto cnts = graph.createBuffer("Cnts4", {8u});
+        in.indirect = ar::render::GpuCullOutputs{cmds, cnts};
+
+        auto plan = ar::render::buildGeometryDrawPlan(graph, "TestIndirectCount", in, caps, false);
+        REQUIRE(plan.has_value());
+        CHECK(plan->mode == ar::render::GeometryDrawMode::IndirectCount);
+        CHECK(plan->capacity == 4u);
+
+        // Stale/foreign counts handle (valid()==true, wrong graph) MUST fail, not degrade.
+        ar::core::FrameLinearArena otherArena(64u * 1024u, ar::core::MemoryTag::RenderWorld);
+        ar::render::RenderGraph otherGraph;
+        otherGraph.reset(otherArena);
+        const auto foreignCounts = otherGraph.createBuffer("ForeignCounts", {8u});
+        REQUIRE(foreignCounts.valid());
+        in.indirect = ar::render::GpuCullOutputs{cmds, foreignCounts};
+        const auto foreignErr =
+            ar::render::buildGeometryDrawPlan(graph, "TestForeignCounts", in, caps, false);
+        REQUIRE_FALSE(foreignErr);
+        CHECK(foreignErr.error().category == ar::core::ErrorCategory::InvalidArguments);
+        CHECK(
+            foreignErr.error().message.find("TestForeignCounts.indirect.counts") !=
+            std::string::npos);
+
+        // Short counts buffer (< 8 bytes) rejected.
+        const auto shortCounts = graph.createBuffer("ShortCounts", {4u});
+        in.indirect = ar::render::GpuCullOutputs{cmds, shortCounts};
+        const auto shortCountsErr =
+            ar::render::buildGeometryDrawPlan(graph, "TestShortCounts", in, caps, false);
+        REQUIRE_FALSE(shortCountsErr);
+        CHECK(shortCountsErr.error().category == ar::core::ErrorCategory::InvalidArguments);
+
+        // Capacity exceeding maxDrawIndirectCount in IndirectCount mode rejected.
+        in.indirectDrawCount.reset();
+        in.capacity = 5u;
+        in.indirect = ar::render::GpuCullOutputs{
+            graph.createBuffer("Cmds5", {sizeof(ar::render::SceneDrawCommand) * 5u}), cnts};
+        const auto capErr =
+            ar::render::buildGeometryDrawPlan(graph, "TestOverMax", in, caps, false);
+        REQUIRE_FALSE(capErr);
+        CHECK(capErr.error().category == ar::core::ErrorCategory::InvalidArguments);
+        CHECK(capErr.error().stage == ar::core::ErrorStage::Capability);
+    }
+}
 
 TEST_CASE("Shadow depth rejects use before preparation", "[render-shadow-input-validation]") {
     ar::core::FrameLinearArena arena;

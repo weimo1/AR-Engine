@@ -34,6 +34,7 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/common/PassInputContracts.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/common/SharedSamplers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/geometry/CpuCullReference.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/geometry/GeometryDrawPlan.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/geometry/GpuCullPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/geometry/GBufferPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/lighting/ShadowPass.cpp"
