@@ -519,9 +519,9 @@ struct RenderPipeline::Impl::ViewBuilder {
             ldrDesc.arrayLayers = 1u;
             ldrDesc.samples = rhi::SampleCount::Count1;
             const RgTexture displayLdr = graph.createTexture("PostProcess.DisplayLdr", ldrDesc);
-            static_cast<void>(formatOut.display.addToGraph(graph, view, bb, displayLdr));
-            if (graph.hasSetupError()) {
-                return std::unexpected(*graph.setupError());
+            if (auto displayed = formatOut.display.addToGraph(graph, view, bb, displayLdr);
+                !displayed) {
+                return std::unexpected(std::move(displayed.error()));
             }
             auto fxaaOut = formatOut.fxaa.addToGraph(graph, bb, output);
             if (!fxaaOut) {
@@ -529,19 +529,21 @@ struct RenderPipeline::Impl::ViewBuilder {
             }
             result.color = *fxaaOut;
         } else {
-            result.color = formatOut.display.addToGraph(graph, view, bb, output);
-            if (graph.hasSetupError()) {
-                return std::unexpected(*graph.setupError());
+            auto displayed = formatOut.display.addToGraph(graph, view, bb, output);
+            if (!displayed) {
+                return std::unexpected(std::move(displayed.error()));
             }
+            result.color = *displayed;
         }
 
         // Editor/UI overlay.
         if (view.config.enableOverlay) {
-            result.color = formatOut.overlay.addToGraph(
+            auto overlaid = formatOut.overlay.addToGraph(
                 graph, *inputs.overlay, result.color, false, view.output.isSrgbFormat);
-            if (graph.hasSetupError()) {
-                return std::unexpected(*graph.setupError());
+            if (!overlaid) {
+                return std::unexpected(std::move(overlaid.error()));
             }
+            result.color = *overlaid;
         }
         return {};
     }
@@ -618,12 +620,8 @@ std::expected<RgTexture, core::Error> RenderPipeline::addOverlayToGraph(
         return invalidArg("RenderPipeline overlay output target mismatch");
     }
     const auto& formatOut = *m_impl->outputs[static_cast<std::size_t>(target.format)];
-    const RgTexture out = formatOut.overlay.addToGraph(
+    return formatOut.overlay.addToGraph(
         graph, overlay, output, target.clearBeforeOverlay, target.isSrgbFormat);
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
-    }
-    return out;
 }
 
 } // namespace ar::render

@@ -31,7 +31,7 @@ public:
         rhi::Format outputFormat,
         std::optional<std::uint32_t> sharedLinearSamplerSlot = std::nullopt);
 
-    [[nodiscard]] RgTexture addToGraph(
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
         RenderGraph& graph,
         const OverlayPassInputs& inputs,
         RgTexture outputTarget,

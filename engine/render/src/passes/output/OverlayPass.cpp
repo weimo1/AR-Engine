@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "params/OutputParams.h"
+#include "passes/common/CheckedGraphPass.h"
 #include "core/Uuid.h"
 #include "rhi/Pipeline.h"
 #include "rhi/Sampler.h"
@@ -126,12 +127,19 @@ std::expected<void, core::Error> OverlayPass::prepare(
     return {};
 }
 
-RgTexture OverlayPass::addToGraph(
+std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
     RenderGraph& graph,
     const OverlayPassInputs& inputs,
     RgTexture outputTarget,
     bool clearOutput,
     bool targetIsSrgb) const {
+    if (!isPrepared()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "OverlayPass requires successful prepare"});
+    }
     struct PassData {
         RgVertexBuffer vertexBuf{};
         RgIndexBuffer indexBuf{};
@@ -150,7 +158,8 @@ RgTexture OverlayPass::addToGraph(
     const std::uint32_t samplerSlot = m_linearSamplerSlot;
 
     RgTexture outTex{};
-    static_cast<void>(graph.addRasterPass<PassData>(
+    const auto passResult = addCheckedRasterPass<PassData>(
+        graph,
         RgName{"OverlayPass"},
         [&](RasterPassBuilder& b, PassData& d) {
             b.setDebugColor({0.30F, 0.78F, 0.72F, 1.0F});
@@ -252,8 +261,10 @@ RgTexture OverlayPass::addToGraph(
                          static_cast<std::uint32_t>(y1 - y0)}});
                 ctx.drawIndexed(cmd.indexCount, 1u, cmd.indexOffset, cmd.vertexOffset, 0u);
             }
-        }));
-
+        });
+    if (!passResult) {
+        return std::unexpected(passResult.error());
+    }
     return outTex;
 }
 

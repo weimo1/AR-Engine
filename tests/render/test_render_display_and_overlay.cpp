@@ -446,7 +446,9 @@ runDisplayAndOverlaySuite(const std::string& runName, rhi::BindingBackendPrefere
         dInputs.depth = rgDepth;
         dInputs.shadowDepth = shadowProduced;
 
-        render::RgTexture finalColor = displayPass.addToGraph(graph, view, dInputs, rgOut);
+        auto displayRes = displayPass.addToGraph(graph, view, dInputs, rgOut);
+        REQUIRE(displayRes.has_value());
+        render::RgTexture finalColor = *displayRes;
 
         if (withOverlay) {
             const auto rgFont = graph.importTexture("OverlayFont", dev.images(), fontImg);
@@ -468,7 +470,9 @@ runDisplayAndOverlaySuite(const std::string& runName, rhi::BindingBackendPrefere
             oInputs.drawData.indices = overlayIndices;
             oInputs.drawData.commands = overlayCmds;
 
-            finalColor = overlayPass.addToGraph(graph, oInputs, finalColor, false, true);
+            auto overlayRes = overlayPass.addToGraph(graph, oInputs, finalColor, false, true);
+            REQUIRE(overlayRes.has_value());
+            finalColor = *overlayRes;
         }
 
         struct RbData {

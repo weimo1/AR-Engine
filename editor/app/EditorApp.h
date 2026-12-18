@@ -63,6 +63,13 @@ private:
         unsigned long long presentedFrames = 0u;
     };
 
+    struct InteractiveStageResult {
+        StepDisposition disposition = StepDisposition::Continue;
+        bool inputPolled = false;
+        std::optional<runtime::OverlayDrawList> overlay;
+        std::optional<runtime::ViewportRequest> nextViewport;
+    };
+
     [[nodiscard]] std::expected<StepOutcome, core::Error> tickFrame(
         runtime::RuntimeSession& session,
         EditorWorkspace& workspace,
@@ -71,17 +78,14 @@ private:
         FrameLoopState& state,
         runtime::FrameScreenshot& screenshot);
 
-    [[nodiscard]] std::expected<StepDisposition, core::Error> stepInteractiveStage(
+    [[nodiscard]] std::expected<InteractiveStageResult, core::Error> stepInteractiveStage(
         runtime::RuntimeSession& session,
         EditorWorkspace& workspace,
         RenderConfigStore& renderConfig,
         const FrameLoopConfig& config,
         FrameLoopState& state,
         float deltaSeconds,
-        bool capture,
-        std::optional<runtime::OverlayDrawList>& overlayDraw,
-        std::optional<runtime::ViewportRequest>& nextViewportRequest,
-        bool& polledThisFrame);
+        bool capture);
 
     [[nodiscard]] std::expected<StepOutcome, core::Error> presentFrameStep(
         runtime::RuntimeSession& session,
@@ -90,8 +94,7 @@ private:
         std::chrono::steady_clock::time_point frameStart,
         bool capture,
         runtime::FrameScreenshot& screenshot,
-        const std::optional<runtime::OverlayDrawList>& overlayDraw,
-        bool polledThisFrame);
+        const InteractiveStageResult& interactive);
 
     std::expected<bool, core::Error> processActions(
         runtime::RuntimeSession& session,

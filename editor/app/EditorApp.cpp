@@ -270,35 +270,34 @@ ar::app::EditorFrameInput buildEditorFrameInput(
 
 } // namespace
 
-std::expected<ar::app::StepDisposition, ar::core::Error> ar::app::EditorApp::stepInteractiveStage(
+std::expected<ar::app::EditorApp::InteractiveStageResult, ar::core::Error>
+ar::app::EditorApp::stepInteractiveStage(
     runtime::RuntimeSession& session,
     EditorWorkspace& workspace,
     RenderConfigStore& renderConfig,
     const FrameLoopConfig& config,
     FrameLoopState& state,
     float deltaSeconds,
-    bool capture,
-    std::optional<runtime::OverlayDrawList>& overlayDraw,
-    std::optional<runtime::ViewportRequest>& nextViewportRequest,
-    bool& polledThisFrame) {
+    bool capture) {
+    InteractiveStageResult result{};
     auto& freeCamera = workspace.camera;
     auto& editorShell = workspace.shell;
     if (!config.interactive || !freeCamera || !editorShell) {
-        return StepDisposition::Continue;
+        return result;
     }
 
     const auto frameInput = session.pollFrameInput();
     if (!frameInput) {
         return std::unexpected(frameInput.error());
     }
-    polledThisFrame = true;
+    result.inputPolled = true;
     if (frameInput->closeRequested) {
         session.cancelCloseRequest();
         editorShell->requestExit();
     }
     if (frameInput->minimized || frameInput->framebufferSize.width == 0 ||
         frameInput->framebufferSize.height == 0) {
-        return StepDisposition::Continue;
+        return result;
     }
 
     // 2. BuildUi: construct narrow read-only snapshot and produce frame actions & overlay.
@@ -336,14 +335,16 @@ std::expected<ar::app::StepDisposition, ar::core::Error> ar::app::EditorApp::ste
         return std::unexpected(actionResult.error());
     }
     if (*actionResult) {
-        return StepDisposition::ExitRequested;
+        result.disposition = StepDisposition::ExitRequested;
+        return result;
     }
     if (actions.openScene) {
         if (editorShell->isSceneDirty() || editorShell->commands().hasActivePreview()) {
             editorShell->setStatus(false, "Save pending edits before switching scenes.");
         } else {
             state.next = actions.openScene;
-            return StepDisposition::ExitRequested;
+            result.disposition = StepDisposition::ExitRequested;
+            return result;
         }
     }
 
@@ -355,12 +356,12 @@ std::expected<ar::app::StepDisposition, ar::core::Error> ar::app::EditorApp::ste
     }
 
     if (!actions.pureViewportMode) {
-        nextViewportRequest = actions.requestedViewport;
+        result.nextViewport = actions.requestedViewport;
     }
     if (!capture && !actions.pureViewportMode && !actions.drawList.commands.empty()) {
-        overlayDraw.emplace(std::move(actions.drawList));
+        result.overlay.emplace(std::move(actions.drawList));
     }
-    return StepDisposition::Continue;
+    return result;
 }
 
 std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::presentFrameStep(
@@ -370,11 +371,12 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::present
     std::chrono::steady_clock::time_point frameStart,
     bool capture,
     runtime::FrameScreenshot& screenshot,
-    const std::optional<runtime::OverlayDrawList>& overlayDraw,
-    bool polledThisFrame) {
+    const InteractiveStageResult& interactive) {
     AR_PROFILE_SCOPE_N("ar_engine::presentFrame");
     const auto frame = session.presentFrame(
-        capture ? &screenshot : nullptr, overlayDraw ? &*overlayDraw : nullptr, !polledThisFrame);
+        capture ? &screenshot : nullptr,
+        interactive.overlay ? &*interactive.overlay : nullptr,
+        !interactive.inputPolled);
     if (!frame) {
         return std::unexpected(frame.error());
     }
@@ -414,32 +416,20 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
     const bool capture = (config.options.screenshot || config.options.gbufferProbes) &&
                          config.options.frames &&
                          (state.presentedFrames + 1u == *config.options.frames);
-    std::optional<ar::runtime::OverlayDrawList> overlayDraw;
-    std::optional<ar::runtime::ViewportRequest> nextViewportRequest;
-    bool polledThisFrame = false;
 
     // 2–4. Interactive stages: PollInput -> BuildUi -> ApplyEdits -> UpdateView.
     const auto interactive = stepInteractiveStage(
-        session,
-        workspace,
-        renderConfig,
-        config,
-        state,
-        deltaSeconds,
-        capture,
-        overlayDraw,
-        nextViewportRequest,
-        polledThisFrame);
+        session, workspace, renderConfig, config, state, deltaSeconds, capture);
     if (!interactive) {
         return std::unexpected(interactive.error());
     }
-    if (*interactive == StepDisposition::ExitRequested) {
+    if (interactive->disposition == StepDisposition::ExitRequested) {
         return StepOutcome{StepDisposition::ExitRequested, std::nullopt};
     }
 
     // 5. RenderAndPresent: submit frame with optional capture target and UI overlay.
-    const auto presented = presentFrameStep(
-        session, workspace, state, frameStart, capture, screenshot, overlayDraw, polledThisFrame);
+    const auto presented =
+        presentFrameStep(session, workspace, state, frameStart, capture, screenshot, *interactive);
     if (!presented) {
         return std::unexpected(presented.error());
     }
@@ -449,7 +439,7 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
     }
 
     // 6. Post-present maintenance: executed for both Presented and Paused; skipped on Closed/Error.
-    workspace.afterPresent(session, nextViewportRequest);
+    workspace.afterPresent(session, interactive->nextViewport);
     return *presented;
 }
 

@@ -97,7 +97,11 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
         return std::unexpected(ok.error());
     }
     auto drawPlan = buildGeometryDrawPlan(
-        graph, kPass, inputs, IndirectDrawCaps{m_supportsIndirect, m_maxIndirectDraws}, true);
+        graph,
+        kPass,
+        inputs,
+        IndirectDrawCaps{m_supportsIndirect, m_maxIndirectDraws},
+        GeometryDrawOptions{.requireMaterials = true, .freezeDirectDraws = true});
     if (!drawPlan) {
         return std::unexpected(std::move(drawPlan.error()));
     }

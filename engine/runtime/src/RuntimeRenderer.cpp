@@ -833,8 +833,11 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     if (!slotInfo) {
         return std::unexpected(slotInfo.error());
     }
-    // Single-owner phased recovery guard for pre-submit failures. Never implicitly submits,
-    // waits, or presents; transitions explicitly from PreAcquire -> PostAcquire -> Submitted.
+    // Single-owner phased recovery guard for pre-submit failures. Never implicitly submits or
+    // presents; transitions explicitly from PreAcquire -> PostAcquire -> Disarmed.
+    // Call abortAndRecover() explicitly on post-acquire error paths so blocking swapchain
+    // recreation (waitIdle) happens at a visible control-flow point; the destructor remains a
+    // safety fallback if an early exit bypasses the explicit call.
     class SwapchainFrameRecoveryGuard {
     public:
         enum class Phase : std::uint8_t { PreAcquire, PostAcquire, Disarmed };
@@ -861,15 +864,15 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             m_phase = Phase::PostAcquire;
         }
 
-        void markSubmitted() noexcept {
-            m_phase = Phase::Disarmed;
-        }
-
-        ~SwapchainFrameRecoveryGuard() {
+        // Explicitly aborts unsubmitted capture, cancels the frame, and triggers blocking
+        // swapchain recreation to recover the acquired image.
+        void abortAndRecover() noexcept {
             if (m_phase == Phase::Disarmed) {
                 return;
             }
-            if (m_phase == Phase::PreAcquire) {
+            const Phase phase = m_phase;
+            m_phase = Phase::Disarmed;
+            if (phase == Phase::PreAcquire) {
                 m_renderer.cancelFrame();
                 return;
             }
@@ -880,6 +883,14 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             if (auto rec = m_swapchain.resize(m_acquiredExtent); !rec) {
                 m_unrecoverable = true;
             }
+        }
+
+        void markSubmitted() noexcept {
+            m_phase = Phase::Disarmed;
+        }
+
+        ~SwapchainFrameRecoveryGuard() {
+            abortAndRecover();
         }
 
     private:
@@ -942,6 +953,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
 
 #ifdef AR_ENABLE_TEST_HOOKS
     if (gFailNextPresentAfterAcquire.exchange(false, std::memory_order_relaxed)) {
+        frameGuard.abortAndRecover();
         return std::unexpected(makeError(
             core::ErrorCategory::OutputFailed,
             core::ErrorStage::Validation,
@@ -952,12 +964,14 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     if (auto composed =
             m_impl->composeSwapchainGraph(params, *acquired, slotIdx, slotInfo->frameIndex, work);
         !composed) {
+        frameGuard.abortAndRecover();
         return std::unexpected(composed.error());
     }
 
     const auto recordSubmitStart = std::chrono::steady_clock::now();
     auto submitted = m_impl->renderer->endFrame(m_impl->swapchain.get());
     if (!submitted) {
+        frameGuard.abortAndRecover();
         return std::unexpected(submitted.error());
     }
 

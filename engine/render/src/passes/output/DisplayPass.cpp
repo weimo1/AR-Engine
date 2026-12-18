@@ -1,4 +1,5 @@
 #include "passes/output/DisplayPass.h"
+#include "passes/common/CheckedGraphPass.h"
 #include "passes/common/FullscreenPipeline.h"
 
 #include <utility>
@@ -80,11 +81,18 @@ std::expected<void, core::Error> DisplayPass::prepare(
     return {};
 }
 
-RgTexture DisplayPass::addToGraph(
+std::expected<RgTexture, core::Error> DisplayPass::addToGraph(
     RenderGraph& graph,
     const ViewDesc& view,
     const DisplayPassInputs& inputs,
     RgTexture outputTarget) const {
+    if (!isPrepared()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "DisplayPass requires successful prepare"});
+    }
     struct PassData {
         RgSampledTexture source{};
         RgSampledTexture bloom{};
@@ -113,7 +121,8 @@ RgTexture DisplayPass::addToGraph(
     const std::uint32_t samplerSlot = m_linearSamplerSlot;
 
     RgTexture outTex{};
-    static_cast<void>(graph.addRasterPass<PassData>(
+    const auto passResult = addCheckedRasterPass<PassData>(
+        graph,
         RgName{"DisplayPass"},
         [&](RasterPassBuilder& b, PassData& d) {
             b.setDebugColor({0.88F, 0.56F, 0.22F, 1.0F});
@@ -222,12 +231,14 @@ RgTexture DisplayPass::addToGraph(
             ctx.bindPipeline(pso);
             ctx.pushConstants(params);
             ctx.draw(3u);
-        }));
-
+        });
+    if (!passResult) {
+        return std::unexpected(passResult.error());
+    }
     return outTex;
 }
 
-RgTexture DisplayPass::addToGraph(
+std::expected<RgTexture, core::Error> DisplayPass::addToGraph(
     RenderGraph& graph, const ViewDesc& view, FrameBlackboard& bb, RgTexture outputTarget) const {
     const DisplayPassInputs inputs{
         bb.post.hdrSceneColor,
@@ -238,9 +249,12 @@ RgTexture DisplayPass::addToGraph(
         bb.gbuffer.depth,
         bb.shadow.directionalDepth,
         bb.gbuffer.emissiveAo};
-    const RgTexture outTex = addToGraph(graph, view, inputs, outputTarget);
-    bb.post.ldrTonemapped = outTex;
-    return outTex;
+    auto outTex = addToGraph(graph, view, inputs, outputTarget);
+    if (!outTex) {
+        return std::unexpected(std::move(outTex.error()));
+    }
+    bb.post.ldrTonemapped = *outTex;
+    return *outTex;
 }
 
 void DisplayPass::release(rhi::BindingSystem& binding) noexcept {

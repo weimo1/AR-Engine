@@ -68,30 +68,20 @@ SkyboxPass::addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const {
                 core::ErrorStage::Validation,
                 "SkyboxPass requires successful prepare"});
     }
-    constexpr std::string_view kPass = "SkyboxPass";
-    const auto hdr = requireImage2D(graph, kPass, "hdr", inputs.hdr, rhi::Format::Rgba16Float);
-    if (!hdr) {
-        return std::unexpected(hdr.error());
-    }
-    const rhi::Extent2D extent{hdr->width, hdr->height};
-    if (const auto depth =
-            requireImage2D(graph, kPass, "depth", inputs.depth, rhi::Format::D32Sfloat, extent);
-        !depth) {
-        return std::unexpected(depth.error());
-    }
-    if (const auto env = requireColorCube(graph, kPass, "environment", inputs.environment); !env) {
-        return std::unexpected(env.error());
-    }
-    if (const auto frame =
-            requireBufferElements<gpu::FrameGpu>(graph, kPass, "frame", inputs.frame);
-        !frame) {
-        return std::unexpected(frame.error());
-    }
-    if (const auto ok = requireNonNegativeFinite(kPass, "intensity", inputs.intensity); !ok) {
-        return std::unexpected(ok.error());
-    }
-    if (const auto ok = requireFinite(kPass, "rotationRadians", inputs.rotationRadians); !ok) {
-        return std::unexpected(ok.error());
+    RgTextureDesc hdrDesc{};
+    PassInputValidator check(graph, "SkyboxPass");
+    check.image2D("hdr", inputs.hdr, rhi::Format::Rgba16Float, std::nullopt, true, &hdrDesc)
+        .image2D(
+            "depth",
+            inputs.depth,
+            rhi::Format::D32Sfloat,
+            rhi::Extent2D{hdrDesc.width, hdrDesc.height})
+        .colorCube("environment", inputs.environment)
+        .bufferElements<gpu::FrameGpu>("frame", inputs.frame)
+        .nonNegativeFinite("intensity", inputs.intensity)
+        .finite("rotationRadians", inputs.rotationRadians);
+    if (auto valid = std::move(check).finish(); !valid) {
+        return std::unexpected(std::move(valid.error()));
     }
     struct Data {
         RgSampledTexture depth, environment;

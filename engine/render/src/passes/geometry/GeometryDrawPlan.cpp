@@ -14,8 +14,9 @@ std::expected<GeometryDrawPlan, core::Error> buildGeometryDrawPlan(
     std::string_view passName,
     const SceneGeometryInputs& inputs,
     IndirectDrawCaps caps,
-    bool requireMaterials,
-    bool freezeDirectDraws) {
+    GeometryDrawOptions options) {
+    const bool requireMaterials = options.requireMaterials;
+    const bool freezeDirectDraws = options.freezeDirectDraws;
     if (inputs.instanceCount != 0u) {
         if (inputs.vertexCount == 0u) {
             return std::unexpected(

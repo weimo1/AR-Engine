@@ -28,6 +28,11 @@ struct IndirectDrawCaps {
     std::uint32_t maxDrawIndirectCount = 0u;
 };
 
+struct GeometryDrawOptions {
+    bool requireMaterials = false;
+    bool freezeDirectDraws = true;
+};
+
 // Short-lived decision value built once during graph setup.
 struct GeometryDrawPlan {
     GeometryDrawMode mode = GeometryDrawMode::Direct;
@@ -57,8 +62,7 @@ struct GeometryDrawBindings {
     std::string_view passName,
     const SceneGeometryInputs& inputs,
     IndirectDrawCaps caps,
-    bool requireMaterials,
-    bool freezeDirectDraws = true);
+    GeometryDrawOptions options = {});
 
 // Declares only the indirect buffers required by the chosen plan mode.
 [[nodiscard]] GeometryDrawBindings

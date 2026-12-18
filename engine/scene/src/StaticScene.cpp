@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -577,7 +578,14 @@ struct StaticScene::Data {
     entt::registry registry;
     std::unordered_map<std::uint64_t, entt::entity> byId;
     std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> children;
-    std::vector<std::uint64_t> dirtyIds, traversal;
+    struct TraversalEntry {
+        std::uint64_t id = 0u;
+        std::size_t depth = 0u;
+    };
+
+    std::vector<std::uint64_t> dirtyIds;
+    mutable std::vector<TraversalEntry> traversal;
+    mutable bool traversalInUse = false;
     std::shared_ptr<const void> identity = std::make_shared<const std::uint8_t>(0);
     std::uint64_t revision = 1, acknowledged = 0;
     Camera camera;
@@ -598,19 +606,37 @@ struct StaticScene::Data {
         change.revision = revision;
     }
 
-    // Preorder traversal (root included, parent before children). Visitors must not mutate
-    // hierarchy structure (parent/children maps) during traversal.
+    void ensureTraversalCapacity() const {
+        if (traversal.capacity() < byId.size()) {
+            traversal.reserve(byId.size());
+        }
+    }
+
+    // Preorder traversal (root included, parent before children) reusing pre-reserved scratch.
+    // Visitors must not mutate hierarchy structure or re-enter visitSubtreePreorder.
     template <typename Visitor>
     void visitSubtreePreorder(std::uint64_t rootId, Visitor&& visitor) const {
+        assert(!traversalInUse && "visitSubtreePreorder does not allow re-entrant traversal");
+        struct ScratchGuard {
+            bool& flag;
+            std::vector<TraversalEntry>& buf;
+            ~ScratchGuard() noexcept {
+                buf.clear();
+                flag = false;
+            }
+        } guard{traversalInUse, traversal};
+        traversalInUse = true;
+
         const auto& childrenByParent = children;
-        std::vector<std::pair<std::uint64_t, std::size_t>> stack{{rootId, 0u}};
-        while (!stack.empty()) {
-            const auto [current, depth] = stack.back();
-            stack.pop_back();
+        traversal.clear();
+        traversal.push_back(TraversalEntry{rootId, 0u});
+        while (!traversal.empty()) {
+            const auto [current, depth] = traversal.back();
+            traversal.pop_back();
             visitor(current, depth);
             if (const auto it = childrenByParent.find(current); it != childrenByParent.end()) {
                 for (const std::uint64_t childId : it->second) {
-                    stack.emplace_back(childId, depth + 1u);
+                    traversal.push_back(TraversalEntry{childId, depth + 1u});
                 }
             }
         }
@@ -1031,6 +1057,9 @@ StaticScene::setLocalTransform(std::uint64_t id, const Transform& transform) {
     if (m_data->revision == std::numeric_limits<std::uint64_t>::max()) {
         return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
     }
+    // Guarantee scratch capacity before mutating authoritative transform/revision so dirty
+    // propagation cannot fail mid-commit.
+    m_data->ensureTraversalCapacity();
     m_data->registry.get<NodeTransformComp>(entity).local = transform;
     ++m_data->revision;
     m_data->markChanged(id, SceneChangeFlags::LocalTransform);

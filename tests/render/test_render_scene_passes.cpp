@@ -93,7 +93,12 @@ TEST_CASE(
             ar::render::SceneDrawCommand{3u, 1u, 3u, 0, 1u},
         };
         in.directDraws = mutableDraws;
-        auto plan = ar::render::buildGeometryDrawPlan(graph, "TestDirect", in, caps, false);
+        auto plan = ar::render::buildGeometryDrawPlan(
+            graph,
+            "TestDirect",
+            in,
+            caps,
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE(plan.has_value());
         CHECK(plan->mode == ar::render::GeometryDrawMode::Direct);
         // Mutate caller span after freezing; frozen copy remains bound to graph arena.
@@ -106,7 +111,12 @@ TEST_CASE(
         const std::array<ar::render::SceneDrawCommand, 1> badDraw{
             ar::render::SceneDrawCommand{4u, 1u, 3u, 0, 0u}};
         in.directDraws = badDraw;
-        const auto badRes = ar::render::buildGeometryDrawPlan(graph, "TestDirect", in, caps, false);
+        const auto badRes = ar::render::buildGeometryDrawPlan(
+            graph,
+            "TestDirect",
+            in,
+            caps,
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE_FALSE(badRes);
         CHECK(badRes.error().category == ar::core::ErrorCategory::InvalidArguments);
     }
@@ -120,7 +130,12 @@ TEST_CASE(
         const auto cnts = graph.createBuffer("Cnts", {8u});
         in.indirect = ar::render::GpuCullOutputs{cmds, cnts};
 
-        auto plan = ar::render::buildGeometryDrawPlan(graph, "TestBatched", in, caps, false);
+        auto plan = ar::render::buildGeometryDrawPlan(
+            graph,
+            "TestBatched",
+            in,
+            caps,
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE(plan.has_value());
         CHECK(plan->mode == ar::render::GeometryDrawMode::BatchedIndirect);
         CHECK(plan->drawCount == 7u);
@@ -129,23 +144,35 @@ TEST_CASE(
         // Known count within limit but omitted counts handle -> BatchedIndirect.
         in.indirectDrawCount = 3u;
         in.indirect = ar::render::GpuCullOutputs{cmds, ar::render::RgBuffer{}};
-        auto planNoCounts =
-            ar::render::buildGeometryDrawPlan(graph, "TestBatchedNoCounts", in, caps, false);
+        auto planNoCounts = ar::render::buildGeometryDrawPlan(
+            graph,
+            "TestBatchedNoCounts",
+            in,
+            caps,
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE(planNoCounts.has_value());
         CHECK(planNoCounts->mode == ar::render::GeometryDrawMode::BatchedIndirect);
         CHECK(planNoCounts->drawCount == 3u);
 
         // drawCount > capacity rejected.
         in.indirectDrawCount = 8u;
-        const auto overCap =
-            ar::render::buildGeometryDrawPlan(graph, "TestOverCap", in, caps, false);
+        const auto overCap = ar::render::buildGeometryDrawPlan(
+            graph,
+            "TestOverCap",
+            in,
+            caps,
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE_FALSE(overCap);
         CHECK(overCap.error().category == ar::core::ErrorCategory::InvalidArguments);
 
         // Unsupported indirect caps rejected with InvalidState/Capability.
         in.indirectDrawCount = 3u;
         const auto noCaps = ar::render::buildGeometryDrawPlan(
-            graph, "TestNoCaps", in, ar::render::IndirectDrawCaps{false, 0u}, false);
+            graph,
+            "TestNoCaps",
+            in,
+            ar::render::IndirectDrawCaps{false, 0u},
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE_FALSE(noCaps);
         CHECK(noCaps.error().category == ar::core::ErrorCategory::InvalidState);
         CHECK(noCaps.error().stage == ar::core::ErrorStage::Capability);
@@ -161,7 +188,12 @@ TEST_CASE(
         const auto cnts = graph.createBuffer("Cnts4", {8u});
         in.indirect = ar::render::GpuCullOutputs{cmds, cnts};
 
-        auto plan = ar::render::buildGeometryDrawPlan(graph, "TestIndirectCount", in, caps, false);
+        auto plan = ar::render::buildGeometryDrawPlan(
+            graph,
+            "TestIndirectCount",
+            in,
+            caps,
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE(plan.has_value());
         CHECK(plan->mode == ar::render::GeometryDrawMode::IndirectCount);
         CHECK(plan->capacity == 4u);
@@ -173,8 +205,12 @@ TEST_CASE(
         const auto foreignCounts = otherGraph.createBuffer("ForeignCounts", {8u});
         REQUIRE(foreignCounts.valid());
         in.indirect = ar::render::GpuCullOutputs{cmds, foreignCounts};
-        const auto foreignErr =
-            ar::render::buildGeometryDrawPlan(graph, "TestForeignCounts", in, caps, false);
+        const auto foreignErr = ar::render::buildGeometryDrawPlan(
+            graph,
+            "TestForeignCounts",
+            in,
+            caps,
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE_FALSE(foreignErr);
         CHECK(foreignErr.error().category == ar::core::ErrorCategory::InvalidArguments);
         CHECK(
@@ -184,8 +220,12 @@ TEST_CASE(
         // Short counts buffer (< 8 bytes) rejected.
         const auto shortCounts = graph.createBuffer("ShortCounts", {4u});
         in.indirect = ar::render::GpuCullOutputs{cmds, shortCounts};
-        const auto shortCountsErr =
-            ar::render::buildGeometryDrawPlan(graph, "TestShortCounts", in, caps, false);
+        const auto shortCountsErr = ar::render::buildGeometryDrawPlan(
+            graph,
+            "TestShortCounts",
+            in,
+            caps,
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE_FALSE(shortCountsErr);
         CHECK(shortCountsErr.error().category == ar::core::ErrorCategory::InvalidArguments);
 
@@ -194,8 +234,12 @@ TEST_CASE(
         in.capacity = 5u;
         in.indirect = ar::render::GpuCullOutputs{
             graph.createBuffer("Cmds5", {sizeof(ar::render::SceneDrawCommand) * 5u}), cnts};
-        const auto capErr =
-            ar::render::buildGeometryDrawPlan(graph, "TestOverMax", in, caps, false);
+        const auto capErr = ar::render::buildGeometryDrawPlan(
+            graph,
+            "TestOverMax",
+            in,
+            caps,
+            ar::render::GeometryDrawOptions{.requireMaterials = false});
         REQUIRE_FALSE(capErr);
         CHECK(capErr.error().category == ar::core::ErrorCategory::InvalidArguments);
         CHECK(capErr.error().stage == ar::core::ErrorStage::Capability);
