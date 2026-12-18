@@ -5,6 +5,7 @@
 从 [RenderPipeline.cpp](../../../engine/render/src/RenderPipeline.cpp) 的 `addToGraph` 阅读单视图路径。入口校验配置，栈上的 `ViewBuilder` 顺序组织几何、光照、透明、后处理和输出。每个视图独占一份黑板。准备好的管线与采样器由更长寿的 `RenderPipeline` 持有。录制回调不能捕获构图期间的栈对象。
 
 - 新效果在 `src/passes/<领域>/` 放置私有头和实现。先确定输入、输出、关闭条件与失败语义，再接入对应阶段。只有创建或释放设备资源时才增加准备和逆序释放步骤。
+- 私有共享基础设施位于 `src/passes/common/` 与 `src/passes/geometry/`：[PassInputContracts](../../../engine/render/src/passes/common/PassInputContracts.h) 统一纹理/Cube/缓冲契约校验与字段级失败定位（成功路径零堆分配），[CheckedGraphPass](../../../engine/render/src/passes/common/CheckedGraphPass.h) 统一 Raster/Compute/Transfer 首错短路与注册收敛，[RasterViewport](../../../engine/render/src/passes/common/RasterViewport.h) 统一含 `renderArea.offset` 的正/负高度视口，[GeometryDrawPlan](../../../engine/render/src/passes/geometry/GeometryDrawPlan.h) 统一 GBuffer 与 Shadow 的 Direct/BatchedIndirect/IndirectCount 决策、声明与录制。
 - [GTAO](../../../engine/render/src/passes/lighting/GtaoPass.cpp) 展示同一效果内两个图节点如何交接纹理。它们与延迟光照都需要深度、视空间法线和相机缓冲，使用 [SurfaceReads](../../../engine/render/src/passes/lighting/SurfaceReads.h) 分别声明，录制时再从当前上下文解析槽位。只读其中一张纹理的效果应单独声明，避免错误保活其他生产者。
 - 资源声明写在实际消费节点。禁止跨节点缓存访问令牌，禁止将可选资源无条件加入读集。每个效果在 `tests/render/` 对应领域验证开关、图依赖和像素结果。
 

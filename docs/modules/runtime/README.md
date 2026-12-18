@@ -4,7 +4,7 @@
 
 编辑器从内容浏览器拖入或双击网格，命令队列通过 [RuntimeSession](../../../engine/runtime/include/runtime/RuntimeSession.h) 的 pollMeshSpawn 发起预取。未完成时保留队首命令，阻止保存以及后续队列操作越过该请求。取消和切换场景要释放未完成的订阅。成功发布后才建立撤销记录。同步创建仍供工具和测试使用。
 
-[SceneCoordinator](../../../engine/runtime/src/SceneCoordinator.cpp) 负责校验变换请求的场景代次，几何、层级和灯光编辑共用 publishEdit。场景接受候选后才更新已发布相机、光照和边界。材质更新有独立的准备契约。RuntimeSession 负责检查会话及渲染后端可用性。
+[SceneCoordinator](../../../engine/runtime/src/SceneCoordinator.cpp) 负责校验变换请求的场景代次，几何、层级和灯光编辑共用 publishEdit，并通过统一错误桥接（`makePrepareBridge`/`resolveBridgeError`）保留上游渲染错误与 `Save` 阶段分类。场景接受候选后才更新已发布相机、光照和边界。材质更新有独立的准备契约。RuntimeSession 通过 `withSceneEdit`/`withSceneSession` 统一检查会话及渲染后端可用性，[RuntimeRenderer](../../../engine/runtime/src/RuntimeRenderer.cpp) 使用单一阶段守卫 `SwapchainFrameRecoveryGuard` 管理提交前恢复。
 
 [命令接口](../../../editor/core/CommandService.h) 将场景查询、材质编辑、节点属性和层级操作分开。运行时适配器统一实现这些接口。新命令的具体修改函数应只接收所需能力，读操作使用只读查询引用。
 

@@ -42,30 +42,4 @@ FullscreenEffectPass::prepare(PassPrepareContext& ctx, std::optional<rhi::Format
     return {};
 }
 
-std::expected<void, core::Error> ComputeEffectPass::prepare(PassPrepareContext& ctx) {
-    const SharedSamplerSlots candidateSamplers =
-        (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid()) ? *ctx.sharedSamplers()
-                                                                           : SharedSamplerSlots{};
-    if (m_pipeline.valid()) {
-        m_samplers = candidateSamplers;
-        return {};
-    }
-
-    auto shader = ctx.shaders().getOrLoad(computeShader());
-    if (!shader) {
-        return std::unexpected(std::move(shader.error()));
-    }
-    const std::string psoDebugName = std::string(name()) + "PSO";
-    rhi::ComputePipelineDesc desc{};
-    desc.computeShader = *shader;
-    desc.debugName = psoDebugName;
-    auto pso = ctx.pipelines().getOrCreateComputePipeline(desc);
-    if (!pso) {
-        return std::unexpected(std::move(pso.error()));
-    }
-    m_pipeline = *pso;
-    m_samplers = candidateSamplers;
-    return {};
-}
-
 } // namespace ar::render
