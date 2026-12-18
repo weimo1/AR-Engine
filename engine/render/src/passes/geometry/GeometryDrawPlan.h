@@ -30,7 +30,6 @@ struct IndirectDrawCaps {
 
 struct GeometryDrawOptions {
     bool requireMaterials = false;
-    bool freezeDirectDraws = true;
 };
 
 // Short-lived decision value built once during graph setup.

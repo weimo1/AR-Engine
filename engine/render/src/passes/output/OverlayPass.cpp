@@ -143,17 +143,29 @@ std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
     struct PassData {
         RgVertexBuffer vertexBuf{};
         RgIndexBuffer indexBuf{};
+        FrameArray<OverlayPassDrawCommand> commands{};
         bool hasGeometry = false;
         std::uint32_t textureCount = 0u;
         std::array<RgSampledTexture, kMaxOverlayPassTextures> textureTokens{};
         std::array<bool, kMaxOverlayPassTextures> decodeTexelSrgb{};
     };
 
-    const OverlayDrawData drawData = inputs.drawData;
+    const OverlayDrawData& drawData = inputs.drawData;
     const bool hasDraws = !drawData.commands.empty() && !drawData.vertices.empty() &&
                           !drawData.indices.empty() && drawData.displayWidth > 0.0F &&
                           drawData.displayHeight > 0.0F && inputs.vertexBuffer.valid() &&
                           inputs.indexBuffer.valid();
+    FrameArray<OverlayPassDrawCommand> frozenCommands{};
+    if (hasDraws) {
+        auto copied = graph.copyToFrame(drawData.commands, "OverlayPass");
+        if (!copied) {
+            return std::unexpected(std::move(copied.error()));
+        }
+        frozenCommands = *copied;
+    }
+    const float displayWidth = drawData.displayWidth;
+    const float displayHeight = drawData.displayHeight;
+    const std::size_t indexLimit = drawData.indices.size();
     const rhi::PipelineHandle pso = m_pipeline;
     const std::uint32_t samplerSlot = m_linearSamplerSlot;
 
@@ -176,6 +188,7 @@ std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
             }
             d.vertexBuf = b.useVertexBuffer(inputs.vertexBuffer);
             d.indexBuf = b.useIndexBuffer(inputs.indexBuffer);
+            d.commands = frozenCommands;
             d.hasGeometry = true;
 
             const std::uint32_t texCount = static_cast<std::uint32_t>(
@@ -188,7 +201,8 @@ std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
                 }
             }
         },
-        [pso, samplerSlot, drawData, targetIsSrgb](RasterContext& ctx, const PassData& d) {
+        [pso, samplerSlot, displayWidth, displayHeight, indexLimit, targetIsSrgb](
+            RasterContext& ctx, const PassData& d) {
             if (!d.hasGeometry) {
                 return;
             }
@@ -202,16 +216,15 @@ std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
             ctx.bindVertexBuffer(0u, d.vertexBuf, 0u);
             ctx.bindIndexBuffer(d.indexBuf, 0u, rhi::IndexType::Uint16);
 
-            const float scaleX = 2.0F / drawData.displayWidth;
-            const float scaleY = 2.0F / drawData.displayHeight;
-            const std::size_t indexLimit = drawData.indices.size();
+            const float scaleX = 2.0F / displayWidth;
+            const float scaleY = 2.0F / displayHeight;
             const std::int32_t maxW = static_cast<std::int32_t>(ext.width);
             const std::int32_t maxH = static_cast<std::int32_t>(ext.height);
 
             std::uint32_t boundSlot = 0xFFFFFFFFu;
             std::uint32_t boundFlags = 0xFFFFFFFFu;
 
-            for (const auto& cmd : drawData.commands) {
+            for (const auto& cmd : ctx.readArray(d.commands)) {
                 if (cmd.indexCount == 0u || cmd.indexOffset > indexLimit ||
                     cmd.indexCount > indexLimit - cmd.indexOffset) {
                     continue;

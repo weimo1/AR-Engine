@@ -16,7 +16,6 @@ std::expected<GeometryDrawPlan, core::Error> buildGeometryDrawPlan(
     IndirectDrawCaps caps,
     GeometryDrawOptions options) {
     const bool requireMaterials = options.requireMaterials;
-    const bool freezeDirectDraws = options.freezeDirectDraws;
     if (inputs.instanceCount != 0u) {
         if (inputs.vertexCount == 0u) {
             return std::unexpected(
@@ -135,13 +134,13 @@ std::expected<GeometryDrawPlan, core::Error> buildGeometryDrawPlan(
     }
 
     plan.mode = GeometryDrawMode::Direct;
-    if (freezeDirectDraws) {
-        auto copied = graph.copyToFrame(inputs.directDraws, passName);
-        if (!copied) {
-            return std::unexpected(std::move(copied.error()));
-        }
-        plan.frozenDirectDraws = *copied;
+    const auto drawsToFreeze =
+        inputs.instanceCount != 0u ? inputs.directDraws : std::span<const SceneDrawCommand>{};
+    auto copied = graph.copyToFrame(drawsToFreeze, passName);
+    if (!copied) {
+        return std::unexpected(std::move(copied.error()));
     }
+    plan.frozenDirectDraws = *copied;
     return plan;
 }
 

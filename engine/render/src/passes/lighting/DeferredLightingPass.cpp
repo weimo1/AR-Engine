@@ -139,7 +139,7 @@ namespace {
             .color2D("environment.brdf", inputs.environment->brdf, std::nullopt, false);
     }
     if (inputs.screenSpaceAo) {
-        check.color2D("screenSpaceAo", *inputs.screenSpaceAo, std::nullopt, false);
+        check.color2D("screenSpaceAo", *inputs.screenSpaceAo, extent, false);
     }
     return std::move(check).finish();
 }

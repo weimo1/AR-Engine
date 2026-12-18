@@ -70,12 +70,15 @@ SkyboxPass::addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const {
     }
     RgTextureDesc hdrDesc{};
     PassInputValidator check(graph, "SkyboxPass");
-    check.image2D("hdr", inputs.hdr, rhi::Format::Rgba16Float, std::nullopt, true, &hdrDesc)
+    check
+        .image2D(
+            "hdr", inputs.hdr, Image2DRequirement{.format = rhi::Format::Rgba16Float}, &hdrDesc)
         .image2D(
             "depth",
             inputs.depth,
-            rhi::Format::D32Sfloat,
-            rhi::Extent2D{hdrDesc.width, hdrDesc.height})
+            Image2DRequirement{
+                .format = rhi::Format::D32Sfloat,
+                .extent = rhi::Extent2D{hdrDesc.width, hdrDesc.height}})
         .colorCube("environment", inputs.environment)
         .bufferElements<gpu::FrameGpu>("frame", inputs.frame)
         .nonNegativeFinite("intensity", inputs.intensity)

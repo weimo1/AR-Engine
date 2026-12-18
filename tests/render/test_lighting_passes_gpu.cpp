@@ -398,6 +398,21 @@ TEST_CASE(
 
             envInputs.environment->brdf = makeTex("BrdfOk", rhi::Format::Rg16Float, {8u, 8u});
             CHECK(lighting.addToGraph(graph, envInputs, checkExt).has_value());
+
+            // Half-resolution screenSpaceAo must be rejected because render_deferred.frag uses
+            // texelFetch at full-resolution pixel coordinates.
+            auto badAo = valid;
+            badAo.screenSpaceAo = makeTex("HalfResAo", rhi::Format::R8Unorm, {8u, 8u});
+            const auto badAoRes = lighting.addToGraph(graph, badAo, checkExt);
+            REQUIRE_FALSE(badAoRes);
+            CHECK(badAoRes.error().category == core::ErrorCategory::InvalidArguments);
+            CHECK(
+                badAoRes.error().message.find("DeferredLightingPass.screenSpaceAo") !=
+                std::string::npos);
+
+            auto okAo = valid;
+            okAo.screenSpaceAo = makeTex("FullResAo", rhi::Format::R8Unorm, checkExt);
+            CHECK(lighting.addToGraph(graph, okAo, checkExt).has_value());
             graph.clear();
         }
         lighting.release(dev.binding());

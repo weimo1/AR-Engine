@@ -851,6 +851,10 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             bool& unrecoverable) noexcept
             : m_device(device), m_swapchain(swapchain), m_renderer(renderer), m_capture(capture),
               m_ticket(ticket), m_unrecoverable(unrecoverable) {}
+        SwapchainFrameRecoveryGuard(const SwapchainFrameRecoveryGuard&) = delete;
+        SwapchainFrameRecoveryGuard& operator=(const SwapchainFrameRecoveryGuard&) = delete;
+        SwapchainFrameRecoveryGuard(SwapchainFrameRecoveryGuard&&) = delete;
+        SwapchainFrameRecoveryGuard& operator=(SwapchainFrameRecoveryGuard&&) = delete;
 
         void cancelBeforeResize() noexcept {
             if (m_phase == Phase::PreAcquire) {
@@ -865,16 +869,17 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         }
 
         // Explicitly aborts unsubmitted capture, cancels the frame, and triggers blocking
-        // swapchain recreation to recover the acquired image.
-        void abortAndRecover() noexcept {
+        // swapchain recreation to recover the acquired image. Returns any swapchain recovery error
+        // so callers can preserve both the primary failure and recovery failure diagnostics.
+        [[nodiscard]] std::optional<core::Error> abortAndRecover() noexcept {
             if (m_phase == Phase::Disarmed) {
-                return;
+                return std::nullopt;
             }
             const Phase phase = m_phase;
             m_phase = Phase::Disarmed;
             if (phase == Phase::PreAcquire) {
                 m_renderer.cancelFrame();
-                return;
+                return std::nullopt;
             }
             if (m_ticket.valid()) {
                 m_capture.onAborted(m_device, m_ticket);
@@ -882,7 +887,9 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
             m_renderer.cancelFrame();
             if (auto rec = m_swapchain.resize(m_acquiredExtent); !rec) {
                 m_unrecoverable = true;
+                return rec.error();
             }
+            return std::nullopt;
         }
 
         void markSubmitted() noexcept {
@@ -890,7 +897,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         }
 
         ~SwapchainFrameRecoveryGuard() {
-            abortAndRecover();
+            static_cast<void>(abortAndRecover());
         }
 
     private:
@@ -951,10 +958,16 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     // if any error occurs before endFrame() submits.
     frameGuard.transitionToPostAcquire(acquired->extent);
 
+    const auto failWithRecovery = [&](core::Error primary) {
+        if (auto recoveryError = frameGuard.abortAndRecover(); recoveryError) {
+            primary.message += " (swapchain recovery failed: " + recoveryError->message + ")";
+        }
+        return std::unexpected(std::move(primary));
+    };
+
 #ifdef AR_ENABLE_TEST_HOOKS
     if (gFailNextPresentAfterAcquire.exchange(false, std::memory_order_relaxed)) {
-        frameGuard.abortAndRecover();
-        return std::unexpected(makeError(
+        return failWithRecovery(makeError(
             core::ErrorCategory::OutputFailed,
             core::ErrorStage::Validation,
             "injected post-acquire failure to verify swapchain recovery"));
@@ -964,15 +977,13 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     if (auto composed =
             m_impl->composeSwapchainGraph(params, *acquired, slotIdx, slotInfo->frameIndex, work);
         !composed) {
-        frameGuard.abortAndRecover();
-        return std::unexpected(composed.error());
+        return failWithRecovery(composed.error());
     }
 
     const auto recordSubmitStart = std::chrono::steady_clock::now();
     auto submitted = m_impl->renderer->endFrame(m_impl->swapchain.get());
     if (!submitted) {
-        frameGuard.abortAndRecover();
-        return std::unexpected(submitted.error());
+        return failWithRecovery(submitted.error());
     }
 
     // Submission succeeded: publish GPU ownership to RenderWorld and FrameCapture, then disarm the

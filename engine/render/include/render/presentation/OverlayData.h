@@ -46,4 +46,6 @@ struct OverlayDrawData {
     std::span<const OverlayPassDrawCommand> commands;
 };
 
+template <> struct IsFrameCopyable<OverlayPassDrawCommand> : std::true_type {};
+
 } // namespace ar::render

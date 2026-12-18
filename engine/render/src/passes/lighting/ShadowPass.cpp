@@ -135,11 +135,7 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
     const IndirectDrawCaps indirectCaps{m_supportsIndirect, m_maxIndirectDraws};
     const bool hasOpaqueDraws = casters.instanceCount != 0u;
     auto opaquePlan = buildGeometryDrawPlan(
-        graph,
-        "ShadowPass",
-        casters,
-        indirectCaps,
-        GeometryDrawOptions{.requireMaterials = false, .freezeDirectDraws = hasOpaqueDraws});
+        graph, "ShadowPass", casters, indirectCaps, GeometryDrawOptions{.requireMaterials = false});
     if (!opaquePlan) {
         return std::unexpected(std::move(opaquePlan.error()));
     }
@@ -152,8 +148,7 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
             "ShadowPass.mask",
             *maskCasters,
             indirectCaps,
-            GeometryDrawOptions{
-                .requireMaterials = hasMaskCasters, .freezeDirectDraws = hasMaskCasters});
+            GeometryDrawOptions{.requireMaterials = hasMaskCasters});
         if (!builtMaskPlan) {
             return std::unexpected(std::move(builtMaskPlan.error()));
         }

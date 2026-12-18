@@ -75,6 +75,12 @@ template <typename T>
     return requireBufferElementsRaw(graph, passName, fieldName, buffer, elementCount, sizeof(T));
 }
 
+struct Image2DRequirement {
+    rhi::Format format = rhi::Format::Undefined;
+    std::optional<rhi::Extent2D> extent{};
+    bool requireSingleMip = true;
+};
+
 // Lightweight short-circuiting validator for multi-input passes.
 // Preserves the first validation error, skips subsequent checks once failed, and performs zero
 // heap allocations on the success path.
@@ -113,6 +119,14 @@ public:
             capture(requireNonNegativeFinite(m_passName, fieldName, value));
         }
         return *this;
+    }
+
+    PassInputValidator& image2D(
+        std::string_view fieldName,
+        RgTexture texture,
+        const Image2DRequirement& req,
+        RgTextureDesc* outDesc = nullptr) {
+        return image2D(fieldName, texture, req.format, req.extent, req.requireSingleMip, outDesc);
     }
 
     PassInputValidator& image2D(

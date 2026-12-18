@@ -1288,7 +1288,47 @@ std::expected<std::uint64_t, FileError> StaticScene::addNode(SceneNode node) {
         return fail(FileStage::Validate, m_data->sourcePath, "scene revision exhausted");
     }
 
-    const auto entity = m_data->registry.create();
+    // Prepare all container capacities before mutating authoritative scene state.
+    const std::size_t nextCount = m_data->byId.size() + 1u;
+    const auto growReserve = [](auto& vec, std::size_t needed) {
+        if (vec.capacity() < needed) {
+            vec.reserve((std::max)(needed, vec.capacity() * 2u));
+        }
+    };
+    growReserve(m_data->dirtyIds, nextCount);
+    growReserve(m_data->traversal, nextCount);
+    m_data->byId.reserve(nextCount);
+    auto& parentChildren = m_data->children[node.parentId];
+    growReserve(parentChildren, parentChildren.size() + 1u);
+
+    entt::entity entity = entt::null;
+    bool insertedById = false;
+    bool insertedChildren = false;
+    bool committed = false;
+    struct AddNodeRollback {
+        Data& data;
+        std::uint64_t nodeId;
+        entt::entity& entity;
+        bool& insertedById;
+        bool& insertedChildren;
+        bool& committed;
+        ~AddNodeRollback() noexcept {
+            if (committed) {
+                return;
+            }
+            if (insertedChildren) {
+                data.children.erase(nodeId);
+            }
+            if (insertedById) {
+                data.byId.erase(nodeId);
+            }
+            if (entity != entt::null && data.registry.valid(entity)) {
+                data.registry.destroy(entity);
+            }
+        }
+    } rollback{*m_data, node.id, entity, insertedById, insertedChildren, committed};
+
+    entity = m_data->registry.create();
     m_data->registry.emplace<NodeIdComp>(entity, node.id);
     m_data->registry.emplace<NodeNameComp>(entity, node.name);
     m_data->registry.emplace<NodeHierarchyComp>(entity, node.parentId);
@@ -1302,12 +1342,13 @@ std::expected<std::uint64_t, FileError> StaticScene::addNode(SceneNode node) {
         m_data->registry.emplace<LocalLight>(entity, *node.light);
     }
     m_data->byId.emplace(node.id, entity);
+    insertedById = true;
     m_data->children.try_emplace(node.id);
-    m_data->children[node.parentId].push_back(node.id);
-    m_data->dirtyIds.reserve(m_data->byId.size());
-    m_data->traversal.reserve(m_data->byId.size());
+    insertedChildren = true;
+    parentChildren.push_back(node.id);
     ++m_data->revision;
     m_data->markChanged(node.id, SceneChangeFlags::Added | SceneChangeFlags::WorldTransform);
+    committed = true;
     return node.id;
 }
 
