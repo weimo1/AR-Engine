@@ -1,11 +1,13 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <catch2/catch_test_macros.hpp>
 #include "passes/atmosphere/SkyboxPass.h"
 #include "passes/common/MipChainPass.h"
+#include "passes/common/PassInputContracts.h"
 #include "passes/geometry/CpuCullReference.h"
 #include "passes/geometry/GBufferPass.h"
 #include "passes/lighting/DeferredLightingPass.h"
@@ -101,6 +103,168 @@ TEST_CASE("Skybox rejects use before preparation", "[render-skybox-input-validat
     CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
 }
 static_assert(!std::is_copy_constructible_v<ar::render::SkyboxPass>);
+
+TEST_CASE(
+    "PassInputContracts validates textures, multi-mip cubes, buffer overflow, and field names",
+    "[render-skybox-input-validation]") {
+    ar::core::FrameLinearArena arena;
+    ar::render::RenderGraph graph;
+    graph.reset(arena);
+
+    ar::render::RgTextureDesc hdrDesc{};
+    hdrDesc.format = ar::rhi::Format::Rgba16Float;
+    hdrDesc.width = 32u;
+    hdrDesc.height = 16u;
+    const auto hdr = graph.createTexture("HDR", hdrDesc);
+
+    ar::render::RgTextureDesc depthDesc = hdrDesc;
+    depthDesc.format = ar::rhi::Format::D32Sfloat;
+    const auto depth = graph.createTexture("Depth", depthDesc);
+
+    ar::render::RgTextureDesc wrongExtentDesc = depthDesc;
+    wrongExtentDesc.width = 16u;
+    const auto wrongExtentDepth = graph.createTexture("DepthSmall", wrongExtentDesc);
+
+    ar::render::RgTextureDesc multiMipHdrDesc = hdrDesc;
+    multiMipHdrDesc.mipLevels = 3u;
+    const auto multiMipHdr = graph.createTexture("MultiMipHDR", multiMipHdrDesc);
+
+    ar::render::RgTextureDesc cubeDesc{};
+    cubeDesc.type = ar::rhi::ImageType::ImageCube;
+    cubeDesc.format = ar::rhi::Format::Rgba16Float;
+    cubeDesc.width = 16u;
+    cubeDesc.height = 16u;
+    cubeDesc.mipLevels = 4u;
+    cubeDesc.arrayLayers = 6u;
+    const auto multiMipCube = graph.createTexture("EnvCube", cubeDesc);
+
+    ar::render::RgTextureDesc depthCubeDesc = cubeDesc;
+    depthCubeDesc.format = ar::rhi::Format::D32Sfloat;
+    const auto depthCube = graph.createTexture("DepthCube", depthCubeDesc);
+
+    ar::render::RgTextureDesc badLayersCubeDesc = cubeDesc;
+    badLayersCubeDesc.arrayLayers = 2u;
+    const auto badLayersCube = graph.createTexture("BadLayersCube", badLayersCubeDesc);
+
+    const auto shortBuf = graph.createBuffer("Short", ar::render::RgBufferDesc{16u});
+    const auto okBuf = graph.createBuffer("Ok", ar::render::RgBufferDesc{256u});
+
+    // Valid contracts pass without error.
+    REQUIRE(
+        ar::render::requireImage2D(graph, "SkyboxPass", "hdr", hdr, ar::rhi::Format::Rgba16Float));
+    REQUIRE(
+        ar::render::requireImage2D(
+            graph,
+            "SkyboxPass",
+            "depth",
+            depth,
+            ar::rhi::Format::D32Sfloat,
+            ar::rhi::Extent2D{32u, 16u}));
+    REQUIRE(ar::render::requireColorCube(graph, "SkyboxPass", "environment", multiMipCube));
+    REQUIRE(
+        ar::render::requireImage2D(
+            graph,
+            "TestPass",
+            "multiMip",
+            multiMipHdr,
+            ar::rhi::Format::Rgba16Float,
+            std::nullopt,
+            false));
+    REQUIRE(
+        ar::render::requireBufferElements<std::uint64_t>(
+            graph, "TestPass", "zeroElemsValidHandle", okBuf, 0u));
+
+    // Invalid handles, wrong format, mismatched extent, multi-mip 2D rejected by default.
+    const auto invalidHandleErr = ar::render::requireImage2D(
+        graph, "SkyboxPass", "hdr", ar::render::RgTexture{}, ar::rhi::Format::Rgba16Float);
+    REQUIRE_FALSE(invalidHandleErr);
+    CHECK(invalidHandleErr.error().category == ar::core::ErrorCategory::InvalidArguments);
+    CHECK(invalidHandleErr.error().stage == ar::core::ErrorStage::Validation);
+    CHECK(invalidHandleErr.error().message.find("SkyboxPass.hdr") != std::string::npos);
+
+    const auto wrongFormatErr =
+        ar::render::requireImage2D(graph, "SkyboxPass", "hdr", depth, ar::rhi::Format::Rgba16Float);
+    REQUIRE_FALSE(wrongFormatErr);
+    CHECK(wrongFormatErr.error().category == ar::core::ErrorCategory::InvalidArguments);
+    CHECK(wrongFormatErr.error().message.find("SkyboxPass.hdr") != std::string::npos);
+    CHECK(wrongFormatErr.error().message.find("Rgba16Float") != std::string::npos);
+
+    const auto wrongExtentErr = ar::render::requireImage2D(
+        graph,
+        "SkyboxPass",
+        "depth",
+        wrongExtentDepth,
+        ar::rhi::Format::D32Sfloat,
+        ar::rhi::Extent2D{32u, 16u});
+    REQUIRE_FALSE(wrongExtentErr);
+    CHECK(wrongExtentErr.error().message.find("SkyboxPass.depth") != std::string::npos);
+    CHECK(wrongExtentErr.error().message.find("32x16") != std::string::npos);
+
+    const auto multiMip2DErr = ar::render::requireImage2D(
+        graph, "SkyboxPass", "hdr", multiMipHdr, ar::rhi::Format::Rgba16Float);
+    REQUIRE_FALSE(multiMip2DErr);
+    CHECK(multiMip2DErr.error().message.find("SkyboxPass.hdr") != std::string::npos);
+
+    // Cube rejections: 2D instead of cube, depth format, non-6 layers.
+    const auto cubeTypeErr = ar::render::requireColorCube(graph, "SkyboxPass", "environment", hdr);
+    REQUIRE_FALSE(cubeTypeErr);
+    CHECK(cubeTypeErr.error().message.find("SkyboxPass.environment") != std::string::npos);
+
+    const auto cubeDepthErr =
+        ar::render::requireColorCube(graph, "SkyboxPass", "environment", depthCube);
+    REQUIRE_FALSE(cubeDepthErr);
+    CHECK(cubeDepthErr.error().message.find("SkyboxPass.environment") != std::string::npos);
+
+    const auto cubeLayersErr =
+        ar::render::requireColorCube(graph, "SkyboxPass", "environment", badLayersCube);
+    REQUIRE_FALSE(cubeLayersErr);
+    CHECK(cubeLayersErr.error().message.find("SkyboxPass.environment") != std::string::npos);
+
+    // Buffer contracts: short buffer, overflow, and zero-count with invalid handle must all fail.
+    const auto shortBufErr =
+        ar::render::requireBufferBytes(graph, "SkyboxPass", "frame", shortBuf, 128u);
+    REQUIRE_FALSE(shortBufErr);
+    CHECK(shortBufErr.error().message.find("SkyboxPass.frame") != std::string::npos);
+
+    const auto overflowErr = ar::render::requireBufferElements<std::uint64_t>(
+        graph,
+        "DeferredLightingPass",
+        "localLights",
+        okBuf,
+        (std::numeric_limits<std::uint64_t>::max)() / 2u);
+    REQUIRE_FALSE(overflowErr);
+    CHECK(overflowErr.error().category == ar::core::ErrorCategory::InvalidArguments);
+    CHECK(
+        overflowErr.error().message.find("DeferredLightingPass.localLights") != std::string::npos);
+
+    const auto zeroInvalidErr = ar::render::requireBufferElements<std::uint64_t>(
+        graph, "TestPass", "buf", ar::render::RgBuffer{}, 0u);
+    REQUIRE_FALSE(zeroInvalidErr);
+    CHECK(zeroInvalidErr.error().message.find("TestPass.buf") != std::string::npos);
+
+    // Non-finite and negative scalar parameters.
+    const auto nanErr = ar::render::requireNonNegativeFinite(
+        "SkyboxPass", "intensity", std::numeric_limits<float>::quiet_NaN());
+    REQUIRE_FALSE(nanErr);
+    CHECK(nanErr.error().message.find("SkyboxPass.intensity") != std::string::npos);
+
+    const auto negErr = ar::render::requireNonNegativeFinite("SkyboxPass", "intensity", -0.1F);
+    REQUIRE_FALSE(negErr);
+    CHECK(negErr.error().message.find("SkyboxPass.intensity") != std::string::npos);
+
+    const auto infErr = ar::render::requireFinite(
+        "SkyboxPass", "rotationRadians", std::numeric_limits<float>::infinity());
+    REQUIRE_FALSE(infErr);
+    CHECK(infErr.error().message.find("SkyboxPass.rotationRadians") != std::string::npos);
+
+    // Stale handle from prior graph generation is rejected.
+    arena.reset();
+    graph.reset(arena);
+    const auto staleErr =
+        ar::render::requireImage2D(graph, "SkyboxPass", "hdr", hdr, ar::rhi::Format::Rgba16Float);
+    REQUIRE_FALSE(staleErr);
+    CHECK(staleErr.error().message.find("SkyboxPass.hdr") != std::string::npos);
+}
 
 TEST_CASE("Mip postprocess requires preparation", "[render-mip-chain-input-validation]") {
     ar::core::FrameLinearArena arena;

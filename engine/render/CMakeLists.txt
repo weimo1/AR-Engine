@@ -31,6 +31,7 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/common/EffectPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/common/FullscreenPipeline.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/common/MipChainPass.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/common/PassInputContracts.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/common/SharedSamplers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/geometry/CpuCullReference.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/geometry/GpuCullPass.cpp"

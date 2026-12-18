@@ -1,6 +1,6 @@
 #include "passes/atmosphere/SkyboxPass.h"
 #include "passes/common/FullscreenPipeline.h"
-#include <cmath>
+#include "passes/common/PassInputContracts.h"
 #include "FrameGpu.h"
 #include "params/AtmosphereParams.h"
 namespace ar::render {
@@ -67,25 +67,30 @@ SkyboxPass::addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const {
                 core::ErrorStage::Validation,
                 "SkyboxPass requires successful prepare"});
     }
-    auto hdr = graph.textureDesc(inputs.hdr), depth = graph.textureDesc(inputs.depth),
-         environment = graph.textureDesc(inputs.environment);
-    auto frame = graph.bufferSize(inputs.frame);
-    if (!hdr || !depth || !environment || !frame || *frame < sizeof(gpu::FrameGpu) ||
-        hdr->type != rhi::ImageType::Image2D || depth->type != rhi::ImageType::Image2D ||
-        hdr->format != rhi::Format::Rgba16Float || depth->format != rhi::Format::D32Sfloat ||
-        hdr->width == 0 || hdr->height == 0 || hdr->width != depth->width ||
-        hdr->height != depth->height || hdr->arrayLayers != 1 || depth->arrayLayers != 1 ||
-        hdr->mipLevels != 1 || depth->mipLevels != 1 || hdr->samples != rhi::SampleCount::Count1 ||
-        depth->samples != rhi::SampleCount::Count1 ||
-        environment->type != rhi::ImageType::ImageCube || environment->arrayLayers != 6 ||
-        environment->samples != rhi::SampleCount::Count1 ||
-        rhi::isDepthFormat(environment->format) || !std::isfinite(inputs.intensity) ||
-        inputs.intensity < 0 || !std::isfinite(inputs.rotationRadians)) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "SkyboxPass invalid HDR/depth/cube/frame or sampling parameters"});
+    constexpr std::string_view kPass = "SkyboxPass";
+    const auto hdr = requireImage2D(graph, kPass, "hdr", inputs.hdr, rhi::Format::Rgba16Float);
+    if (!hdr) {
+        return std::unexpected(hdr.error());
+    }
+    const rhi::Extent2D extent{hdr->width, hdr->height};
+    if (const auto depth =
+            requireImage2D(graph, kPass, "depth", inputs.depth, rhi::Format::D32Sfloat, extent);
+        !depth) {
+        return std::unexpected(depth.error());
+    }
+    if (const auto env = requireColorCube(graph, kPass, "environment", inputs.environment); !env) {
+        return std::unexpected(env.error());
+    }
+    if (const auto frame =
+            requireBufferElements<gpu::FrameGpu>(graph, kPass, "frame", inputs.frame);
+        !frame) {
+        return std::unexpected(frame.error());
+    }
+    if (const auto ok = requireNonNegativeFinite(kPass, "intensity", inputs.intensity); !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireFinite(kPass, "rotationRadians", inputs.rotationRadians); !ok) {
+        return std::unexpected(ok.error());
     }
     struct Data {
         RgSampledTexture depth, environment;

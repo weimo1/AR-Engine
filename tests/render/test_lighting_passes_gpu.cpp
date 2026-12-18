@@ -335,6 +335,71 @@ TEST_CASE(
         } else {
             CHECK(captures == heapReference);
         }
+        // Prepared DeferredLightingPass rejects malformed inputs with field-level diagnostics
+        // and accepts multi-mip environment cubes.
+        {
+            arena.reset();
+            graph.reset(arena);
+            const rhi::Extent2D checkExt{16u, 16u};
+            auto makeTex = [&](const char* name, rhi::Format fmt, rhi::Extent2D ext) {
+                render::RgTextureDesc d{};
+                d.format = fmt;
+                d.width = ext.width;
+                d.height = ext.height;
+                return graph.createTexture(name, d);
+            };
+            render::DeferredLightingInputs valid{};
+            valid.frame = graph.createBuffer("Frame", {sizeof(gpu::FrameGpu)});
+            valid.light = graph.createBuffer("Light", {sizeof(gpu::LightGpu)});
+            valid.gbuffer.baseColor = makeTex("Base", rhi::Format::Rgba8Unorm, checkExt);
+            valid.gbuffer.normal = makeTex("Normal", rhi::Format::Rgba16Float, checkExt);
+            valid.gbuffer.material = makeTex("Mat", rhi::Format::Rg8Unorm, checkExt);
+            valid.gbuffer.emissiveAo = makeTex("Emissive", rhi::Format::Rgba16Float, checkExt);
+            valid.gbuffer.depth = makeTex("Depth", rhi::Format::D32Sfloat, checkExt);
+
+            auto badNormal = valid;
+            badNormal.gbuffer.normal = makeTex("BadNormal", rhi::Format::Rgba8Unorm, checkExt);
+            const auto badNormalRes = lighting.addToGraph(graph, badNormal, checkExt);
+            REQUIRE_FALSE(badNormalRes);
+            CHECK(badNormalRes.error().category == core::ErrorCategory::InvalidArguments);
+            CHECK(
+                badNormalRes.error().message.find("DeferredLightingPass.gbuffer.normal") !=
+                std::string::npos);
+
+            auto badLocalLights = valid;
+            badLocalLights.localLightCount = 2u;
+            badLocalLights.localLights =
+                graph.createBuffer("ShortLocalLights", {sizeof(gpu::LocalLightGpu) - 1u});
+            const auto badLocalRes = lighting.addToGraph(graph, badLocalLights, checkExt);
+            REQUIRE_FALSE(badLocalRes);
+            CHECK(badLocalRes.error().category == core::ErrorCategory::InvalidArguments);
+            CHECK(
+                badLocalRes.error().message.find("DeferredLightingPass.localLights") !=
+                std::string::npos);
+
+            render::RgTextureDesc mipCubeDesc{};
+            mipCubeDesc.type = rhi::ImageType::ImageCube;
+            mipCubeDesc.format = rhi::Format::Rgba16Float;
+            mipCubeDesc.width = 8u;
+            mipCubeDesc.height = 8u;
+            mipCubeDesc.mipLevels = 3u;
+            mipCubeDesc.arrayLayers = 6u;
+            auto envInputs = valid;
+            envInputs.environment = render::LightingEnvironmentInputs{
+                .irradiance = graph.createTexture("IrrMip", mipCubeDesc),
+                .specular = graph.createTexture("SpecMip", mipCubeDesc),
+                .brdf = makeTex("BrdfDepth", rhi::Format::D32Sfloat, {8u, 8u}),
+                .rotationRadians = 0.F};
+            const auto badBrdfRes = lighting.addToGraph(graph, envInputs, checkExt);
+            REQUIRE_FALSE(badBrdfRes);
+            CHECK(
+                badBrdfRes.error().message.find("DeferredLightingPass.environment.brdf") !=
+                std::string::npos);
+
+            envInputs.environment->brdf = makeTex("BrdfOk", rhi::Format::Rg16Float, {8u, 8u});
+            CHECK(lighting.addToGraph(graph, envInputs, checkExt).has_value());
+            graph.clear();
+        }
         lighting.release(dev.binding());
         shadow.release(dev.binding());
         cache.clear(dev.binding());
@@ -602,6 +667,55 @@ TEST_CASE(
             heapReference = captures;
         } else {
             CHECK(captures == heapReference);
+        }
+        // Prepared SkyboxPass rejects malformed inputs with field-level diagnostics and
+        // accepts multi-mip environment cubes.
+        {
+            arena.reset();
+            graph.reset(arena);
+            render::RgTextureDesc hdrDesc{};
+            hdrDesc.format = rhi::Format::Rgba16Float;
+            hdrDesc.width = 16u;
+            hdrDesc.height = 16u;
+            render::RgTextureDesc depthDesc = hdrDesc;
+            depthDesc.format = rhi::Format::D32Sfloat;
+            render::RgTextureDesc smallDepthDesc = depthDesc;
+            smallDepthDesc.width = 8u;
+            render::RgTextureDesc mipCubeDesc{};
+            mipCubeDesc.type = rhi::ImageType::ImageCube;
+            mipCubeDesc.format = rhi::Format::Rgba16Float;
+            mipCubeDesc.width = 8u;
+            mipCubeDesc.height = 8u;
+            mipCubeDesc.mipLevels = 3u;
+            mipCubeDesc.arrayLayers = 6u;
+
+            render::SkyboxInputs valid{};
+            valid.hdr = graph.createTexture("Hdr", hdrDesc);
+            valid.depth = graph.createTexture("Depth", depthDesc);
+            valid.environment = graph.createTexture("EnvMipCube", mipCubeDesc);
+            valid.frame = graph.createBuffer("Frame", {sizeof(gpu::FrameGpu)});
+
+            auto badDepth = valid;
+            badDepth.depth = graph.createTexture("SmallDepth", smallDepthDesc);
+            const auto badDepthRes = skybox.addToGraph(graph, badDepth);
+            REQUIRE_FALSE(badDepthRes);
+            CHECK(badDepthRes.error().category == core::ErrorCategory::InvalidArguments);
+            CHECK(badDepthRes.error().message.find("SkyboxPass.depth") != std::string::npos);
+
+            auto badFrame = valid;
+            badFrame.frame = graph.createBuffer("ShortFrame", {sizeof(gpu::FrameGpu) - 4u});
+            const auto badFrameRes = skybox.addToGraph(graph, badFrame);
+            REQUIRE_FALSE(badFrameRes);
+            CHECK(badFrameRes.error().message.find("SkyboxPass.frame") != std::string::npos);
+
+            auto badIntensity = valid;
+            badIntensity.intensity = -1.F;
+            const auto badIntRes = skybox.addToGraph(graph, badIntensity);
+            REQUIRE_FALSE(badIntRes);
+            CHECK(badIntRes.error().message.find("SkyboxPass.intensity") != std::string::npos);
+
+            CHECK(skybox.addToGraph(graph, valid).has_value());
+            graph.clear();
         }
         skybox.release(dev.binding());
         cache.clear(dev.binding());

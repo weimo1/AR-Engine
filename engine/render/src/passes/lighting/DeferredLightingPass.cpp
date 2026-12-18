@@ -5,24 +5,13 @@
 #include "render/graph/PassContext.h"
 #include "passes/common/EffectPass.h"
 #include "passes/common/FullscreenPipeline.h"
+#include "passes/common/PassInputContracts.h"
 #include <algorithm>
-#include <cmath>
+#include <string>
 #include "FrameGpu.h"
 #include "LightGpu.h"
 #include "params/LightingParams.h"
 namespace ar::render {
-namespace {
-
-bool isValidGBufferTexture(
-    const RenderGraph& graph, RgTexture tex, rhi::Extent2D extent, rhi::Format expectedFormat) {
-    const auto desc = graph.textureDesc(tex);
-    return desc && desc->width == extent.width && desc->height == extent.height &&
-           desc->type == rhi::ImageType::Image2D && desc->format == expectedFormat &&
-           desc->arrayLayers == 1u && desc->mipLevels == 1u &&
-           desc->samples == rhi::SampleCount::Count1;
-}
-
-} // namespace
 std::expected<void, core::Error> DeferredLightingPass::prepare(
     PassPrepareContext& ctx, std::optional<std::array<std::uint32_t, 2>> sharedSamplerSlots) {
     if (!sharedSamplerSlots.has_value() && ctx.sharedSamplers() != nullptr &&
@@ -115,10 +104,6 @@ void DeferredLightingPass::release(rhi::BindingSystem& binding) noexcept {
 }
 std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     RenderGraph& graph, const DeferredLightingInputs& inputs, rhi::Extent2D extent) const {
-    const auto invalid = [](const char* text) {
-        return std::unexpected(
-            core::Error{core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, text});
-    };
     if (!m_pipeline.valid()) {
         return std::unexpected(
             core::Error{
@@ -126,50 +111,128 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
                 core::ErrorStage::Validation,
                 "DeferredLightingPass requires successful prepare"});
     }
-    auto frame = graph.bufferSize(inputs.frame), light = graph.bufferSize(inputs.light);
-    if (!frame || *frame < sizeof(gpu::FrameGpu) || !light || *light < sizeof(gpu::LightGpu) ||
-        inputs.localLightCount > gpu::kMaxLocalLights || extent.width == 0 || extent.height == 0 ||
-        !std::isfinite(inputs.receiverDepthBias) || inputs.receiverDepthBias < 0 ||
-        !std::isfinite(inputs.pcfRadiusTexels) || inputs.pcfRadiusTexels < 0) {
-        return invalid("DeferredLightingPass invalid frame/light extent or PCF parameters");
+    constexpr std::string_view kPass = "DeferredLightingPass";
+    if (const auto ok = requireNonEmptyExtent(kPass, "extent", extent); !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto frame =
+            requireBufferElements<gpu::FrameGpu>(graph, kPass, "frame", inputs.frame);
+        !frame) {
+        return std::unexpected(frame.error());
+    }
+    if (const auto light =
+            requireBufferElements<gpu::LightGpu>(graph, kPass, "light", inputs.light);
+        !light) {
+        return std::unexpected(light.error());
+    }
+    if (inputs.localLightCount > gpu::kMaxLocalLights) {
+        return std::unexpected(makeContractError(
+            kPass,
+            "localLightCount",
+            "<= " + std::to_string(gpu::kMaxLocalLights),
+            std::to_string(inputs.localLightCount)));
     }
     if (inputs.localLightCount > 0u) {
-        const auto localSize = graph.bufferSize(inputs.localLights);
-        if (!localSize ||
-            *localSize < std::uint64_t{inputs.localLightCount} * sizeof(gpu::LocalLightGpu)) {
-            return invalid("DeferredLightingPass localLights buffer is missing or too small");
+        if (const auto localLights = requireBufferElements<gpu::LocalLightGpu>(
+                graph, kPass, "localLights", inputs.localLights, inputs.localLightCount);
+            !localLights) {
+            return std::unexpected(localLights.error());
         }
     }
-    if (!isValidGBufferTexture(graph, inputs.gbuffer.baseColor, extent, rhi::Format::Rgba8Unorm) ||
-        !isValidGBufferTexture(graph, inputs.gbuffer.normal, extent, rhi::Format::Rgba16Float) ||
-        !isValidGBufferTexture(graph, inputs.gbuffer.material, extent, rhi::Format::Rg8Unorm) ||
-        !isValidGBufferTexture(
-            graph, inputs.gbuffer.emissiveAo, extent, rhi::Format::Rgba16Float) ||
-        !isValidGBufferTexture(graph, inputs.gbuffer.depth, extent, rhi::Format::D32Sfloat)) {
-        return invalid("DeferredLightingPass GBuffer formats or extents differ");
+    if (const auto ok =
+            requireNonNegativeFinite(kPass, "receiverDepthBias", inputs.receiverDepthBias);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireNonNegativeFinite(kPass, "pcfRadiusTexels", inputs.pcfRadiusTexels);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireImage2D(
+            graph,
+            kPass,
+            "gbuffer.baseColor",
+            inputs.gbuffer.baseColor,
+            rhi::Format::Rgba8Unorm,
+            extent);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireImage2D(
+            graph,
+            kPass,
+            "gbuffer.normal",
+            inputs.gbuffer.normal,
+            rhi::Format::Rgba16Float,
+            extent);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireImage2D(
+            graph,
+            kPass,
+            "gbuffer.material",
+            inputs.gbuffer.material,
+            rhi::Format::Rg8Unorm,
+            extent);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireImage2D(
+            graph,
+            kPass,
+            "gbuffer.emissiveAo",
+            inputs.gbuffer.emissiveAo,
+            rhi::Format::Rgba16Float,
+            extent);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireImage2D(
+            graph, kPass, "gbuffer.depth", inputs.gbuffer.depth, rhi::Format::D32Sfloat, extent);
+        !ok) {
+        return std::unexpected(ok.error());
     }
     if (inputs.shadow) {
-        auto d = graph.textureDesc(*inputs.shadow);
-        if (!d || d->type != rhi::ImageType::Image2D || d->format != rhi::Format::D32Sfloat ||
-            d->arrayLayers != 1 || d->samples != rhi::SampleCount::Count1) {
-            return invalid("DeferredLightingPass invalid shadow texture");
+        if (const auto ok = requireImage2D(
+                graph,
+                kPass,
+                "shadow",
+                *inputs.shadow,
+                rhi::Format::D32Sfloat,
+                std::nullopt,
+                false);
+            !ok) {
+            return std::unexpected(ok.error());
         }
     }
     if (inputs.environment) {
-        if (!std::isfinite(inputs.environment->rotationRadians)) {
-            return invalid("DeferredLightingPass invalid environment rotation");
+        if (const auto ok = requireFinite(
+                kPass, "environment.rotationRadians", inputs.environment->rotationRadians);
+            !ok) {
+            return std::unexpected(ok.error());
         }
-        for (auto texture : {inputs.environment->irradiance, inputs.environment->specular}) {
-            auto d = graph.textureDesc(texture);
-            if (!d || d->type != rhi::ImageType::ImageCube || d->arrayLayers != 6 ||
-                d->samples != rhi::SampleCount::Count1 || rhi::isDepthFormat(d->format)) {
-                return invalid("DeferredLightingPass requires environment cubes");
-            }
+        if (const auto ok = requireColorCube(
+                graph, kPass, "environment.irradiance", inputs.environment->irradiance);
+            !ok) {
+            return std::unexpected(ok.error());
         }
-        auto lut = graph.textureDesc(inputs.environment->brdf);
-        if (!lut || lut->type != rhi::ImageType::Image2D || lut->arrayLayers != 1 ||
-            lut->samples != rhi::SampleCount::Count1 || rhi::isDepthFormat(lut->format)) {
-            return invalid("DeferredLightingPass invalid BRDF LUT");
+        if (const auto ok = requireColorCube(
+                graph, kPass, "environment.specular", inputs.environment->specular);
+            !ok) {
+            return std::unexpected(ok.error());
+        }
+        if (const auto ok = requireColor2D(
+                graph, kPass, "environment.brdf", inputs.environment->brdf, std::nullopt, false);
+            !ok) {
+            return std::unexpected(ok.error());
+        }
+    }
+    if (inputs.screenSpaceAo) {
+        if (const auto ok = requireColor2D(
+                graph, kPass, "screenSpaceAo", *inputs.screenSpaceAo, std::nullopt, false);
+            !ok) {
+            return std::unexpected(ok.error());
         }
     }
     RgTextureDesc desc{};
