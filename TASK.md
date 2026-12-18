@@ -101,7 +101,7 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 - [x] A3 几何绘制：新增私有 `passes/geometry/GeometryDrawPlan.{h,cpp}`（统一 `Direct`/`BatchedIndirect`/`IndirectCount` 决策、缓冲与范围校验、冻结绘制数组、声明与录制，保留过期/跨图 `counts` 拒绝不降级与具名间接常量），迁移 `GBufferPass`（-114 行）与 `ShadowPass`（-149 行，保留 Opaque/Mask VB/IB 去重与 Opaque 不读材质）并补纯 CPU 决策表测试；双配置零警告编译、5/5 受影响 CTest（含 Set/Heap GPU 与镂空阴影对照）与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
 - [x] A4 效果接口：新增私有 `passes/common/RasterViewport.h`（保留 `renderArea.offset` 的正/负高度视口工具并补非零偏移 CPU 单测），迁移 `GBufferPass`/`ShadowPass`/`TransparentForwardPass`/`OitPasses`；`GtaoPass`/`TransparentBindings`/`TransparentForwardPass`/`OitPasses`/`BloomPass`/`MipChainPass` 统一复用 `PassInputContracts` 与 `addCheckedRasterPass`；核实 `ComputeEffectPass` 零生产/测试消费者（按约定不强迁）；双配置零警告编译、6/6 受影响 CTest 与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
 - [x] A5 Scene、Assets 和 Runtime：`StaticScene` 提取私有前序子树遍历 `visitSubtreePreorder` 统一脏标与高度计算；`SceneCoordinator` 提取 `makePrepareBridge`/`resolveBridgeError` 统一跨层错误桥接与 `Save` 阶段映射；`RuntimeSession` 提取 `withSceneEdit`/`withSceneSession` 统一 13 个编辑门面权限入口；双配置零警告编译、4/4 受影响 CTest 与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
-- [ ] A6 Core、RHI 与帧执行。保护预约回滚、提交点和呈现恢复，覆盖失败交错与分槽复用。
+- [x] A6 Core、RHI 与帧执行：在 `RuntimeRenderer` 将原先手工配对 `disarm()` 的双局部帧恢复守卫收敛为单一具名阶段对象 `SwapchainFrameRecoveryGuard`（`PreAcquire → PostAcquire → Disarmed` 显式流转，绝不隐式提交/等待/呈现），保留独立 `WorldFrameGuard` 与既有 `FrameStagingRing::Reservation`；双配置零警告编译、5/5 受影响 CTest 与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
 - [ ] A7 Editor 和 Platform。按阶段组织 tickFrame，验证事件交付、Pending、选区、历史与逆序关闭。
 - [ ] A8 以新增效果、共享几何、异步编辑三条链路验收，清退过渡实现，同步模块文档，核对双配置门禁与统一 DSH。
 

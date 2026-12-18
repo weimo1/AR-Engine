@@ -833,20 +833,72 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     if (!slotInfo) {
         return std::unexpected(slotInfo.error());
     }
-    struct PreAcquireFrameGuard {
-        render::Renderer* renderer = nullptr;
-        bool armed = true;
+    // Single-owner phased recovery guard for pre-submit failures. Never implicitly submits,
+    // waits, or presents; transitions explicitly from PreAcquire -> PostAcquire -> Submitted.
+    class SwapchainFrameRecoveryGuard {
+    public:
+        enum class Phase : std::uint8_t { PreAcquire, PostAcquire, Disarmed };
 
-        void disarm() noexcept {
-            armed = false;
-        }
-        ~PreAcquireFrameGuard() {
-            if (armed && renderer != nullptr) {
-                renderer->cancelFrame();
+        SwapchainFrameRecoveryGuard(
+            rhi::Device& device,
+            rhi::Swapchain& swapchain,
+            render::Renderer& renderer,
+            render::FrameCapture& capture,
+            render::CaptureTicket& ticket,
+            bool& unrecoverable) noexcept
+            : m_device(device), m_swapchain(swapchain), m_renderer(renderer), m_capture(capture),
+              m_ticket(ticket), m_unrecoverable(unrecoverable) {}
+
+        void cancelBeforeResize() noexcept {
+            if (m_phase == Phase::PreAcquire) {
+                m_phase = Phase::Disarmed;
+                m_renderer.cancelFrame();
             }
         }
+
+        void transitionToPostAcquire(rhi::Extent2D acquiredExtent) noexcept {
+            m_acquiredExtent = acquiredExtent;
+            m_phase = Phase::PostAcquire;
+        }
+
+        void markSubmitted() noexcept {
+            m_phase = Phase::Disarmed;
+        }
+
+        ~SwapchainFrameRecoveryGuard() {
+            if (m_phase == Phase::Disarmed) {
+                return;
+            }
+            if (m_phase == Phase::PreAcquire) {
+                m_renderer.cancelFrame();
+                return;
+            }
+            if (m_ticket.valid()) {
+                m_capture.onAborted(m_device, m_ticket);
+            }
+            m_renderer.cancelFrame();
+            if (auto rec = m_swapchain.resize(m_acquiredExtent); !rec) {
+                m_unrecoverable = true;
+            }
+        }
+
+    private:
+        rhi::Device& m_device;
+        rhi::Swapchain& m_swapchain;
+        render::Renderer& m_renderer;
+        render::FrameCapture& m_capture;
+        render::CaptureTicket& m_ticket;
+        bool& m_unrecoverable;
+        rhi::Extent2D m_acquiredExtent{};
+        Phase m_phase = Phase::PreAcquire;
     };
-    PreAcquireFrameGuard preAcquireGuard{m_impl->renderer.get()};
+    SwapchainFrameRecoveryGuard frameGuard{
+        *m_impl->device,
+        *m_impl->swapchain,
+        *m_impl->renderer,
+        m_impl->frameCapture,
+        work.captureTicket,
+        m_impl->swapchainUnrecoverable};
 
     struct WorldFrameGuard {
         render::RenderWorld& world;
@@ -872,8 +924,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         return std::unexpected(acquired.error());
     }
     if (acquired->status == rhi::SwapchainStatus::OutOfDate) {
-        preAcquireGuard.disarm();
-        m_impl->renderer->cancelFrame();
+        frameGuard.cancelBeforeResize();
         if (auto rebuilt = m_impl->swapchain->resize({params.width, params.height}); !rebuilt) {
             m_impl->swapchainUnrecoverable = true;
             return std::unexpected(rebuilt.error());
@@ -885,47 +936,9 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     }
 
     // Stage 4: Post-acquire composition & submission.
-    // RAII guard aborts unsubmitted capture, cancels the active frame, and rebuilds the swapchain
+    // Guard now aborts unsubmitted capture, cancels the active frame, and rebuilds the swapchain
     // if any error occurs before endFrame() submits.
-    preAcquireGuard.disarm();
-    struct PostAcquireRecoveryGuard {
-        rhi::Device* device = nullptr;
-        rhi::Swapchain* swapchain = nullptr;
-        render::Renderer* renderer = nullptr;
-        render::FrameCapture* capture = nullptr;
-        render::CaptureTicket* ticket = nullptr;
-        bool* unrecoverable = nullptr;
-        rhi::Extent2D extent{};
-        bool armed = true;
-
-        void disarm() noexcept {
-            armed = false;
-        }
-        ~PostAcquireRecoveryGuard() {
-            if (!armed) {
-                return;
-            }
-            if (capture != nullptr && device != nullptr && ticket != nullptr && ticket->valid()) {
-                capture->onAborted(*device, *ticket);
-            }
-            if (renderer != nullptr) {
-                renderer->cancelFrame();
-            }
-            if (swapchain != nullptr) {
-                if (auto rec = swapchain->resize(extent); !rec && unrecoverable != nullptr) {
-                    *unrecoverable = true;
-                }
-            }
-        }
-    };
-    PostAcquireRecoveryGuard postAcquireGuard{
-        m_impl->device.get(),
-        m_impl->swapchain.get(),
-        m_impl->renderer.get(),
-        &m_impl->frameCapture,
-        &work.captureTicket,
-        &m_impl->swapchainUnrecoverable,
-        acquired->extent};
+    frameGuard.transitionToPostAcquire(acquired->extent);
 
 #ifdef AR_ENABLE_TEST_HOOKS
     if (gFailNextPresentAfterAcquire.exchange(false, std::memory_order_relaxed)) {
@@ -951,7 +964,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     // Submission succeeded: publish GPU ownership to RenderWorld and FrameCapture, then disarm the
     // pre-submit recovery guard so post-submit present issues never double-submit or drop GPU use.
     m_impl->world->onSubmitted(*submitted);
-    postAcquireGuard.disarm();
+    frameGuard.markSubmitted();
     m_impl->frameCapture.onSubmitted(work.captureTicket, *submitted);
 
     // Stage 5: Present to swapchain & collect frame telemetry / capture output.
