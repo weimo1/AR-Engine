@@ -1,76 +1,91 @@
 #include "passes/transparency/TransparentBindings.h"
 #include "InstanceGpu.h"
 
-#include <cmath>
-#include <limits>
 #include <string>
 
 #include "FrameGpu.h"
 #include "LightGpu.h"
 #include "MaterialGpu.h"
+#include "passes/common/PassInputContracts.h"
 #include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {
-namespace {
-
-[[nodiscard]] std::optional<std::uint64_t>
-checkedByteSize(std::uint64_t count, std::uint64_t stride) noexcept {
-    if (stride != 0u && count > (std::numeric_limits<std::uint64_t>::max)() / stride) {
-        return std::nullopt;
-    }
-    return count * stride;
-}
-
-[[nodiscard]] bool hasBytesChecked(
-    const RenderGraph& graph, RgBuffer buffer, std::uint64_t count, std::uint64_t stride) {
-    const auto required = checkedByteSize(count, stride);
-    if (!required) {
-        return false;
-    }
-    const auto size = graph.bufferSize(buffer);
-    return size.has_value() && *size >= *required;
-}
-
-} // namespace
 
 std::expected<void, core::Error> validateTransparent(
     const RenderGraph& graph,
     const TransparentSource& source,
     std::size_t pipelineVariantCount,
     std::string_view passName) {
-    const auto invalid = [&](std::string_view detail) {
-        std::string message;
-        message.reserve(passName.size() + 1u + detail.size());
-        message.append(passName);
-        message.push_back(' ');
-        message.append(detail);
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                std::move(message)});
-    };
-
     const auto& geom = source.geometry;
-    if (geom.instanceCount == 0u || geom.vertexCount == 0u || geom.indexCount == 0u ||
-        geom.materialCount == 0u ||
-        !hasBytesChecked(graph, geom.vertices, geom.vertexCount, sizeof(PackedStaticVertex)) ||
-        !hasBytesChecked(graph, geom.indices, geom.indexCount, sizeof(std::uint32_t)) ||
-        !hasBytesChecked(graph, geom.instances, geom.instanceCount, sizeof(gpu::InstanceGpu)) ||
-        !hasBytesChecked(graph, geom.materials, geom.materialCount, sizeof(gpu::MaterialGpu)) ||
-        !hasBytesChecked(graph, geom.frame, 1u, sizeof(gpu::FrameGpu)) ||
-        !geom.materialTextures.valid() ||
-        !hasBytesChecked(graph, source.light, 1u, sizeof(gpu::LightGpu)) ||
-        source.localLightCount > gpu::kMaxLocalLights || !std::isfinite(source.receiverDepthBias) ||
-        source.receiverDepthBias < 0.F || !std::isfinite(source.pcfRadiusTexels) ||
-        source.pcfRadiusTexels < 0.F) {
-        return invalid("geometry, frame, or light parameters are invalid");
+    if (geom.instanceCount == 0u) {
+        return std::unexpected(makeContractError(passName, "geometry.instanceCount", "> 0", "0"));
     }
-
-    if (source.localLightCount > 0u &&
-        !hasBytesChecked(
-            graph, source.localLights, source.localLightCount, sizeof(gpu::LocalLightGpu))) {
-        return invalid("localLights buffer is missing or too small");
+    if (geom.vertexCount == 0u) {
+        return std::unexpected(makeContractError(passName, "geometry.vertexCount", "> 0", "0"));
+    }
+    if (geom.indexCount == 0u) {
+        return std::unexpected(makeContractError(passName, "geometry.indexCount", "> 0", "0"));
+    }
+    if (geom.materialCount == 0u) {
+        return std::unexpected(makeContractError(passName, "geometry.materialCount", "> 0", "0"));
+    }
+    if (const auto ok = requireBufferElements<PackedStaticVertex>(
+            graph, passName, "geometry.vertices", geom.vertices, geom.vertexCount);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireBufferElements<std::uint32_t>(
+            graph, passName, "geometry.indices", geom.indices, geom.indexCount);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireBufferElements<gpu::InstanceGpu>(
+            graph, passName, "geometry.instances", geom.instances, geom.instanceCount);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = requireBufferElements<gpu::MaterialGpu>(
+            graph, passName, "geometry.materials", geom.materials, geom.materialCount);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok =
+            requireBufferElements<gpu::FrameGpu>(graph, passName, "geometry.frame", geom.frame);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (!geom.materialTextures.valid()) {
+        return std::unexpected(makeContractError(
+            passName, "geometry.materialTextures", "valid bindless group", "invalid handle"));
+    }
+    if (const auto ok =
+            requireBufferElements<gpu::LightGpu>(graph, passName, "light", source.light);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (source.localLightCount > gpu::kMaxLocalLights) {
+        return std::unexpected(makeContractError(
+            passName,
+            "localLightCount",
+            "<= " + std::to_string(gpu::kMaxLocalLights),
+            std::to_string(source.localLightCount)));
+    }
+    if (const auto ok =
+            requireNonNegativeFinite(passName, "receiverDepthBias", source.receiverDepthBias);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok =
+            requireNonNegativeFinite(passName, "pcfRadiusTexels", source.pcfRadiusTexels);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (source.localLightCount > 0u) {
+        if (const auto ok = requireBufferElements<gpu::LocalLightGpu>(
+                graph, passName, "localLights", source.localLights, source.localLightCount);
+            !ok) {
+            return std::unexpected(ok.error());
+        }
     }
 
     for (const auto& draw : source.draws) {
@@ -79,33 +94,45 @@ std::expected<void, core::Error> validateTransparent(
             draw.command.indexCount > geom.indexCount - draw.command.firstIndex ||
             draw.command.firstInstance > geom.instanceCount ||
             draw.command.instanceCount > geom.instanceCount - draw.command.firstInstance) {
-            return invalid("draw range or pipeline kind is invalid");
+            return std::unexpected(makeContractError(
+                passName, "draws", "valid pipeline kind and draw range", "out of range"));
         }
     }
 
     if (source.shadow) {
-        const auto d = graph.textureDesc(*source.shadow);
-        if (!d || d->type != rhi::ImageType::Image2D || d->format != rhi::Format::D32Sfloat ||
-            d->arrayLayers != 1u || d->samples != rhi::SampleCount::Count1) {
-            return invalid("invalid shadow texture");
+        if (const auto ok = requireImage2D(
+                graph,
+                passName,
+                "shadow",
+                *source.shadow,
+                rhi::Format::D32Sfloat,
+                std::nullopt,
+                false);
+            !ok) {
+            return std::unexpected(ok.error());
         }
     }
 
     if (source.environment) {
-        if (!std::isfinite(source.environment->rotationRadians)) {
-            return invalid("invalid environment rotation");
+        if (const auto ok = requireFinite(
+                passName, "environment.rotationRadians", source.environment->rotationRadians);
+            !ok) {
+            return std::unexpected(ok.error());
         }
-        for (auto texture : {source.environment->irradiance, source.environment->specular}) {
-            const auto d = graph.textureDesc(texture);
-            if (!d || d->type != rhi::ImageType::ImageCube || d->arrayLayers != 6u ||
-                d->samples != rhi::SampleCount::Count1 || rhi::isDepthFormat(d->format)) {
-                return invalid("requires environment cubes");
-            }
+        if (const auto ok = requireColorCube(
+                graph, passName, "environment.irradiance", source.environment->irradiance);
+            !ok) {
+            return std::unexpected(ok.error());
         }
-        const auto lut = graph.textureDesc(source.environment->brdf);
-        if (!lut || lut->type != rhi::ImageType::Image2D || lut->arrayLayers != 1u ||
-            lut->samples != rhi::SampleCount::Count1 || rhi::isDepthFormat(lut->format)) {
-            return invalid("invalid BRDF LUT");
+        if (const auto ok = requireColorCube(
+                graph, passName, "environment.specular", source.environment->specular);
+            !ok) {
+            return std::unexpected(ok.error());
+        }
+        if (const auto ok = requireColor2D(
+                graph, passName, "environment.brdf", source.environment->brdf, std::nullopt, false);
+            !ok) {
+            return std::unexpected(ok.error());
         }
     }
 

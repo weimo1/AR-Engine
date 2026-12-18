@@ -1,4 +1,5 @@
 #include "passes/postprocess/BloomPass.h"
+#include "passes/common/CheckedGraphPass.h"
 #include "passes/common/FullscreenPipeline.h"
 
 #include <algorithm>
@@ -174,7 +175,8 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
         const std::string_view passName(
             label.data(), static_cast<std::size_t>(res.ptr - label.data()));
 
-        static_cast<void>(graph.addRasterPass<DownData>(
+        const auto passResult = addCheckedRasterPass<DownData>(
+            graph,
             RgName{passName},
             [&](RasterPassBuilder& b, DownData& d) {
                 b.setDebugColor({0.95F, 0.72F, 0.25F, 1.0F});
@@ -202,7 +204,10 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
                 ctx.bindPipeline(downPso);
                 ctx.pushConstants(push);
                 ctx.draw(3u);
-            }));
+            });
+        if (!passResult) {
+            return std::unexpected(passResult.error());
+        }
     }
 
     // 2. Progressive 3x3 tent upsample with additive blending back down to mip 0.
@@ -221,7 +226,8 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
         const std::string_view passName(
             label.data(), static_cast<std::size_t>(res.ptr - label.data()));
 
-        static_cast<void>(graph.addRasterPass<UpData>(
+        const auto passResult = addCheckedRasterPass<UpData>(
+            graph,
             RgName{passName},
             [&](RasterPassBuilder& b, UpData& d) {
                 b.setDebugColor({0.95F, 0.85F, 0.38F, 1.0F});
@@ -248,7 +254,10 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
                 ctx.bindPipeline(upPso);
                 ctx.pushConstants(push);
                 ctx.draw(3u);
-            }));
+            });
+        if (!passResult) {
+            return std::unexpected(passResult.error());
+        }
     }
 
     if (graph.hasSetupError()) {

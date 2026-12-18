@@ -9,6 +9,7 @@
 #include "passes/atmosphere/SkyboxPass.h"
 #include "passes/common/MipChainPass.h"
 #include "passes/common/PassInputContracts.h"
+#include "passes/common/RasterViewport.h"
 #include "passes/geometry/CpuCullReference.h"
 #include "passes/geometry/GBufferPass.h"
 #include "passes/geometry/GeometryDrawPlan.h"
@@ -417,6 +418,28 @@ TEST_CASE("Mip postprocess requires preparation", "[render-mip-chain-input-valid
     auto result = pass.addToGraph(graph, {});
     REQUIRE_FALSE(result);
     CHECK(result.error().category == ar::core::ErrorCategory::InvalidState);
+}
+
+TEST_CASE(
+    "RasterViewport preserves renderArea offsets for both flipped-Y and positive-Y conventions",
+    "[render-gbuffer-input-validation]") {
+    const ar::rhi::Rect2D area{{16, 24}, {640u, 360u}};
+
+    const auto flipped = ar::render::makeFlippedYViewport(area);
+    CHECK(flipped.x == 16.F);
+    CHECK(flipped.y == 384.F);
+    CHECK(flipped.width == 640.F);
+    CHECK(flipped.height == -360.F);
+    CHECK(flipped.minDepth == 0.F);
+    CHECK(flipped.maxDepth == 1.F);
+
+    const auto positive = ar::render::makePositiveYViewport(area);
+    CHECK(positive.x == 16.F);
+    CHECK(positive.y == 24.F);
+    CHECK(positive.width == 640.F);
+    CHECK(positive.height == 360.F);
+    CHECK(positive.minDepth == 0.F);
+    CHECK(positive.maxDepth == 1.F);
 }
 
 TEST_CASE(

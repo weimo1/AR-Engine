@@ -5,6 +5,9 @@
 #include <cmath>
 #include <optional>
 
+#include "passes/common/CheckedGraphPass.h"
+#include "passes/common/PassInputContracts.h"
+#include "passes/common/RasterViewport.h"
 #include "passes/transparency/TransparentBindings.h"
 #include "render/scene/StaticSceneDrawData.h"
 
@@ -154,10 +157,6 @@ void TransparentForwardPass::release(rhi::BindingSystem& binding) noexcept {
 
 std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
     RenderGraph& graph, const TransparentForwardInputs& inputs) const {
-    const auto invalid = [](const char* text) {
-        return std::unexpected(
-            core::Error{core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, text});
-    };
     if (!m_pipelines[0].valid() || !m_pipelines[1].valid() || !m_pipelines[2].valid() ||
         m_samplerSlots[0] == 0u || m_samplerSlots[1] == 0u || m_samplerSlots[2] == 0u) {
         return std::unexpected(
@@ -167,15 +166,16 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
                 "TransparentForwardPass requires successful prepare"});
     }
 
-    const auto hdr = graph.textureDesc(inputs.hdr);
-    const auto depth = graph.textureDesc(inputs.depth);
-    if (!hdr || !depth || hdr->type != rhi::ImageType::Image2D ||
-        depth->type != rhi::ImageType::Image2D || hdr->format != rhi::Format::Rgba16Float ||
-        depth->format != rhi::Format::D32Sfloat || hdr->width == 0u || hdr->height == 0u ||
-        hdr->width != depth->width || hdr->height != depth->height || hdr->arrayLayers != 1u ||
-        depth->arrayLayers != 1u || hdr->mipLevels != 1u || depth->mipLevels != 1u ||
-        hdr->samples != rhi::SampleCount::Count1 || depth->samples != rhi::SampleCount::Count1) {
-        return invalid("TransparentForwardPass invalid HDR or depth attachment");
+    constexpr std::string_view kPass = "TransparentForwardPass";
+    const auto hdr = requireImage2D(graph, kPass, "hdr", inputs.hdr, rhi::Format::Rgba16Float);
+    if (!hdr) {
+        return std::unexpected(hdr.error());
+    }
+    const rhi::Extent2D extent{hdr->width, hdr->height};
+    if (const auto depth =
+            requireImage2D(graph, kPass, "depth", inputs.depth, rhi::Format::D32Sfloat, extent);
+        !depth) {
+        return std::unexpected(depth.error());
     }
 
     // Zero visible transparent draws: skip adding the pass completely.
@@ -212,7 +212,8 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
     RgTexture output{};
     const auto pipelines = m_pipelines;
     const TransparentSamplers samplers{m_samplerSlots[0], m_samplerSlots[1], m_samplerSlots[2]};
-    const std::uint16_t passId = graph.addRasterPass<PassData>(
+    const auto passResult = addCheckedRasterPass<PassData>(
+        graph,
         "TransparentForward",
         [&](RasterPassBuilder& b, PassData& d) {
             d.bindings = declareTransparent(b, source);
@@ -224,15 +225,7 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
         [pipelines, samplers](RasterContext& ctx, const PassData& d) {
             const auto push = resolveTransparent(ctx, d.bindings, samplers);
 
-            const auto area = ctx.renderArea();
-            ctx.setViewport(
-                rhi::Viewport{
-                    static_cast<float>(area.offset.x),
-                    static_cast<float>(area.offset.y) + static_cast<float>(area.extent.height),
-                    static_cast<float>(area.extent.width),
-                    -static_cast<float>(area.extent.height),
-                    0.F,
-                    1.F});
+            setFlippedYViewport(ctx);
             ctx.bindVertexBuffer(0u, d.bindings.vertices);
             ctx.bindIndexBuffer(d.bindings.indices);
 
@@ -251,15 +244,8 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
                     draw.command.firstInstance);
             }
         });
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
-    }
-    if (passId == kInvalidRgResourceId) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "TransparentForwardPass failed to register raster pass in RenderGraph"});
+    if (!passResult) {
+        return std::unexpected(passResult.error());
     }
     return output;
 }

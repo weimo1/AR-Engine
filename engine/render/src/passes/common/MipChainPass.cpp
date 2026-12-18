@@ -1,4 +1,5 @@
 #include "passes/common/MipChainPass.h"
+#include "passes/common/CheckedGraphPass.h"
 #include "passes/common/FullscreenPipeline.h"
 #include <algorithm>
 #include <array>
@@ -63,7 +64,8 @@ MipChainPass::addToGraph(RenderGraph& graph, RgTexture source, MipChainConfig co
         const auto digits = std::to_chars(label.data() + 9, label.data() + label.size(), mip);
         const std::string_view name{
             label.data(), static_cast<std::size_t>(digits.ptr - label.data())};
-        graph.addRasterPass<Data>(
+        const auto passResult = addCheckedRasterPass<Data>(
+            graph,
             name,
             [&](RasterPassBuilder& builder, Data& data) {
                 data.source = builder.readTexture(
@@ -85,6 +87,9 @@ MipChainPass::addToGraph(RenderGraph& graph, RgTexture source, MipChainConfig co
                 context.pushConstants(push);
                 context.draw(3);
             });
+        if (!passResult) {
+            return std::unexpected(passResult.error());
+        }
     }
     return MipChainOutputs{texture, count};
 }

@@ -7,6 +7,7 @@
 #include "params/GeometryParams.h"
 #include "passes/common/CheckedGraphPass.h"
 #include "passes/common/PassInputContracts.h"
+#include "passes/common/RasterViewport.h"
 #include "passes/geometry/GeometryDrawPlan.h"
 #include "render/scene/StaticSceneDrawData.h"
 
@@ -170,15 +171,7 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
             push.samplerSlot = samplerSlot;
             // FrameGpu uses the existing unflipped GBuffer projection. Preserve the project's
             // negative-height viewport convention at this raster boundary.
-            const auto area = ctx.renderArea();
-            ctx.setViewport(
-                rhi::Viewport{
-                    static_cast<float>(area.offset.x),
-                    static_cast<float>(area.offset.y) + static_cast<float>(area.extent.height),
-                    static_cast<float>(area.extent.width),
-                    -static_cast<float>(area.extent.height),
-                    0.F,
-                    1.F});
+            setFlippedYViewport(ctx);
             ctx.bindPipeline(pipeline);
             ctx.bindVertexBuffer(0u, data.vertices);
             ctx.bindIndexBuffer(data.indices);

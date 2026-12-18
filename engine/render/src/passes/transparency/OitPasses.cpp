@@ -7,6 +7,9 @@
 #include <tuple>
 
 #include "params/TransparencyParams.h"
+#include "passes/common/CheckedGraphPass.h"
+#include "passes/common/PassInputContracts.h"
+#include "passes/common/RasterViewport.h"
 #include "passes/transparency/TransparentBindings.h"
 #include "render/scene/StaticSceneDrawData.h"
 
@@ -208,10 +211,6 @@ void OitAccumulationPass::release(rhi::BindingSystem& binding) noexcept {
 
 std::expected<OitAccumOutputs, core::Error>
 OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs) const {
-    const auto invalid = [](const char* text) {
-        return std::unexpected(
-            core::Error{core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, text});
-    };
     if (!m_pipelines[0].valid() || !m_pipelines[1].valid() || !m_pipelines[2].valid() ||
         m_samplerSlots[0] == 0u || m_samplerSlots[1] == 0u || m_samplerSlots[2] == 0u) {
         return std::unexpected(
@@ -221,12 +220,10 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
                 "OitAccumulationPass requires successful prepare"});
     }
 
-    const auto depth = graph.textureDesc(inputs.depth);
-    if (!depth || depth->type != rhi::ImageType::Image2D ||
-        depth->format != rhi::Format::D32Sfloat || depth->width == 0u || depth->height == 0u ||
-        depth->arrayLayers != 1u || depth->mipLevels != 1u ||
-        depth->samples != rhi::SampleCount::Count1) {
-        return invalid("OitAccumulationPass invalid depth attachment");
+    const auto depth =
+        requireImage2D(graph, "OitAccumulationPass", "depth", inputs.depth, rhi::Format::D32Sfloat);
+    if (!depth) {
+        return std::unexpected(depth.error());
     }
 
     // Zero visible transparent draws: skip creating transient OIT textures and skip the pass.
@@ -274,7 +271,8 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
     OitAccumOutputs outputs{};
     const auto pipelines = m_pipelines;
     const TransparentSamplers samplers{m_samplerSlots[0], m_samplerSlots[1], m_samplerSlots[2]};
-    const std::uint16_t passId = graph.addRasterPass<PassData>(
+    const auto passResult = addCheckedRasterPass<PassData>(
+        graph,
         "OitAccumulation",
         [&](RasterPassBuilder& b, PassData& d) {
             d.bindings = declareTransparent(b, source);
@@ -297,15 +295,7 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
         [pipelines, samplers](RasterContext& ctx, const PassData& d) {
             const auto push = resolveTransparent(ctx, d.bindings, samplers);
 
-            const auto area = ctx.renderArea();
-            ctx.setViewport(
-                rhi::Viewport{
-                    static_cast<float>(area.offset.x),
-                    static_cast<float>(area.offset.y) + static_cast<float>(area.extent.height),
-                    static_cast<float>(area.extent.width),
-                    -static_cast<float>(area.extent.height),
-                    0.F,
-                    1.F});
+            setFlippedYViewport(ctx);
             ctx.bindVertexBuffer(0u, d.bindings.vertices);
             ctx.bindIndexBuffer(d.bindings.indices);
 
@@ -324,15 +314,8 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
                     draw.command.firstInstance);
             }
         });
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
-    }
-    if (passId == kInvalidRgResourceId) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "OitAccumulationPass failed to register raster pass in RenderGraph"});
+    if (!passResult) {
+        return std::unexpected(passResult.error());
     }
     return outputs;
 }
@@ -377,27 +360,21 @@ std::expected<RgTexture, core::Error> OitCompositePass::addToGraph(
     RgTexture accum,
     RgTexture revealage,
     const SharedSamplerSlots& frameSamplers) const {
-    const auto invalid = [](const char* text) {
-        return std::unexpected(
-            core::Error{core::ErrorCategory::InvalidArguments, core::ErrorStage::Validation, text});
-    };
-    const auto hdrDesc = graph.textureDesc(hdr);
-    const auto accumDesc = graph.textureDesc(accum);
-    const auto revealDesc = graph.textureDesc(revealage);
-    if (!hdrDesc || !accumDesc || !revealDesc || hdrDesc->type != rhi::ImageType::Image2D ||
-        accumDesc->type != rhi::ImageType::Image2D || revealDesc->type != rhi::ImageType::Image2D ||
-        hdrDesc->format != rhi::Format::Rgba16Float ||
-        accumDesc->format != rhi::Format::Rgba16Float ||
-        revealDesc->format != rhi::Format::R16Float || hdrDesc->width == 0u ||
-        hdrDesc->height == 0u || hdrDesc->width != accumDesc->width ||
-        hdrDesc->height != accumDesc->height || hdrDesc->width != revealDesc->width ||
-        hdrDesc->height != revealDesc->height || hdrDesc->arrayLayers != 1u ||
-        accumDesc->arrayLayers != 1u || revealDesc->arrayLayers != 1u || hdrDesc->mipLevels != 1u ||
-        accumDesc->mipLevels != 1u || revealDesc->mipLevels != 1u ||
-        hdrDesc->samples != rhi::SampleCount::Count1 ||
-        accumDesc->samples != rhi::SampleCount::Count1 ||
-        revealDesc->samples != rhi::SampleCount::Count1) {
-        return invalid("OitCompositePass invalid HDR, accum, or revealage texture");
+    constexpr std::string_view kPass = "OitCompositePass";
+    const auto hdrDesc = requireImage2D(graph, kPass, "hdr", hdr, rhi::Format::Rgba16Float);
+    if (!hdrDesc) {
+        return std::unexpected(hdrDesc.error());
+    }
+    const rhi::Extent2D extent{hdrDesc->width, hdrDesc->height};
+    if (const auto ok =
+            requireImage2D(graph, kPass, "accum", accum, rhi::Format::Rgba16Float, extent);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok =
+            requireImage2D(graph, kPass, "revealage", revealage, rhi::Format::R16Float, extent);
+        !ok) {
+        return std::unexpected(ok.error());
     }
 
     struct PassData {

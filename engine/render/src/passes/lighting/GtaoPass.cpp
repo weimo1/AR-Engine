@@ -10,7 +10,9 @@
 
 #include "FrameGpu.h"
 #include "params/LightingParams.h"
+#include "passes/common/CheckedGraphPass.h"
 #include "passes/common/FullscreenPipeline.h"
+#include "passes/common/PassInputContracts.h"
 
 namespace ar::render {
 
@@ -71,23 +73,22 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
                 "GtaoPass received invalid PostProcessSettings"});
     }
 
-    const auto depthDesc = graph.textureDesc(bb.gbuffer.depth);
-    const auto normalDesc = graph.textureDesc(bb.gbuffer.normal);
-    const auto frameSize = graph.bufferSize(bb.frameCameraUbo);
-    const auto validAttachment = [](const auto& desc, rhi::Format format) {
-        return desc && desc->type == rhi::ImageType::Image2D && desc->format == format &&
-               desc->width != 0u && desc->height != 0u && desc->mipLevels == 1u &&
-               desc->arrayLayers == 1u && desc->samples == rhi::SampleCount::Count1;
-    };
-    if (!frameSize || *frameSize < sizeof(gpu::FrameGpu) ||
-        !validAttachment(depthDesc, rhi::Format::D32Sfloat) ||
-        !validAttachment(normalDesc, rhi::Format::Rgba16Float) ||
-        depthDesc->width != normalDesc->width || depthDesc->height != normalDesc->height) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "GtaoPass requires valid matching GBuffer depth, normal, and frameCameraUbo"});
+    constexpr std::string_view kPass = "GtaoPass";
+    const auto depthDesc =
+        requireImage2D(graph, kPass, "depth", bb.gbuffer.depth, rhi::Format::D32Sfloat);
+    if (!depthDesc) {
+        return std::unexpected(depthDesc.error());
+    }
+    const rhi::Extent2D extent{depthDesc->width, depthDesc->height};
+    if (const auto ok = requireImage2D(
+            graph, kPass, "normal", bb.gbuffer.normal, rhi::Format::Rgba16Float, extent);
+        !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok =
+            requireBufferElements<gpu::FrameGpu>(graph, kPass, "frameCameraUbo", bb.frameCameraUbo);
+        !ok) {
+        return std::unexpected(ok.error());
     }
 
     RgTextureDesc aoDesc{};
@@ -111,7 +112,8 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
 
     RgTexture rawOut{};
     const rhi::PipelineHandle mainPso = m_mainPipeline;
-    const std::uint16_t mainPassId = graph.addRasterPass<GtaoMainData>(
+    const auto mainPass = addCheckedRasterPass<GtaoMainData>(
+        graph,
         "GtaoMain",
         [&](RasterPassBuilder& b, GtaoMainData& d) {
             b.setDebugColor({0.35F, 0.75F, 0.55F, 1.0F});
@@ -134,15 +136,8 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
             ctx.pushConstants(push);
             ctx.draw(3u);
         });
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
-    }
-    if (mainPassId == kInvalidRgResourceId) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "GtaoPass failed to register GtaoMain raster pass"});
+    if (!mainPass) {
+        return std::unexpected(mainPass.error());
     }
 
     struct GtaoBlurData {
@@ -152,7 +147,8 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
 
     RgTexture filteredOut{};
     const rhi::PipelineHandle blurPso = m_blurPipeline;
-    const std::uint16_t blurPassId = graph.addRasterPass<GtaoBlurData>(
+    const auto blurPass = addCheckedRasterPass<GtaoBlurData>(
+        graph,
         "GtaoBlur",
         [&](RasterPassBuilder& b, GtaoBlurData& d) {
             b.setDebugColor({0.45F, 0.85F, 0.65F, 1.0F});
@@ -172,15 +168,8 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
             ctx.pushConstants(push);
             ctx.draw(3u);
         });
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
-    }
-    if (blurPassId == kInvalidRgResourceId) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "GtaoPass failed to register GtaoBlur raster pass"});
+    if (!blurPass) {
+        return std::unexpected(blurPass.error());
     }
 
     bb.post.screenSpaceAo = filteredOut;

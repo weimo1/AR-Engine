@@ -9,6 +9,7 @@
 #include "MaterialGpu.h"
 #include "params/LightingParams.h"
 #include "passes/common/CheckedGraphPass.h"
+#include "passes/common/RasterViewport.h"
 #include "passes/geometry/GeometryDrawPlan.h"
 #include "render/scene/StaticSceneDrawData.h"
 
@@ -208,14 +209,7 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
             RasterContext& context, const Data& data) {
             // Standard-Z light projection uses a positive viewport, matching the consumer's
             // lightNdc.xy * 0.5 + 0.5. Main-view negative-height viewport is independent.
-            const auto area = context.renderArea();
-            context.setViewport(
-                {static_cast<float>(area.offset.x),
-                 static_cast<float>(area.offset.y),
-                 static_cast<float>(area.extent.width),
-                 static_cast<float>(area.extent.height),
-                 0.F,
-                 1.F});
+            setPositiveYViewport(context);
 
             // 1. Pure depth-only pipeline for opaque shadow casters (no FS, zero alpha sampling).
             if (hasOpaqueDraws) {
