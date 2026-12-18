@@ -6,7 +6,7 @@
 
 E1b、分层架构重构 P0/P1、T119–T122 与全引擎架构重构 **T123–T128（含联合复核补修）** 均已完成并通过最终 DSH 统一独立评审 **PASS**（双配置 clean-first 14/14 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项，input_hash `bccd3a5746272818a70885c802b09484b34704cf0128a4c536a5c2a1edd646b1`）。T105 已核验，T106 人工验收保留原状态。
 
-当前优先进行 [A1–A8 全引擎封装与接口重构](docs/架构重塑/分层改进/13-全引擎封装与接口设计.md)，从 **A1 Skybox 与共享输入契约** 开始。T129、T130 与 CI 重构已完成，A8 后恢复 T131–T138。T106 单独等待人工验收。
+当前已完成 [A1–A8 全引擎封装与接口重构](docs/架构重塑/分层改进/13-全引擎封装与接口设计.md)（范围 `7d268df..e9b1e64`，双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项、零警告零错误，input_hash `d457cf1629570db21dbe2eaa4f870f59c1d1c7a170dac41456f3430f8dc71a35`）。接下来恢复渲染算法开发路线，从 **T131 GTAO 综合画质与性能验收** 开始。T106 单独等待人工验收。
 
 ## 任务队列
 
@@ -103,7 +103,7 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 - [x] A5 Scene、Assets 和 Runtime：`StaticScene` 提取私有前序子树遍历 `visitSubtreePreorder` 统一脏标与高度计算；`SceneCoordinator` 提取 `makePrepareBridge`/`resolveBridgeError` 统一跨层错误桥接与 `Save` 阶段映射；`RuntimeSession` 提取 `withSceneEdit`/`withSceneSession` 统一 13 个编辑门面权限入口；双配置零警告编译、4/4 受影响 CTest 与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
 - [x] A6 Core、RHI 与帧执行：在 `RuntimeRenderer` 将原先手工配对 `disarm()` 的双局部帧恢复守卫收敛为单一具名阶段对象 `SwapchainFrameRecoveryGuard`（`PreAcquire → PostAcquire → Disarmed` 显式流转，绝不隐式提交/等待/呈现），保留独立 `WorldFrameGuard` 与既有 `FrameStagingRing::Reservation`；双配置零警告编译、5/5 受影响 CTest 与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
 - [x] A7 Editor 和 Platform：按 `EditorApp::tickFrame` 既有阶段提取具名私有操作 `stepInteractiveStage`、`updateInteractiveCamera`、`presentFrameStep`，保持显式帧顺序、唯一命令写入口、Escape 退出守卫、脏场景切场景保护与逆序关闭，不引入无消费者事件系统；双配置零警告编译、4/4 受影响 CTest 与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
-- [ ] A8 以新增效果、共享几何、异步编辑三条链路验收，清退过渡实现，同步模块文档，核对双配置门禁与统一 DSH。
+- [x] A8 全引擎清理与统一验收（`16db764`、`6a42d62`、`d324f07`、`e9b1e64`）：清退零消费者 `ComputeEffectPass` 并同步 `render`/`runtime` 模块文档；收口 `StaticScene` 预留遍历缓冲/`addNode` 异常安全/自动 ID 溢出保护与统一 `validateHierarchyPlacement` 深度校验、新增 `PassInputValidator`/`Image2DRequirement` 与 `DeferredLightingPass` 全分辨率 AO 尺寸约束、统一 `DisplayPass`/`OverlayPass` 受检构图与 `OverlayPass` 命令冻结、`SwapchainFrameRecoveryGuard` 匿名命名空间/不可复制/恢复诊断合并、`GeometryDrawOptions` 精简与 `EditorApp::InteractiveStageResult`；代码经 DSH 审查无代码级阻断项（原 B1 门禁证据缺口已于最终提交 `e9b1e64` 补齐：双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、65 GPU、零警告零错误，`input_hash` `d457cf1629570db21dbe2eaa4f870f59c1d1c7a170dac41456f3430f8dc71a35`，按用户确认收口不再二次送审）。
 
 ### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
 
