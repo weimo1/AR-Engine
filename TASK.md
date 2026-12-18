@@ -4,9 +4,9 @@
 
 ## 当前状态
 
-E1b、分层架构重构 P0/P1、T119–T122 与全引擎架构重构 **T123–T128（含联合复核补修）** 均已完成并通过最终 DSH 统一独立评审 **PASS**（双配置 clean-first 14/14 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项，input_hash `bccd3a5746272818a70885c802b09484b34704cf0128a4c536a5c2a1edd646b1`）。T105 远端核验和 T106 人工验收保留原状态。
+E1b、分层架构重构 P0/P1、T119–T122 与全引擎架构重构 **T123–T128（含联合复核补修）** 均已完成并通过最终 DSH 统一独立评审 **PASS**（双配置 clean-first 14/14 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项，input_hash `bccd3a5746272818a70885c802b09484b34704cf0128a4c536a5c2a1edd646b1`）。T105 已核验，T106 人工验收保留原状态。
 
-当前执行 **T129**（架构最终收口），随后 **T130**（工程交付与远端 CI 核验），之后恢复 **T131–T138** 渲染算法开发（E1c GTAO/后处理验收与 E4b 稳定四级 CSM）。实现与验收分开记录。
+当前优先进行 [A1–A8 全引擎封装与接口重构](docs/架构重塑/分层改进/13-全引擎封装与接口设计.md)，从 **A1 Skybox 与共享输入契约** 开始。T129、T130 与 CI 重构已完成，A8 后恢复 T131–T138。T106 单独等待人工验收。
 
 ## 任务队列
 
@@ -90,7 +90,20 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 - [x] CI-1 命名治理、工作流组织与触发范围（`ce8d8b6` · DSH PASS）：迁移至 `engine-ci.yml` 四阶段、抽离 `scripts/ci/install_{cmake,vulkan_sdk}.ps1`（统一读取 `workflow/toolchain.json`）、纯文档触发范围覆盖双语 README、同步徽章与文档。
 - [x] CI-2 架构规则表与工程完整性检查（`923e4ab` · DSH PASS）：新增 `workflow/architecture-rules.json`、`check_cpp_quality.py` 规则加载与环检测、`scripts/validation/project_integrity.py` 接入 `workflow.py ci`（含全量 Engine/Editor 架构扫描、递归 Shader 校验与精确 CMake 登记识别）。
 - [x] CI-3 测试契约去重、构建脚本与工具链整理（`82dbca0`、`b17044b` · DSH PASS）：清退 `p0-*` 命名至 `workflow/{toolchain,build-checks}.json` 与 `scripts/{ci,validation}/`，共享 `test_contract` 禁止子命令覆盖，`test_inventory.py` 接入统一构建入口在测试前执行（双配置 `inventory-*` 166/65 校验通过）。
-- [x] CI-4 CI Summary、失败诊断、文档与最终验证（`179b069`、`b17044b` + 终审收口补强）：新增 `scripts/ci/write_summary.py` 全状态结构化摘要（正确传播上游失败、真实 `detail.counts` 与 `PASS/FAIL/SKIP/MISSING` 状态），本地 `python scripts/build_checks.py` **16/16** 命令通过（Debug/RelWithDebInfo 各 166/166、零告警）与 `workflow.py ci`（124/124 Python 单测 + 32/32 OpenSpec）全绿；远端 `engine-ci.yml` 首跑待推送核验。
+- [x] CI-4 CI Summary、失败诊断、文档与最终验证（`179b069`、`b17044b` + 终审收口补强）：新增 `scripts/ci/write_summary.py` 全状态结构化摘要（正确传播上游失败、真实 `detail.counts` 与 `PASS/FAIL/SKIP/MISSING` 状态），本地 `python scripts/build_checks.py` **16/16** 命令通过（Debug/RelWithDebInfo 各 166/166、零告警）与 `workflow.py ci`（124/124 Python 单测 + 32/32 OpenSpec）全绿；远端 [Engine CI 50018848708](https://github.com/weimo1/AR-Engine/actions/runs/50018848708) 在 `448b7be` 四项通过。
+
+### 全引擎封装与接口重构（A1–A8）
+
+按[技术方案](docs/架构重塑/分层改进/13-全引擎封装与接口设计.md)第 6 节与 [OpenSpec](openspec/changes/engine-api-encapsulation/proposal.md)执行。A 是本轮切片号，保留既有 T 编号。每批针对性验证，阶段末统一 DSH，长编译由用户执行。
+
+- [ ] A1 资源契约与错误定位。以 Skybox 为第一条路径，DeferredLighting 复核共享边界，保留合法多 mip Cube 和错误分类。
+- [ ] A2 受检构图。统一 Raster、Compute、Transfer 注册的首错传播及失败恢复，补 GpuCull 输入和失败反例。
+- [ ] A3 几何绘制。共用 GBuffer 与 Shadow 的绘制计划、资源声明与录制，验证已知数量分批、emitted 偏移和 Mask 分组。
+- [ ] A4 效果接口。统一重复附件与视口机制，保留具名依赖、可选读集和算法差异，核对 GTAO、透明、后处理和 Shader ABI。
+- [ ] A5 Scene、Assets 和 Runtime。沿编辑与异步创建梳理权限、准备、确认和失败保旧，验证取消、重试和旧版本寿命。
+- [ ] A6 Core、RHI 与帧执行。保护预约回滚、提交点和呈现恢复，覆盖失败交错与分槽复用。
+- [ ] A7 Editor 和 Platform。按阶段组织 tickFrame，验证事件交付、Pending、选区、历史与逆序关闭。
+- [ ] A8 以新增效果、共享几何、异步编辑三条链路验收，清退过渡实现，同步模块文档，核对双配置门禁与统一 DSH。
 
 ### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
 
