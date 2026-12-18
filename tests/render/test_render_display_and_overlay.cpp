@@ -468,10 +468,15 @@ runDisplayAndOverlaySuite(const std::string& runName, rhi::BindingBackendPrefere
             oInputs.drawData.displayHeight = static_cast<float>(kHeight);
             oInputs.drawData.vertices = overlayVerts;
             oInputs.drawData.indices = overlayIndices;
-            oInputs.drawData.commands = overlayCmds;
+            // Copy into a caller-owned vector and mutate it immediately after addToGraph() to
+            // prove OverlayPass froze commands into the RenderGraph frame arena.
+            std::vector<render::OverlayPassDrawCommand> mutableCmds(
+                overlayCmds.begin(), overlayCmds.end());
+            oInputs.drawData.commands = mutableCmds;
 
             auto overlayRes = overlayPass.addToGraph(graph, oInputs, finalColor, false, true);
             REQUIRE(overlayRes.has_value());
+            mutableCmds.clear();
             finalColor = *overlayRes;
         }
 

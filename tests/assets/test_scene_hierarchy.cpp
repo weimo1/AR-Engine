@@ -348,6 +348,35 @@ TEST_CASE(
         CHECK(overReparent.error().stage == ar::scene::FileStage::Validate);
         CHECK(atLimit->findNode(999999u)->parentId == ar::scene::kNoParent);
 
+        // Adding a new child under the leaf at max depth must also fail cleanly (same rule as
+        // setParent) without mutating node count or children.
+        const std::size_t countBeforeAdd = atLimit->nodes().size();
+        ar::scene::SceneNode overDepthChild{};
+        overDepthChild.parentId = static_cast<std::uint64_t>(maxChainNodes);
+        overDepthChild.name = "TooDeepChild";
+        const auto overAdd = atLimit->addNode(overDepthChild);
+        REQUIRE_FALSE(overAdd.has_value());
+        CHECK(overAdd.error().stage == ar::scene::FileStage::Validate);
+        CHECK(atLimit->nodes().size() == countBeforeAdd);
+        CHECK(atLimit->childrenOf(static_cast<std::uint64_t>(maxChainNodes)).empty());
+
+        // Automatic ID generation must reject UINT64_MAX wrap-around instead of producing 0.
+        const fs::path maxIdFile = temp.path / "max_uint64_id.json";
+        writeText(
+            maxIdFile,
+            "{\"version\":2,\"camera\":" + cameraJson +
+                ",\"objects\":[{\"id\":18446744073709551615,\"name\":\"MaxId\","
+                "\"position\":[0,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,1]}]}");
+        auto maxIdScene = ar::scene::StaticScene::load(maxIdFile);
+        REQUIRE(maxIdScene.has_value());
+        ar::scene::SceneNode autoNode{};
+        autoNode.name = "AutoOverflow";
+        const auto overflowAdd = maxIdScene->addNode(autoNode);
+        REQUIRE_FALSE(overflowAdd.has_value());
+        CHECK(overflowAdd.error().stage == ar::scene::FileStage::Validate);
+        CHECK(maxIdScene->nodes().size() == 1u);
+        CHECK_FALSE(maxIdScene->findNode(0u).has_value());
+
         // Reparenting under depth (kMaxHierarchyDepth - 1) puts 999999 at exact kMaxHierarchyDepth.
         REQUIRE(atLimit->setParent(999999u, static_cast<std::uint64_t>(maxChainNodes - 1u))
                     .has_value());

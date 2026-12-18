@@ -73,6 +73,87 @@ bool isSrgbFormat(rhi::Format format) noexcept {
     return format == rhi::Format::Rgba8Srgb || format == rhi::Format::Bgra8Srgb;
 }
 
+// Single-owner phased recovery guard for pre-submit failures. Never implicitly submits or
+// presents; transitions explicitly from PreAcquire -> PostAcquire -> Disarmed.
+// Call abortAndRecover() explicitly on post-acquire error paths so blocking swapchain
+// recreation (waitIdle) happens at a visible control-flow point; the destructor remains a
+// no-throw safety fallback if an early exit bypasses the explicit call.
+class SwapchainFrameRecoveryGuard {
+public:
+    enum class Phase : std::uint8_t { PreAcquire, PostAcquire, Disarmed };
+
+    SwapchainFrameRecoveryGuard(
+        rhi::Device& device,
+        rhi::Swapchain& swapchain,
+        render::Renderer& renderer,
+        render::FrameCapture& capture,
+        render::CaptureTicket& ticket,
+        bool& unrecoverable) noexcept
+        : m_device(device), m_swapchain(swapchain), m_renderer(renderer), m_capture(capture),
+          m_ticket(ticket), m_unrecoverable(unrecoverable) {}
+    SwapchainFrameRecoveryGuard(const SwapchainFrameRecoveryGuard&) = delete;
+    SwapchainFrameRecoveryGuard& operator=(const SwapchainFrameRecoveryGuard&) = delete;
+    SwapchainFrameRecoveryGuard(SwapchainFrameRecoveryGuard&&) = delete;
+    SwapchainFrameRecoveryGuard& operator=(SwapchainFrameRecoveryGuard&&) = delete;
+
+    void cancelBeforeResize() noexcept {
+        if (m_phase == Phase::PreAcquire) {
+            m_phase = Phase::Disarmed;
+            m_renderer.cancelFrame();
+        }
+    }
+
+    void transitionToPostAcquire(rhi::Extent2D acquiredExtent) noexcept {
+        m_acquiredExtent = acquiredExtent;
+        m_phase = Phase::PostAcquire;
+    }
+
+    // Explicitly aborts unsubmitted capture, cancels the frame, and triggers blocking swapchain
+    // recreation to recover the acquired image. May allocate error diagnostics; not noexcept.
+    [[nodiscard]] std::optional<core::Error> abortAndRecover() {
+        if (m_phase == Phase::Disarmed) {
+            return std::nullopt;
+        }
+        const Phase phase = m_phase;
+        m_phase = Phase::Disarmed;
+        if (phase == Phase::PreAcquire) {
+            m_renderer.cancelFrame();
+            return std::nullopt;
+        }
+        if (m_ticket.valid()) {
+            m_capture.onAborted(m_device, m_ticket);
+        }
+        m_renderer.cancelFrame();
+        if (auto rec = m_swapchain.resize(m_acquiredExtent); !rec) {
+            m_unrecoverable = true;
+            return rec.error();
+        }
+        return std::nullopt;
+    }
+
+    void markSubmitted() noexcept {
+        m_phase = Phase::Disarmed;
+    }
+
+    ~SwapchainFrameRecoveryGuard() noexcept {
+        try {
+            static_cast<void>(abortAndRecover());
+        } catch (...) {
+            m_unrecoverable = true;
+        }
+    }
+
+private:
+    rhi::Device& m_device;
+    rhi::Swapchain& m_swapchain;
+    render::Renderer& m_renderer;
+    render::FrameCapture& m_capture;
+    render::CaptureTicket& m_ticket;
+    bool& m_unrecoverable;
+    rhi::Extent2D m_acquiredExtent{};
+    Phase m_phase = Phase::PreAcquire;
+};
+
 std::expected<render::DebugViewMode, core::Error>
 toRenderDebugView(render::DebugViewMode mode) noexcept {
     if (static_cast<std::uint32_t>(mode) < render::kDebugViewModeCount) {
@@ -833,83 +914,6 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     if (!slotInfo) {
         return std::unexpected(slotInfo.error());
     }
-    // Single-owner phased recovery guard for pre-submit failures. Never implicitly submits or
-    // presents; transitions explicitly from PreAcquire -> PostAcquire -> Disarmed.
-    // Call abortAndRecover() explicitly on post-acquire error paths so blocking swapchain
-    // recreation (waitIdle) happens at a visible control-flow point; the destructor remains a
-    // safety fallback if an early exit bypasses the explicit call.
-    class SwapchainFrameRecoveryGuard {
-    public:
-        enum class Phase : std::uint8_t { PreAcquire, PostAcquire, Disarmed };
-
-        SwapchainFrameRecoveryGuard(
-            rhi::Device& device,
-            rhi::Swapchain& swapchain,
-            render::Renderer& renderer,
-            render::FrameCapture& capture,
-            render::CaptureTicket& ticket,
-            bool& unrecoverable) noexcept
-            : m_device(device), m_swapchain(swapchain), m_renderer(renderer), m_capture(capture),
-              m_ticket(ticket), m_unrecoverable(unrecoverable) {}
-        SwapchainFrameRecoveryGuard(const SwapchainFrameRecoveryGuard&) = delete;
-        SwapchainFrameRecoveryGuard& operator=(const SwapchainFrameRecoveryGuard&) = delete;
-        SwapchainFrameRecoveryGuard(SwapchainFrameRecoveryGuard&&) = delete;
-        SwapchainFrameRecoveryGuard& operator=(SwapchainFrameRecoveryGuard&&) = delete;
-
-        void cancelBeforeResize() noexcept {
-            if (m_phase == Phase::PreAcquire) {
-                m_phase = Phase::Disarmed;
-                m_renderer.cancelFrame();
-            }
-        }
-
-        void transitionToPostAcquire(rhi::Extent2D acquiredExtent) noexcept {
-            m_acquiredExtent = acquiredExtent;
-            m_phase = Phase::PostAcquire;
-        }
-
-        // Explicitly aborts unsubmitted capture, cancels the frame, and triggers blocking
-        // swapchain recreation to recover the acquired image. Returns any swapchain recovery error
-        // so callers can preserve both the primary failure and recovery failure diagnostics.
-        [[nodiscard]] std::optional<core::Error> abortAndRecover() noexcept {
-            if (m_phase == Phase::Disarmed) {
-                return std::nullopt;
-            }
-            const Phase phase = m_phase;
-            m_phase = Phase::Disarmed;
-            if (phase == Phase::PreAcquire) {
-                m_renderer.cancelFrame();
-                return std::nullopt;
-            }
-            if (m_ticket.valid()) {
-                m_capture.onAborted(m_device, m_ticket);
-            }
-            m_renderer.cancelFrame();
-            if (auto rec = m_swapchain.resize(m_acquiredExtent); !rec) {
-                m_unrecoverable = true;
-                return rec.error();
-            }
-            return std::nullopt;
-        }
-
-        void markSubmitted() noexcept {
-            m_phase = Phase::Disarmed;
-        }
-
-        ~SwapchainFrameRecoveryGuard() {
-            static_cast<void>(abortAndRecover());
-        }
-
-    private:
-        rhi::Device& m_device;
-        rhi::Swapchain& m_swapchain;
-        render::Renderer& m_renderer;
-        render::FrameCapture& m_capture;
-        render::CaptureTicket& m_ticket;
-        bool& m_unrecoverable;
-        rhi::Extent2D m_acquiredExtent{};
-        Phase m_phase = Phase::PreAcquire;
-    };
     SwapchainFrameRecoveryGuard frameGuard{
         *m_impl->device,
         *m_impl->swapchain,

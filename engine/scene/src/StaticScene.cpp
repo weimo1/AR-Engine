@@ -661,6 +661,52 @@ struct StaticScene::Data {
         return maxHeight;
     }
 
+    // Shared hierarchy placement rule used by both setParent() and addNode():
+    // rejects missing parents, self/ancestor cycles, and depths exceeding kMaxHierarchyDepth.
+    [[nodiscard]] std::expected<void, FileError> validateHierarchyPlacement(
+        std::uint64_t nodeId, std::uint64_t parentId, std::size_t movingSubtreeHeight) const {
+        if (parentId == kNoParent) {
+            return {};
+        }
+        if (nodeId != kNoParent && parentId == nodeId) {
+            return fail(
+                FileStage::Validate,
+                sourcePath,
+                "object " + std::to_string(nodeId) + " cannot be parented to itself");
+        }
+        if (findEntity(parentId) == entt::null) {
+            return fail(
+                FileStage::Validate, sourcePath, "unknown parent ID " + std::to_string(parentId));
+        }
+        std::size_t parentDepth = 0u;
+        std::uint64_t cursor = parentId;
+        while (cursor != kNoParent) {
+            if (nodeId != kNoParent && cursor == nodeId) {
+                return fail(
+                    FileStage::Validate,
+                    sourcePath,
+                    "reparenting object " + std::to_string(nodeId) + " under descendant " +
+                        std::to_string(parentId) + " would form a cycle");
+            }
+            const entt::entity parentEnt = findEntity(cursor);
+            cursor = (parentEnt != entt::null)
+                         ? registry.get<const NodeHierarchyComp>(parentEnt).parentId
+                         : kNoParent;
+            if (cursor != kNoParent) {
+                ++parentDepth;
+            }
+        }
+        const std::size_t maxResultDepth = parentDepth + 1u + movingSubtreeHeight;
+        if (maxResultDepth > kMaxHierarchyDepth) {
+            return fail(
+                FileStage::Validate,
+                sourcePath,
+                "placing object " + std::to_string(nodeId) +
+                    " exceeds maximum hierarchy depth of " + std::to_string(kMaxHierarchyDepth));
+        }
+        return {};
+    }
+
     glm::mat4 evaluateWorldMatrix(std::uint64_t id) const {
         auto& mutableRegistry = const_cast<entt::registry&>(registry);
         std::vector<entt::entity> chain;
@@ -1074,46 +1120,10 @@ StaticScene::setParent(std::uint64_t id, std::uint64_t newParentId, ReparentMode
         return fail(
             FileStage::Validate, m_data->sourcePath, "unknown object ID " + std::to_string(id));
     }
-    if (newParentId == id) {
-        return fail(
-            FileStage::Validate,
-            m_data->sourcePath,
-            "object " + std::to_string(id) + " cannot be parented to itself");
-    }
-    if (newParentId != kNoParent) {
-        if (m_data->findEntity(newParentId) == entt::null) {
-            return fail(
-                FileStage::Validate,
-                m_data->sourcePath,
-                "unknown parent ID " + std::to_string(newParentId));
-        }
-        // Reject ancestor cycle and enforce maximum hierarchy depth.
-        std::size_t newParentDepth = 0u;
-        std::uint64_t cursor = newParentId;
-        while (cursor != kNoParent) {
-            if (cursor == id) {
-                return fail(
-                    FileStage::Validate,
-                    m_data->sourcePath,
-                    "reparenting object " + std::to_string(id) + " under descendant " +
-                        std::to_string(newParentId) + " would form a cycle");
-            }
-            const entt::entity parentEnt = m_data->findEntity(cursor);
-            cursor = (parentEnt != entt::null)
-                         ? m_data->registry.get<const NodeHierarchyComp>(parentEnt).parentId
-                         : kNoParent;
-            if (cursor != kNoParent) {
-                ++newParentDepth;
-            }
-        }
-        const std::size_t maxResultDepth = newParentDepth + 1u + m_data->subtreeHeight(id);
-        if (maxResultDepth > kMaxHierarchyDepth) {
-            return fail(
-                FileStage::Validate,
-                m_data->sourcePath,
-                "reparenting object " + std::to_string(id) +
-                    " exceeds maximum hierarchy depth of " + std::to_string(kMaxHierarchyDepth));
-        }
+    if (auto placement =
+            m_data->validateHierarchyPlacement(id, newParentId, m_data->subtreeHeight(id));
+        !placement) {
+        return std::unexpected(std::move(placement.error()));
     }
 
     const auto oldParent = m_data->registry.get<NodeHierarchyComp>(entity).parentId;
@@ -1238,6 +1248,12 @@ std::expected<std::uint64_t, FileError> StaticScene::addNode(SceneNode node) {
             (void)entity;
             maxId = std::max(maxId, existingId);
         }
+        if (maxId == std::numeric_limits<std::uint64_t>::max()) {
+            return fail(
+                FileStage::Validate,
+                m_data->sourcePath,
+                "automatic object ID exhausted (UINT64_MAX already in use)");
+        }
         node.id = maxId + 1u;
     } else if (m_data->byId.contains(node.id)) {
         return fail(
@@ -1245,11 +1261,9 @@ std::expected<std::uint64_t, FileError> StaticScene::addNode(SceneNode node) {
             m_data->sourcePath,
             "duplicate object ID " + std::to_string(node.id));
     }
-    if (node.parentId != kNoParent && !m_data->byId.contains(node.parentId)) {
-        return fail(
-            FileStage::Validate,
-            m_data->sourcePath,
-            "parent ID does not exist: " + std::to_string(node.parentId));
+    if (auto placement = m_data->validateHierarchyPlacement(node.id, node.parentId, 0u);
+        !placement) {
+        return std::unexpected(std::move(placement.error()));
     }
     if (node.name.find('\0') != std::string::npos) {
         return fail(FileStage::Validate, m_data->sourcePath, "node name must not contain NUL");
