@@ -28,7 +28,7 @@
 #include "runtime/PresentationTypes.h"
 #include "runtime/ObservationSettings.h"
 #include "runtime/RuntimeConfig.h"
-#include "runtime/SceneOutline.h"
+#include "runtime/SceneEdits.h"
 #include "scene/StaticScene.h"
 
 namespace ar::runtime {
@@ -47,12 +47,21 @@ struct StartFailure {
 
 // Owns diagnostics, an optional platform window and one RHI session.
 // Single owner thread, not copyable and not movable, so the address stays stable for rhi.
-class RuntimeSession {
+class RuntimeSession final : public ISceneEdits, public IViewportResources {
 public:
     static std::expected<std::unique_ptr<RuntimeSession>, StartFailure>
     start(const RuntimeConfig& config);
 
-    ~RuntimeSession();
+    ~RuntimeSession() override;
+    [[nodiscard]] ISceneEdits& sceneEdits() noexcept {
+        return *this;
+    }
+    [[nodiscard]] IViewportResources& viewportResources() noexcept {
+        return *this;
+    }
+    [[nodiscard]] std::uint64_t activeSceneGeneration() const noexcept override {
+        return sceneOutline().sceneGeneration;
+    }
 
     RuntimeSession(const RuntimeSession&) = delete;
     RuntimeSession& operator=(const RuntimeSession&) = delete;
@@ -103,14 +112,14 @@ public:
     [[nodiscard]] std::expected<void, core::Error> setSceneOutputMode(render::SceneOutputMode mode);
     [[nodiscard]] render::SceneOutputMode sceneOutputMode() const noexcept;
     [[nodiscard]] std::expected<render::ViewportSnapshot, core::Error>
-    configureViewport(render::ViewportRequest request);
-    [[nodiscard]] render::ViewportSnapshot viewportSnapshot() const noexcept;
+    configureViewport(render::ViewportRequest request) override;
+    [[nodiscard]] render::ViewportSnapshot viewportSnapshot() const noexcept override;
     [[nodiscard]] std::expected<void, core::Error>
     uploadOverlayFont(const render::OverlayFontAtlas& atlas);
     [[nodiscard]] std::expected<render::OverlayTextureId, core::Error>
-    registerOverlayTexture(const render::OverlayTextureDesc& desc);
+    registerOverlayTexture(const render::OverlayTextureDesc& desc) override;
     [[nodiscard]] std::expected<void, core::Error>
-    unregisterOverlayTexture(render::OverlayTextureId id);
+    unregisterOverlayTexture(render::OverlayTextureId id) override;
     [[nodiscard]] rhi::PresentMode activePresentMode() const noexcept;
     [[nodiscard]] render::CpuFrameTimings lastCpuTimings() const noexcept;
     [[nodiscard]] render::GpuFrameTimings latestGpuTimings() const noexcept;
@@ -139,20 +148,20 @@ public:
     [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
     [[nodiscard]] std::uint64_t sceneContentRevision() const noexcept;
     [[nodiscard]] bool hasActiveStaticScene() const noexcept;
-    [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const;
-    [[nodiscard]] std::optional<MaterialSnapshot> findNodeMaterial(std::uint64_t id) const;
+    [[nodiscard]] std::optional<SceneNodeDetails> findSceneNode(std::uint64_t id) const override;
+    [[nodiscard]] std::optional<MaterialSnapshot> findNodeMaterial(std::uint64_t id) const override;
     [[nodiscard]] std::optional<std::uint64_t>
     pickNodeByRay(std::array<float, 3> rayOrigin, std::array<float, 3> rayDirection) const;
     [[nodiscard]] std::expected<MaterialSnapshot, core::Error>
-    updateNodeMaterial(const MaterialEditRequest& request);
+    updateNodeMaterial(const MaterialEditRequest& request) override;
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
-    updateNodeLight(const LightEditRequest& request);
+    updateNodeLight(const LightEditRequest& request) override;
     [[nodiscard]] std::expected<void, core::Error>
-    setNodeVisibility(std::uint64_t id, bool visible, bool castShadows);
+    setNodeVisibility(std::uint64_t id, bool visible, bool castShadows) override;
     [[nodiscard]] std::expected<void, core::Error>
     setNodeTransform(std::uint64_t id, const scene::Transform&);
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
-    updateNodeTransform(const TransformEditRequest& request);
+    updateNodeTransform(const TransformEditRequest& request) override;
     // Start with ticket 0. Empty success means pending. Keep arguments fixed until
     // completion or cancellation. Only a successful publication creates an undo snapshot.
     [[nodiscard]] std::expected<std::optional<SceneNodeDetails>, core::Error> pollMeshSpawn(
@@ -160,8 +169,8 @@ public:
         const std::filesystem::path& assetRef,
         std::string_view name,
         const scene::Transform& localTransform,
-        SceneSubtreeSnapshot* undoSnapshot);
-    void cancelMeshSpawn(std::uint64_t ticket);
+        SceneSubtreeSnapshot* undoSnapshot) override;
+    void cancelMeshSpawn(std::uint64_t ticket) override;
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error> spawnMeshNode(
         const std::filesystem::path& assetRef,
         std::string name,
@@ -170,24 +179,24 @@ public:
         SceneSubtreeSnapshot* undoSnapshot = nullptr);
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error> spawnLightNode(
         const scene::LocalLight& light,
-        std::string name,
+        std::string_view name,
         const scene::Transform& localTransform,
         std::uint64_t parentId = scene::kNoParent,
-        SceneSubtreeSnapshot* undoSnapshot = nullptr);
+        SceneSubtreeSnapshot* undoSnapshot = nullptr) override;
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
-    renameNode(std::uint64_t id, std::string name);
+    renameNode(std::uint64_t id, std::string_view name) override;
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
-    duplicateNode(std::uint64_t id, SceneSubtreeSnapshot* undoSnapshot = nullptr);
-    [[nodiscard]] std::expected<void, core::Error> removeNode(std::uint64_t id);
+    duplicateNode(std::uint64_t id, SceneSubtreeSnapshot* undoSnapshot = nullptr) override;
+    [[nodiscard]] std::expected<void, core::Error> removeNode(std::uint64_t id) override;
     [[nodiscard]] std::optional<SceneSubtreeSnapshot>
-    captureSubtreeSnapshot(std::uint64_t rootId) const;
+    captureSubtreeSnapshot(std::uint64_t rootId) const override;
     [[nodiscard]] std::expected<SceneNodeDetails, core::Error>
-    restoreSubtreeSnapshot(const SceneSubtreeSnapshot& snapshot);
+    restoreSubtreeSnapshot(const SceneSubtreeSnapshot& snapshot) override;
     [[nodiscard]] std::expected<void, core::Error> setNodeParent(
         std::uint64_t id,
         std::uint64_t parent,
         scene::ReparentMode mode = scene::ReparentMode::KeepLocal,
-        std::optional<scene::Transform> localTransform = std::nullopt);
+        std::optional<scene::Transform> localTransform = std::nullopt) override;
 
     [[nodiscard]] core::LogRingSnapshot recentDiagnostics(
         std::optional<core::LogLevel> minLevel = std::nullopt, std::size_t maxEntries = 0u) const;

@@ -35,6 +35,7 @@ public:
     // Cold preparation outside an active frame. Format-independent passes and shared samplers are
     // prepared once; only Display/Overlay PSOs are cached per output format.
     [[nodiscard]] std::expected<void, core::Error> prepareOutput(rhi::Format format);
+    // Manual lifecycle for standalone graphs. RenderFrame owns its own submit/cancel rights.
     [[nodiscard]] std::expected<FrameSlotInfo, core::Error> prepareFrame();
     [[nodiscard]] std::optional<FrameSlotInfo> activeFrameSlot() const noexcept;
 
@@ -63,6 +64,10 @@ public:
     [[nodiscard]] std::expected<void, core::Error> close();
 
 private:
+    friend class RenderFrame;
+    [[nodiscard]] std::expected<rhi::SyncPoint, core::Error>
+    finishFrame(rhi::Swapchain* swapchain, std::span<const rhi::QueueWait> waits);
+    void discardFrame() noexcept;
     struct Impl;
     explicit Renderer(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> m_impl;

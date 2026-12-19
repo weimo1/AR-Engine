@@ -22,7 +22,7 @@
 #include "render/Renderer.h"
 #include "render/RenderWorld.h"
 #include "render/frame/ViewPreparation.h"
-#include "render/frame/ViewWork.h"
+#include "render/frame/RenderFrame.h"
 #include "render/presentation/ViewportTargets.h"
 #include "rhi/Device.h"
 #include "rhi/Swapchain.h"
@@ -85,11 +85,11 @@ public:
     SwapchainFrameRecoveryGuard(
         rhi::Device& device,
         rhi::Swapchain& swapchain,
-        render::Renderer& renderer,
+        render::RenderFrame& frame,
         render::FrameCapture& capture,
         render::CaptureTicket& ticket,
         bool& unrecoverable) noexcept
-        : m_device(device), m_swapchain(swapchain), m_renderer(renderer), m_capture(capture),
+        : m_device(device), m_swapchain(swapchain), m_frame(frame), m_capture(capture),
           m_ticket(ticket), m_unrecoverable(unrecoverable) {}
     SwapchainFrameRecoveryGuard(const SwapchainFrameRecoveryGuard&) = delete;
     SwapchainFrameRecoveryGuard& operator=(const SwapchainFrameRecoveryGuard&) = delete;
@@ -99,7 +99,7 @@ public:
     void cancelBeforeResize() noexcept {
         if (m_phase == Phase::PreAcquire) {
             m_phase = Phase::Disarmed;
-            m_renderer.cancelFrame();
+            m_frame.cancel();
         }
     }
 
@@ -117,13 +117,13 @@ public:
         const Phase phase = m_phase;
         m_phase = Phase::Disarmed;
         if (phase == Phase::PreAcquire) {
-            m_renderer.cancelFrame();
+            m_frame.cancel();
             return std::nullopt;
         }
         if (m_ticket.valid()) {
             m_capture.onAborted(m_device, m_ticket);
         }
-        m_renderer.cancelFrame();
+        m_frame.cancel();
         if (auto rec = m_swapchain.resize(m_acquiredExtent); !rec) {
             m_unrecoverable = true;
             return rec.error();
@@ -146,7 +146,7 @@ public:
 private:
     rhi::Device& m_device;
     rhi::Swapchain& m_swapchain;
-    render::Renderer& m_renderer;
+    render::RenderFrame& m_frame;
     render::FrameCapture& m_capture;
     render::CaptureTicket& m_ticket;
     bool& m_unrecoverable;
@@ -280,8 +280,8 @@ struct RuntimeRenderer::Impl {
         bool editorMode = false;
         bool renderScene = false;
         rhi::Extent2D preSceneExtent{};
-        render::CameraData cameraData{};
-        render::ViewWork viewWork{};
+        render::ViewWorkInput viewInput{};
+        render::PreparedView preparedView{};
         std::optional<render::RenderPipelineOutputs> sceneOut;
         render::CaptureTicket captureTicket{};
         bool scheduledGpuCounts = false;
@@ -338,7 +338,15 @@ struct RuntimeRenderer::Impl {
             if (!cam) {
                 return std::unexpected(cam.error());
             }
-            work.cameraData = *cam;
+            const auto debugView = toRenderDebugView(params.debugView);
+            if (!debugView) {
+                return std::unexpected(debugView.error());
+            }
+            work.viewInput = makeViewWorkInput(params, *cam);
+            work.viewInput.renderExtent = work.preSceneExtent;
+            work.viewInput.exposureEV = params.exposureEV;
+            work.viewInput.postProcess = params.postProcess;
+            work.viewInput.debugView = *debugView;
         }
         return std::optional<render::PresentStatus>{std::nullopt};
     }
@@ -357,18 +365,15 @@ struct RuntimeRenderer::Impl {
         input.shadowResolution = shadowResolution;
         input.indirectCapacity = indirectCapacity;
         input.sortMainDrawsByObjectId = (!query.enableGBuffer && query.enableStaticScene);
-        if (renderer != nullptr) {
-            if (const auto active = renderer->activeFrameSlot(); active.has_value()) {
-                input.frameIndex = active->frameIndex;
-            }
-        }
         return input;
     }
 
-    // Stage 2 helper: harvest slot telemetry, prepare RenderWorld frame data via render::ViewWork,
-    // and (in EditorViewport mode) record the swapchain-independent 3D viewport prior to acquire.
+    // Stage 2 helper: harvest slot telemetry, prepare RenderWorld frame data via
+    // render::RenderFrame, and (in EditorViewport mode) record the swapchain-independent 3D
+    // viewport prior to acquire.
     [[nodiscard]] std::expected<void, core::Error>
-    prepareViewAndWorld(const FrameParams& params, std::uint32_t slotIdx, FrameWorkState& work) {
+    prepareViewAndWorld(render::RenderFrame& frame, FrameWorkState& work) {
+        const auto slotIdx = frame.slot().slotIndex;
         frameTelemetry.onSlotReady(*device, slotIdx);
         frameTelemetry.ingestGpuTiming(renderer->lastGpuTimings(), device.get());
 
@@ -376,34 +381,22 @@ struct RuntimeRenderer::Impl {
             return {};
         }
 
-        const render::ViewWorkInput viewInput = makeViewWorkInput(params, work.cameraData);
-        if (auto prepared =
-                render::prepareViewWork(*world, *device, slotIdx, viewInput, work.viewWork);
-            !prepared) {
-            return std::unexpected(std::move(prepared.error()));
+        if (auto ready = frame.prepareWorld(*world, work.viewInput); !ready) {
+            return std::unexpected(std::move(ready.error()));
         }
-        lastWorldUpdate.mainInstanceBytes = work.viewWork.worldFrame->uploaded.mainInstanceBytes;
-        lastWorldUpdate.shadowInstanceBytes =
-            work.viewWork.worldFrame->uploaded.shadowInstanceBytes;
-        lastWorldUpdate.materialBytes = work.viewWork.worldFrame->uploaded.materialBytes;
-        lastWorldUpdate.lightBytes = work.viewWork.worldFrame->uploaded.lightBytes;
+        auto view = frame.prepareView(work.viewInput);
+        if (!view) {
+            return std::unexpected(std::move(view.error()));
+        }
+        work.preparedView = std::move(*view);
+        const auto& uploaded = frame.worldFrame()->uploaded;
+        lastWorldUpdate.mainInstanceBytes = uploaded.mainInstanceBytes;
+        lastWorldUpdate.shadowInstanceBytes = uploaded.shadowInstanceBytes;
+        lastWorldUpdate.materialBytes = uploaded.materialBytes;
+        lastWorldUpdate.lightBytes = uploaded.lightBytes;
 
         if (work.editorMode) {
-            render::ViewDesc view{};
-            view.viewId = 0u;
-            view.camera = work.cameraData;
-            view.renderExtent = work.preSceneExtent;
-            view.output = viewportTargets.makeOutputTarget();
-            view.config.exposureEV = params.exposureEV;
-            view.config.postProcess = params.postProcess;
-            view.config.transparencyMode = params.transparencyMode;
-            const auto debugView = toRenderDebugView(params.debugView);
-            if (!debugView) {
-                return std::unexpected(debugView.error());
-            }
-            view.config.debugView = *debugView;
-
-            auto out = render::appendSceneView(*renderer, *device, view, work.viewWork);
+            auto out = frame.appendSceneView(viewportTargets.makeOutputTarget(), work.preparedView);
             if (!out) {
                 return std::unexpected(std::move(out.error()));
             }
@@ -417,9 +410,9 @@ struct RuntimeRenderer::Impl {
     [[nodiscard]] std::expected<void, core::Error> composeSwapchainGraph(
         const FrameParams& params,
         const rhi::SwapchainAcquireResult& acquired,
-        std::uint32_t slotIdx,
-        std::uint64_t frameIndex,
+        render::RenderFrame& frame,
         FrameWorkState& work) {
+        const auto [frameIndex, slotIdx] = frame.slot();
         auto& graph = renderer->graph();
         const rhi::Extent2D sceneExtent = work.editorMode ? work.preSceneExtent : acquired.extent;
         if (work.renderScene && !work.editorMode &&
@@ -429,12 +422,10 @@ struct RuntimeRenderer::Impl {
             if (!cam) {
                 return std::unexpected(cam.error());
             }
-            work.cameraData = *cam;
-            // Extent changes projection, not view; packLightGpu therefore remains byte-identical.
-            const render::ViewWorkInput resizedInput = makeViewWorkInput(params, work.cameraData);
-            work.viewWork.preparedTransparencyMode = resizedInput.transparencyMode;
-            render::buildViewDrawLists(
-                *world, resizedInput, work.viewWork.draws, work.viewWork.cpu);
+            if (auto resized = frame.resizeProjection(work.preparedView, *cam, sceneExtent);
+                !resized) {
+                return std::unexpected(resized.error());
+            }
         }
 
         render::RgTexture finalSwapchainTex{};
@@ -465,23 +456,9 @@ struct RuntimeRenderer::Impl {
                 return std::unexpected(overlayInputs.error());
             }
 
-            render::ViewDesc view{};
-            view.viewId = 0u;
-            view.camera = work.cameraData;
-            view.renderExtent = sceneExtent;
-            view.output = swapchainTarget;
-            view.output.clearBeforeOverlay = false;
-            view.config.exposureEV = params.exposureEV;
-            view.config.postProcess = params.postProcess;
-            view.config.transparencyMode = params.transparencyMode;
-            const auto debugView = toRenderDebugView(params.debugView);
-            if (!debugView) {
-                return std::unexpected(debugView.error());
-            }
-            view.config.debugView = *debugView;
-
-            auto out = render::appendSceneView(
-                *renderer, *device, view, work.viewWork, std::move(*overlayInputs));
+            auto target = swapchainTarget;
+            target.clearBeforeOverlay = false;
+            auto out = frame.appendSceneView(target, work.preparedView, std::move(*overlayInputs));
             if (!out) {
                 return std::unexpected(std::move(out.error()));
             }
@@ -508,21 +485,22 @@ struct RuntimeRenderer::Impl {
             finalSwapchainTex = *comp;
         }
 
+        const auto& prepared = work.preparedView;
         if (params.screenshot != nullptr && screenshotEnabled) {
             render::CaptureRequest captureReq{};
-            captureReq.viewId = 0u;
+            captureReq.viewId = prepared.input().viewId;
             captureReq.submittedFrame = frameIndex;
             captureReq.colorTarget = finalSwapchainTex;
             captureReq.outputExtent = acquired.extent;
             captureReq.outputFormat = acquired.format;
             captureReq.sceneExtent = sceneExtent;
-            captureReq.camera = work.cameraData;
+            captureReq.camera = prepared.input().camera;
             captureReq.sceneOutputs = work.sceneOut.has_value() ? &(*work.sceneOut) : nullptr;
             captureReq.probeLayout = &probeLayout;
-            captureReq.scene = work.viewWork.worldFrame ? work.viewWork.worldFrame->scene : nullptr;
+            captureReq.scene = frame.worldFrame() ? frame.worldFrame()->scene : nullptr;
             captureReq.indirectCapacity = indirectCapacity;
-            if (!work.viewWork.useGpuCull && work.viewWork.cpu.visibleCount.has_value()) {
-                captureReq.cpuVisibleCountOverride = *work.viewWork.cpu.visibleCount;
+            if (!prepared.input().useGpuCull && prepared.stats().visibleCount.has_value()) {
+                captureReq.cpuVisibleCountOverride = *prepared.stats().visibleCount;
             }
 
             auto ticket = frameCapture.addToGraph(*device, graph, captureReq);
@@ -532,7 +510,7 @@ struct RuntimeRenderer::Impl {
             work.captureTicket = std::move(*ticket);
         }
 
-        if (work.viewWork.useGpuCull && work.sceneOut && work.sceneOut->visible.has_value()) {
+        if (prepared.input().useGpuCull && work.sceneOut && work.sceneOut->visible.has_value()) {
             auto scheduled = frameTelemetry.addIndirectCountsReadback(
                 *device, graph, slotIdx, work.sceneOut->visible->counts);
             if (!scheduled) {
@@ -565,18 +543,19 @@ struct RuntimeRenderer::Impl {
 
         // Note: recordSubmitMs preserves the established benchmark contract measuring both GPU
         // recording/submission and swapchain present wait (recordSubmitStart .. cpuEnd).
+        const auto& stats = work.preparedView.stats();
         render::CpuFrameTimingInput cpuTiming{};
-        cpuTiming.cullMs = work.viewWork.cpu.cpuCullMs;
-        cpuTiming.transparentCullMs = work.viewWork.cpu.transparentCullMs;
-        cpuTiming.transparentSortMs = work.viewWork.cpu.transparentSortMs;
+        cpuTiming.cullMs = stats.cpuCullMs;
+        cpuTiming.transparentCullMs = stats.transparentCullMs;
+        cpuTiming.transparentSortMs = stats.transparentSortMs;
         cpuTiming.recordSubmitMs =
             std::chrono::duration<double, std::milli>(cpuEnd - recordSubmitStart).count();
         cpuTiming.totalCpuMs = std::chrono::duration<double, std::milli>(cpuEnd - cpuStart).count();
-        cpuTiming.visibleCount = work.viewWork.cpu.visibleCount;
-        cpuTiming.drawCount = work.viewWork.cpu.drawCount;
-        cpuTiming.transparentInstanceCount = work.viewWork.cpu.transparentTotalCount;
-        cpuTiming.transparentDrawCount = work.viewWork.cpu.transparentVisibleCount;
-        cpuTiming.overflowed = work.viewWork.cpu.overflowed;
+        cpuTiming.visibleCount = stats.visibleCount;
+        cpuTiming.drawCount = stats.drawCount;
+        cpuTiming.transparentInstanceCount = stats.transparentTotalCount;
+        cpuTiming.transparentDrawCount = stats.transparentVisibleCount;
+        cpuTiming.overflowed = stats.overflowed;
         cpuTiming.scheduledGpuCountsReadback = work.scheduledGpuCounts;
         cpuTiming.indirectCapacity = indirectCapacity;
         frameTelemetry.recordPresentedFrame(frameIndex, slotIdx, cpuTiming);
@@ -910,29 +889,23 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     }
 
     // Stage 2: Prepare frame slot, keep outer RAII cleanup guards visible, prepare world/viewport.
-    auto slotInfo = m_impl->renderer->prepareFrame();
-    if (!slotInfo) {
-        return std::unexpected(slotInfo.error());
+    auto frame = render::RenderFrame::begin(*m_impl->renderer);
+    if (!frame) {
+        return std::unexpected(std::move(frame.error()));
     }
+    const auto slotInfo = frame->slot();
     SwapchainFrameRecoveryGuard frameGuard{
         *m_impl->device,
         *m_impl->swapchain,
-        *m_impl->renderer,
+        *frame,
         m_impl->frameCapture,
         work.captureTicket,
         m_impl->swapchainUnrecoverable};
 
-    struct WorldFrameGuard {
-        render::RenderWorld& world;
-        ~WorldFrameGuard() {
-            world.cancelFrame();
-        }
-    } worldGuard{*m_impl->world};
-
-    const std::uint32_t slotIdx = slotInfo->slotIndex;
+    const std::uint32_t slotIdx = slotInfo.slotIndex;
     {
         AR_PROFILE_SCOPE_N("RuntimeRenderer.PrepareViewAndWorld");
-        if (auto prepared = m_impl->prepareViewAndWorld(params, slotIdx, work); !prepared) {
+        if (auto prepared = m_impl->prepareViewAndWorld(*frame, work); !prepared) {
             return std::unexpected(prepared.error());
         }
     }
@@ -978,21 +951,18 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     }
 #endif
 
-    if (auto composed =
-            m_impl->composeSwapchainGraph(params, *acquired, slotIdx, slotInfo->frameIndex, work);
-        !composed) {
+    if (auto composed = m_impl->composeSwapchainGraph(params, *acquired, *frame, work); !composed) {
         return failWithRecovery(composed.error());
     }
 
     const auto recordSubmitStart = std::chrono::steady_clock::now();
-    auto submitted = m_impl->renderer->endFrame(m_impl->swapchain.get());
+    auto submitted = frame->submit(m_impl->swapchain.get());
     if (!submitted) {
         return failWithRecovery(submitted.error());
     }
 
     // Submission succeeded: publish GPU ownership to RenderWorld and FrameCapture, then disarm the
     // pre-submit recovery guard so post-submit present issues never double-submit or drop GPU use.
-    m_impl->world->onSubmitted(*submitted);
     frameGuard.markSubmitted();
     m_impl->frameCapture.onSubmitted(work.captureTicket, *submitted);
 
@@ -1011,7 +981,7 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     return m_impl->collectPresentedFrame(
         params,
         slotIdx,
-        slotInfo->frameIndex,
+        slotInfo.frameIndex,
         *presented,
         cpuStart,
         recordSubmitStart,

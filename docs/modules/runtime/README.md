@@ -1,5 +1,11 @@
 # runtime 模块
 
+## 消费者权限
+
+- 命令系统借用 [SceneEdits](../../../engine/runtime/include/runtime/SceneEdits.h) 中的查询、材质、节点和层级接口。RuntimeSession 直接实现这些接口，`sceneEdits()` 返回借用引用。命令执行期间按需使用 CommandEnv 的对应字段，不能通过它关闭会话或提交帧。
+- 工作区呈现完成后通过 [IViewportResources](../../../engine/runtime/include/runtime/PresentationTypes.h) 调整视口、登记和注销缩略图。该接口不包含场景编辑或下一帧呈现能力。
+- 会话持有者负责关闭。两个借用接口都随会话销毁失效。场景、资产与窗口的权威状态仍分别留在各自协调器中。
+
 ## 编辑命令与场景发布
 
 编辑器从内容浏览器拖入或双击网格，命令队列通过 [RuntimeSession](../../../engine/runtime/include/runtime/RuntimeSession.h) 的 pollMeshSpawn 发起预取。未完成时保留队首命令，阻止保存以及后续队列操作越过该请求。取消和切换场景要释放未完成的订阅。成功发布后才建立撤销记录。同步创建仍供工具和测试使用。

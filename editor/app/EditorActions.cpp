@@ -77,7 +77,7 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
     const std::string& sceneRef,
     const std::optional<render::StaticCamera>& initialSceneCamera) {
     const auto& sceneFile = document.path();
-    ar::app::RuntimeCommandBackend cmdBackend(session);
+    auto& cmdBackend = session.sceneEdits();
     if (actions.requestExit) {
         return true;
     }

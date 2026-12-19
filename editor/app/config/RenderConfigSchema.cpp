@@ -127,6 +127,18 @@ const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount> kDescriptors 
      0,
      0.0F,
      1.0F},
+    {"r.gtao.sampling",
+     "GTAO",
+     "Sampling budget (0 = 4x4 per side, 1 = 3x3, 2 = 2x4).",
+     false,
+     true,
+     false,
+     false,
+     true,
+     0,
+     2,
+     0.0F,
+     0.0F},
 }};
 
 } // namespace
@@ -164,13 +176,13 @@ const RenderConfigKeyDescriptor* findRenderConfigDescriptor(std::string_view key
 render::PostProcessSettings sceneBaselinePostProcess(RenderConfigBaseline baseline) noexcept {
     render::PostProcessSettings pp{};
     if (baseline == RenderConfigBaseline::Showcase) {
-        pp.bloomEnabled = true;
-        pp.bloomThreshold = 1.25F;
-        pp.bloomIntensity = 0.22F;
-        pp.bloomKnee = 0.5F;
-        pp.bloomMipCount = 5u;
-        pp.fxaaEnabled = true;
-        pp.toneMapMode = render::ToneMapMode::ACES;
+        pp.bloom.enabled = true;
+        pp.bloom.threshold = 1.25F;
+        pp.bloom.intensity = 0.22F;
+        pp.bloom.knee = 0.5F;
+        pp.bloom.mipCount = 5u;
+        pp.fxaa.enabled = true;
+        pp.toneMapping.mode = render::ToneMapMode::ACES;
     }
     return pp;
 }
@@ -178,57 +190,62 @@ render::PostProcessSettings sceneBaselinePostProcess(RenderConfigBaseline baseli
 core::CVarValue
 readManagedPostProcessField(const render::PostProcessSettings& pp, std::string_view key) {
     if (key == "r.bloom.enabled") {
-        return pp.bloomEnabled;
+        return pp.bloom.enabled;
     }
     if (key == "r.bloom.threshold") {
-        return pp.bloomThreshold;
+        return pp.bloom.threshold;
     }
     if (key == "r.bloom.intensity") {
-        return pp.bloomIntensity;
+        return pp.bloom.intensity;
     }
     if (key == "r.bloom.knee") {
-        return pp.bloomKnee;
+        return pp.bloom.knee;
     }
     if (key == "r.bloom.mipCount") {
-        return static_cast<std::int32_t>(pp.bloomMipCount);
+        return static_cast<std::int32_t>(pp.bloom.mipCount);
     }
     if (key == "r.fxaa.enabled") {
-        return pp.fxaaEnabled;
+        return pp.fxaa.enabled;
     }
     if (key == "r.gtao.enabled") {
-        return pp.gtaoEnabled;
+        return pp.gtao.enabled;
     }
     if (key == "r.gtao.radiusMeters") {
-        return pp.gtaoRadiusMeters;
+        return pp.gtao.radiusMeters;
     }
     if (key == "r.gtao.strength") {
-        return pp.gtaoStrength;
+        return pp.gtao.strength;
     }
-    return pp.gtaoFalloff;
+    if (key == "r.gtao.sampling") {
+        return static_cast<std::int32_t>(pp.gtao.sampling);
+    }
+    return pp.gtao.falloff;
 }
 
 void writeManagedPostProcessField(
     render::PostProcessSettings& pp, std::string_view key, const core::CVarValue& value) {
     if (key == "r.bloom.enabled") {
-        pp.bloomEnabled = std::get<bool>(value);
+        pp.bloom.enabled = std::get<bool>(value);
     } else if (key == "r.bloom.threshold") {
-        pp.bloomThreshold = std::get<float>(value);
+        pp.bloom.threshold = std::get<float>(value);
     } else if (key == "r.bloom.intensity") {
-        pp.bloomIntensity = std::get<float>(value);
+        pp.bloom.intensity = std::get<float>(value);
     } else if (key == "r.bloom.knee") {
-        pp.bloomKnee = std::get<float>(value);
+        pp.bloom.knee = std::get<float>(value);
     } else if (key == "r.bloom.mipCount") {
-        pp.bloomMipCount = static_cast<std::uint32_t>(std::get<std::int32_t>(value));
+        pp.bloom.mipCount = static_cast<std::uint32_t>(std::get<std::int32_t>(value));
     } else if (key == "r.fxaa.enabled") {
-        pp.fxaaEnabled = std::get<bool>(value);
+        pp.fxaa.enabled = std::get<bool>(value);
     } else if (key == "r.gtao.enabled") {
-        pp.gtaoEnabled = std::get<bool>(value);
+        pp.gtao.enabled = std::get<bool>(value);
     } else if (key == "r.gtao.radiusMeters") {
-        pp.gtaoRadiusMeters = std::get<float>(value);
+        pp.gtao.radiusMeters = std::get<float>(value);
     } else if (key == "r.gtao.strength") {
-        pp.gtaoStrength = std::get<float>(value);
+        pp.gtao.strength = std::get<float>(value);
     } else if (key == "r.gtao.falloff") {
-        pp.gtaoFalloff = std::get<float>(value);
+        pp.gtao.falloff = std::get<float>(value);
+    } else if (key == "r.gtao.sampling") {
+        pp.gtao.sampling = static_cast<render::GtaoSampling>(std::get<std::int32_t>(value));
     }
 }
 

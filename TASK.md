@@ -105,11 +105,24 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 - [x] A7 Editor 和 Platform：按 `EditorApp::tickFrame` 既有阶段提取具名私有操作 `stepInteractiveStage`、`updateInteractiveCamera`、`presentFrameStep`，保持显式帧顺序、唯一命令写入口、Escape 退出守卫、脏场景切场景保护与逆序关闭，不引入无消费者事件系统；双配置零警告编译、4/4 受影响 CTest 与 `check_cpp_quality`/`project_integrity` 全过（待 A1–A8 统一 DSH）。
 - [x] A8 全引擎清理与统一验收（`16db764`、`6a42d62`、`d324f07`、`e9b1e64`）：清退零消费者 `ComputeEffectPass` 并同步 `render`/`runtime` 模块文档；收口 `StaticScene` 预留遍历缓冲/`addNode` 异常安全/自动 ID 溢出保护与统一 `validateHierarchyPlacement` 深度校验、新增 `PassInputValidator`/`Image2DRequirement` 与 `DeferredLightingPass` 全分辨率 AO 尺寸约束、统一 `DisplayPass`/`OverlayPass` 受检构图与 `OverlayPass` 命令冻结、`SwapchainFrameRecoveryGuard` 匿名命名空间/不可复制/恢复诊断合并、`GeometryDrawOptions` 精简与 `EditorApp::InteractiveStageResult`；代码经 DSH 审查无代码级阻断项（原 B1 门禁证据缺口已于最终提交 `e9b1e64` 补齐：双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、65 GPU、零警告零错误，`input_hash` `d457cf1629570db21dbe2eaa4f870f59c1d1c7a170dac41456f3430f8dc71a35`，按用户确认收口不再二次送审）。
 
+### 视图与消费者接口重构（B1–B6）
+
+- [x] B1–B2 统一视图输入，分离每帧的世界上传和每个视图的 CPU 准备。验证双视图一次提交、窗口尺寸变化、旧视图和不兼容光照拒绝。
+- [x] B3–B4 GTAO、Bloom、FXAA、Shader Lab 收窄输入，管线接收结果。配置按效果组织，保留 INI 和 GPU 布局。
+- [x] B5–B6 使用 [RenderFrame](docs/modules/render/README.md#一帧的世界与视图) 管理提交和自动取消。编辑器按[消费者权限](docs/modules/runtime/README.md#消费者权限)借用场景和视口接口。
+- B1–B6 已由用户确认通过。重命名前的 validation 门禁 16/16，Debug 与 RelWithDebInfo 各 166/166，按用户要求跳过独立评审。B3 仅覆盖列明的后处理效果。跨帧历史与多视图遥测留到 B7，Compute 共享抽象等待 B8 的实际效果需求。
+
+### 渲染接口后续整理
+
+- [x] C1–C2 将 PreparedView、RenderFrame 拆成同名头与实现。作用域持有提交与取消权，手动接口仅用于独立图。双配置增量测试各 7/7，覆盖混用拒绝、帧槽回收、双视图、GTAO 和公开头。
+- C3–C5 候选随实际效果推进。修改阴影、光照或透明阶段时收窄黑板权限。新增效果时按实际重复提取纹理、缓冲和 mip 辅助函数，并验证从配置到 GPU 输出的开发流程。
+
 ### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
 
 按 [开发路线](docs/开发路线.md#3-执行顺序与阶段出口) 恢复渲染算法开发：
 
 - [ ] T131（E1c）GTAO 综合画质与性能验收：核对已有空间 GTAO 与双边滤波（Reverse-Z 视空间重建、法线空间/地平角积分、半径/衰减/屏幕边界、双边滤波/漏光/光晕/移动闪烁、对直接光/自发光/IBL 影响、Sponza/材质实验室/复杂模型对照、关闭裁剪、GPU 分项计时与设置保存重开）。
+  - 首段已接入 [32 / 18 / 16 样本对照](docs/第二阶段/E1c后处理与展示.md)，保留 32 默认档。编辑器与 INI、GPU 折角探针及双后端对照通过，双配置增量各 7/7。多场景运动画质、GPU 分项耗时与阶段评审待完成。
 - [ ] T132（E1c）Bloom / FXAA / ACES / Exposure 数值边界与设置持久化验收。
 - [ ] T133（E1c）FeatureTest 图形效果验证场景。
 - [ ] T134（E1c）CPU / GPU / 显存及编辑性能基线测量。

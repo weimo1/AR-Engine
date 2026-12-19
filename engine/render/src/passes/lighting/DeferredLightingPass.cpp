@@ -186,7 +186,8 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
         graph,
         "DeferredLighting",
         [&](RasterPassBuilder& b, PassData& d) {
-            d.surface = detail::SurfaceReads::declare(b, inputs.gbuffer, inputs.frame);
+            d.surface = detail::SurfaceReads::declare(
+                b, inputs.gbuffer.depth, inputs.gbuffer.normal, inputs.frame);
             d.baseColor = b.readTexture(inputs.gbuffer.baseColor);
             d.metallicRoughness = b.readTexture(inputs.gbuffer.material);
             d.emissiveAo = b.readTexture(inputs.gbuffer.emissiveAo);

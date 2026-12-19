@@ -5,7 +5,6 @@
 #include <optional>
 
 #include "core/Error.h"
-#include "passes/common/FrameBlackboard.h"
 #include "render/graph/PassContext.h"
 #include "render/graph/RenderGraph.h"
 #include "render/graph/RenderGraphTypes.h"
@@ -15,6 +14,11 @@
 #include "rhi/Types.h"
 
 namespace ar::render {
+
+struct BloomInputs {
+    RgTexture hdr{};
+    std::uint64_t bindingEpoch = 0;
+};
 
 struct BloomPassOutputs {
     RgTexture bloom{};
@@ -36,10 +40,7 @@ public:
         std::optional<std::uint32_t> sharedLinearSamplerSlot = std::nullopt);
 
     [[nodiscard]] std::expected<BloomPassOutputs, core::Error>
-    addToGraph(RenderGraph& graph, RgTexture hdrSource, const PostProcessSettings& settings) const;
-
-    [[nodiscard]] std::expected<BloomPassOutputs, core::Error>
-    addToGraph(RenderGraph& graph, FrameBlackboard& bb, const PostProcessSettings& settings) const;
+    addToGraph(RenderGraph& graph, BloomInputs inputs, const BloomSettings& settings) const;
 
     void release(rhi::BindingSystem& binding) noexcept;
 

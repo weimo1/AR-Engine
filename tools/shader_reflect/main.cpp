@@ -247,8 +247,8 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderGtaoPushParams, radiusMeters),
          AR_FIELD(RenderGtaoPushParams, strength),
          AR_FIELD(RenderGtaoPushParams, falloff),
-         AR_FIELD(RenderGtaoPushParams, pad0),
-         AR_FIELD(RenderGtaoPushParams, pad1),
+         AR_FIELD(RenderGtaoPushParams, sliceCount),
+         AR_FIELD(RenderGtaoPushParams, stepsPerSide),
          AR_FIELD(RenderGtaoPushParams, pad2),
          AR_FIELD(RenderGtaoPushParams, pad3)}};
     reg["RenderGtaoBlurPushParams"] = ExpectedDto{

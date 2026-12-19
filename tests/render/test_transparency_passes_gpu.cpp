@@ -223,8 +223,8 @@ TEST_CASE(
             view.config.enableIbl = false;
             view.config.enableSkybox = false;
             view.config.enableOverlay = false;
-            view.config.postProcess.bloomEnabled = false;
-            view.config.postProcess.fxaaEnabled = false;
+            view.config.postProcess.bloom.enabled = false;
+            view.config.postProcess.fxaa.enabled = false;
 
             std::expected<render::RenderPipelineOutputs, core::Error> out = std::unexpected(
                 core::Error{core::ErrorCategory::InternalError, core::ErrorStage::Validation, ""});
@@ -818,8 +818,8 @@ TEST_CASE(
             view.config.enableSkybox = false;
             view.config.enableOverlay = false;
             view.config.transparencyMode = mode;
-            view.config.postProcess.bloomEnabled = false;
-            view.config.postProcess.fxaaEnabled = false;
+            view.config.postProcess.bloom.enabled = false;
+            view.config.postProcess.fxaa.enabled = false;
 
             std::expected<render::RenderPipelineOutputs, core::Error> out = std::unexpected(
                 core::Error{core::ErrorCategory::InternalError, core::ErrorStage::Validation, ""});

@@ -1,3 +1,4 @@
+#include <type_traits>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -9,7 +10,7 @@
 #include "passes/geometry/CpuCullReference.h"
 #include "passes/transparency/TransparentSorting.h"
 #include "render/frame/ViewPreparation.h"
-#include "render/frame/ViewWork.h"
+#include "render/frame/RenderFrame.h"
 
 namespace {
 
@@ -583,26 +584,33 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "appendSceneView rejects WorldFrame/ViewWork slot mismatch before touching Renderer",
+    "Scene submission accepts only an output and cannot override the prepared camera or mode",
     "[render-frame-telemetry]") {
-    ar::render::ViewWork work{};
-    work.slotIndex = 1u;
-    work.preparedTransparencyMode = ar::render::TransparencyMode::SortedAlpha;
-    work.worldFrame.emplace();
-    work.worldFrame->slot = 0u;
-
-    ar::render::ViewDesc view{};
-    view.config.transparencyMode = ar::render::TransparencyMode::SortedAlpha;
-
-    // WorldFrame.slot != ViewWork.slotIndex is rejected before touching Renderer or Device.
-    alignas(ar::render::Renderer) std::byte dummyRendererStorage[sizeof(ar::render::Renderer)]{};
-    alignas(ar::rhi::Device*) std::byte dummyDeviceStorage[64]{};
-    auto* fakeRenderer = reinterpret_cast<ar::render::Renderer*>(dummyRendererStorage);
-    auto* fakeDevice = reinterpret_cast<ar::rhi::Device*>(dummyDeviceStorage);
-
-    const auto rejected = ar::render::appendSceneView(*fakeRenderer, *fakeDevice, view, work);
-    REQUIRE_FALSE(rejected.has_value());
-    CHECK(rejected.error().category == ar::core::ErrorCategory::InvalidState);
+    using namespace ar::render;
+    static_assert(!std::is_copy_constructible_v<RenderFrame>);
+    static_assert(std::is_nothrow_move_constructible_v<RenderFrame>);
+    static_assert(!std::is_invocable_v<
+                  decltype(&RenderFrame::appendSceneView),
+                  RenderFrame&,
+                  ViewDesc,
+                  const PreparedView&,
+                  std::optional<OverlayPassInputs>>);
+    ViewWorkInput input{};
+    input.camera.view[3].x = 3.0F;
+    input.transparencyMode = TransparencyMode::WeightedBlendedOIT;
+    input.renderExtent = {320u, 200u};
+    input.exposureEV = 1.5F;
+    const PreparedView prepared(ViewDrawListSources{}, input);
+    input.camera.view[3].x = 9.0F;
+    input.transparencyMode = TransparencyMode::SortedAlpha;
+    RenderOutputTarget target{};
+    target.extent = {640u, 400u};
+    const auto view = prepared.describe(target);
+    CHECK(view.camera.view[3].x == 3.0F);
+    CHECK(view.config.transparencyMode == TransparencyMode::WeightedBlendedOIT);
+    CHECK(view.config.exposureEV == 1.5F);
+    CHECK(view.renderExtent.width == 320u);
+    CHECK(view.output.extent.width == 640u);
 }
 
 } // namespace

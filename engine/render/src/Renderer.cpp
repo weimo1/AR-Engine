@@ -1,4 +1,5 @@
 #include "render/Renderer.h"
+#include "render/frame/RenderFrame.h"
 
 #include <algorithm>
 #include <array>
@@ -171,6 +172,7 @@ struct Renderer::Impl {
     std::uint64_t frameIndex = 0u;
     std::uint32_t currentSlotIndex = 0u;
     bool active = false, closed = false;
+    bool scoped = false;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 
     explicit Impl(rhi::Device& owner) : device(owner) {}
@@ -213,6 +215,15 @@ std::expected<void, core::Error> Renderer::prepareOutput(rhi::Format format) {
     }
     PassPrepareContext context(m_impl->device);
     return m_impl->pipeline.prepare(context, format);
+}
+
+std::expected<RenderFrame, core::Error> RenderFrame::begin(Renderer& renderer) {
+    auto slot = renderer.prepareFrame();
+    if (!slot) {
+        return std::unexpected(std::move(slot.error()));
+    }
+    renderer.m_impl->scoped = true;
+    return RenderFrame(renderer, renderer.m_impl->device, *slot);
 }
 
 std::expected<FrameSlotInfo, core::Error> Renderer::prepareFrame() {
@@ -425,13 +436,21 @@ Renderer::renderOverlay(const RenderOutputTarget& target, const OverlayPassInput
 
 std::expected<rhi::SyncPoint, core::Error>
 Renderer::endFrame(rhi::Swapchain* swapchain, std::span<const rhi::QueueWait> waits) {
+    if (m_impl->scoped) {
+        return stateError("RenderFrame owns submission of the active frame");
+    }
+    return finishFrame(swapchain, waits);
+}
+
+std::expected<rhi::SyncPoint, core::Error>
+Renderer::finishFrame(rhi::Swapchain* swapchain, std::span<const rhi::QueueWait> waits) {
     if (!m_impl->active || m_impl->closed) {
         return stateError("Renderer has no active frame");
     }
     {
         AR_PROFILE_SCOPE_N("Renderer.GraphCompile");
         if (auto compiled = m_impl->graph.compile(); !compiled) {
-            cancelFrame();
+            discardFrame();
             return std::unexpected(compiled.error());
         }
     }
@@ -441,20 +460,28 @@ Renderer::endFrame(rhi::Swapchain* swapchain, std::span<const rhi::QueueWait> wa
             m_impl->device, *m_impl->current->command, m_impl->bindings, waits, swapchain);
     }();
     if (!submitted) {
-        cancelFrame();
+        discardFrame();
         return std::unexpected(submitted.error());
     }
     m_impl->current->submitted = *submitted;
     m_impl->device.endFrame(*submitted);
     m_impl->active = false;
+    m_impl->scoped = false;
     return *submitted;
 }
 
 void Renderer::cancelFrame() noexcept {
+    if (!m_impl->scoped) {
+        discardFrame();
+    }
+}
+
+void Renderer::discardFrame() noexcept {
     if (m_impl->active) {
         m_impl->graph.clear();
         m_impl->device.endFrame({});
         m_impl->active = false;
+        m_impl->scoped = false;
     }
 }
 
@@ -473,6 +500,9 @@ const OitSupport& Renderer::oitSupport() const noexcept {
 std::expected<void, core::Error> Renderer::close() {
     if (m_impl->closed) {
         return {};
+    }
+    if (m_impl->scoped) {
+        return stateError("Close requires the RenderFrame scope to finish first");
     }
     cancelFrame();
     std::optional<core::Error> firstWaitError;

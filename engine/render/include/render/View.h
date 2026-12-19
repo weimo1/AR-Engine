@@ -63,21 +63,69 @@ struct ShaderLabParams {
     bool operator==(const ShaderLabParams&) const = default;
 };
 
-struct PostProcessSettings {
-    bool bloomEnabled = false;
-    float bloomThreshold = 1.0F;
-    float bloomIntensity = 0.25F;
-    float bloomKnee = 0.5F;
-    std::uint32_t bloomMipCount = 5u;
-    bool fxaaEnabled = false;
-    ToneMapMode toneMapMode = ToneMapMode::ACES;
-    ShaderLabParams shaderLab{};
-    bool gtaoEnabled = false;
-    float gtaoRadiusMeters = 0.75F;
-    float gtaoStrength = 1.0F;
-    float gtaoFalloff = 0.65F;
-    bool gtaoDebugVisualize = false;
+// Stable INI values. These select sampling budgets, not different AO algorithms.
+enum class GtaoSampling : std::uint8_t { Baseline32 = 0, Balanced18 = 1, Radial16 = 2 };
 
+struct GtaoSettings {
+    bool enabled = false;
+    float radiusMeters = 0.75F;
+    float strength = 1.0F;
+    float falloff = 0.65F;
+    bool debugVisualize = false;
+    GtaoSampling sampling = GtaoSampling::Baseline32;
+    bool operator==(const GtaoSettings&) const = default;
+    [[nodiscard]] bool active() const noexcept {
+        return enabled && strength > 0.F;
+    }
+    [[nodiscard]] bool valid() const noexcept {
+        return std::isfinite(radiusMeters) && radiusMeters > 0.F && radiusMeters <= 16.F &&
+               std::isfinite(strength) && strength >= 0.F && strength <= 4.F &&
+               std::isfinite(falloff) && falloff >= 0.F && falloff <= 1.F &&
+               sampling <= GtaoSampling::Radial16;
+    }
+};
+
+struct BloomSettings {
+    bool enabled = false;
+    float threshold = 1.0F;
+    float intensity = 0.25F;
+    float knee = 0.5F;
+    std::uint32_t mipCount = 5u;
+    bool operator==(const BloomSettings&) const = default;
+    [[nodiscard]] bool active() const noexcept {
+        return enabled && intensity > 0.F;
+    }
+    [[nodiscard]] bool valid() const noexcept {
+        return std::isfinite(threshold) && threshold >= 0.F && std::isfinite(intensity) &&
+               intensity >= 0.F && std::isfinite(knee) && knee >= 0.F && knee <= 1.F &&
+               mipCount >= 1u && mipCount <= 8u;
+    }
+};
+
+struct FxaaSettings {
+    float contrastThreshold = 0.0312F;
+    float relativeThreshold = 0.125F;
+    float subpixelQuality = 0.75F;
+    bool enabled = false;
+    [[nodiscard]] bool valid() const noexcept {
+        return std::isfinite(contrastThreshold) && contrastThreshold >= 0.F &&
+               std::isfinite(relativeThreshold) && relativeThreshold >= 0.F &&
+               std::isfinite(subpixelQuality) && subpixelQuality >= 0.F && subpixelQuality <= 1.F;
+    }
+    bool operator==(const FxaaSettings&) const = default;
+};
+
+struct ToneMappingSettings {
+    ToneMapMode mode = ToneMapMode::ACES;
+    bool operator==(const ToneMappingSettings&) const = default;
+};
+
+struct PostProcessSettings {
+    BloomSettings bloom{};
+    FxaaSettings fxaa{};
+    ToneMappingSettings toneMapping{};
+    ShaderLabParams shaderLab{};
+    GtaoSettings gtao{};
     bool operator==(const PostProcessSettings&) const = default;
 };
 
@@ -87,15 +135,8 @@ struct PostProcessSettings {
             return false;
         }
     }
-    return std::isfinite(s.bloomThreshold) && s.bloomThreshold >= 0.0F &&
-           std::isfinite(s.bloomIntensity) && s.bloomIntensity >= 0.0F &&
-           std::isfinite(s.bloomKnee) && s.bloomKnee >= 0.0F && s.bloomKnee <= 1.0F &&
-           s.bloomMipCount >= 1u && s.bloomMipCount <= 8u &&
-           static_cast<std::uint32_t>(s.toneMapMode) < kToneMapModeCount &&
-           std::isfinite(s.gtaoRadiusMeters) && s.gtaoRadiusMeters > 0.0F &&
-           s.gtaoRadiusMeters <= 16.0F && std::isfinite(s.gtaoStrength) && s.gtaoStrength >= 0.0F &&
-           s.gtaoStrength <= 4.0F && std::isfinite(s.gtaoFalloff) && s.gtaoFalloff >= 0.0F &&
-           s.gtaoFalloff <= 1.0F;
+    return s.bloom.valid() && s.gtao.valid() && s.fxaa.valid() &&
+           static_cast<std::uint32_t>(s.toneMapping.mode) < kToneMapModeCount;
 }
 
 struct CameraData {

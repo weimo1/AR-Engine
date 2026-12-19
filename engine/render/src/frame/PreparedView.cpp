@@ -1,8 +1,9 @@
-#include "render/frame/ViewWork.h"
+#include "render/frame/PreparedView.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 #include "passes/geometry/CpuCullReference.h"
 #include "passes/transparency/TransparentSorting.h"
@@ -17,8 +18,7 @@ void buildViewDrawLists(
     outDraws.clear();
     outStats = {};
 
-    const bool enableShadows = input.shadowsPipelineEnabled && input.lighting.shadowEnabled &&
-                               !input.lighting.legacyViewSpace;
+    const bool enableShadows = input.shadowsEnabled();
 
     if (!input.useGpuCull) {
         const auto cullStart = std::chrono::steady_clock::now();
@@ -75,20 +75,39 @@ void buildViewDrawLists(
     }
 }
 
-void buildViewDrawLists(
-    const RenderWorld& world,
-    const ViewWorkInput& input,
-    ViewDrawLists& outDraws,
-    ViewCpuStats& outStats) {
-    const ViewDrawListSources sources{
-        world.instances(false),
-        world.objectIds(),
-        world.instances(true),
-        world.maskShadowInstances(),
-        world.transparentInstances(),
-        world.transparentObjectIds(),
-        world.materials()};
-    buildViewDrawLists(sources, input, outDraws, outStats);
+// Transfer the graph identity with the draw lists. An emptied source cannot be appended.
+PreparedView::PreparedView(PreparedView&& other) noexcept
+    : m_generation(std::exchange(other.m_generation, 0u)), m_input(std::move(other.m_input)),
+      m_draws(std::move(other.m_draws)), m_stats(std::move(other.m_stats)) {}
+
+PreparedView& PreparedView::operator=(PreparedView&& other) noexcept {
+    if (this != &other) {
+        m_generation = std::exchange(other.m_generation, 0u);
+        m_input = std::move(other.m_input);
+        m_draws = std::move(other.m_draws);
+        m_stats = std::move(other.m_stats);
+    }
+    return *this;
+}
+
+PreparedView::PreparedView(const ViewDrawListSources& sources, const ViewWorkInput& input)
+    : m_input(input) {
+    buildViewDrawLists(sources, m_input, m_draws, m_stats);
+}
+
+ViewDesc PreparedView::describe(RenderOutputTarget target) const noexcept {
+    ViewDesc view{};
+    view.viewId = m_input.viewId;
+    view.camera = m_input.camera;
+    view.renderExtent = m_input.renderExtent;
+    view.output = target;
+    view.config.exposureEV = m_input.exposureEV;
+    view.config.debugView = m_input.debugView;
+    view.config.postProcess = m_input.postProcess;
+    view.config.transparencyMode = m_input.transparencyMode;
+    view.config.enableShadows = m_input.shadowsEnabled();
+    view.config.enableGpuCull = m_input.useGpuCull;
+    return view;
 }
 
 } // namespace ar::render

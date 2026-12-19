@@ -1,5 +1,22 @@
 # render 模块
 
+## 一帧的世界与视图
+
+从 [RenderFrame](../../../engine/render/include/render/frame/RenderFrame.h) 和 [帧实现](../../../engine/render/src/frame/RenderFrame.cpp) 阅读产品入口。Renderer 和 RenderWorld 由调用方持有，必须比借用它们的帧活得久。
+
+1. `RenderFrame::begin(renderer)` 取得帧槽和图代次。成功后由这个只可移动的作用域负责提交或取消。自定义图仍可单独使用 Renderer 的手动接口。作用域活跃时，手动 endFrame 与 close 返回错误，手动 cancelFrame 无效。不要手动重置当前图。
+2. `prepareWorld(world, firstView)` 等待该槽可写，上传世界资源，持有一个 WorldFrame。每帧只允许一次。只合成 UI 的帧可跳过世界准备。
+3. `prepareView(input)` 生成独立的 [PreparedView](../../../engine/render/include/render/frame/PreparedView.h)，拥有输入、绘制列表和统计。多个视图共享世界资源，各自剔除和排序。共享要求打包后的光照字节一致。旧视空间方向光可能因相机旋转产生不同的光照，遇到这种组合显式拒绝。
+4. Direct 模式取得交换链图像后，`resizeProjection` 可以按新尺寸重建投影相关的列表。位姿或裁剪面改变会被拒绝，失败保留原视图。截图使用最终相机。
+5. `appendSceneView(target, view, overlay)` 检查图代次、帧号、槽位和场景快照，拒绝过期或已移走的视图。调用返回后图持有录制所需数据。
+6. `submit()` 成功后立即用实际完成点登记世界资源的 GPU 使用。后续呈现失败仍保留该事实。提交前退出会取消图与世界借用，已完成的上传不会撤销。交换链重建和截图票据由 Runtime 处理。
+
+### 后处理接口
+
+[View.h](../../../engine/render/include/render/View.h) 中的 PostProcessSettings 按 `gtao`、`bloom`、`fxaa`、`toneMapping` 和 `shaderLab` 分组。配置字段由编辑器映射，GPU 参数按各效果的共享布局打包。新增配置无需改变已有 INI 键或显存布局。
+
+GTAO、Bloom、Shader Lab 和 FXAA 接收具体纹理、缓冲及必要的采样器或代次。效果只返回结果，由管线决定下一步使用哪一版资源。GTAO 与 Bloom 关闭时没有输出纹理，Shader Lab 关闭时返回原 HDR。每个图节点仍须独立声明读写令牌。
+
 ## 阅读和扩展渲染管线
 
 从 [RenderPipeline.cpp](../../../engine/render/src/RenderPipeline.cpp) 的 `addToGraph` 阅读单视图路径。入口校验配置，栈上的 `ViewBuilder` 顺序组织几何、光照、透明、后处理和输出。每个视图独占一份黑板。准备好的管线与采样器由更长寿的 `RenderPipeline` 持有。录制回调不能捕获构图期间的栈对象。

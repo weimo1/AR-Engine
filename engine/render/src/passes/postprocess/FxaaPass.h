@@ -7,8 +7,8 @@
 #include <string_view>
 
 #include "core/Error.h"
+#include "render/View.h"
 #include "passes/common/EffectPass.h"
-#include "passes/common/FrameBlackboard.h"
 #include "render/graph/PassContext.h"
 #include "render/graph/RenderGraph.h"
 #include "render/graph/RenderGraphTypes.h"
@@ -18,12 +18,6 @@
 #include "rhi/Types.h"
 
 namespace ar::render {
-
-struct FxaaSettings {
-    float contrastThreshold = 0.0312F;
-    float relativeThreshold = 0.125F;
-    float subpixelQuality = 0.75F;
-};
 
 // Autonomous LDR FXAA 3.11 edge antialiasing pass executed after DisplayPass and before OverlayPass
 // so UI text remains crisp. Stateless per invocation: one instance may register multiple times in
@@ -60,12 +54,6 @@ public:
         RgTexture outputTarget,
         FxaaSettings settings = {},
         const SharedSamplerSlots& frameSamplers = {}) const;
-
-    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
-        RenderGraph& graph,
-        FrameBlackboard& bb,
-        RgTexture outputTarget,
-        FxaaSettings settings = {}) const;
 
     void release(rhi::BindingSystem& binding) noexcept;
 

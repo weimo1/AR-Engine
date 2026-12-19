@@ -32,6 +32,8 @@ TEST_CASE(
     "GtaoPass produces corner occlusion, flat/background unity, direct/emissive isolation, "
     "zero-pass disable, odd-extent support, and Set/Heap parity",
     "[render-gtao-parity]") {
+    using Sampling = render::GtaoSampling;
+    std::array<std::vector<std::uint8_t>, 2> heapBudgets;
     std::vector<std::uint8_t> heapAo64;
     std::vector<std::uint8_t> heapAoOdd;
 
@@ -64,7 +66,8 @@ TEST_CASE(
                            bool withDirectAndEmissive,
                            bool withIbl,
                            std::vector<std::uint8_t>& outAo,
-                           std::vector<std::array<float, 4>>& outHdr) {
+                           std::vector<std::array<float, 4>>& outHdr,
+                           Sampling sampling = Sampling::Baseline32) {
             const std::size_t pixelCount = std::size_t{width} * std::size_t{height};
             const float nearPlane = 0.1F;
             const float farPlane = 100.0F;
@@ -348,26 +351,44 @@ TEST_CASE(
                 });
 
             render::PostProcessSettings pp{};
-            pp.gtaoEnabled = enableGtao;
-            pp.gtaoRadiusMeters = 1.2F;
-            pp.gtaoStrength = 1.25F;
-            pp.gtaoFalloff = 0.5F;
+            pp.gtao.enabled = enableGtao;
+            pp.gtao.sampling = sampling;
+            pp.gtao.radiusMeters = 1.2F;
+            pp.gtao.strength = 1.25F;
+            pp.gtao.falloff = 0.5F;
             if (enableGtao) {
                 // Both inputs are live graph handles but have the wrong layout.
                 auto invalid = bb;
                 invalid.frameCameraUbo = bb.lightUbo;
-                auto shortFrame = gtaoPass.addToGraph(graph, invalid, pp);
+                auto shortFrame = gtaoPass.addToGraph(
+                    graph,
+                    {invalid.gbuffer.depth,
+                     invalid.gbuffer.normal,
+                     invalid.frameCameraUbo,
+                     invalid.samplers.bindingEpoch},
+                    pp.gtao);
                 REQUIRE_FALSE(shortFrame.has_value());
                 CHECK(shortFrame.error().category == core::ErrorCategory::InvalidArguments);
                 auto wrongFormat = bb;
                 wrongFormat.gbuffer.normal = bb.gbuffer.baseColor;
-                auto badNormal = gtaoPass.addToGraph(graph, wrongFormat, pp);
+                auto badNormal = gtaoPass.addToGraph(
+                    graph,
+                    {wrongFormat.gbuffer.depth,
+                     wrongFormat.gbuffer.normal,
+                     wrongFormat.frameCameraUbo,
+                     wrongFormat.samplers.bindingEpoch},
+                    pp.gtao);
                 REQUIRE_FALSE(badNormal.has_value());
                 CHECK(badNormal.error().category == core::ErrorCategory::InvalidArguments);
                 CHECK_FALSE(graph.hasSetupError());
             }
-            auto aoTex = gtaoPass.addToGraph(graph, bb, pp);
+            auto aoTex = gtaoPass.addToGraph(
+                graph,
+                {bb.gbuffer.depth, bb.gbuffer.normal, bb.frameCameraUbo, bb.samplers.bindingEpoch},
+                pp.gtao);
             REQUIRE(aoTex.has_value());
+            CHECK_FALSE(bb.post.screenSpaceAo.valid());
+            bb.post.screenSpaceAo = *aoTex;
             if (!enableGtao) {
                 CHECK_FALSE(aoTex->valid());
                 CHECK_FALSE(bb.post.screenSpaceAo.valid());
@@ -539,6 +560,44 @@ TEST_CASE(
         CHECK(cornerAo < flatAo - 0.15F);
         CHECK(cornerAo < midAo);
         CHECK(midAo < flatAo);
+
+        // Change only sampling. A disconnected push field would repeat the baseline.
+        constexpr std::array presets{Sampling::Balanced18, Sampling::Radial16};
+        for (std::size_t i = 0; i < presets.size(); ++i) {
+            CAPTURE(i);
+            std::vector<std::uint8_t> ao;
+            std::vector<std::array<float, 4>> hdr;
+            runGtao(64u, 64u, true, true, false, ao, hdr, presets[i]);
+            REQUIRE(ao.size() == aoOn.size());
+            std::uint64_t absoluteError = 0u;
+            for (std::size_t j = 0; j < ao.size(); ++j) {
+                absoluteError += static_cast<std::uint64_t>(std::abs(int(ao[j]) - int(aoOn[j])));
+            }
+            const double meanDifference =
+                static_cast<double>(absoluteError) / (255.0 * static_cast<double>(ao.size()));
+            CAPTURE(meanDifference);
+            CHECK(absoluteError > 0u);
+            CHECK(aoAt(ao, 64u, 10u, 1u) == 1.0F);
+            const float flat = aoAt(ao, 64u, 4u, 32u);
+            const float mid = aoAt(ao, 64u, 25u, 32u);
+            const float corner = aoAt(ao, 64u, 31u, 32u);
+            CAPTURE(flat, mid, corner);
+            CHECK(flat > 0.97F);
+            CHECK(corner < flat - 0.15F);
+            CHECK(corner < mid);
+            CHECK(mid < flat);
+            if (heapBudgets[i].empty()) {
+                heapBudgets[i] = ao;
+            } else {
+                REQUIRE(ao.size() == heapBudgets[i].size());
+                int maxDiff = 0;
+                for (std::size_t j = 0; j < ao.size(); ++j) {
+                    maxDiff = (std::max)(maxDiff, std::abs(int(ao[j]) - int(heapBudgets[i][j])));
+                }
+                CHECK(maxDiff <= 1);
+            }
+        }
+        CHECK_FALSE(std::ranges::equal(heapBudgets[0], heapBudgets[1]));
 
         // 3. Direct directional light (without IBL) and pure emissive pixels are unaffected by
         // GTAO.
@@ -865,12 +924,18 @@ TEST_CASE(
                 });
 
             render::PostProcessSettings pp{};
-            pp.gtaoEnabled = true;
-            pp.gtaoRadiusMeters = 1.0F;
-            pp.gtaoStrength = 1.0F;
-            pp.gtaoFalloff = 0.65F;
-            pp.gtaoDebugVisualize = debugVisualize;
-            REQUIRE(gtaoPass.addToGraph(graph, bb, pp).has_value());
+            pp.gtao.enabled = true;
+            pp.gtao.radiusMeters = 1.0F;
+            pp.gtao.strength = 1.0F;
+            pp.gtao.falloff = 0.65F;
+            pp.gtao.debugVisualize = debugVisualize;
+            auto aoTex = gtaoPass.addToGraph(
+                graph,
+                {bb.gbuffer.depth, bb.gbuffer.normal, bb.frameCameraUbo, bb.samplers.bindingEpoch},
+                pp.gtao);
+            REQUIRE(aoTex.has_value());
+            CHECK_FALSE(bb.post.screenSpaceAo.valid());
+            bb.post.screenSpaceAo = *aoTex;
             auto hdrTex = lightingPass.addToGraph(
                 graph, bb, {kWidth, kHeight}, std::nullopt, 0.002F, 1.0F, debugVisualize);
             REQUIRE(hdrTex.has_value());
@@ -953,7 +1018,7 @@ TEST_CASE(
 
         // Scenario A: Open 45-degree tilted plane (normal = normalize(-1, 0, 1)) + sky band.
         // Verifies correct Jimenez slice normalization, zero self-occlusion, smooth plane-aware
-        // bilateral filtering, screen edges, and isolated gtaoDebugVisualize output.
+        // bilateral filtering, screen edges, and isolated gtao.debugVisualize output.
         {
             std::vector<float> depthData(kPixelCount, 0.0F);
             std::vector<std::uint16_t> normalHalf(kPixelCount * 4u, 0u);

@@ -17,7 +17,7 @@ struct EditorWorkspace {
         const std::filesystem::path& output,
         StartupDisplayMode mode);
     void afterPresent(
-        runtime::RuntimeSession& session,
+        runtime::IViewportResources& session,
         const std::optional<runtime::ViewportRequest>& nextViewportRequest);
     void close(runtime::RuntimeSession& session);
 };

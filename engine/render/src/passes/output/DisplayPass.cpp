@@ -103,19 +103,19 @@ std::expected<RgTexture, core::Error> DisplayPass::addToGraph(
     };
 
     const DebugViewMode mode = view.config.debugView;
-    const bool gtaoDebugVis = mode == DebugViewMode::Final && view.config.postProcess.gtaoEnabled &&
-                              view.config.postProcess.gtaoStrength > 0.0F &&
-                              view.config.postProcess.gtaoDebugVisualize;
+    const bool gtaoDebugVis = mode == DebugViewMode::Final &&
+                              view.config.postProcess.gtao.active() &&
+                              view.config.postProcess.gtao.debugVisualize;
     const DebugViewMode shaderViewMode = gtaoDebugVis ? DebugViewMode::BaseColor : mode;
     const bool encodeSrgb = !view.output.isSrgbFormat;
     const float exposureEV = view.config.exposureEV;
     const float nearPlane = view.camera.nearPlane;
     const float farPlane = view.camera.farPlane;
     const std::uint32_t toneMapMode =
-        static_cast<std::uint32_t>(view.config.postProcess.toneMapMode);
+        static_cast<std::uint32_t>(view.config.postProcess.toneMapping.mode);
     const float bloomIntensity = (!gtaoDebugVis && mode == DebugViewMode::Final &&
-                                  view.config.postProcess.bloomEnabled && inputs.bloom.valid())
-                                     ? view.config.postProcess.bloomIntensity
+                                  view.config.postProcess.bloom.enabled && inputs.bloom.valid())
+                                     ? view.config.postProcess.bloom.intensity
                                      : 0.0F;
     const rhi::PipelineHandle pso = m_pipeline;
     const std::uint32_t samplerSlot = m_linearSamplerSlot;

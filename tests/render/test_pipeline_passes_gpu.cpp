@@ -30,7 +30,7 @@
 #include "render/RenderPipeline.h"
 #include "render/Renderer.h"
 #include "render/RenderWorld.h"
-#include "render/frame/ViewWork.h"
+#include "render/frame/RenderFrame.h"
 #include "RenderTestHooks.h"
 #include "assets/StaticAssetCache.h"
 #include "core/Memory.h"
@@ -1076,15 +1076,17 @@ TEST_CASE(
         const render::RgTexture fxaaTarget = graph.createTexture("EpochOut", ldrDesc);
 
         render::PostProcessSettings pp{};
-        pp.bloomEnabled = true;
-        pp.bloomIntensity = 0.5F;
-        const auto bloomRejected = bloom.addToGraph(graph, staleBb, pp);
+        pp.bloom.enabled = true;
+        pp.bloom.intensity = 0.5F;
+        const auto bloomRejected = bloom.addToGraph(
+            graph, {staleBb.post.hdrSceneColor, staleBb.samplers.bindingEpoch}, pp.bloom);
         REQUIRE_FALSE(bloomRejected.has_value());
         CHECK(bloomRejected.error().category == core::ErrorCategory::InvalidState);
         CHECK_FALSE(staleBb.post.bloom.valid());
 
         const render::RgTexture ldrBefore = staleBb.post.ldrTonemapped;
-        const auto fxaaRejected = fxaa.addToGraph(graph, staleBb, fxaaTarget);
+        const auto fxaaRejected =
+            fxaa.addToGraph(graph, staleBb.post.ldrTonemapped, fxaaTarget, {}, staleBb.samplers);
         REQUIRE_FALSE(fxaaRejected.has_value());
         CHECK(fxaaRejected.error().category == core::ErrorCategory::InvalidState);
         CHECK(staleBb.post.ldrTonemapped == ldrBefore);
@@ -1092,19 +1094,39 @@ TEST_CASE(
         // Zero-epoch / released blackboard samplers must also be rejected (not bypassed).
         render::FrameBlackboard zeroEpochBb = staleBb;
         zeroEpochBb.samplers.bindingEpoch = 0u;
-        CHECK_FALSE(bloom.addToGraph(graph, zeroEpochBb, pp).has_value());
-        CHECK_FALSE(fxaa.addToGraph(graph, zeroEpochBb, fxaaTarget).has_value());
+        CHECK_FALSE(bloom
+                        .addToGraph(
+                            graph,
+                            {zeroEpochBb.post.hdrSceneColor, zeroEpochBb.samplers.bindingEpoch},
+                            pp.bloom)
+                        .has_value());
+        CHECK_FALSE(
+            fxaa.addToGraph(
+                    graph, zeroEpochBb.post.ldrTonemapped, fxaaTarget, {}, zeroEpochBb.samplers)
+                .has_value());
         zeroEpochBb.samplers = {}; // released empty slots
-        CHECK_FALSE(bloom.addToGraph(graph, zeroEpochBb, pp).has_value());
-        CHECK_FALSE(fxaa.addToGraph(graph, zeroEpochBb, fxaaTarget).has_value());
+        CHECK_FALSE(bloom
+                        .addToGraph(
+                            graph,
+                            {zeroEpochBb.post.hdrSceneColor, zeroEpochBb.samplers.bindingEpoch},
+                            pp.bloom)
+                        .has_value());
+        CHECK_FALSE(
+            fxaa.addToGraph(
+                    graph, zeroEpochBb.post.ldrTonemapped, fxaaTarget, {}, zeroEpochBb.samplers)
+                .has_value());
 
         // Re-preparing passes against epoch2 restores normal registration.
         render::PassPrepareContext sharedCtx2 = baseCtx.withSharedSamplers(shared.slots());
         REQUIRE(fxaa.prepare(sharedCtx2, rhi::Format::Rgba8Unorm).has_value());
         REQUIRE(bloom.prepare(sharedCtx2).has_value());
-        REQUIRE(bloom.addToGraph(graph, staleBb, pp).has_value());
-        CHECK(staleBb.post.bloom.valid());
-        REQUIRE(fxaa.addToGraph(graph, staleBb, fxaaTarget).has_value());
+        const auto chain = bloom.addToGraph(
+            graph, {staleBb.post.hdrSceneColor, staleBb.samplers.bindingEpoch}, pp.bloom);
+        REQUIRE(chain);
+        CHECK(chain->bloom.valid());
+        CHECK_FALSE(staleBb.post.bloom.valid());
+        REQUIRE(fxaa.addToGraph(graph, staleBb.post.ldrTonemapped, fxaaTarget, {}, staleBb.samplers)
+                    .has_value());
 
         graph.clear();
         bloom.release(device.binding());
@@ -1480,7 +1502,7 @@ TEST_CASE(
         bb.samplers.bindingEpoch += 1u; // stale epoch mismatch
         bb.post.hdrSceneColor = graph.createTexture("UnchangedHdr", hdrDesc);
         const render::RgTexture before = bb.post.hdrSceneColor;
-        const auto failed = labPass.addToGraph(graph, bb, paramsA);
+        const auto failed = labPass.addToGraph(graph, bb.post.hdrSceneColor, paramsA, bb.samplers);
         REQUIRE_FALSE(failed.has_value());
         CHECK(bb.post.hdrSceneColor == before);
 
@@ -1551,95 +1573,150 @@ TEST_CASE(
 #endif
 
 TEST_CASE(
-    "appendSceneView rejects inactive, mismatched-slot, stale-frame, and wrong-transparency "
-    "ViewWork",
+    "Late resize reculls the prepared scene without replacing its uploaded world or camera pose",
     "[render-graph-gpu-exec-and-rollback]") {
-    auto harness =
-        RgGpuHarness::open("rg-viewwork-slot-guard", rhi::BindingBackendPreference::Auto);
-    auto& device = *harness.device;
-    auto renderer = render::Renderer::create(device, fs::path(AR_TEST_SHADER_DIR));
-    REQUIRE(renderer.has_value());
-
-    render::ViewWork work{};
-    work.worldFrame.emplace();
-    render::ViewDesc view{};
-    view.config.transparencyMode = render::TransparencyMode::SortedAlpha;
-
-    // 1. No active frame -> rejected.
-    CHECK_FALSE((*renderer)->activeFrameSlot().has_value());
+    auto h = RgGpuHarness::open("view-resize", rhi::BindingBackendPreference::Auto);
     {
-        auto r = render::appendSceneView(**renderer, device, view, work);
-        REQUIRE_FALSE(r.has_value());
-        CHECK(r.error().category == core::ErrorCategory::InvalidState);
-    }
-
-    // 2. Active frame slot mismatch against WorldFrame/ViewWork -> rejected.
-    auto slot0 = (*renderer)->prepareFrame();
-    REQUIRE(slot0.has_value());
-    REQUIRE((*renderer)->activeFrameSlot().has_value());
-    CHECK((*renderer)->activeFrameSlot()->frameIndex == slot0->frameIndex);
-    CHECK((*renderer)->activeFrameSlot()->slotIndex == slot0->slotIndex);
-
-    work.slotIndex = slot0->slotIndex;
-    work.worldFrame->slot = slot0->slotIndex + 1u;
-    {
-        auto r = render::appendSceneView(**renderer, device, view, work);
-        REQUIRE_FALSE(r.has_value());
-        CHECK(r.error().category == core::ErrorCategory::InvalidState);
-    }
-
-    work.slotIndex = slot0->slotIndex + 1u;
-    work.worldFrame->slot = work.slotIndex;
-    {
-        auto r = render::appendSceneView(**renderer, device, view, work);
-        REQUIRE_FALSE(r.has_value());
-        CHECK(r.error().category == core::ErrorCategory::InvalidState);
-    }
-
-    // 3. Matching slot & frameIndex but mismatched transparencyMode -> InvalidArguments.
-    work.slotIndex = slot0->slotIndex;
-    work.worldFrame->slot = slot0->slotIndex;
-    work.frameIndex = slot0->frameIndex;
-    work.preparedTransparencyMode = render::TransparencyMode::WeightedBlendedOIT;
-    view.config.transparencyMode = render::TransparencyMode::SortedAlpha;
-    {
-        auto r = render::appendSceneView(**renderer, device, view, work);
-        REQUIRE_FALSE(r.has_value());
-        CHECK(r.error().category == core::ErrorCategory::InvalidArguments);
-    }
-
-    // 4. Cancelled frame -> activeFrameSlot becomes empty and ViewWork is rejected.
-    (*renderer)->cancelFrame();
-    CHECK_FALSE((*renderer)->activeFrameSlot().has_value());
-    work.preparedTransparencyMode = render::TransparencyMode::SortedAlpha;
-    {
-        auto r = render::appendSceneView(**renderer, device, view, work);
-        REQUIRE_FALSE(r.has_value());
-        CHECK(r.error().category == core::ErrorCategory::InvalidState);
-    }
-
-    // 5. Stale ViewWork from a prior frame is rejected even after advancing frames to reuse slot.
-    const auto staleWork = work;
-    const std::uint32_t maxSlots = device.frameClock().maxFramesInFlight();
-    std::optional<render::FrameSlotInfo> sameSlotNextFrame;
-    for (std::uint32_t i = 0u; i < maxSlots + 1u; ++i) {
-        auto next = (*renderer)->prepareFrame();
-        REQUIRE(next.has_value());
-        if (next->slotIndex == staleWork.slotIndex && next->frameIndex != *staleWork.frameIndex) {
-            sameSlotNextFrame = *next;
+        auto mesh = std::make_shared<ar::assets::StaticMesh>();
+        mesh->vertices = {
+            {{.6F, -.5F, .5F}, {0, 0}}, {{.9F, -.5F, .5F}, {1, 0}}, {{.75F, .5F, .5F}, {.5F, 1}}};
+        mesh->indices = {0, 1, 2};
+        mesh->width = mesh->height = 1;
+        mesh->rgba = {255, 255, 255, 255};
+        render::StaticRenderInput source{};
+        render::StaticDraw draw{};
+        draw.objectId = 1;
+        draw.mesh = mesh;
+        const glm::mat4 identity{1.F};
+        std::memcpy(draw.modelMatrix.data(), &identity, sizeof(identity));
+        source.draws.push_back(draw);
+        auto world = render::RenderWorld::create(*h.device, source);
+        REQUIRE(world);
+        render::ViewWorkInput input{};
+        input.renderExtent = {200u, 100u};
+        input.useGpuCull = false;
+        input.indirectCapacity = 1u;
+        auto renderer = render::Renderer::create(*h.device, fs::path(AR_TEST_SHADER_DIR));
+        REQUIRE(renderer);
+        render::PreparedView stale;
+        std::uint32_t slot = 0;
+        {
+            auto opened = render::RenderFrame::begin(**renderer);
+            REQUIRE(opened);
+            auto frame = std::move(*opened);
+            opened->cancel();
+            REQUIRE((*renderer)->activeFrameSlot());
+            CHECK_FALSE(opened->submit());
+            // Raw API calls cannot release or submit the scope's slot.
+            CHECK_FALSE((*renderer)->endFrame());
+            (*renderer)->cancelFrame();
+            CHECK_FALSE((*renderer)->close());
+            REQUIRE((*renderer)->activeFrameSlot());
+            CHECK_FALSE(render::RenderFrame::begin(**renderer));
+            CHECK_FALSE(frame.prepareView(input));
+            REQUIRE(frame.prepareWorld(**world, input));
+            CHECK_FALSE(frame.prepareWorld(**world, input));
+            slot = frame.slot().slotIndex;
+            const auto light = frame.worldFrame()->light;
+            auto main = frame.prepareView(input);
+            REQUIRE(main);
+            REQUIRE(main->draws().mainCpuDraws.size() == 1u);
+            auto second = input;
+            second.viewId = 1;
+            second.lighting.intensity += 1.F;
+            CHECK_FALSE(frame.prepareView(second));
+            second.lighting = input.lighting;
+            auto preview = frame.prepareView(second);
+            REQUIRE(preview);
+            auto resized = input.camera;
+            resized.proj[0][0] = 2.F;
+            resized.viewProj = resized.proj;
+            resized.invViewProj[0][0] = .5F;
+            auto moved = resized;
+            moved.view[3][0] = 1.F;
+            CHECK_FALSE(frame.resizeProjection(*preview, moved, {100u, 100u}));
+            CHECK_FALSE(frame.resizeProjection(*preview, resized, {0u, 100u}));
+            CHECK(preview->draws().mainCpuDraws.size() == 1u);
+            CHECK(preview->input().renderExtent.width == 200u);
+            REQUIRE(frame.resizeProjection(*preview, resized, {100u, 100u}));
+            CHECK(preview->draws().mainCpuDraws.empty());
+            CHECK(preview->stats().visibleCount == 0u);
+            const auto view = preview->describe({});
+            CHECK(view.camera.viewProj[0][0] == 2.F);
+            CHECK(view.renderExtent.width == 100u);
+            CHECK(main->draws().mainCpuDraws.size() == 1u);
+            CHECK(frame.worldFrame()->light == light);
+            CHECK_FALSE(frame.appendSceneView({}, stale));
+            stale = std::move(*main);
+            CHECK_FALSE(frame.resizeProjection(*main, input.camera, input.renderExtent));
+            REQUIRE(frame.resizeProjection(stale, input.camera, input.renderExtent));
+        }
+        CHECK_FALSE((*renderer)->activeFrameSlot());
+        REQUIRE((*world)->waitForSlot(slot));
+        bool reused = false;
+        for (std::uint32_t i = 0; i <= h.device->frameClock().maxFramesInFlight(); ++i) {
+            auto next = render::RenderFrame::begin(**renderer);
+            REQUIRE(next);
+            if (next->slot().slotIndex != slot) {
+                continue;
+            }
+            REQUIRE(next->prepareWorld(**world, input));
+            CHECK_FALSE(next->resizeProjection(stale, input.camera, input.renderExtent));
+            const auto rejected = next->appendSceneView({}, stale);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().category == core::ErrorCategory::InvalidState);
+            reused = true;
+            next->cancel();
+            next->cancel();
+            CHECK_FALSE(next->submit());
             break;
         }
-        (*renderer)->cancelFrame();
+        CHECK(reused);
+        REQUIRE((*world)->waitForSlot(slot));
+        // Both views are registered in the same graph and submitted once. The first view's
+        // CPU vectors are destroyed before recording, exercising graph-owned draw snapshots.
+        REQUIRE((*renderer)->prepareOutput(rhi::Format::Rgba8Unorm));
+        rhi::ImageDesc desc{};
+        desc.format = rhi::Format::Rgba8Unorm;
+        desc.width = desc.height = 16u;
+        desc.usage = rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc;
+        auto left = h.device->images().create(desc);
+        auto right = h.device->images().create(desc);
+        REQUIRE(left);
+        REQUIRE(right);
+        auto frame = render::RenderFrame::begin(**renderer);
+        REQUIRE(frame);
+        input.renderExtent = {16u, 16u};
+        input.debugView = render::DebugViewMode::BaseColor;
+        REQUIRE(frame->prepareWorld(**world, input));
+        for (std::uint32_t id = 0; id < 2; ++id) {
+            input.viewId = id;
+            input.camera.proj[0][0] = id ? 2.F : 1.F;
+            input.camera.viewProj = input.camera.proj;
+            input.camera.invViewProj[0][0] = id ? .5F : 1.F;
+            auto view = frame->prepareView(input);
+            REQUIRE(view);
+            CHECK(view->draws().mainCpuDraws.size() == (id ? 0u : 1u));
+            const render::RenderOutputTarget target{
+                id ? *right : *left,
+                desc.format,
+                {16u, 16u},
+                rhi::ImageLayout::TransferSrc,
+                false,
+                false};
+            const auto added = frame->appendSceneView(target, *view);
+            INFO((added ? "view registered" : added.error().message));
+            REQUIRE(added);
+        }
+        const auto submitted = frame->submit();
+        INFO((submitted ? "both views submitted" : submitted.error().message));
+        REQUIRE(submitted);
+        CHECK_FALSE(frame->submit());
+        CHECK_FALSE(frame->worldFrame());
+        REQUIRE(h.device->queues().wait(*submitted));
+        REQUIRE(h.device->images().destroy(*left));
+        REQUIRE(h.device->images().destroy(*right));
+        REQUIRE((*renderer)->close());
     }
-    REQUIRE(sameSlotNextFrame.has_value());
-    {
-        auto r = render::appendSceneView(**renderer, device, view, staleWork);
-        REQUIRE_FALSE(r.has_value());
-        CHECK(r.error().category == core::ErrorCategory::InvalidState);
-    }
-    (*renderer)->cancelFrame();
-
-    REQUIRE((*renderer)->close().has_value());
-    renderer->reset();
-    harness.closeAndVerifyClean();
+    h.closeAndVerifyClean();
 }

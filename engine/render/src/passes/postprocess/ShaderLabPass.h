@@ -6,7 +6,6 @@
 
 #include "core/Error.h"
 #include "passes/common/EffectPass.h"
-#include "passes/common/FrameBlackboard.h"
 #include "render/graph/PassContext.h"
 #include "render/graph/RenderGraph.h"
 #include "render/graph/RenderGraphTypes.h"
@@ -48,8 +47,11 @@ public:
         const ShaderLabParams& params,
         const SharedSamplerSlots& frameSamplers = {}) const;
 
-    [[nodiscard]] std::expected<RgTexture, core::Error>
-    addToGraph(RenderGraph& graph, FrameBlackboard& bb, const ShaderLabParams& params) const;
+    [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
+        RenderGraph& graph,
+        RgTexture hdrSource,
+        const ShaderLabParams& params,
+        const SharedSamplerSlots& frameSamplers) const;
 };
 
 } // namespace ar::render

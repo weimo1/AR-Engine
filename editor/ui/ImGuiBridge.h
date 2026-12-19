@@ -2,7 +2,7 @@
 
 #include "runtime/PresentationTypes.h"
 #include "editor/core/EditorFrameTypes.h"
-#include "runtime/RuntimeSession.h"
+#include "runtime/FrameTypes.h"
 
 #include <cstdint>
 #include <filesystem>

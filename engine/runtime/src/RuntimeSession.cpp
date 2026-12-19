@@ -1266,19 +1266,24 @@ std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnMeshNode(
 }
 std::expected<SceneNodeDetails, core::Error> RuntimeSession::spawnLightNode(
     const scene::LocalLight& light,
-    std::string name,
+    std::string_view name,
     const scene::Transform& localTransform,
     std::uint64_t parentId,
     SceneSubtreeSnapshot* undoSnapshot) {
     return m_impl->withSceneEdit([&](detail::SceneCoordinator& sc) {
         return sc.spawnLightNode(
-            light, std::move(name), localTransform, parentId, m_impl->scenePrepare(), undoSnapshot);
+            light,
+            std::string(name),
+            localTransform,
+            parentId,
+            m_impl->scenePrepare(),
+            undoSnapshot);
     });
 }
 std::expected<SceneNodeDetails, core::Error>
-RuntimeSession::renameNode(std::uint64_t id, std::string name) {
+RuntimeSession::renameNode(std::uint64_t id, std::string_view name) {
     return m_impl->withSceneSession(
-        [&](detail::SceneCoordinator& sc) { return sc.renameNode(id, std::move(name)); });
+        [&](detail::SceneCoordinator& sc) { return sc.renameNode(id, std::string(name)); });
 }
 std::expected<SceneNodeDetails, core::Error>
 RuntimeSession::duplicateNode(std::uint64_t id, SceneSubtreeSnapshot* undoSnapshot) {

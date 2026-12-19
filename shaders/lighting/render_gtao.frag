@@ -18,8 +18,6 @@ layout(location = 0) out float aoOut;
 
 const float kPi = 3.14159265359;
 const float kHalfPi = 1.57079632679;
-const int kSliceCount = 4;
-const int kStepsPerSide = 4;
 
 // Deterministic spatial Interleaved Gradient Noise (no temporal frame dependency).
 float interleavedGradientNoise(vec2 pixel) {
@@ -79,8 +77,12 @@ void main() {
     float visibilitySum = 0.0;
     int validSlices = 0;
 
-    for (int slice = 0; slice < kSliceCount; ++slice) {
-        float phi = (float(slice) + noiseAngle) * (kPi / float(kSliceCount));
+    // Uniform per draw. Keep the noise, radial distribution and filtering identical
+    // across budgets to isolate angular vs. radial undersampling.
+    int sliceCount = int(pc.params.sliceCount);
+    int stepsPerSide = int(pc.params.stepsPerSide);
+    for (int slice = 0; slice < sliceCount; ++slice) {
+        float phi = (float(slice) + noiseAngle) * (kPi / float(sliceCount));
         // Screen-space march direction (Y down in pixel coordinates, Y up in view space).
         vec2 omega = vec2(cos(phi), sin(phi));
         vec3 sliceDir = vec3(omega.x, -omega.y, 0.0);
@@ -107,8 +109,8 @@ void main() {
         float h1 = n - kHalfPi;
         float h2 = n + kHalfPi;
 
-        for (int stepIdx = 0; stepIdx < kStepsPerSide; ++stepIdx) {
-            float t = (float(stepIdx) + 0.5 + 0.5 * (noiseJitter - 0.5)) / float(kStepsPerSide);
+        for (int stepIdx = 0; stepIdx < stepsPerSide; ++stepIdx) {
+            float t = (float(stepIdx) + 0.5 + 0.5 * (noiseJitter - 0.5)) / float(stepsPerSide);
             float sampleOffsetPx = max(t * t * screenRadiusPx, 1.0);
 
             // Positive side (+omega): smaller h2 (closer to viewDir) means stronger occlusion.

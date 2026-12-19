@@ -10,14 +10,18 @@
 namespace ar::render {
 class PassPrepareContext;
 class RenderGraph;
-struct FrameBlackboard;
-struct PostProcessSettings;
+struct GtaoSettings;
+struct GtaoInputs {
+    RgTexture depth{};
+    RgTexture normal{};
+    RgBuffer camera{};
+    std::uint64_t bindingEpoch = 0;
+};
 
 // Autonomous 2-stage Ground Truth Ambient Occlusion pass (E1c):
 //   Stage 1 (GtaoMain): spatial horizon-based GTAO in view space (R8Unorm, render_gtao.frag).
 //   Stage 2 (GtaoBlur): 5x5 depth/normal-aware bilateral filter (R8Unorm, render_gtao_blur.frag).
-// Inputs: FrameBlackboard::gbuffer.{depth, normal} + FrameBlackboard::frameCameraUbo.
-// Output: FrameBlackboard::post.screenSpaceAo (zero passes and zero transient textures when off).
+// Returns the filtered AO texture (zero passes and zero transient textures when off).
 class GtaoPass {
 public:
     GtaoPass() = default;
@@ -29,7 +33,7 @@ public:
     [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
 
     [[nodiscard]] std::expected<RgTexture, core::Error>
-    addToGraph(RenderGraph& graph, FrameBlackboard& bb, const PostProcessSettings& settings) const;
+    addToGraph(RenderGraph& graph, const GtaoInputs& inputs, const GtaoSettings& settings) const;
 
     void release() noexcept;
 

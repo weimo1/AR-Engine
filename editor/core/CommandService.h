@@ -2,7 +2,7 @@
 
 #include "core/Error.h"
 #include "editor/EditorTypes.h"
-#include "runtime/SceneOutline.h"
+#include "runtime/SceneEdits.h"
 #include "scene/StaticScene.h"
 
 #include <cstddef>
@@ -19,133 +19,13 @@
 #include <utility>
 #include <vector>
 
-namespace ar::runtime {
-class RuntimeSession;
-} // namespace ar::runtime
-
 namespace ar::app {
 
-// Commands borrow narrow capabilities. The runtime adapter is assembled once at the UI boundary.
-class ISceneQueries {
-public:
-    virtual ~ISceneQueries() = default;
-    [[nodiscard]] virtual std::uint64_t activeSceneGeneration() const noexcept = 0;
-    [[nodiscard]] virtual std::optional<runtime::SceneNodeDetails>
-    findSceneNode(std::uint64_t objectId) const = 0;
-    [[nodiscard]] virtual std::optional<runtime::MaterialSnapshot>
-    findNodeMaterial(std::uint64_t objectId) const = 0;
-    [[nodiscard]] virtual std::optional<runtime::SceneSubtreeSnapshot>
-    captureSubtreeSnapshot(std::uint64_t objectId) const = 0;
-};
-
-class IMaterialEdits {
-public:
-    virtual ~IMaterialEdits() = default;
-    [[nodiscard]] virtual std::expected<runtime::MaterialSnapshot, core::Error>
-    updateNodeMaterial(const runtime::MaterialEditRequest& request) = 0;
-};
-
-class INodeEdits {
-public:
-    virtual ~INodeEdits() = default;
-    [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
-    updateNodeLight(const runtime::LightEditRequest& request) = 0;
-    [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
-    updateNodeTransform(const runtime::TransformEditRequest& request) = 0;
-    [[nodiscard]] virtual std::expected<void, core::Error>
-    setNodeVisibility(std::uint64_t objectId, bool visible, bool castShadows) = 0;
-    [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
-    renameNode(std::uint64_t objectId, std::string_view name) = 0;
-};
-
-class IHierarchyEdits {
-public:
-    virtual ~IHierarchyEdits() = default;
-    [[nodiscard]] virtual std::expected<void, core::Error> setNodeParent(
-        std::uint64_t objectId,
-        std::uint64_t parentId,
-        scene::ReparentMode mode,
-        std::optional<scene::Transform> localTransform = std::nullopt) = 0;
-    [[nodiscard]] virtual std::expected<std::optional<runtime::SceneNodeDetails>, core::Error>
-    pollMeshSpawn(
-        std::uint64_t& ticket,
-        const std::filesystem::path& assetRef,
-        std::string_view name,
-        const scene::Transform& localTransform,
-        runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) = 0;
-    virtual void cancelMeshSpawn(std::uint64_t ticket) = 0;
-    [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error> spawnLightNode(
-        const scene::LocalLight& light,
-        std::string_view name,
-        const scene::Transform& localTransform,
-        std::uint64_t parentId = scene::kNoParent,
-        runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) = 0;
-    [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error> duplicateNode(
-        std::uint64_t objectId, runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) = 0;
-    [[nodiscard]] virtual std::expected<void, core::Error> removeNode(std::uint64_t objectId) = 0;
-    [[nodiscard]] virtual std::expected<runtime::SceneNodeDetails, core::Error>
-    restoreSubtreeSnapshot(const runtime::SceneSubtreeSnapshot& snapshot) = 0;
-};
-
-class ICommandBackend : public ISceneQueries,
-                        public IMaterialEdits,
-                        public INodeEdits,
-                        public IHierarchyEdits {
-public:
-    ~ICommandBackend() override = default;
-};
-
-// Adapts runtime::RuntimeSession to ICommandBackend without taking ownership.
-class RuntimeCommandBackend final : public ICommandBackend {
-public:
-    explicit RuntimeCommandBackend(runtime::RuntimeSession& session) noexcept
-        : m_session(session) {}
-
-    [[nodiscard]] std::uint64_t activeSceneGeneration() const noexcept override;
-    [[nodiscard]] std::optional<runtime::SceneNodeDetails>
-    findSceneNode(std::uint64_t objectId) const override;
-    [[nodiscard]] std::optional<runtime::MaterialSnapshot>
-    findNodeMaterial(std::uint64_t objectId) const override;
-    [[nodiscard]] std::expected<runtime::MaterialSnapshot, core::Error>
-    updateNodeMaterial(const runtime::MaterialEditRequest& request) override;
-    [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error>
-    updateNodeLight(const runtime::LightEditRequest& request) override;
-    [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error>
-    updateNodeTransform(const runtime::TransformEditRequest& request) override;
-    [[nodiscard]] std::expected<void, core::Error>
-    setNodeVisibility(std::uint64_t objectId, bool visible, bool castShadows) override;
-    [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error>
-    renameNode(std::uint64_t objectId, std::string_view name) override;
-    [[nodiscard]] std::expected<void, core::Error> setNodeParent(
-        std::uint64_t objectId,
-        std::uint64_t parentId,
-        scene::ReparentMode mode,
-        std::optional<scene::Transform> localTransform = std::nullopt) override;
-    [[nodiscard]] std::expected<std::optional<runtime::SceneNodeDetails>, core::Error>
-    pollMeshSpawn(
-        std::uint64_t& ticket,
-        const std::filesystem::path& assetRef,
-        std::string_view name,
-        const scene::Transform& localTransform,
-        runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) override;
-    void cancelMeshSpawn(std::uint64_t ticket) override;
-    [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error> spawnLightNode(
-        const scene::LocalLight& light,
-        std::string_view name,
-        const scene::Transform& localTransform,
-        std::uint64_t parentId = scene::kNoParent,
-        runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) override;
-    [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error> duplicateNode(
-        std::uint64_t objectId, runtime::SceneSubtreeSnapshot* undoSnapshot = nullptr) override;
-    [[nodiscard]] std::expected<void, core::Error> removeNode(std::uint64_t objectId) override;
-    [[nodiscard]] std::optional<runtime::SceneSubtreeSnapshot>
-    captureSubtreeSnapshot(std::uint64_t objectId) const override;
-    [[nodiscard]] std::expected<runtime::SceneNodeDetails, core::Error>
-    restoreSubtreeSnapshot(const runtime::SceneSubtreeSnapshot& snapshot) override;
-
-private:
-    runtime::RuntimeSession& m_session;
-};
+using runtime::IHierarchyEdits;
+using runtime::IMaterialEdits;
+using runtime::INodeEdits;
+using runtime::ISceneQueries;
+using ICommandBackend = runtime::ISceneEdits;
 
 struct CommandEnv {
     using MaterialRemaps = std::vector<std::pair<std::uint64_t, std::uint32_t>>;

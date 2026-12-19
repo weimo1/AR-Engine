@@ -397,16 +397,19 @@ struct RenderPipeline::Impl::ViewBuilder {
     }
 
     Status addLighting() {
-        const bool runGtao = view.config.debugView == DebugViewMode::Final &&
-                             view.config.postProcess.gtaoEnabled &&
-                             view.config.postProcess.gtaoStrength > 0.0F;
+        const bool runGtao =
+            view.config.debugView == DebugViewMode::Final && view.config.postProcess.gtao.active();
         if (runGtao) {
-            auto ao = passes.gtao.addToGraph(graph, bb, view.config.postProcess);
+            auto ao = passes.gtao.addToGraph(
+                graph,
+                {bb.gbuffer.depth, bb.gbuffer.normal, bb.frameCameraUbo, bb.samplers.bindingEpoch},
+                view.config.postProcess.gtao);
             if (!ao) {
                 return std::unexpected(std::move(ao.error()));
             }
+            bb.post.screenSpaceAo = *ao;
         }
-        gtaoDebugVis = runGtao && view.config.postProcess.gtaoDebugVisualize;
+        gtaoDebugVis = runGtao && view.config.postProcess.gtao.debugVisualize;
 
         // Deferred PBR + IBL + shadow lighting -> bb.post.hdrSceneColor.
         auto hdr = passes.lighting.addToGraph(
@@ -487,20 +490,25 @@ struct RenderPipeline::Impl::ViewBuilder {
     Status addPostProcessing() {
         // Optional Shader Lab HDR experiment pass (before Bloom; zero passes when disabled).
         if (postEnabled() && view.config.postProcess.shaderLab.enabled) {
-            auto labOut = passes.shaderLab.addToGraph(graph, bb, view.config.postProcess.shaderLab);
+            auto labOut = passes.shaderLab.addToGraph(
+                graph, bb.post.hdrSceneColor, view.config.postProcess.shaderLab, bb.samplers);
             if (!labOut) {
                 return std::unexpected(std::move(labOut.error()));
             }
+            bb.post.hdrSceneColor = *labOut;
             result.hdr = bb.post.hdrSceneColor;
         }
 
         // HDR multi-mip Bloom -> bb.post.bloom.
-        if (postEnabled() && view.config.postProcess.bloomEnabled &&
-            view.config.postProcess.bloomIntensity > 0.0F) {
-            auto bloomResult = passes.bloom.addToGraph(graph, bb, view.config.postProcess);
+        if (postEnabled() && view.config.postProcess.bloom.active()) {
+            auto bloomResult = passes.bloom.addToGraph(
+                graph,
+                {bb.post.hdrSceneColor, bb.samplers.bindingEpoch},
+                view.config.postProcess.bloom);
             if (!bloomResult) {
                 return std::unexpected(bloomResult.error());
             }
+            bb.post.bloom = bloomResult->bloom;
         }
 
         return {};
@@ -509,7 +517,7 @@ struct RenderPipeline::Impl::ViewBuilder {
     Status addOutput(RgTexture output, const RgTextureDesc& target) {
         auto& formatOut = *passes.outputs[static_cast<std::size_t>(view.output.format)];
         // Tone-mapping / DebugView -> optional FXAA.
-        if (postEnabled() && view.config.postProcess.fxaaEnabled) {
+        if (postEnabled() && view.config.postProcess.fxaa.enabled) {
             RgTextureDesc ldrDesc{};
             ldrDesc.type = rhi::ImageType::Image2D;
             ldrDesc.format = view.output.format;
@@ -523,7 +531,8 @@ struct RenderPipeline::Impl::ViewBuilder {
                 !displayed) {
                 return std::unexpected(std::move(displayed.error()));
             }
-            auto fxaaOut = formatOut.fxaa.addToGraph(graph, bb, output);
+            auto fxaaOut = formatOut.fxaa.addToGraph(
+                graph, bb.post.ldrTonemapped, output, view.config.postProcess.fxaa, bb.samplers);
             if (!fxaaOut) {
                 return std::unexpected(std::move(fxaaOut.error()));
             }

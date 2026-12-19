@@ -1,7 +1,6 @@
 #include "passes/lighting/GtaoPass.h"
 #include "passes/lighting/SurfaceReads.h"
 #include "render/View.h"
-#include "passes/common/FrameBlackboard.h"
 #include "render/graph/RenderGraph.h"
 #include "render/graph/PassContext.h"
 
@@ -42,8 +41,8 @@ std::expected<void, core::Error> GtaoPass::prepare(PassPrepareContext& ctx) {
 }
 
 std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
-    RenderGraph& graph, FrameBlackboard& bb, const PostProcessSettings& settings) const {
-    if (!settings.gtaoEnabled || settings.gtaoStrength <= 0.0F) {
+    RenderGraph& graph, const GtaoInputs& inputs, const GtaoSettings& settings) const {
+    if (!settings.enabled || settings.strength <= 0.0F) {
         return RgTexture{};
     }
     if (!isPrepared()) {
@@ -56,37 +55,37 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
     if (graph.hasSetupError()) {
         return std::unexpected(*graph.setupError());
     }
-    if (m_bindingEpoch != 0u && bb.samplers.bindingEpoch != m_bindingEpoch) {
+    if (m_bindingEpoch != 0u && inputs.bindingEpoch != m_bindingEpoch) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "GtaoPass rejected stale or zero SharedSamplerSlots bindingEpoch " +
-                    std::to_string(bb.samplers.bindingEpoch) + " (expected " +
+                    std::to_string(inputs.bindingEpoch) + " (expected " +
                     std::to_string(m_bindingEpoch) + ")"});
     }
-    if (!isValidPostProcessSettings(settings)) {
+    if (!settings.valid()) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidArguments,
                 core::ErrorStage::Validation,
-                "GtaoPass received invalid PostProcessSettings"});
+                "GtaoPass received invalid GtaoSettings"});
     }
 
     constexpr std::string_view kPass = "GtaoPass";
     const auto depthDesc =
-        requireImage2D(graph, kPass, "depth", bb.gbuffer.depth, rhi::Format::D32Sfloat);
+        requireImage2D(graph, kPass, "depth", inputs.depth, rhi::Format::D32Sfloat);
     if (!depthDesc) {
         return std::unexpected(depthDesc.error());
     }
     const rhi::Extent2D extent{depthDesc->width, depthDesc->height};
-    if (const auto ok = requireImage2D(
-            graph, kPass, "normal", bb.gbuffer.normal, rhi::Format::Rgba16Float, extent);
+    if (const auto ok =
+            requireImage2D(graph, kPass, "normal", inputs.normal, rhi::Format::Rgba16Float, extent);
         !ok) {
         return std::unexpected(ok.error());
     }
     if (const auto ok =
-            requireBufferElements<gpu::FrameGpu>(graph, kPass, "frameCameraUbo", bb.frameCameraUbo);
+            requireBufferElements<gpu::FrameGpu>(graph, kPass, "frameCameraUbo", inputs.camera);
         !ok) {
         return std::unexpected(ok.error());
     }
@@ -108,6 +107,7 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
         float radiusMeters = 0.75F;
         float strength = 1.0F;
         float falloff = 0.65F;
+        GtaoSampling sampling{};
     };
 
     RgTexture rawOut{};
@@ -117,10 +117,12 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
         "GtaoMain",
         [&](RasterPassBuilder& b, GtaoMainData& d) {
             b.setDebugColor({0.35F, 0.75F, 0.55F, 1.0F});
-            d.surface = detail::SurfaceReads::declare(b, bb.gbuffer, bb.frameCameraUbo);
-            d.radiusMeters = settings.gtaoRadiusMeters;
-            d.strength = settings.gtaoStrength;
-            d.falloff = settings.gtaoFalloff;
+            d.surface =
+                detail::SurfaceReads::declare(b, inputs.depth, inputs.normal, inputs.camera);
+            d.radiusMeters = settings.radiusMeters;
+            d.strength = settings.strength;
+            d.falloff = settings.falloff;
+            d.sampling = settings.sampling;
             rawOut = b.writeColor(0u, rawTarget, rhi::LoadOp::DontCare, rhi::StoreOp::Store);
         },
         [mainPso](RasterContext& ctx, const GtaoMainData& d) {
@@ -132,6 +134,20 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
             push.radiusMeters = d.radiusMeters;
             push.strength = d.strength;
             push.falloff = d.falloff;
+            switch (d.sampling) {
+            case GtaoSampling::Baseline32:
+                push.sliceCount = 4u;
+                push.stepsPerSide = 4u;
+                break;
+            case GtaoSampling::Balanced18:
+                push.sliceCount = 3u;
+                push.stepsPerSide = 3u;
+                break;
+            case GtaoSampling::Radial16:
+                push.sliceCount = 2u;
+                push.stepsPerSide = 4u;
+                break;
+            }
             ctx.bindPipeline(mainPso);
             ctx.pushConstants(push);
             ctx.draw(3u);
@@ -153,7 +169,8 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
         [&](RasterPassBuilder& b, GtaoBlurData& d) {
             b.setDebugColor({0.45F, 0.85F, 0.65F, 1.0F});
             d.rawAo = b.readTexture(rawOut);
-            d.surface = detail::SurfaceReads::declare(b, bb.gbuffer, bb.frameCameraUbo);
+            d.surface =
+                detail::SurfaceReads::declare(b, inputs.depth, inputs.normal, inputs.camera);
             filteredOut =
                 b.writeColor(0u, filteredTarget, rhi::LoadOp::DontCare, rhi::StoreOp::Store);
         },
@@ -172,7 +189,6 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
         return std::unexpected(blurPass.error());
     }
 
-    bb.post.screenSpaceAo = filteredOut;
     return filteredOut;
 }
 

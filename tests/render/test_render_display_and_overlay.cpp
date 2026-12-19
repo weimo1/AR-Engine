@@ -1,3 +1,4 @@
+#include "passes/common/FrameBlackboard.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -694,7 +695,7 @@ TEST_CASE(
         render::FrameBlackboard bb{};
         bb.samplers = sharedSamplers.slots();
         bb.post.ldrTonemapped = src;
-        const auto res = fxaa.addToGraph(graph, bb, dst);
+        const auto res = fxaa.addToGraph(graph, bb.post.ldrTonemapped, dst, {}, bb.samplers);
         REQUIRE_FALSE(res.has_value());
         CHECK(res.error().category == core::ErrorCategory::InvalidState);
         CHECK(bb.post.ldrTonemapped == src);
@@ -705,8 +706,8 @@ TEST_CASE(
     // P0.2: Registration before reset(), invalid source handle, and recovery after reset().
     {
         render::RenderGraph unresetGraph;
-        const auto preResetRes =
-            fxaa.addToGraph(unresetGraph, render::RgTexture{}, render::RgTexture{});
+        const auto preResetRes = fxaa.addToGraph(
+            unresetGraph, render::RgTexture{}, render::RgTexture{}, {}, sharedSamplers.slots());
         REQUIRE_FALSE(preResetRes.has_value());
         CHECK(preResetRes.error().category == core::ErrorCategory::InvalidState);
         CHECK(unresetGraph.hasSetupError());
@@ -723,7 +724,8 @@ TEST_CASE(
         render::FrameBlackboard bb{};
         bb.samplers = sharedSamplers.slots();
         bb.post.ldrTonemapped = render::RgTexture{}; // invalid source
-        const auto badSrcRes = fxaa.addToGraph(unresetGraph, bb, validDst);
+        const auto badSrcRes =
+            fxaa.addToGraph(unresetGraph, bb.post.ldrTonemapped, validDst, {}, bb.samplers);
         REQUIRE_FALSE(badSrcRes.has_value());
         CHECK(badSrcRes.error().category == core::ErrorCategory::InvalidArguments);
         CHECK(unresetGraph.hasSetupError());
@@ -743,9 +745,11 @@ TEST_CASE(
             },
             [](render::RasterContext&, const Empty&) {}));
         bb.post.ldrTonemapped = initializedSrc;
-        const auto okRes = fxaa.addToGraph(unresetGraph, bb, goodDst);
+        const auto okRes =
+            fxaa.addToGraph(unresetGraph, bb.post.ldrTonemapped, goodDst, {}, bb.samplers);
         REQUIRE(okRes.has_value());
-        CHECK(bb.post.ldrTonemapped == *okRes);
+        CHECK(bb.post.ldrTonemapped == initializedSrc);
+        CHECK(okRes->valid());
         CHECK(unresetGraph.compile().has_value());
     }
 
@@ -1259,9 +1263,10 @@ runShaderLabSuite(const std::string& runName, rhi::BindingBackendPreference pref
             {},
             render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
 
-        const auto out = labPass.addToGraph(graph, bb, params);
+        const auto out = labPass.addToGraph(graph, bb.post.hdrSceneColor, params, bb.samplers);
         REQUIRE(out.has_value());
-        CHECK(bb.post.hdrSceneColor == *out);
+        CHECK((bb.post.hdrSceneColor == *out) == !params.enabled);
+        bb.post.hdrSceneColor = *out;
 
         struct Rb {
             render::RgTransferTexture src;

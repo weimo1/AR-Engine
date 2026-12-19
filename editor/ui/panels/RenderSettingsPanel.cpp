@@ -204,48 +204,57 @@ void RenderSettingsPanel::onDraw(
             bool ppChanged = false;
             constexpr std::array<const char*, render::kToneMapModeCount> kToneMapLabels{
                 "ACES Filmic", "AgX", "Reinhard", "Khronos PBR Neutral"};
-            int tmIdx = static_cast<int>(pp.toneMapMode);
+            int tmIdx = static_cast<int>(pp.toneMapping.mode);
             if (ImGui::Combo(
                     "Tone Mapping",
                     &tmIdx,
                     kToneMapLabels.data(),
                     static_cast<int>(kToneMapLabels.size()))) {
-                pp.toneMapMode = static_cast<render::ToneMapMode>(tmIdx);
+                pp.toneMapping.mode = static_cast<render::ToneMapMode>(tmIdx);
                 ppChanged = true;
             }
-            ppChanged |= ImGui::Checkbox("GTAO (Screen-Space AO)", &pp.gtaoEnabled);
+            ppChanged |= ImGui::Checkbox("GTAO (Screen-Space AO)", &pp.gtao.enabled);
             drawKeyControls("r.gtao.enabled");
-            if (pp.gtaoEnabled) {
+            if (pp.gtao.enabled) {
+                constexpr const char* budgets[] = {
+                    "32 - Baseline (4 x 4)", "18 - Balanced (3 x 3)", "16 - Radial (2 x 4)"};
+                int sampling = static_cast<int>(pp.gtao.sampling);
+                if (ImGui::Combo("GTAO Samples", &sampling, budgets, IM_ARRAYSIZE(budgets))) {
+                    pp.gtao.sampling = static_cast<render::GtaoSampling>(sampling);
+                    ppChanged = true;
+                }
+                drawKeyControls("r.gtao.sampling");
                 ppChanged |= ImGui::SliderFloat(
-                    "GTAO Radius (m)", &pp.gtaoRadiusMeters, 0.1F, 4.0F, "%.2f m");
+                    "GTAO Radius (m)", &pp.gtao.radiusMeters, 0.1F, 4.0F, "%.2f m");
                 drawKeyControls("r.gtao.radiusMeters");
                 ppChanged |=
-                    ImGui::SliderFloat("GTAO Strength", &pp.gtaoStrength, 0.0F, 3.0F, "%.2f");
+                    ImGui::SliderFloat("GTAO Strength", &pp.gtao.strength, 0.0F, 3.0F, "%.2f");
                 drawKeyControls("r.gtao.strength");
                 ppChanged |=
-                    ImGui::SliderFloat("GTAO Falloff", &pp.gtaoFalloff, 0.0F, 0.95F, "%.2f");
+                    ImGui::SliderFloat("GTAO Falloff", &pp.gtao.falloff, 0.0F, 0.95F, "%.2f");
                 drawKeyControls("r.gtao.falloff");
-                ppChanged |= ImGui::Checkbox("GTAO Debug View (Grayscale)", &pp.gtaoDebugVisualize);
-            }
-            ppChanged |= ImGui::Checkbox("Bloom (HDR Multi-Mip)", &pp.bloomEnabled);
-            drawKeyControls("r.bloom.enabled");
-            if (pp.bloomEnabled) {
                 ppChanged |=
-                    ImGui::SliderFloat("Bloom Threshold", &pp.bloomThreshold, 0.0F, 5.0F, "%.2f");
+                    ImGui::Checkbox("GTAO Debug View (Grayscale)", &pp.gtao.debugVisualize);
+            }
+            ppChanged |= ImGui::Checkbox("Bloom (HDR Multi-Mip)", &pp.bloom.enabled);
+            drawKeyControls("r.bloom.enabled");
+            if (pp.bloom.enabled) {
+                ppChanged |=
+                    ImGui::SliderFloat("Bloom Threshold", &pp.bloom.threshold, 0.0F, 5.0F, "%.2f");
                 drawKeyControls("r.bloom.threshold");
                 ppChanged |=
-                    ImGui::SliderFloat("Bloom Intensity", &pp.bloomIntensity, 0.0F, 2.0F, "%.2f");
+                    ImGui::SliderFloat("Bloom Intensity", &pp.bloom.intensity, 0.0F, 2.0F, "%.2f");
                 drawKeyControls("r.bloom.intensity");
-                ppChanged |= ImGui::SliderFloat("Bloom Knee", &pp.bloomKnee, 0.0F, 1.0F, "%.2f");
+                ppChanged |= ImGui::SliderFloat("Bloom Knee", &pp.bloom.knee, 0.0F, 1.0F, "%.2f");
                 drawKeyControls("r.bloom.knee");
-                int mips = static_cast<int>(pp.bloomMipCount);
+                int mips = static_cast<int>(pp.bloom.mipCount);
                 if (ImGui::SliderInt("Bloom Mips", &mips, 1, 8)) {
-                    pp.bloomMipCount = static_cast<std::uint32_t>(mips);
+                    pp.bloom.mipCount = static_cast<std::uint32_t>(mips);
                     ppChanged = true;
                 }
                 drawKeyControls("r.bloom.mipCount");
             }
-            ppChanged |= ImGui::Checkbox("FXAA (Edge Antialiasing)", &pp.fxaaEnabled);
+            ppChanged |= ImGui::Checkbox("FXAA (Edge Antialiasing)", &pp.fxaa.enabled);
             drawKeyControls("r.fxaa.enabled");
             if (ImGui::TreeNode("Shader Lab (Experiment Params)")) {
                 ppChanged |= ImGui::Checkbox("Enable Shader Lab", &pp.shaderLab.enabled);

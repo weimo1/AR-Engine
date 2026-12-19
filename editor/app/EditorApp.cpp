@@ -439,7 +439,7 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
     }
 
     // 6. Post-present maintenance: executed for both Presented and Paused; skipped on Closed/Error.
-    workspace.afterPresent(session, interactive->nextViewport);
+    workspace.afterPresent(session.viewportResources(), interactive->nextViewport);
     return *presented;
 }
 

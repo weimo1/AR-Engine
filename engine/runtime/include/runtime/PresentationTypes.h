@@ -1,4 +1,6 @@
 #pragma once
+#include <expected>
+#include "core/Error.h"
 
 #include "render/lighting/EnvironmentUpload.h"
 #include "render/frame/FrameOutput.h"
@@ -41,4 +43,17 @@ using rhi::DescriptorHeapStatus;
 using rhi::kApiVersion1_4;
 using rhi::makeApiVersion;
 using rhi::PresentMode;
+
+// Borrowed after presentation, when viewport and thumbnail textures may be replaced.
+class IViewportResources {
+public:
+    virtual ~IViewportResources() = default;
+    [[nodiscard]] virtual ViewportSnapshot viewportSnapshot() const noexcept = 0;
+    [[nodiscard]] virtual std::expected<ViewportSnapshot, core::Error>
+    configureViewport(ViewportRequest request) = 0;
+    [[nodiscard]] virtual std::expected<OverlayTextureId, core::Error>
+    registerOverlayTexture(const OverlayTextureDesc& desc) = 0;
+    [[nodiscard]] virtual std::expected<void, core::Error>
+    unregisterOverlayTexture(OverlayTextureId id) = 0;
+};
 } // namespace ar::runtime

@@ -1242,13 +1242,13 @@ TEST_CASE(
         // 5. E1c Post-Processing: enable HDR multi-mip Bloom + FXAA + AgX tone mapping and verify
         // visual delta vs baseline with zero validation errors.
         ar::render::PostProcessSettings pp{};
-        pp.bloomEnabled = true;
-        pp.bloomThreshold = 0.6F;
-        pp.bloomIntensity = 0.35F;
-        pp.bloomKnee = 0.5F;
-        pp.bloomMipCount = 5u;
-        pp.fxaaEnabled = true;
-        pp.toneMapMode = ar::render::ToneMapMode::AgX;
+        pp.bloom.enabled = true;
+        pp.bloom.threshold = 0.6F;
+        pp.bloom.intensity = 0.35F;
+        pp.bloom.knee = 0.5F;
+        pp.bloom.mipCount = 5u;
+        pp.fxaa.enabled = true;
+        pp.toneMapping.mode = ar::render::ToneMapMode::AgX;
         REQUIRE(session.setSceneOutputMode(ar::render::SceneOutputMode::Direct).has_value());
         REQUIRE(session.setPostProcess(pp).has_value());
         CHECK(session.activePostProcess() == pp);
@@ -2330,18 +2330,18 @@ TEST_CASE(
     {
         ar::render::PostProcessSettings defaults{};
         CHECK(ar::render::isValidPostProcessSettings(defaults));
-        CHECK_FALSE(defaults.bloomEnabled);
-        CHECK_FALSE(defaults.fxaaEnabled);
-        CHECK(defaults.toneMapMode == ar::render::ToneMapMode::ACES);
+        CHECK_FALSE(defaults.bloom.enabled);
+        CHECK_FALSE(defaults.fxaa.enabled);
+        CHECK(defaults.toneMapping.mode == ar::render::ToneMapMode::ACES);
 
         auto bad = defaults;
-        bad.bloomThreshold = -0.1F;
+        bad.bloom.threshold = -0.1F;
         CHECK_FALSE(ar::render::isValidPostProcessSettings(bad));
         bad = defaults;
-        bad.bloomIntensity = std::numeric_limits<float>::quiet_NaN();
+        bad.bloom.intensity = std::numeric_limits<float>::quiet_NaN();
         CHECK_FALSE(ar::render::isValidPostProcessSettings(bad));
         bad = defaults;
-        bad.bloomMipCount = 0u;
+        bad.bloom.mipCount = 0u;
         CHECK_FALSE(ar::render::isValidPostProcessSettings(bad));
 
         CHECK(ar::render::BloomPass::computeMipCount({1u, 1u}, 5u) == 1u);

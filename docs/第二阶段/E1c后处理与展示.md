@@ -2,49 +2,70 @@
 
 修订 2，2026-12-05，已按 R4 自治 Pass 与动态 `RenderGraph` 架构同步归属（不再扩建旧 `PresentationGraph` 或 RHI 私有效果资源）。依赖 [E1a](E1a环境与材质.md)、[E1b](E1b透明与多光源.md) 的线性 HDR 和材质，观测与退出沿用[公共架构](架构接口与诊断.md)。
 
-## 当前进度（截至 `322ff7f`）
+## 当前进度（T131 采样对照）
 
 - **已完成**：`render::PostProcessSettings` / `ToneMapMode`（ACES / AgX / Reinhard / Khronos PBR Neutral）、自治 `BloomPass`（`engine/render/src/passes/postprocess/BloomPass.cpp` + `shaders/postprocess/render_bloom.frag`，13-tap Karis 降采样 + 3×3 Tent 加法上采样）、`FxaaPass`（`engine/render/src/passes/postprocess/FxaaPass.cpp` + `shaders/postprocess/render_fxaa.frag`，位于 `DisplayPass` 后、`OverlayPass` 前）、`RenderPipeline` 编排、`RuntimeSession::setPostProcess` 与编辑器 Render Settings 面板实时调参（Set 1.3 / Heap 1.4 逐像素等价）。
-- **尚未完成**：GTAO 屏幕空间环境光遮蔽、后处理设置随场景持久化、Bloom/FXAA 专项数值边界夹具与 `FeatureTest` 综合展示场景。
+- **尚未完成**：GTAO 多场景运动画质与 GPU 耗时验收、后处理设置随场景持久化、Bloom/FXAA 专项数值边界夹具与 `FeatureTest` 综合展示场景。
 
 ## 代码与公开设置
 
 | 实际 / 候选位置 | 职责 | 状态 |
 | --- | --- | --- |
-| `engine/render/include/render/View.h` | `ToneMapMode`、`PostProcessSettings` 与参数校验（`isValidPostProcessSettings`） | 已落地（待补 GTAO 字段） |
+| `engine/render/include/render/View.h` | `ToneMapMode`、`PostProcessSettings` 与参数校验（`isValidPostProcessSettings`） | 已落地，含 GTAO 采样档位 |
 | `engine/render/src/passes/postprocess/BloomPass.cpp`、`FxaaPass.cpp`、`DisplayPass.cpp` | 自治效果 Pass，直接经 `render::RenderGraph` 声明瞬态资源、子资源 per-mip 读写与窄录制上下文，零修改 `ar_rhi` | 已落地 |
-| `engine/render/src/passes/lighting/GtaoPass.cpp`（候选） | 空间 GTAO + 深度/法线保边滤波，输出 AO 供 `DeferredLightingPass` 间接光消费 | 尚未开始 |
+| `engine/render/src/passes/lighting/GtaoPass.cpp` | 空间 GTAO + 深度/法线保边滤波，输出 AO 供 `DeferredLightingPass` 间接光消费 | 已接入，待综合验收 |
 | `engine/render/src/RenderPipeline.cpp` | 拼合 `GBuffer → (GTAO) → Lighting → Skybox → (Transparent) → (Bloom) → Display/ToneMap → (FXAA) → Overlay` | Bloom/ToneMap/FXAA 已落地 |
-| `shaders/postprocess/render_bloom.frag`、`render_fxaa.frag`、`render_display.frag`、`render_gtao.frag`（候选） | 独立具名产品 Shader，与 `shaders/shared/PushConstants.h` 共享 Push DTO，Set/Heap 复用同一 SPIR-V | Bloom/FXAA/Display 已落地 |
+| `shaders/postprocess/render_bloom.frag`、`render_fxaa.frag`、`render_display.frag`、`shaders/lighting/render_gtao.frag`、`render_gtao_blur.frag` | 独立具名产品 Shader，与 `shaders/shared/params/` 共享 Push DTO，Set/Heap 复用同一 SPIR-V | Bloom/FXAA/Display/GTAO 已落地 |
 | `engine/runtime`、`editor/EditorShell.cpp` | `RuntimeSession::setPostProcess`、Render Settings 实时控件及后续 `scene.json` 持久化 | 实时控制已落地，持久化待补 |
 | `editor/content/feature_test`（候选） | 综合效果展示夹具，原 `showroom` 独立保留作为回归基线 | 尚未开始 |
 
-```cpp
-// 候选 render 设置 DTO，runtime 负责保存和发布
-struct PostProcessSettings {
-    bool bloomEnabled, aoEnabled, fxaaEnabled;
-    float bloomThreshold, bloomIntensity;
-    float aoRadiusMeters, aoStrength;
-    ToneMapMode toneMap;
-};
-expected<ValidatedPostProcess, core::Error> validatePostProcess(
-    const PostProcessSettings&, Extent2D);
-expected<void, core::Error> setPostProcess(const PostProcessSettings&);
-```
+## T131 第一组实验 · 角度分辨率与径向分辨率
 
-具体默认值在截图真值固定前决定。开关和频繁参数走 GPU 数据，只有实际算法维度走有限 Shader 变体。输入、曝光、tone map 设置与面板显示按版本一致。后处理不把 scene ECS 或 UI 对象传入 RHI。
+在 Render Settings 打开 GTAO，切换 GTAO Samples。配置键为 `[GTAO]` 下的 `r.gtao.sampling`，通过现有用户 INI 覆盖保存。旧配置缺键时保留原版。算法开关、灰度调试和采样档位相互独立，灰度调试仅在 Final 视图生效。
+
+| INI | 显示 | 切片 × 每侧步数 × 两侧 | 观察重点 |
+|---|---|---|---|
+| 0 | Baseline | 4 × 4 × 2 = 32 | 原始采样分布，作为同机位对照 |
+| 1 | Balanced | 3 × 3 × 2 = 18 | 减少方向与步数，观察远离折角的遮蔽衰减 |
+| 2 | Radial | 2 × 4 × 2 = 16 | 保留每侧四步，观察斜边、细柱和转动时的方向敏感性 |
+
+切片是经过视线的一张平面。每个切片沿屏幕上的两个相反方向搜索地平角，再把可见圆弧对投影法线积分。总数表示每个有效像素的地平线深度读取上限，不含中心深度和降噪阶段。[主 Shader](../../shaders/lighting/render_gtao.frag) 共用二次径向分布、静态噪声和原版角度衰减。[GtaoPass](../../engine/render/src/passes/lighting/GtaoPass.cpp) 在构图时冻结档位，用 48 B 推送块的偏移 32、36 传入切片数和步数。三个档位均为全分辨率，沿用 [5×5 保边滤波](../../shaders/lighting/render_gtao_blur.frag) 和间接光合成。
+
+### 资料与选型
+
+- [Jimenez 等人的 GTAO 原始报告](https://www.activision.com/cdn/research/PracticalRealtimeStrategiesTRfinal.pdf) 用于核对积分。[Intel XeGTAO](https://github.com/GameTechDev/XeGTAO) 的全分辨率高质量档提供 3×3 参考。本实验仅借用采样预算，尚未迁入深度 Mip 和边缘信息滤波。
+- 本地 Flower 的 `source/engine/renderer/pass/ssao_pass.cpp` 从组件读取方向和步数，备用配置为 2×4。其 `install/shader/gtao_evaluate.glsl` 可读取 Hi-Z，`gtao_prefilter.glsl` 过滤已生成的 AO，`gtao_temporal.glsl` 利用速度和历史帧。这里的 prefilter 与 XeGTAO 对输入深度的预过滤含义不同。
+- [Unity URP 2026 年 6 月 GTAO 预览](https://discussions.unity.com/t/preview-of-urp-ground-truth-ambient-occlusion-gtao/1724061) 将方向、步数、滤波与时间累积分开。AR Engine 先固定空间噪声，待运动矢量和历史失效规则具备后再试跨帧旋转。
+- [2026 年 7 月的光追遮挡点复用预印本](https://arxiv.org/abs/2607.23122) 研究跨像素复用光线首次命中点。它依赖额外光追数据，单独保留为未来参考。
+
+### 如何比较
+
+1. 使用 Heap 主路径，在 Sponza、Buddha 和材质实验室固定相机、视口、光照、半径、强度和衰减。先看 GTAO Debug View，再看正常合成，保留关闭对照。保持相同的 Bloom、曝光和抗锯齿设置。
+2. 在 Renderer Info 查看同一 GPU 帧的 `GtaoMain` 和 `GtaoBlur`。建议预热 120 帧，采集 300 帧，报告各段及逐帧合计的中位数和 P95。关闭验证和捕获后再做正式测速。动态循环会影响编译器展开，32 样本的旧版计时应从改动前二进制独立获取。
+3. 固定速度平移并旋转，检查细栏杆背后的黑边、屏幕边缘、倾斜平面条纹和闪烁。[GPU 回归](../../tests/render/test_gtao_passes_gpu.cpp) 以 64×64 折角探针比较三档，并限制同档 Heap/Set 的最大差异为 1/255。与基线的差异不能代替光追真值误差。
+4. 下一组实验单独比较视空间深度 Mip 与原始 LOD 0。保留已有 Reverse-Z 约定，验证奇数尺寸、前后景深度断层及薄物体，再决定是否改用 Compute 与边缘辅助降噪。
+
+### 首轮探针数据
+
+Debug 下运行 `render-gtao-parity`，半径 1.2 m、强度 1.25、衰减 0.5。取滤波后的可见度，1 表示无遮蔽。差异为整张 64×64 R8 图逐像素绝对差的均值，除以 255 归一化，含背景。
+
+| 样本上限 | 平面 (4,32) | 中距 (25,32) | 折角 (31,32) | 与 32 档平均绝对差 |
+|---|---:|---:|---:|---:|
+| 32 | 0.9922 | 0.9255 | 0.6784 | 0 |
+| 18 | 0.9922 | 0.9765 | 0.6824 | 0.00688 |
+| 16 | 0.9922 | 0.9412 | 0.6706 | 0.00809 |
+
+该样例中 18 档整图更接近基线，16 档在中距点更接近。尚未完成真实场景的运动稳定性与 GPU 耗时比较，继续使用 32 档作为默认值。
 
 ## Graph 与资源安全
 
-当前 PresentationGraph 的固定 image/pass 数组必须按消费者扩展。推荐用小型资源描述表和带 mip/layer/aspect 的用途记录，在现有 render::RenderGraph 算法上复用依赖校验；rhi 只接收可执行资源标识和屏障值。先支持一个主视口及已知效果；E4 CSM 可复用相同范围表达。
+空间 GTAO 在动态 RenderGraph 中创建两张全分辨率 R8Unorm 瞬态图。GtaoMain 写原始 AO，GtaoBlur 读原始 AO、法线和深度并写滤波结果。DeferredLighting 按屏幕像素坐标读取结果，要求尺寸与主视图一致。关闭、强度为零或非 Final 视图时跳过这两个阶段。后续半分辨率方案需要显式上采样或调整消费端采样规则。
 
-任何读取需有本轮写入或明确的有效导入状态。按每子资源追踪状态，读一个 mip 不能把整张图标成已初始化。Bloom 分别使用源和目标 mip，写后读插入相应依赖，同一级的读写若算法不安全则使用 ping-pong。帧槽资源在完成条件后复用。Format features、尺寸×像素字节、mip 链总内存检查有界溢出，VMA 分配失败保留旧资源或明确拒绝开启效果。
-
-推荐首版持久按帧槽分配、关闭时跳过计算，内存随配置重建/关闭收敛； transient aliasing 只有显存实测要求时再做。工作台 Resize 复用 E2a 资源代数，关闭某效果不释放仍被在途帧采样的图像。
+Bloom 分别使用源和目标 mip，写后读插入相应依赖，同一级的读写若算法不安全则使用 ping-pong。帧槽资源在完成条件后复用。格式、尺寸与 mip 链内存需要检查，关闭某效果不释放仍被在途帧采样的图像。
 
 ## 算法口径和调试输出
 
-1. **GTAO。** 从本帧法线与 Reverse-Z 深度重建视空间位置，按米解释 radius，先得到原始 AO，再作深度/法线保边滤波。背景深度无有效表面时 AO=1。AO 在 Lighting 的间接分量应用，材质 AO 和屏幕 AO 的组合规则固定为一处。首版候选 spatial-only GTAO，不读取历史帧；相机快速移动的噪声与稳定性须实测。
+1. **GTAO。** 从本帧法线与 Reverse-Z 深度重建视空间位置，按米解释 radius，先得到原始 AO，再作深度/法线保边滤波。背景深度无有效表面时 AO=1。AO 在 Lighting 的间接分量应用，材质 AO 和屏幕 AO 的组合规则固定为一处。当前使用 spatial-only GTAO，不读取历史帧；相机快速移动的噪声与稳定性须实测。
 2. **Bloom。** 在曝光/显示语义明确的线性 HDR 上提取高亮，候选使用 scene-linear threshold，逐级 downsample 和 upsample，相加后进入 tone map。mip 数 clamp 到 extent 可支持范围，1×1 或奇数尺寸都有定义。建议保留原 HDR，写独立 composite 目标以便调试对照。
 3. **Tone map 与 FXAA。** Bloom 后统一曝光和选定 tone map，FXAA 在明确定义的 LDR 亮度/颜色空间处理，最终输出由目标 attachment 完成一次正确编码。方案候选使用线性 UNORM 中间纹理、shader 显式计算 gamma 亮度作边缘判断；实际 FXAA 实现及纹理编码在数值实验后固定。Overlay 在 FXAA 后画，避免 UI 文本被后处理。
 4. **DebugView。** 法线/深度/AO/Bloom 调试视图只经过对应的可视化映射，独立于最终画面美术参数。读取当前可用资源，关闭 AO/Bloom 时相关预览显示不可用。保留最终输出和中间结果的抽样探针。

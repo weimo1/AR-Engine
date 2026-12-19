@@ -120,9 +120,26 @@ BloomPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedL
     return {};
 }
 
-std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
-    RenderGraph& graph, RgTexture hdrSource, const PostProcessSettings& settings) const {
-    if (!settings.bloomEnabled || settings.bloomIntensity <= 0.0F) {
+std::expected<BloomPassOutputs, core::Error>
+BloomPass::addToGraph(RenderGraph& graph, BloomInputs inputs, const BloomSettings& settings) const {
+    if (m_bindingEpoch != 0u && inputs.bindingEpoch != m_bindingEpoch) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "BloomPass rejected stale or zero SharedSamplerSlots bindingEpoch " +
+                    std::to_string(inputs.bindingEpoch) + " (expected " +
+                    std::to_string(m_bindingEpoch) + ")"});
+    }
+    const auto hdrSource = inputs.hdr;
+    if (!settings.valid()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "Invalid Bloom settings"});
+    }
+    if (!settings.active()) {
         return BloomPassOutputs{};
     }
     if (!m_downPipeline.valid() || !m_upPipeline.valid() || m_linearSamplerSlot == 0u) {
@@ -142,7 +159,7 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
     }
 
     const std::uint32_t mipCount =
-        computeMipCount({srcDesc->width, srcDesc->height}, settings.bloomMipCount);
+        computeMipCount({srcDesc->width, srcDesc->height}, settings.mipCount);
     RgTextureDesc chainDesc{};
     chainDesc.type = rhi::ImageType::Image2D;
     chainDesc.format = rhi::Format::Rgba16Float;
@@ -156,8 +173,8 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
     const rhi::PipelineHandle downPso = m_downPipeline;
     const rhi::PipelineHandle upPso = m_upPipeline;
     const std::uint32_t samplerSlot = m_linearSamplerSlot;
-    const float threshold = settings.bloomThreshold;
-    const float knee = settings.bloomKnee;
+    const float threshold = settings.threshold;
+    const float knee = settings.knee;
 
     // 1. Prefilter + progressive 13-tap downsample chain.
     for (std::uint32_t mip = 0u; mip < mipCount; ++mip) {
@@ -264,24 +281,6 @@ std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
         return std::unexpected(*graph.setupError());
     }
     return BloomPassOutputs{bloomTex, mipCount};
-}
-
-std::expected<BloomPassOutputs, core::Error> BloomPass::addToGraph(
-    RenderGraph& graph, FrameBlackboard& bb, const PostProcessSettings& settings) const {
-    if (m_bindingEpoch != 0u && bb.samplers.bindingEpoch != m_bindingEpoch) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "BloomPass rejected stale or zero SharedSamplerSlots bindingEpoch " +
-                    std::to_string(bb.samplers.bindingEpoch) + " (expected " +
-                    std::to_string(m_bindingEpoch) + ")"});
-    }
-    auto out = addToGraph(graph, bb.post.hdrSceneColor, settings);
-    if (out) {
-        bb.post.bloom = out->bloom;
-    }
-    return out;
 }
 
 void BloomPass::release(rhi::BindingSystem& binding) noexcept {

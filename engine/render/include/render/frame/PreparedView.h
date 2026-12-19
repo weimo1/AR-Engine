@@ -1,23 +1,15 @@
 #pragma once
 
 #include <cstdint>
-#include <expected>
 #include <optional>
 #include <span>
 #include <vector>
 
 #include "InstanceGpu.h"
 #include "MaterialGpu.h"
-#include "core/Error.h"
-#include "render/RenderPipeline.h"
-#include "render/RenderWorld.h"
-#include "render/Renderer.h"
+#include "render/frame/RenderPipelineTypes.h"
 #include "render/scene/StaticSceneDraw.h"
 #include "render/View.h"
-
-namespace ar::rhi {
-class Device;
-} // namespace ar::rhi
 
 namespace ar::render {
 
@@ -80,28 +72,43 @@ struct ViewWorkInput {
     std::uint32_t shadowResolution = 2048u;
     std::uint32_t indirectCapacity = 0u;
     bool sortMainDrawsByObjectId = false;
-    // Optional active Renderer frameIndex captured when preparing this view; when set,
-    // appendSceneView rejects stale ViewWork reused across frames even on the same ring slot.
-    std::optional<std::uint64_t> frameIndex{};
+    std::uint32_t viewId = 0u;
+    rhi::Extent2D renderExtent{};
+    float exposureEV = 0.0F;
+    DebugViewMode debugView = DebugViewMode::Final;
+    PostProcessSettings postProcess{};
+
+    [[nodiscard]] bool shadowsEnabled() const noexcept {
+        return shadowsPipelineEnabled && lighting.shadowEnabled && !lighting.legacyViewSpace;
+    }
 };
 
-// Prepared per-view render work owned for the duration of one frame's graph construction.
-// Holds no device close, queue submit, or swapchain present authority.
-struct ViewWork {
-    ViewDrawLists draws{};
-    std::optional<WorldFrame> worldFrame;
-    ViewCpuStats cpu{};
-    std::uint32_t slotIndex = 0u;
-    std::optional<std::uint64_t> frameIndex{};
-    TransparencyMode preparedTransparencyMode = TransparencyMode::SortedAlpha;
-    bool useGpuCull = false;
-    bool enableShadows = false;
-    bool enableIbl = false;
-    bool enableSkybox = false;
-    std::uint32_t indirectCapacity = 0u;
-    std::uint32_t shadowResolution = 2048u;
-    DirectionalLightingState lighting{};
-    SkyViewInput sky{};
+// Frozen CPU decisions. No borrowed instance spans survive construction.
+class PreparedView {
+public:
+    PreparedView() = default;
+    PreparedView(const PreparedView&) = delete;
+    PreparedView& operator=(const PreparedView&) = delete;
+    PreparedView(PreparedView&& other) noexcept;
+    PreparedView& operator=(PreparedView&& other) noexcept;
+    PreparedView(const ViewDrawListSources& sources, const ViewWorkInput& input);
+    [[nodiscard]] const ViewWorkInput& input() const noexcept {
+        return m_input;
+    }
+    [[nodiscard]] const ViewDrawLists& draws() const noexcept {
+        return m_draws;
+    }
+    [[nodiscard]] const ViewCpuStats& stats() const noexcept {
+        return m_stats;
+    }
+    [[nodiscard]] ViewDesc describe(RenderOutputTarget target) const noexcept;
+
+private:
+    friend class RenderFrame;
+    std::uint32_t m_generation = 0;
+    ViewWorkInput m_input{};
+    ViewDrawLists m_draws{};
+    ViewCpuStats m_stats{};
 };
 
 // Pure CPU draw-list construction (main/shadow CPU culling when !useGpuCull, plus transparent
@@ -111,29 +118,5 @@ void buildViewDrawLists(
     const ViewWorkInput& input,
     ViewDrawLists& outDraws,
     ViewCpuStats& outStats);
-
-void buildViewDrawLists(
-    const RenderWorld& world,
-    const ViewWorkInput& input,
-    ViewDrawLists& outDraws,
-    ViewCpuStats& outStats);
-
-// Prepares CPU draw lists, packs directional lighting, waits for the frame slot, and prepares
-// WorldFrame for `slotIndex`. On error, `out` is left untouched (no half-published state).
-[[nodiscard]] std::expected<void, core::Error> prepareViewWork(
-    RenderWorld& world,
-    rhi::Device& device,
-    std::uint32_t slotIndex,
-    const ViewWorkInput& input,
-    ViewWork& out);
-
-// Imports prepared ViewWork resources into `renderer.graph()` and appends the scene view passes.
-// Synchronously freezes CPU draw lists into the graph arena via P0-A FrameArray.
-[[nodiscard]] std::expected<RenderPipelineOutputs, core::Error> appendSceneView(
-    Renderer& renderer,
-    rhi::Device& device,
-    ViewDesc view,
-    const ViewWork& work,
-    std::optional<OverlayPassInputs> overlay = std::nullopt);
 
 } // namespace ar::render

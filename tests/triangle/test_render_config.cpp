@@ -89,8 +89,8 @@ TEST_CASE(
     CHECK(loaded.projectIniLoaded);
     CHECK(loaded.userIniLoaded);
     CHECK(loaded.errors.empty());
-    CHECK(loaded.resolved.bloomEnabled == true);
-    CHECK(loaded.resolved.bloomIntensity == Catch::Approx(0.45F));
+    CHECK(loaded.resolved.bloom.enabled == true);
+    CHECK(loaded.resolved.bloom.intensity == Catch::Approx(0.45F));
 
     const auto snap0 = store.snapshot();
     REQUIRE(snap0.findKey("r.bloom.enabled") != nullptr);
@@ -100,7 +100,9 @@ TEST_CASE(
     // 3. Session edit to 0.60 without saving -> reload still sees 0.45.
     ar::render::PostProcessSettings active = loaded.resolved;
     ar::render::PostProcessSettings edited = active;
-    edited.bloomIntensity = 0.60F;
+    edited.bloom.intensity = 0.60F;
+    CHECK(active.gtao.sampling == ar::render::GtaoSampling::Baseline32);
+    edited.gtao.sampling = ar::render::GtaoSampling::Radial16;
     const auto staged = store.stagePostProcessEdit(active, edited);
     REQUIRE(staged.has_value());
     CHECK(staged->anyManagedChange);
@@ -115,7 +117,7 @@ TEST_CASE(
         ar::app::RenderConfigStore reopened;
         const auto reloaded =
             reopened.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
-        CHECK(reloaded.resolved.bloomIntensity == Catch::Approx(0.45F));
+        CHECK(reloaded.resolved.bloom.intensity == Catch::Approx(0.45F));
     }
 
     // 4. Explicit save -> reload sees 0.60; project INI untouched.
@@ -126,22 +128,26 @@ TEST_CASE(
         ar::app::RenderConfigStore reopened;
         const auto reloaded =
             reopened.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
-        CHECK(reloaded.resolved.bloomEnabled == true);
-        CHECK(reloaded.resolved.bloomIntensity == Catch::Approx(0.60F));
+        CHECK(reloaded.resolved.bloom.enabled == true);
+        CHECK(reloaded.resolved.bloom.intensity == Catch::Approx(0.60F));
+        CHECK(reloaded.resolved.gtao.sampling == ar::render::GtaoSampling::Radial16);
+        auto invalid = reloaded.resolved;
+        invalid.gtao.sampling = static_cast<ar::render::GtaoSampling>(3);
+        CHECK_FALSE(ar::render::isValidPostProcessSettings(invalid));
     }
 
     // 5. Clear user override for r.bloom.intensity and save -> reload falls back to Project 0.30.
     const auto cleared = store.stageClearUserOverride("r.bloom.intensity", active);
     REQUIRE(cleared.has_value());
-    CHECK(cleared->candidate.bloomIntensity == Catch::Approx(0.30F));
+    CHECK(cleared->candidate.bloom.intensity == Catch::Approx(0.30F));
     store.commitStagedEdit(*cleared);
     REQUIRE(store.saveUserIni().has_value());
     {
         ar::app::RenderConfigStore reopened;
         const auto reloaded =
             reopened.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
-        CHECK(reloaded.resolved.bloomEnabled == true);
-        CHECK(reloaded.resolved.bloomIntensity == Catch::Approx(0.30F));
+        CHECK(reloaded.resolved.bloom.enabled == true);
+        CHECK(reloaded.resolved.bloom.intensity == Catch::Approx(0.30F));
         CHECK(
             reopened.snapshot().findKey("r.bloom.intensity")->source ==
             ar::app::ConfigValueSource::ProjectIni);
@@ -165,6 +171,7 @@ TEST_CASE(
         "# hash comment\r\n"
         "[GTAO]\r\n"
         "  r.gtao.enabled = true \r\n"
+        "  r.gtao.sampling = 1 \r\n"
         "  r.gtao.radiusMeters = 8 \r\n"
         "  r.future.experimentalFlag = custom_value # inline text stays value\r\n";
     writeBinary(userIni, bomCrlf);
@@ -175,11 +182,12 @@ TEST_CASE(
     CHECK(loaded.errors.empty());
     CHECK(loaded.warnings.size() == 1u);
     CHECK(loaded.warnings[0].key == "r.future.experimentalFlag");
-    CHECK(loaded.resolved.bloomEnabled == true); // Showcase baseline preserved
-    CHECK(loaded.resolved.bloomThreshold == Catch::Approx(1.25F));
-    CHECK(loaded.resolved.fxaaEnabled == true);
-    CHECK(loaded.resolved.gtaoEnabled == true);
-    CHECK(loaded.resolved.gtaoRadiusMeters == Catch::Approx(8.0F));
+    CHECK(loaded.resolved.bloom.enabled == true); // Showcase baseline preserved
+    CHECK(loaded.resolved.bloom.threshold == Catch::Approx(1.25F));
+    CHECK(loaded.resolved.fxaa.enabled == true);
+    CHECK(loaded.resolved.gtao.enabled == true);
+    CHECK(loaded.resolved.gtao.sampling == ar::render::GtaoSampling::Balanced18);
+    CHECK(loaded.resolved.gtao.radiusMeters == Catch::Approx(8.0F));
 
     // Saving preserves unknown key verbatim.
     REQUIRE(store.saveUserIni().has_value());
@@ -199,8 +207,8 @@ TEST_CASE(
         store.load(ar::app::RenderConfigBaseline::Showcase, projectIni, userIni, defaultIni);
     CHECK_FALSE(badRange.errors.empty());
     CHECK(badRange.userIniCorrupted);
-    CHECK(badRange.resolved.bloomEnabled == true); // Showcase baseline intact, NOT partially false
-    CHECK(badRange.resolved.gtaoRadiusMeters == Catch::Approx(0.75F));
+    CHECK(badRange.resolved.bloom.enabled == true); // Showcase baseline intact, NOT partially false
+    CHECK(badRange.resolved.gtao.radiusMeters == Catch::Approx(0.75F));
 
     // Corrupted user.ini refuses overwrite on save.
     const auto refusedSave = store.saveUserIni();
@@ -215,7 +223,7 @@ TEST_CASE(
     const auto dupLayer =
         store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
     CHECK_FALSE(dupLayer.errors.empty());
-    CHECK(dupLayer.resolved.bloomIntensity == Catch::Approx(0.25F));
+    CHECK(dupLayer.resolved.bloom.intensity == Catch::Approx(0.25F));
 
     // NaN / negative / invalid suffix / integer overflow all rejected.
     for (const char* badLine :
@@ -249,7 +257,7 @@ TEST_CASE(
     const auto validLoad =
         store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
     ar::render::PostProcessSettings edited = validLoad.resolved;
-    edited.bloomIntensity = 0.90F;
+    edited.bloom.intensity = 0.90F;
     const auto staged = store.stagePostProcessEdit(validLoad.resolved, edited);
     REQUIRE(staged.has_value());
     store.commitStagedEdit(*staged);
@@ -297,16 +305,16 @@ TEST_CASE(
             store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
         REQUIRE(okLoad.errors.empty());
         ar::render::PostProcessSettings editedAll = okLoad.resolved;
-        editedAll.bloomEnabled = true;
-        editedAll.bloomThreshold = 2.0F;
-        editedAll.bloomIntensity = 0.8F;
-        editedAll.bloomKnee = 0.7F;
-        editedAll.bloomMipCount = 7u;
-        editedAll.fxaaEnabled = true;
-        editedAll.gtaoEnabled = true;
-        editedAll.gtaoRadiusMeters = 2.5F;
-        editedAll.gtaoStrength = 1.5F;
-        editedAll.gtaoFalloff = 0.5F;
+        editedAll.bloom.enabled = true;
+        editedAll.bloom.threshold = 2.0F;
+        editedAll.bloom.intensity = 0.8F;
+        editedAll.bloom.knee = 0.7F;
+        editedAll.bloom.mipCount = 7u;
+        editedAll.fxaa.enabled = true;
+        editedAll.gtao.enabled = true;
+        editedAll.gtao.radiusMeters = 2.5F;
+        editedAll.gtao.strength = 1.5F;
+        editedAll.gtao.falloff = 0.5F;
         const auto stagedAll = store.stagePostProcessEdit(okLoad.resolved, editedAll);
         REQUIRE(stagedAll.has_value());
         store.commitStagedEdit(*stagedAll);

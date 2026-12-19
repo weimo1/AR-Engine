@@ -11,11 +11,14 @@ struct SurfaceReads {
     RgSampledTexture viewNormal;
     RgBufferRead camera;
 
-    [[nodiscard]] static SurfaceReads
-    declare(RasterPassBuilder& builder, const GBufferOutputs& gbuffer, RgBuffer frame) {
+    [[nodiscard]] static SurfaceReads declare(
+        RasterPassBuilder& builder,
+        RgTexture depthTexture,
+        RgTexture normalTexture,
+        RgBuffer frame) {
         return {
-            .depth = builder.readTexture(gbuffer.depth, rhi::ImageAspect::Depth),
-            .viewNormal = builder.readTexture(gbuffer.normal),
+            .depth = builder.readTexture(depthTexture, rhi::ImageAspect::Depth),
+            .viewNormal = builder.readTexture(normalTexture),
             .camera = builder.readBuffer(frame, rhi::ShaderStage::Fragment)};
     }
 

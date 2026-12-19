@@ -79,25 +79,28 @@ std::expected<RgTexture, core::Error> ShaderLabPass::addToGraph(
 }
 
 std::expected<RgTexture, core::Error> ShaderLabPass::addToGraph(
-    RenderGraph& graph, FrameBlackboard& bb, const ShaderLabParams& params) const {
+    RenderGraph& graph,
+    RgTexture hdrSource,
+    const ShaderLabParams& params,
+    const SharedSamplerSlots& frameSamplers) const {
     if (!params.enabled) {
-        return bb.post.hdrSceneColor;
+        return hdrSource;
     }
     if (preparedSamplers().bindingEpoch != 0u &&
-        bb.samplers.bindingEpoch != preparedSamplers().bindingEpoch) {
+        frameSamplers.bindingEpoch != preparedSamplers().bindingEpoch) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "ShaderLabPass rejected stale or zero SharedSamplerSlots bindingEpoch"});
     }
-    const auto srcDesc = graph.textureDesc(bb.post.hdrSceneColor);
+    const auto srcDesc = graph.textureDesc(hdrSource);
     if (!srcDesc || srcDesc->width == 0u || srcDesc->height == 0u) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidArguments,
                 core::ErrorStage::Validation,
-                "ShaderLabPass requires a valid HDR source texture in FrameBlackboard"});
+                "ShaderLabPass requires a valid HDR source texture"});
     }
     RgTextureDesc outDesc{};
     outDesc.type = rhi::ImageType::Image2D;
@@ -108,12 +111,7 @@ std::expected<RgTexture, core::Error> ShaderLabPass::addToGraph(
     outDesc.arrayLayers = 1u;
     outDesc.samples = rhi::SampleCount::Count1;
     const RgTexture labOut = graph.createTexture("PostProcess.ShaderLabHdr", outDesc);
-    auto out = addToGraph(graph, bb.post.hdrSceneColor, labOut, params, bb.samplers);
-    if (!out) {
-        return std::unexpected(std::move(out.error()));
-    }
-    bb.post.hdrSceneColor = *out;
-    return *out;
+    return addToGraph(graph, hdrSource, labOut, params, frameSamplers);
 }
 
 } // namespace ar::render

@@ -935,8 +935,8 @@ TEST_CASE(
             view.config.enableIbl = false;
             view.config.enableSkybox = false;
             view.config.enableOverlay = false;
-            view.config.postProcess.bloomEnabled = false;
-            view.config.postProcess.fxaaEnabled = false;
+            view.config.postProcess.bloom.enabled = false;
+            view.config.postProcess.fxaa.enabled = false;
 
             auto out = (*renderer)->renderView(view, pipeInputs);
             INFO((out ? "rendered" : out.error().message));

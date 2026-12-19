@@ -365,6 +365,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_runtime_frame_types.cpp
     public_headers/header_runtime_presentation_types.cpp
     public_headers/header_runtime_scene_outline.cpp
+    public_headers/header_runtime_scene_edits.cpp
     public_headers/header_runtime_static_scene_session.cpp
     public_headers/header_render_frame_profile.cpp
     public_headers/header_render_frame_output.cpp
@@ -388,7 +389,8 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_frame_capture.cpp
     public_headers/header_render_frame_telemetry.cpp
     public_headers/header_render_view_preparation.cpp
-    public_headers/header_render_view_work.cpp
+    public_headers/header_render_frame.cpp
+    public_headers/header_render_prepared_view.cpp
     public_headers/header_render_directional_shadow.cpp
     public_headers/header_render_environment_lighting.cpp
     public_headers/header_render_environment_resources.cpp

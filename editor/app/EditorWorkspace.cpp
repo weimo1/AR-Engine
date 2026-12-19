@@ -56,7 +56,7 @@ std::expected<ar::app::EditorWorkspace, ar::core::Error> ar::app::EditorWorkspac
 }
 
 void ar::app::EditorWorkspace::afterPresent(
-    runtime::RuntimeSession& session,
+    runtime::IViewportResources& session,
     const std::optional<runtime::ViewportRequest>& nextViewportRequest) {
     // Apply panel-driven viewport resize AFTER presentFrame so the current frame's Overlay
     // draw commands always reference the viewport generation that was active during tick().
@@ -90,7 +90,7 @@ void ar::app::EditorWorkspace::afterPresent(
 
 void ar::app::EditorWorkspace::close(runtime::RuntimeSession& session) {
     if (shell) {
-        RuntimeCommandBackend backend(session);
+        auto& backend = session.sceneEdits();
         auto selection = shell->selection();
         CommandEnv env{backend, selection, {}};
         if (auto cancelled = shell->commands().cancelPendingEdits(env); !cancelled) {

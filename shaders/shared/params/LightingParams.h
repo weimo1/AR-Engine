@@ -73,8 +73,8 @@ AR_GPU_PUSH_STRUCT(RenderGtaoPushParams) {
     ar_float radiusMeters; // offset 20
     ar_float strength;     // offset 24
     ar_float falloff;      // offset 28
-    ar_uint pad0;          // offset 32
-    ar_uint pad1;          // offset 36
+    ar_uint sliceCount;    // offset 32
+    ar_uint stepsPerSide;  // offset 36
     ar_uint pad2;          // offset 40
     ar_uint pad3;          // offset 44
 };
@@ -84,7 +84,8 @@ AR_GPU_STATIC_ASSERT(
     "RenderGtaoPushParams must be trivially copyable");
 AR_GPU_STATIC_ASSERT(sizeof(RenderGtaoPushParams) == 48u, "RenderGtaoPushParams size");
 AR_GPU_STATIC_ASSERT(
-    offsetof(RenderGtaoPushParams, radiusMeters) == 20u, "RenderGtaoPushParams radiusMeters offset");
+    offsetof(RenderGtaoPushParams, radiusMeters) == 20u,
+    "RenderGtaoPushParams radiusMeters offset");
 #endif
 
 // Production GTAO edge-preserving bilateral blur pass push parameters (32 bytes).
