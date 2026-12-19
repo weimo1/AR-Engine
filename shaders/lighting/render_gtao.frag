@@ -32,6 +32,24 @@ float gtaoIntegrateArc(float h1, float h2, float n) {
     return 0.25 * (a + b);
 }
 
+bool sampleViewPosition(ivec2 pixel, ivec2 extent, float offsetPx, mat4 invProj, out vec3 pos) {
+    vec2 uv = arPixelToUv(pixel, extent);
+#ifdef AR_GTAO_DEPTH_MIPS
+    // Preserve the original ray. Only its distance comes from the coarser footprint.
+    int lod = clamp(int(floor(log2(offsetPx) - 2.0)), 0, int(pc.params.maxDepthMip));
+    ivec2 size = max(extent >> lod, ivec2(1));
+    float z = arFetch2D(pc.params.mipDepthSlot, ivec2(uv * vec2(size)), lod).r;
+    vec4 ray = invProj * vec4(arUvToNdc(uv), 1.0, 1.0);
+    if (z <= 0.0 || abs(ray.z) < 1e-8) {
+        return false;
+    }
+    pos = ray.xyz * (-z / ray.z);
+    return true;
+#else
+    return arReconstructViewPosition(uv, arFetch2D(pc.params.depthSlot, pixel, 0).r, invProj, pos);
+#endif
+}
+
 void main() {
     ivec2 extent = ivec2(int(max(pc.params.outputWidth, 1u)), int(max(pc.params.outputHeight, 1u)));
     ivec2 pixel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), extent - ivec2(1));
@@ -117,9 +135,8 @@ void main() {
             {
                 ivec2 sPix = ivec2(round(vec2(pixel) + omega * sampleOffsetPx));
                 if (sPix.x >= 0 && sPix.x < extent.x && sPix.y >= 0 && sPix.y < extent.y) {
-                    float sDepth = arFetch2D(pc.params.depthSlot, sPix, 0).r;
                     vec3 sPos;
-                    if (arReconstructViewPosition(arPixelToUv(sPix, extent), sDepth, invProj, sPos)) {
+                    if (sampleViewPosition(sPix, extent, sampleOffsetPx, invProj, sPos)) {
                         vec3 delta = sPos - originPos;
                         float distSq = dot(delta, delta);
                         if (distSq > 1e-6) {
@@ -139,9 +156,8 @@ void main() {
             {
                 ivec2 sPix = ivec2(round(vec2(pixel) - omega * sampleOffsetPx));
                 if (sPix.x >= 0 && sPix.x < extent.x && sPix.y >= 0 && sPix.y < extent.y) {
-                    float sDepth = arFetch2D(pc.params.depthSlot, sPix, 0).r;
                     vec3 sPos;
-                    if (arReconstructViewPosition(arPixelToUv(sPix, extent), sDepth, invProj, sPos)) {
+                    if (sampleViewPosition(sPix, extent, sampleOffsetPx, invProj, sPos)) {
                         vec3 delta = sPos - originPos;
                         float distSq = dot(delta, delta);
                         if (distSq > 1e-6) {

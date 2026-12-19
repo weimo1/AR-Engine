@@ -550,6 +550,26 @@
       "product": true
     },
     {
+      "id": "render_gtao_depth.frag",
+      "source": "lighting/render_gtao_depth.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
+    },
+    {
+      "id": "render_gtao_mips.frag",
+      "source": "lighting/render_gtao.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {"AR_GTAO_DEPTH_MIPS": 1},
+      "extra_flags": [],
+      "product": true
+    },
+    {
       "id": "render_gtao_blur.frag",
       "source": "lighting/render_gtao_blur.frag",
       "stage": "fragment",

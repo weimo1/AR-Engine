@@ -63,7 +63,7 @@ RTX 4060 Laptop，Vulkan 1.4 Heap，RelWithDebInfo，1280×720，半径 0.75 m�
 
 ### 资料与选型
 
-- [Jimenez 等人的 GTAO 原始报告](https://www.activision.com/cdn/research/PracticalRealtimeStrategiesTRfinal.pdf) 用于核对积分。[Intel XeGTAO](https://github.com/GameTechDev/XeGTAO) 的全分辨率高质量档提供 3×3 参考。本实验仅借用采样预算，尚未迁入深度 Mip 和边缘信息滤波。
+- [Jimenez 等人的 GTAO 原始报告](https://www.activision.com/cdn/research/PracticalRealtimeStrategiesTRfinal.pdf) 用于核对积分。[Intel XeGTAO](https://github.com/GameTechDev/XeGTAO) 的全分辨率高质量档提供 3×3 参考。本实验仅借用采样预算，深度 Mip 作为独立实验开关，未迁入边缘信息滤波。
 - 本地 Flower 的 `source/engine/renderer/pass/ssao_pass.cpp` 从组件读取方向和步数，备用配置为 2×4。其 `install/shader/gtao_evaluate.glsl` 可读取 Hi-Z，`gtao_prefilter.glsl` 过滤已生成的 AO，`gtao_temporal.glsl` 利用速度和历史帧。这里的 prefilter 与 XeGTAO 对输入深度的预过滤含义不同。
 - [Unity URP 2026 年 6 月 GTAO 预览](https://discussions.unity.com/t/preview-of-urp-ground-truth-ambient-occlusion-gtao/1724061) 将方向、步数、滤波与时间累积分开。AR Engine 先固定空间噪声，待运动矢量和历史失效规则具备后再试跨帧旋转。
 - [2026 年 7 月的光追遮挡点复用预印本](https://arxiv.org/abs/2607.23122) 研究跨像素复用光线首次命中点。它依赖额外光追数据，单独保留为未来参考。
@@ -73,7 +73,27 @@ RTX 4060 Laptop，Vulkan 1.4 Heap，RelWithDebInfo，1280×720，半径 0.75 m�
 1. 使用 Heap 主路径，在 Sponza、Buddha 和材质实验室固定相机、视口、光照、半径、强度和衰减。先看 GTAO Debug View，再看正常合成，保留关闭对照。保持相同的 Bloom、曝光和抗锯齿设置。
 2. 在 Renderer Info 查看同一 GPU 帧的 `GtaoMain` 和 `GtaoBlur`。建议预热 120 帧，采集 300 帧，报告各段及逐帧合计的中位数和 P95。关闭验证和捕获后再做正式测速。动态循环会影响编译器展开，32 样本的旧版计时应从改动前二进制独立获取。
 3. 固定速度平移并旋转，检查细栏杆背后的黑边、屏幕边缘、倾斜平面条纹和闪烁。[GPU 回归](../../tests/render/test_gtao_passes_gpu.cpp) 以 64×64 折角探针比较三档，并限制同档 Heap/Set 的最大差异为 1/255。与基线的差异不能代替光追真值误差。
-4. 下一组实验单独比较视空间深度 Mip 与原始 LOD 0。保留已有 Reverse-Z 约定，验证奇数尺寸、前后景深度断层及薄物体，再决定是否改用 Compute 与边缘辅助降噪。
+4. 开启深度 Mip 时把同帧所有 `GtaoDepth.*` 节点耗时计入总数。保留已有 Reverse-Z 约定，验证奇数尺寸、前后景深度断层及薄物体，再决定是否改用 Compute 与边缘辅助降噪。
+
+### T131 视空间深度预过滤实验
+
+在 Render Settings 启用 GTAO 后切换 **Prefilter Depth Mips**。用户 INI 的 `[GTAO]` 下 `r.gtao.depthMips` 默认 false。两种路径共享三档采样预算、噪声、积分和滤波。不开启时直接取 D32 的 LOD 0，不创建额外图资源。开启时使用以下路径。
+
+1. [GtaoDepthPass](../../engine/render/src/passes/lighting/GtaoDepthPass.cpp) 以全屏三角形逐级写一张 R32Float 图。层数取自然链与 5 的较小值。第 0 层把 Reverse-Z 还原为正视距，天空保留 0。每次降采样使用前一层独立视图，按整数区间分配源像素，奇数边缘最多覆盖 3×3。
+2. [预过滤 Shader](../../shaders/lighting/render_gtao_depth.frag) 参考 [Intel XeGTAO 深度滤波](https://github.com/GameTechDev/XeGTAO/blob/master/Source/Rendering/Shaders/XeGTAO.hlsli) 的远侧加权。忽略天空，以有效最远深度为中心，深度差超过 0.75 倍 AO 半径时权重归零，衰减起点沿用本引擎的 falloff 参数。全空输出 0。这条链只为 AO 服务，不能用作遮挡剔除的保守 HZB。
+3. 主计算变体 `render_gtao_mips.frag` 仍用原深度定位中心。周围采样按 `floor(log2(像素步距) - 2)` 选择层级，限制在有效范围；取该层视距沿原采样射线重建。滤波保持原始深度。没有引入时域历史或 XeGTAO 的其他阶段。
+
+**Sponza 首轮对照**，基线为 `a0369a8` 的采样及滤波，同一可执行文件切换选项。沿用上述 720p Heap 场景与相机，按关、开、开、关交错，第二轮反向跑档位，每档每路径 480 帧。单位 ms，合计先逐帧相加再统计。运动残差来自另一组 24 帧转头的 8 位 AO 画面，未测平移。
+
+| 采样 | 五级预过滤中位数 | 总中位数 关 → 开 | 总 P95 关 → 开 | 运动残差 关 → 开 |
+|---|---:|---:|---:|---:|
+| 32 | 0.050 | 1.131 → 1.238 | 1.387 → 1.449 | 1.572 → 1.613 |
+| 18 | 0.050 | 0.723 → 0.841 | 1.025 → 1.177 | 1.535 → 1.553 |
+| 16 | 0.056 | 0.785 → 0.846 | 1.255 → 1.168 | 1.779 → 1.791 |
+
+同机位开关对照平均相差 0.86–0.90 个灰度级，约 1.9% 的像素差值超过 8，最大差值 214。差异不等于真值误差。当前保持默认关闭。下一步观察深度断层和细栏杆，比较固定与平滑 LOD 过渡，再评估单次 Compute 生成和更高分辨率收益。
+
+`render-gtao-parity` 在 Heap 和 Set 上回读 17×9、1×7、1×1、2×2 的全部层，按已知视距验证末行末列、空背景、近景剔除和权重过渡。另以 65×37 折角场景覆盖三档的整图后端对照。
 
 ### 首轮探针数据
 

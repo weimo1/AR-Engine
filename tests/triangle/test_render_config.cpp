@@ -102,6 +102,8 @@ TEST_CASE(
     ar::render::PostProcessSettings edited = active;
     edited.bloom.intensity = 0.60F;
     CHECK(active.gtao.sampling == ar::render::GtaoSampling::Baseline32);
+    CHECK_FALSE(active.gtao.depthMips);
+    edited.gtao.depthMips = true;
     edited.gtao.sampling = ar::render::GtaoSampling::Radial16;
     const auto staged = store.stagePostProcessEdit(active, edited);
     REQUIRE(staged.has_value());
@@ -130,6 +132,7 @@ TEST_CASE(
             reopened.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
         CHECK(reloaded.resolved.bloom.enabled == true);
         CHECK(reloaded.resolved.bloom.intensity == Catch::Approx(0.60F));
+        CHECK(reloaded.resolved.gtao.depthMips);
         CHECK(reloaded.resolved.gtao.sampling == ar::render::GtaoSampling::Radial16);
         auto invalid = reloaded.resolved;
         invalid.gtao.sampling = static_cast<ar::render::GtaoSampling>(3);

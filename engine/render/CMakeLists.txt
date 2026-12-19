@@ -39,6 +39,7 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/geometry/GBufferPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/lighting/ShadowPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/lighting/DeferredLightingPass.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/lighting/GtaoDepthPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/lighting/GtaoPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/atmosphere/SkyboxPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/transparency/TransparentSorting.cpp"

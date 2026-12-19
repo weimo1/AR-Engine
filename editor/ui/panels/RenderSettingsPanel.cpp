@@ -224,6 +224,8 @@ void RenderSettingsPanel::onDraw(
                     ppChanged = true;
                 }
                 drawKeyControls("r.gtao.sampling");
+                ppChanged |= ImGui::Checkbox("Prefilter Depth Mips", &pp.gtao.depthMips);
+                drawKeyControls("r.gtao.depthMips");
                 ppChanged |= ImGui::SliderFloat(
                     "GTAO Radius (m)", &pp.gtao.radiusMeters, 0.1F, 4.0F, "%.2f m");
                 drawKeyControls("r.gtao.radiusMeters");

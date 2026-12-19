@@ -127,6 +127,18 @@ const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount> kDescriptors 
      0,
      0.0F,
      1.0F},
+    {"r.gtao.depthMips",
+     "GTAO",
+     "Use a prefiltered view-depth pyramid for GTAO samples.",
+     true,
+     false,
+     false,
+     false,
+     false,
+     0,
+     0,
+     0.0F,
+     0.0F},
     {"r.gtao.sampling",
      "GTAO",
      "Sampling budget (0 = 4x4 per side, 1 = 3x3, 2 = 2x4).",
@@ -216,6 +228,9 @@ readManagedPostProcessField(const render::PostProcessSettings& pp, std::string_v
     if (key == "r.gtao.strength") {
         return pp.gtao.strength;
     }
+    if (key == "r.gtao.depthMips") {
+        return pp.gtao.depthMips;
+    }
     if (key == "r.gtao.sampling") {
         return static_cast<std::int32_t>(pp.gtao.sampling);
     }
@@ -244,6 +259,8 @@ void writeManagedPostProcessField(
         pp.gtao.strength = std::get<float>(value);
     } else if (key == "r.gtao.falloff") {
         pp.gtao.falloff = std::get<float>(value);
+    } else if (key == "r.gtao.depthMips") {
+        pp.gtao.depthMips = std::get<bool>(value);
     } else if (key == "r.gtao.sampling") {
         pp.gtao.sampling = static_cast<render::GtaoSampling>(std::get<std::int32_t>(value));
     }

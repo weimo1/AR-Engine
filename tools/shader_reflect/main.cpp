@@ -236,6 +236,17 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderOitCompositePushParams, revealageSlot),
          AR_FIELD(RenderOitCompositePushParams, pad0),
          AR_FIELD(RenderOitCompositePushParams, pad1)}};
+    reg["RenderGtaoDepthPushParams"] = ExpectedDto{
+        "RenderGtaoDepthPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderGtaoDepthPushParams)),
+        {AR_FIELD(RenderGtaoDepthPushParams, sourceSlot),
+         AR_FIELD(RenderGtaoDepthPushParams, frameSlot),
+         AR_FIELD(RenderGtaoDepthPushParams, outputWidth),
+         AR_FIELD(RenderGtaoDepthPushParams, outputHeight),
+         AR_FIELD(RenderGtaoDepthPushParams, radiusMeters),
+         AR_FIELD(RenderGtaoDepthPushParams, falloff),
+         AR_FIELD(RenderGtaoDepthPushParams, level),
+         AR_FIELD(RenderGtaoDepthPushParams, pad)}};
     reg["RenderGtaoPushParams"] = ExpectedDto{
         "RenderGtaoPushParams",
         static_cast<std::uint32_t>(sizeof(RenderGtaoPushParams)),
@@ -249,8 +260,8 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderGtaoPushParams, falloff),
          AR_FIELD(RenderGtaoPushParams, sliceCount),
          AR_FIELD(RenderGtaoPushParams, stepsPerSide),
-         AR_FIELD(RenderGtaoPushParams, pad2),
-         AR_FIELD(RenderGtaoPushParams, pad3)}};
+         AR_FIELD(RenderGtaoPushParams, mipDepthSlot),
+         AR_FIELD(RenderGtaoPushParams, maxDepthMip)}};
     reg["RenderGtaoBlurPushParams"] = ExpectedDto{
         "RenderGtaoBlurPushParams",
         static_cast<std::uint32_t>(sizeof(RenderGtaoBlurPushParams)),

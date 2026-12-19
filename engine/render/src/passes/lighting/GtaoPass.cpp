@@ -32,6 +32,16 @@ std::expected<void, core::Error> GtaoPass::prepare(PassPrepareContext& ctx) {
     if (!blurPso) {
         return std::unexpected(std::move(blurPso.error()));
     }
+    if (auto ok = m_depth.prepare(ctx); !ok) {
+        return std::unexpected(ok.error());
+    }
+    mainDesc.fragmentShader = "render_gtao_mips.frag";
+    mainDesc.debugName = "GtaoMainMips";
+    auto mipPso = prepareFullscreenPipeline(ctx, mainDesc);
+    if (!mipPso) {
+        return std::unexpected(mipPso.error());
+    }
+    m_mipPipeline = *mipPso;
     m_mainPipeline = *mainPso;
     m_blurPipeline = *blurPso;
     m_bindingEpoch = (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid())
@@ -102,7 +112,18 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
     const RgTexture rawTarget = graph.createTexture("PostProcess.GtaoRaw", aoDesc);
     const RgTexture filteredTarget = graph.createTexture("PostProcess.GtaoFiltered", aoDesc);
 
+    GtaoDepthChain chain{};
+    if (settings.depthMips) {
+        auto result = m_depth.addToGraph(
+            graph, inputs.depth, inputs.camera, settings.radiusMeters, settings.falloff);
+        if (!result) {
+            return std::unexpected(result.error());
+        }
+        chain = *result;
+    }
+
     struct GtaoMainData {
+        RgSampledTexture mipDepth{};
         detail::SurfaceReads surface{};
         float radiusMeters = 0.75F;
         float strength = 1.0F;
@@ -111,7 +132,7 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
     };
 
     RgTexture rawOut{};
-    const rhi::PipelineHandle mainPso = m_mainPipeline;
+    const rhi::PipelineHandle mainPso = settings.depthMips ? m_mipPipeline : m_mainPipeline;
     const auto mainPass = addCheckedRasterPass<GtaoMainData>(
         graph,
         "GtaoMain",
@@ -119,16 +140,23 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
             b.setDebugColor({0.35F, 0.75F, 0.55F, 1.0F});
             d.surface =
                 detail::SurfaceReads::declare(b, inputs.depth, inputs.normal, inputs.camera);
+            if (chain.levels) {
+                d.mipDepth = b.readTexture(chain.texture);
+            }
             d.radiusMeters = settings.radiusMeters;
             d.strength = settings.strength;
             d.falloff = settings.falloff;
             d.sampling = settings.sampling;
             rawOut = b.writeColor(0u, rawTarget, rhi::LoadOp::DontCare, rhi::StoreOp::Store);
         },
-        [mainPso](RasterContext& ctx, const GtaoMainData& d) {
+        [mainPso, levels = chain.levels](RasterContext& ctx, const GtaoMainData& d) {
             const auto area = ctx.renderArea();
             gpu::RenderGtaoPushParams push{};
             d.surface.bind(ctx, push);
+            if (levels) {
+                push.mipDepthSlot = ctx.sampledSlot(d.mipDepth);
+                push.maxDepthMip = levels - 1u;
+            }
             push.outputWidth = area.extent.width;
             push.outputHeight = area.extent.height;
             push.radiusMeters = d.radiusMeters;
@@ -193,6 +221,8 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
 }
 
 void GtaoPass::release() noexcept {
+    m_depth.release();
+    m_mipPipeline = {};
     m_mainPipeline = {};
     m_blurPipeline = {};
     m_bindingEpoch = 0u;

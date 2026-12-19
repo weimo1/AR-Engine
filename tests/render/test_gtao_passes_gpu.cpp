@@ -34,6 +34,7 @@ TEST_CASE(
     "[render-gtao-parity]") {
     using Sampling = render::GtaoSampling;
     std::array<std::vector<std::uint8_t>, 2> heapBudgets;
+    std::array<std::vector<std::uint8_t>, 3> heapMipAo;
     std::vector<std::uint8_t> heapAo64;
     std::vector<std::uint8_t> heapAoOdd;
 
@@ -67,7 +68,8 @@ TEST_CASE(
                            bool withIbl,
                            std::vector<std::uint8_t>& outAo,
                            std::vector<std::array<float, 4>>& outHdr,
-                           Sampling sampling = Sampling::Baseline32) {
+                           Sampling sampling = Sampling::Baseline32,
+                           bool depthMips = false) {
             const std::size_t pixelCount = std::size_t{width} * std::size_t{height};
             const float nearPlane = 0.1F;
             const float farPlane = 100.0F;
@@ -353,6 +355,7 @@ TEST_CASE(
             render::PostProcessSettings pp{};
             pp.gtao.enabled = enableGtao;
             pp.gtao.sampling = sampling;
+            pp.gtao.depthMips = depthMips;
             pp.gtao.radiusMeters = 1.2F;
             pp.gtao.strength = 1.25F;
             pp.gtao.falloff = 0.5F;
@@ -492,7 +495,7 @@ TEST_CASE(
                     CHECK(stats->alivePasses == 3u);
                 } else {
                     // Upload + GtaoMain + GtaoBlur + DeferredLighting + Readback = 5 alive passes.
-                    CHECK(stats->alivePasses == 5u);
+                    CHECK(stats->alivePasses == (depthMips ? 10u : 5u));
                 }
             }
 
@@ -560,6 +563,36 @@ TEST_CASE(
         CHECK(cornerAo < flatAo - 0.15F);
         CHECK(cornerAo < midAo);
         CHECK(midAo < flatAo);
+
+        for (auto budget : {Sampling::Baseline32, Sampling::Balanced18, Sampling::Radial16}) {
+            CAPTURE(budget);
+            std::vector<std::uint8_t> ao;
+            std::vector<std::array<float, 4>> hdr;
+            runGtao(65u, 37u, true, false, false, ao, hdr, budget, true);
+            REQUIRE(ao.size() == aoOdd.size());
+            CHECK(aoAt(ao, 65u, 10u, 1u) == 1.0F);
+            std::vector<std::uint8_t> lodZero;
+            runGtao(65u, 37u, true, false, false, lodZero, hdr, budget, false);
+            REQUIRE(lodZero.size() == ao.size());
+            const float flatBase = aoAt(lodZero, 65u, 4u, 18u);
+            const float flatMip = aoAt(ao, 65u, 4u, 18u);
+            CAPTURE(flatBase, flatMip);
+            CHECK(flatBase > 0.90F);
+            CHECK(std::abs(flatMip - flatBase) <= 1.0F / 255.0F);
+            CHECK(aoAt(ao, 65u, 31u, 18u) < 0.95F);
+            if (budget == Sampling::Baseline32) {
+                CHECK(ao != aoOdd);
+            }
+            auto& reference = heapMipAo[static_cast<std::size_t>(budget)];
+            if (reference.empty()) {
+                reference = ao;
+            } else {
+                REQUIRE(ao.size() == reference.size());
+                for (std::size_t j = 0; j < ao.size(); ++j) {
+                    REQUIRE(std::abs(int(ao[j]) - int(reference[j])) <= 1);
+                }
+            }
+        }
 
         // Change only sampling. A disconnected push field would repeat the baseline.
         constexpr std::array presets{Sampling::Balanced18, Sampling::Radial16};
@@ -1110,6 +1143,147 @@ TEST_CASE(
         lightingPass.release(device.binding());
         gtaoPass.release();
         shared.release(device.binding());
+        harness.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "GTAO depth pyramid preserves trailing texels and rejects near outliers",
+    "[render-gtao-parity]") {
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "ao-depth-heap" : "ao-depth-set",
+            backend);
+        auto& device = *harness.device;
+        render::PassPrepareContext prep(device);
+        REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)));
+        render::GtaoDepthPass pass;
+        REQUIRE(pass.prepare(prep));
+        auto cmd = device.createCommandContext();
+        REQUIRE(cmd);
+        auto upload = device.buffers().create(
+            {4096, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu});
+        auto camera = device.buffers().create(
+            {sizeof(gpu::FrameGpu), rhi::BufferUsage::StorageBuffer, rhi::MemoryDomain::CpuToGpu});
+        auto readback = device.buffers().create(
+            {4096, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(upload);
+        REQUIRE(camera);
+        REQUIRE(readback);
+        gpu::FrameGpu frame{};
+        frame.view = glm::mat4(1.0F);
+        frame.proj = ar::core::perspectiveReverseZ(1.0F, 1.0F, 0.1F, 100.0F);
+        frame.invViewProj = glm::inverse(frame.proj);
+        REQUIRE(device.buffers().write(*camera, 0, std::as_bytes(std::span{&frame, 1u})));
+        core::FrameLinearArena arena;
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        for (auto extent : {rhi::Extent2D{17, 9}, {1, 7}, {1, 1}, {2, 2}}) {
+            const auto w = extent.width, h = extent.height;
+            CAPTURE(w, h);
+            // All sky except a near sample immediately before the final far sample.
+            // Only the last texel of each reduced level may be nonzero.
+            std::vector<float> depth(w * h, 0.0F);
+            auto project = [&](float z) {
+                auto clip = frame.proj * glm::vec4(0, 0, -z, 1);
+                return clip.z / clip.w;
+            };
+            depth.back() = project(4.0F);
+            const bool fade = w == 2;
+            if (depth.size() > 1) {
+                depth[depth.size() - 2] = project(fade ? 3.25F : 1.0F);
+            }
+            REQUIRE(device.buffers().write(*upload, 0, std::as_bytes(std::span{depth})));
+            REQUIRE(device.beginFrame());
+            arena.reset();
+            graph.reset(arena);
+            auto desc = makeColor2D(w, h);
+            desc.format = rhi::Format::D32Sfloat;
+            auto input = graph.createTexture("Depth", desc);
+            const render::RgBufferSyncState host{
+                rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
+            auto src = graph.importBuffer("DepthUpload", device.buffers(), *upload, host);
+            auto view = graph.importBuffer("Camera", device.buffers(), *camera, host);
+            struct Copy {
+                render::RgTransferTexture image;
+                render::RgTransferBuffer buffer;
+            };
+            graph.addTransferPass<Copy>(
+                "UploadDepth",
+                [&](render::TransferPassBuilder& b, Copy& d) {
+                    auto out = b.writeTexture(
+                        input, render::RgSubresourceRange::all(rhi::ImageAspect::Depth));
+                    d.image = out.token;
+                    input = out.texture;
+                    d.buffer = b.readBuffer(src);
+                },
+                [w, h](render::TransferContext& c, const Copy& d) {
+                    const rhi::BufferImageCopyRegion r{
+                        0, 0, 0, rhi::ImageAspect::Depth, 0, 0, 1, {0, 0, 0}, {w, h, 1}};
+                    c.copyBufferToImage(d.buffer, d.image, std::span{&r, 1u});
+                });
+            auto result = pass.addToGraph(graph, input, view, 4.0F / 3.0F, 0.5F);
+            REQUIRE(result);
+            REQUIRE(result->levels == (w == 17 ? 5u : h == 7 ? 3u : w == 2 ? 2u : 1u));
+            auto dst = graph.importBuffer(
+                "Readback",
+                device.buffers(),
+                *readback,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+            std::vector<float> expected;
+            std::array<rhi::BufferImageCopyRegion, 5> regions{};
+            for (std::uint32_t i = 0; i < result->levels; ++i) {
+                const auto width = std::max(w >> i, 1u), height = std::max(h >> i, 1u);
+                regions[i] = {
+                    expected.size() * sizeof(float),
+                    0,
+                    0,
+                    rhi::ImageAspect::Color,
+                    i,
+                    0,
+                    1,
+                    {0, 0, 0},
+                    {width, height, 1}};
+                expected.resize(expected.size() + width * height, 0.0F);
+                // Radius 1: the 3.25 m tap gets weight 0.5 next to 4 m.
+                expected.back() = fade && i > 0 ? 3.75F : 4.0F;
+                if (i == 0 && depth.size() > 1) {
+                    expected[depth.size() - 2] = fade ? 3.25F : 1.0F;
+                }
+            }
+            graph.addTransferPass<Copy>(
+                "ReadDepthMips",
+                [&](render::TransferPassBuilder& b, Copy& d) {
+                    d.image = b.readTexture(
+                        result->texture,
+                        render::RgSubresourceRange::mipRange(0, result->levels, 0, 1));
+                    d.buffer = b.writeBuffer(dst).token;
+                },
+                [regions, n = result->levels](render::TransferContext& c, const Copy& d) {
+                    c.copyImageToBuffer(d.image, d.buffer, std::span{regions}.first(n));
+                });
+            REQUIRE(graph.compile());
+            auto sp = graph.executeAndSubmit(device, **cmd, cache);
+            REQUIRE(sp);
+            device.endFrame(*sp);
+            REQUIRE(device.queues().wait(*sp));
+            REQUIRE(device.buffers().invalidate(*readback));
+            std::vector<float> actual(expected.size());
+            REQUIRE(device.buffers().read(*readback, 0, std::as_writable_bytes(std::span{actual})));
+            for (std::size_t i = 0; i < actual.size(); ++i) {
+                CAPTURE(i, actual[i], expected[i]);
+                CHECK(std::abs(actual[i] - expected[i]) < 0.0001F);
+            }
+            graph.clear();
+            cache.clear(device.binding());
+        }
+        pass.release();
+        REQUIRE(device.buffers().destroy(*camera));
+        REQUIRE(device.buffers().destroy(*upload));
+        REQUIRE(device.buffers().destroy(*readback));
+        cmd->reset();
         harness.closeAndVerifyClean();
     }
 }

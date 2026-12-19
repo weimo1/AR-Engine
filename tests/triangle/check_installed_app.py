@@ -27,6 +27,8 @@ EXPECTED_PRODUCT_SHADERS = [
     "render_display.frag.spv",
     "render_fxaa.frag.spv",
     "render_gtao.frag.spv",
+    "render_gtao_depth.frag.spv",
+    "render_gtao_mips.frag.spv",
     "render_gtao_blur.frag.spv",
     "render_overlay.frag.spv",
     "render_overlay.vert.spv",

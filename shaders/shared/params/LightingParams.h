@@ -63,6 +63,20 @@ AR_GPU_STATIC_ASSERT(
     sizeof(RenderLightingPushParams) <= kMaxPushConstantsBytes, "RenderLightingPushParams budget");
 #endif
 
+AR_GPU_PUSH_STRUCT(RenderGtaoDepthPushParams) {
+    ar_uint sourceSlot;
+    ar_uint frameSlot;
+    ar_uint outputWidth;
+    ar_uint outputHeight;
+    ar_float radiusMeters;
+    ar_float falloff;
+    ar_uint level;
+    ar_uint pad;
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(sizeof(RenderGtaoDepthPushParams) == 32u, "GTAO depth parameters");
+#endif
+
 // Production Ground Truth Ambient Occlusion (GTAO) main pass push parameters (48 bytes).
 AR_GPU_PUSH_STRUCT(RenderGtaoPushParams) {
     ar_uint depthSlot;     // offset 0
@@ -75,8 +89,8 @@ AR_GPU_PUSH_STRUCT(RenderGtaoPushParams) {
     ar_float falloff;      // offset 28
     ar_uint sliceCount;    // offset 32
     ar_uint stepsPerSide;  // offset 36
-    ar_uint pad2;          // offset 40
-    ar_uint pad3;          // offset 44
+    ar_uint mipDepthSlot;  // offset 40
+    ar_uint maxDepthMip;   // offset 44
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(

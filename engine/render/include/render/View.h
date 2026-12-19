@@ -73,6 +73,7 @@ struct GtaoSettings {
     float falloff = 0.65F;
     bool debugVisualize = false;
     GtaoSampling sampling = GtaoSampling::Baseline32;
+    bool depthMips = false;
     bool operator==(const GtaoSettings&) const = default;
     [[nodiscard]] bool active() const noexcept {
         return enabled && strength > 0.F;
