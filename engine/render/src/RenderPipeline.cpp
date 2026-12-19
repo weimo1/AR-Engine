@@ -116,7 +116,7 @@ void RenderPipeline::Impl::releaseCore(rhi::BindingSystem& binding) noexcept {
     oitComposite.release();
     oitAccum.release(binding);
     oitSupport = {};
-    bloom.release(binding);
+    bloom.release();
     gtao.release();
     shaderLab.release();
     transparentForward.release(binding);
@@ -340,8 +340,8 @@ struct RenderPipeline::Impl::ViewBuilder {
 
     Status addGeometry() {
         bb.samplers = passes.samplers.slots();
-        bb.frameCameraUbo = inputs.geometry.frame;
-        bb.lightUbo = inputs.light;
+        bb.cameraFrameBuffer = inputs.geometry.frame;
+        bb.directionalLightBuffer = inputs.light;
         bb.localLightsBuffer = inputs.localLights;
         bb.localLightCount = inputs.localLightCount;
         auto geometry = inputs.geometry;
@@ -402,7 +402,11 @@ struct RenderPipeline::Impl::ViewBuilder {
         if (runGtao) {
             auto ao = passes.gtao.addToGraph(
                 graph,
-                {bb.gbuffer.depth, bb.gbuffer.normal, bb.frameCameraUbo, bb.samplers.bindingEpoch},
+                GtaoInputs{
+                    .depth = bb.gbuffer.depth,
+                    .normal = bb.gbuffer.normal,
+                    .camera = bb.cameraFrameBuffer,
+                    .bindingEpoch = bb.samplers.bindingEpoch},
                 view.config.postProcess.gtao);
             if (!ao) {
                 return std::unexpected(std::move(ao.error()));
@@ -503,7 +507,7 @@ struct RenderPipeline::Impl::ViewBuilder {
         if (postEnabled() && view.config.postProcess.bloom.active()) {
             auto bloomResult = passes.bloom.addToGraph(
                 graph,
-                {bb.post.hdrSceneColor, bb.samplers.bindingEpoch},
+                BloomInputs{.hdr = bb.post.hdrSceneColor, .bindingEpoch = bb.samplers.bindingEpoch},
                 view.config.postProcess.bloom);
             if (!bloomResult) {
                 return std::unexpected(bloomResult.error());

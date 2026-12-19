@@ -133,7 +133,7 @@ std::expected<RgTexture, core::Error> SkyboxPass::addToGraph(
             bb.post.hdrSceneColor,
             bb.gbuffer.depth,
             environment,
-            bb.frameCameraUbo,
+            bb.cameraFrameBuffer,
             intensity,
             rotationRadians});
     if (sky) {

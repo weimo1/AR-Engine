@@ -328,7 +328,7 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderBloomPushParams, samplerSlot),
          AR_FIELD(RenderBloomPushParams, dstWidth),
          AR_FIELD(RenderBloomPushParams, dstHeight),
-         AR_FIELD(RenderBloomPushParams, mode),
+         AR_FIELD(RenderBloomPushParams, reserved),
          AR_FIELD(RenderBloomPushParams, threshold),
          AR_FIELD(RenderBloomPushParams, knee),
          AR_FIELD(RenderBloomPushParams, filterRadius)}};

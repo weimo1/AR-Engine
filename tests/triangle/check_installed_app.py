@@ -22,7 +22,9 @@ from check_showroom_launch import parse_kv_stdout, verify_showroom_image
 
 EXPECTED_PRODUCT_SHADERS = [
     "fullscreen.vert.spv",
-    "render_bloom.frag.spv",
+    "render_bloom_prefilter.frag.spv",
+    "render_bloom_downsample.frag.spv",
+    "render_bloom_upsample.frag.spv",
     "render_deferred.frag.spv",
     "render_display.frag.spv",
     "render_fxaa.frag.spv",

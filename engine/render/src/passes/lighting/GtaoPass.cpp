@@ -4,111 +4,43 @@
 #include "render/graph/RenderGraph.h"
 #include "render/graph/PassContext.h"
 
-#include <string>
 #include <utility>
 
 #include "FrameGpu.h"
 #include "params/LightingParams.h"
 #include "passes/common/CheckedGraphPass.h"
 #include "passes/common/FullscreenPipeline.h"
-#include "passes/common/PassInputContracts.h"
+#include "passes/common/FullscreenInputs.h"
 
 namespace ar::render {
-
-std::expected<void, core::Error> GtaoPass::prepare(PassPrepareContext& ctx) {
-    FullscreenPipelineDesc mainDesc{};
-    mainDesc.fragmentShader = "render_gtao.frag";
-    mainDesc.colorFormat = rhi::Format::R8Unorm;
-    mainDesc.debugName = "GtaoMain";
-    auto mainPso = prepareFullscreenPipeline(ctx, mainDesc);
-    if (!mainPso) {
-        return std::unexpected(std::move(mainPso.error()));
-    }
-    FullscreenPipelineDesc blurDesc{};
-    blurDesc.fragmentShader = "render_gtao_blur.frag";
-    blurDesc.colorFormat = rhi::Format::R8Unorm;
-    blurDesc.debugName = "GtaoBlur";
-    auto blurPso = prepareFullscreenPipeline(ctx, blurDesc);
-    if (!blurPso) {
-        return std::unexpected(std::move(blurPso.error()));
-    }
-    if (auto ok = m_depth.prepare(ctx); !ok) {
-        return std::unexpected(ok.error());
-    }
-    mainDesc.fragmentShader = "render_gtao_mips.frag";
-    mainDesc.debugName = "GtaoMainMips";
-    auto mipPso = prepareFullscreenPipeline(ctx, mainDesc);
-    if (!mipPso) {
-        return std::unexpected(mipPso.error());
-    }
-    m_mipPipeline = *mipPso;
-    m_mainPipeline = *mainPso;
-    m_blurPipeline = *blurPso;
-    m_bindingEpoch = (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid())
-                         ? ctx.sharedSamplers()->bindingEpoch
-                         : 0u;
-    return {};
-}
 
 std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
     RenderGraph& graph, const GtaoInputs& inputs, const GtaoSettings& settings) const {
     if (!settings.enabled || settings.strength <= 0.0F) {
         return RgTexture{};
     }
-    if (!isPrepared()) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "GtaoPass requires successful prepare before addToGraph"});
+    auto status = checkFullscreenEffect(
+        graph, "GtaoPass", isPrepared(), m_bindingEpoch, inputs.bindingEpoch, settings);
+    if (!status) {
+        return std::unexpected(status.error());
     }
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
-    }
-    if (m_bindingEpoch != 0u && inputs.bindingEpoch != m_bindingEpoch) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "GtaoPass rejected stale or zero SharedSamplerSlots bindingEpoch " +
-                    std::to_string(inputs.bindingEpoch) + " (expected " +
-                    std::to_string(m_bindingEpoch) + ")"});
-    }
-    if (!settings.valid()) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "GtaoPass received invalid GtaoSettings"});
-    }
-
-    constexpr std::string_view kPass = "GtaoPass";
-    const auto depthDesc =
-        requireImage2D(graph, kPass, "depth", inputs.depth, rhi::Format::D32Sfloat);
-    if (!depthDesc) {
-        return std::unexpected(depthDesc.error());
-    }
-    const rhi::Extent2D extent{depthDesc->width, depthDesc->height};
-    if (const auto ok =
-            requireImage2D(graph, kPass, "normal", inputs.normal, rhi::Format::Rgba16Float, extent);
-        !ok) {
-        return std::unexpected(ok.error());
-    }
-    if (const auto ok =
-            requireBufferElements<gpu::FrameGpu>(graph, kPass, "frameCameraUbo", inputs.camera);
-        !ok) {
+    RgTextureDesc depth{};
+    PassInputValidator inputsCheck(graph, "GtaoPass");
+    inputsCheck.image2D("depth", inputs.depth, rhi::Format::D32Sfloat, std::nullopt, true, &depth)
+        .image2D(
+            "normal",
+            inputs.normal,
+            rhi::Format::Rgba16Float,
+            rhi::Extent2D{depth.width, depth.height})
+        .bufferElements<gpu::FrameGpu>("cameraFrameBuffer", inputs.camera);
+    if (auto ok = std::move(inputsCheck).finish(); !ok) {
         return std::unexpected(ok.error());
     }
 
     RgTextureDesc aoDesc{};
-    aoDesc.type = rhi::ImageType::Image2D;
     aoDesc.format = rhi::Format::R8Unorm;
-    aoDesc.width = depthDesc->width;
-    aoDesc.height = depthDesc->height;
-    aoDesc.mipLevels = 1u;
-    aoDesc.arrayLayers = 1u;
-    aoDesc.samples = rhi::SampleCount::Count1;
-
+    aoDesc.width = depth.width;
+    aoDesc.height = depth.height;
     const RgTexture rawTarget = graph.createTexture("PostProcess.GtaoRaw", aoDesc);
     const RgTexture filteredTarget = graph.createTexture("PostProcess.GtaoFiltered", aoDesc);
 
@@ -218,6 +150,28 @@ std::expected<RgTexture, core::Error> GtaoPass::addToGraph(
     }
 
     return filteredOut;
+}
+
+std::expected<void, core::Error> GtaoPass::prepare(PassPrepareContext& ctx) {
+    GtaoDepthPass depth;
+    if (auto ok = depth.prepare(ctx); !ok) {
+        return ok;
+    }
+    constexpr auto ao = rhi::Format::R8Unorm;
+    auto stages = prepareFullscreenStages(
+        ctx,
+        {
+            {m_mainPipeline, {"render_gtao.frag", ao, {}, "GtaoMain"}},
+            {m_mipPipeline, {"render_gtao_mips.frag", ao, {}, "GtaoMainMips"}},
+            {m_blurPipeline, {"render_gtao_blur.frag", ao, {}, "GtaoBlur"}},
+        });
+    if (!stages) {
+        return stages;
+    }
+    m_depth = std::move(depth);
+    const auto* samplers = ctx.sharedSamplers();
+    m_bindingEpoch = samplers && samplers->valid() ? samplers->bindingEpoch : 0u;
+    return {};
 }
 
 void GtaoPass::release() noexcept {

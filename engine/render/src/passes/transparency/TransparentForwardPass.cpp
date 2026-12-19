@@ -266,7 +266,7 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
     inputs.depth = bb.gbuffer.depth;
     inputs.geometry = geometry;
     inputs.sortedDraws = sortedDraws;
-    inputs.light = bb.lightUbo;
+    inputs.light = bb.directionalLightBuffer;
     inputs.localLights = bb.localLightsBuffer;
     inputs.localLightCount = bb.localLightCount;
     if (bb.shadow.directionalDepth.valid()) {

@@ -35,8 +35,8 @@ struct FrameBlackboard {
         RgTexture oitRevealage{}; // Transient R16F Weighted Blended OIT revealage.
     } transparent;
 
-    RgBuffer frameCameraUbo{};
-    RgBuffer lightUbo{};
+    RgBuffer cameraFrameBuffer{};
+    RgBuffer directionalLightBuffer{};
     RgBuffer localLightsBuffer{};
     std::uint32_t localLightCount = 0u;
     SharedSamplerSlots samplers{};

@@ -470,12 +470,38 @@
       "product": false
     },
     {
-      "id": "render_bloom.frag",
-      "source": "postprocess/render_bloom.frag",
+      "id": "render_bloom_prefilter.frag",
+      "source": "postprocess/bloom.glsl",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
-      "defines": {},
+      "defines": {
+        "BLOOM_PREFILTER": 1
+      },
+      "extra_flags": [],
+      "product": true
+    },
+    {
+      "id": "render_bloom_downsample.frag",
+      "source": "postprocess/bloom.glsl",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {
+        "BLOOM_DOWNSAMPLE": 1
+      },
+      "extra_flags": [],
+      "product": true
+    },
+    {
+      "id": "render_bloom_upsample.frag",
+      "source": "postprocess/bloom.glsl",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {
+        "BLOOM_UPSAMPLE": 1
+      },
       "extra_flags": [],
       "product": true
     },

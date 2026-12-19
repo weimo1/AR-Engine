@@ -1044,6 +1044,7 @@ TEST_CASE(
         render::FxaaPass fxaa;
         render::BloomPass bloom;
         REQUIRE(fxaa.prepare(sharedCtx1, rhi::Format::Rgba8Unorm).has_value());
+        CHECK_FALSE(bloom.prepare(baseCtx));
         REQUIRE(bloom.prepare(sharedCtx1).has_value());
 
         // Rebuild shared samplers -> strictly newer bindingEpoch; repeated release is idempotent.
@@ -1120,16 +1121,33 @@ TEST_CASE(
         render::PassPrepareContext sharedCtx2 = baseCtx.withSharedSamplers(shared.slots());
         REQUIRE(fxaa.prepare(sharedCtx2, rhi::Format::Rgba8Unorm).has_value());
         REQUIRE(bloom.prepare(sharedCtx2).has_value());
+        // Failed preparation must not invalidate the previous set of three pipelines.
+        CHECK_FALSE(bloom.prepare(baseCtx));
+        const auto disabled = bloom.addToGraph(graph, {{}, epoch2}, {});
+        REQUIRE(disabled);
+        CHECK_FALSE(disabled->bloom.valid());
+        CHECK(disabled->mipLevels == 0u);
+        render::BloomSettings invalid{};
+        invalid.mipCount = 9u;
+        CHECK_FALSE(bloom.addToGraph(graph, {{}, epoch2}, invalid));
+        const auto wrongFormat = bloom.addToGraph(graph, {staleBb.post.ldrTonemapped, epoch2}, pp.bloom);
+        REQUIRE_FALSE(wrongFormat);
+        CHECK(wrongFormat.error().category == core::ErrorCategory::InvalidArguments);
+        CHECK_FALSE(graph.hasSetupError());
         const auto chain = bloom.addToGraph(
             graph, {staleBb.post.hdrSceneColor, staleBb.samplers.bindingEpoch}, pp.bloom);
         REQUIRE(chain);
         CHECK(chain->bloom.valid());
+        // A separate pyramid, one write per down level and one add per finer level.
+        CHECK(chain->bloom.id != staleBb.post.hdrSceneColor.id);
+        CHECK(chain->mipLevels == 4u);
+        CHECK(chain->bloom.version == 2u * chain->mipLevels - 1u);
         CHECK_FALSE(staleBb.post.bloom.valid());
         REQUIRE(fxaa.addToGraph(graph, staleBb.post.ldrTonemapped, fxaaTarget, {}, staleBb.samplers)
                     .has_value());
 
         graph.clear();
-        bloom.release(device.binding());
+        bloom.release();
         fxaa.release(device.binding());
         shared.release(device.binding());
         harness.closeAndVerifyClean();

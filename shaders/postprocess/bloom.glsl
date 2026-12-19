@@ -1,0 +1,120 @@
+#version 450
+// One source, three fragment programs. See shaders.json for the compile-time selector.
+// HDR scene -> prefilter -> smaller mips -> additive upsample -> display composition.
+#include "common/bindless_access.glsl"
+#include "shared/params/PostProcessParams.h"
+
+layout(push_constant) uniform RenderBloomPush {
+    RenderBloomPushParams bloom;
+};
+layout(location = 0) out vec4 bloomOut;
+
+#if (defined(BLOOM_PREFILTER) + defined(BLOOM_DOWNSAMPLE) + defined(BLOOM_UPSAMPLE)) != 1
+#error Select exactly one Bloom stage
+#endif
+
+vec3 sampleSource(vec2 uv) {
+    return max(arSample2D(bloom.sourceSlot, bloom.samplerSlot, uv).rgb, vec3(0.0));
+}
+
+#ifdef BLOOM_PREFILTER
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float karisWeight(vec3 c) {
+    return 1.0 / (1.0 + luminance(max(c, vec3(0.0))));
+}
+
+vec3 softThreshold(vec3 color, float threshold, float knee) {
+    vec3 c = max(color, vec3(0.0));
+    float br = max(c.r, max(c.g, c.b));
+    float softKnee = max(threshold * knee, 1e-4);
+    float rq = clamp(br - threshold + softKnee, 0.0, 2.0 * softKnee);
+    rq = (rq * rq) / (4.0 * softKnee);
+    float contrib = max(rq, br - threshold) / max(br, 1e-5);
+    return c * contrib;
+}
+
+#endif
+
+#ifndef BLOOM_UPSAMPLE
+// The first reduction extracts highlights. Later reductions only spread their energy.
+vec3 reduce13Tap(vec2 uv, vec2 invDst) {
+    vec2 texel = 0.5 * invDst;
+    float x = texel.x;
+    float y = texel.y;
+
+    vec3 a = sampleSource(uv + vec2(-2.0 * x,  2.0 * y));
+    vec3 b = sampleSource(uv + vec2( 0.0,      2.0 * y));
+    vec3 c = sampleSource(uv + vec2( 2.0 * x,  2.0 * y));
+    vec3 d = sampleSource(uv + vec2(-2.0 * x,  0.0));
+    vec3 e = sampleSource(uv);
+    vec3 f = sampleSource(uv + vec2( 2.0 * x,  0.0));
+    vec3 g = sampleSource(uv + vec2(-2.0 * x, -2.0 * y));
+    vec3 h = sampleSource(uv + vec2( 0.0,     -2.0 * y));
+    vec3 i = sampleSource(uv + vec2( 2.0 * x, -2.0 * y));
+
+    vec3 j = sampleSource(uv + vec2(-x,  y));
+    vec3 k = sampleSource(uv + vec2( x,  y));
+    vec3 l = sampleSource(uv + vec2(-x, -y));
+    vec3 m = sampleSource(uv + vec2( x, -y));
+
+#ifdef BLOOM_PREFILTER
+    // Karis weighting suppresses isolated hot pixels before they spread to coarser levels.
+    vec3 g0 = (a + b + d + e) * 0.25;
+    vec3 g1 = (b + c + e + f) * 0.25;
+    vec3 g2 = (d + e + g + h) * 0.25;
+    vec3 g3 = (e + f + h + i) * 0.25;
+    vec3 g4 = (j + k + l + m) * 0.25;
+
+    g0 = softThreshold(g0, bloom.threshold, bloom.knee);
+    g1 = softThreshold(g1, bloom.threshold, bloom.knee);
+    g2 = softThreshold(g2, bloom.threshold, bloom.knee);
+    g3 = softThreshold(g3, bloom.threshold, bloom.knee);
+    g4 = softThreshold(g4, bloom.threshold, bloom.knee);
+
+    float w0 = karisWeight(g0) * 0.125;
+    float w1 = karisWeight(g1) * 0.125;
+    float w2 = karisWeight(g2) * 0.125;
+    float w3 = karisWeight(g3) * 0.125;
+    float w4 = karisWeight(g4) * 0.500;
+    return (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1e-5);
+#else
+    vec3 result = e * 0.125;
+    result += (a + c + g + i) * 0.03125;
+    result += (b + d + f + h) * 0.0625;
+    result += (j + k + l + m) * 0.125;
+    return result;
+#endif
+}
+#else
+// Hardware additive blending combines this tent with the previous contents of the target.
+vec3 upsampleTent(vec2 uv, vec2 invDst) {
+    float x = bloom.filterRadius * invDst.x;
+    float y = bloom.filterRadius * invDst.y;
+
+    vec3 a = sampleSource(uv + vec2(-x,  y));
+    vec3 b = sampleSource(uv + vec2( 0,  y));
+    vec3 c = sampleSource(uv + vec2( x,  y));
+    vec3 d = sampleSource(uv + vec2(-x,  0));
+    vec3 e = sampleSource(uv);
+    vec3 f = sampleSource(uv + vec2( x,  0));
+    vec3 g = sampleSource(uv + vec2(-x, -y));
+    vec3 h = sampleSource(uv + vec2( 0, -y));
+    vec3 i = sampleSource(uv + vec2( x, -y));
+
+    vec3 tent = e * 4.0 + (b + d + f + h) * 2.0 + (a + c + g + i);
+    return tent * (1.0 / 16.0);
+}
+#endif
+
+void main() {
+    vec2 invDst = 1.0 / vec2(bloom.dstWidth, bloom.dstHeight);
+    vec2 uv = gl_FragCoord.xy * invDst;
+#ifdef BLOOM_UPSAMPLE
+    bloomOut = vec4(upsampleTent(uv, invDst), 1.0);
+#else
+    bloomOut = vec4(max(reduce13Tap(uv, invDst), vec3(0.0)), 1.0);
+#endif
+}

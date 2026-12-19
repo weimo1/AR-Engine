@@ -234,3 +234,95 @@ auto resolved = taa.addToGraph(graph, view, {
 - TAA 内部通过 Graph 声明 sampled color/depth/motion、有效时才读取 previous，并写 next。输入子资源的 aspect 仍在效果中明确；Graph/RHI 落实 view、屏障与绑定。prepare 取得全屏 PSO；record 从本 Pass 令牌填充已校验的 GPU 参数并绘制。
 - 每视图历史由跨帧拥有者维护。首帧、切镜、resize 时禁用历史权重；当前写入与历史读取使用独立版本。成功提交才推进历史，丢弃录制保持原版本，旧代按完成点退役。验收覆盖两个视图互不串用和未提交帧重试。
 - 先在现有 Display/MipChain 验证共用全屏准备工具，再随 E5 TAA 实现上述效果入口。测试能观察实际读集、效果参数和输出版本；不会因为上层只调用一次函数而失去 GPU 调试证据。
+
+
+## 11. 效果开发系统与 Shader 组织
+
+本节是 §8–10 的实施入口。第一批样例是 [BloomPass](../../engine/render/src/passes/postprocess/BloomPass.cpp) 和 [bloom.glsl](../../shaders/postprocess/bloom.glsl)。阅读顺序为效果步骤、Shader 数学、系统实现。后续改造以能独立写出下一个效果为验收目标。
+
+### 11.1 作者与系统的边界
+
+作者能从一处看出本次处理的输入、参数来源、输出和执行顺序。影响画面的选择由作者声明一次，例如哪些资源可选、何时复用前一层、叠加还是覆盖、在哪个空间运算、哪些通道写入历史。系统根据声明检查并执行，禁止猜测缺失输入或自动切换算法。
+
+| 层次 | 作者给出 | 系统承担 |
+|---|---|---|
+| RenderPipeline | 效果顺序、开关、可选分支及逻辑输出 | 传递每个视图的资源版本，关闭效果绕开无用工作，统一传递失败 |
+| 效果 | Shader 变体、具名输入、范围、目标策略、算法参数和步骤 | 组合可复用的全屏、计算或几何操作，处理参数快照与首个错误 |
+| 操作实现 | 单源滤波、表面读取、几何批次等具体用途 | 根据同一用途检查形状与格式、声明 Graph 访问、录制时从对应令牌填槽，推导目标尺寸 |
+| RenderGraph | 依赖、附件保留策略、导出与副作用 | 校验句柄及版本，推导屏障和资源寿命，裁剪、录制与回滚 |
+| RHI | 管线、采样器、队列和设备能力需求 | 缓存、Heap / Set、提交及按真实完成点退役 |
+| Shader 构建 | 源文件、阶段、变体和共享参数类型 | 展开编译单元、追踪 include、校验反射、发布和打包 |
+
+校验分时执行。构建期检查参数布局和变体，prepare 检查能力并准备整组管线，构图前检查本帧设置与资源，录制时解析令牌。不得把这些检查挪进每个像素、每个 draw 或只在 Debug 生效。错误应能定位效果、输入名、预期值和实值。生成诊断字符串限定在失败路径。
+
+### 11.2 已有实现与扩展限制
+
+- [FullscreenPipeline](../../engine/render/src/passes/common/FullscreenPipeline.h) 统一准备多条管线。候选句柄全部成功后才一起写回，资源仍属于设备缓存。Bloom 与 [GTAO](../../engine/render/src/passes/lighting/GtaoPass.cpp) 已复用。带额外资源的效果仍须负责候选资源整体提交。
+- [FullscreenInputs](../../engine/render/src/passes/common/FullscreenInputs.h) 检查共享采样器代次、设置、准备状态和 Graph 首错。资源检查复用 [PassInputContracts](../../engine/render/src/passes/common/PassInputContracts.h)。保留已有关闭语义，GTAO 禁用时直接返回，Bloom 禁用时仍拒绝非法设置或失效代次。
+- [FullscreenFilter](../../engine/render/src/passes/common/FullscreenFilter.h) 提供单颜色源、线性夹取、半分辨率起始的多级滤波。每次 overwriteMip 或 addToMip 写回最新资源版本，Add 同时选择加法混合和 Load。构图回调同步结束，录制只持有管线句柄、参数副本与图令牌。首错后后续写入不登记，调用方丢弃失败图。局部失败不承诺撤销已登记的节点。
+- Bloom 只给出阈值、软过渡、半径和层间关系。系统填写采样器、源视图槽与目标尺寸。强度在 Display 应用一次。具体数值见 [三层示例](../第二阶段/E1c后处理与展示.md)。GTAO 需要深度、法线和相机，保留独立的 SurfaceReads。不要为了接口一致把多输入、只读深度、MRT 或计算操作塞入单源滤波。
+- 管线准备不能持有某帧的纹理、槽位代次以外的帧状态或借用回调。每帧申请逻辑输出，持久历史由视图所有，按提交成功切换。相机切换、分辨率变化和历史无效时由效果明确指定初始化策略。
+
+### 11.3 Shader 按效果组织
+
+本地 Flower 对照位置为 source/engine/renderer/pass/bloom_pass.cpp、source/engine/graphics/shader.cpp 和 install/shader/。其 Bloom 以同一个 bloom.glsl 和两个宏产生下采样与上采样计算程序。terrain_gbuffer.glsl 借助 VERTEX_SHADER 和 PIXEL_SHADER 分段。GTAO 有独立的 prefilter、evaluate、temporal 入口和 common 文件。借鉴的是浏览方式和明确的编译变体。AR 保持现有离线编译、反射、热重载及打包链路。
+
+1. 默认一个内聚的效果入口使用一个具名 .glsl 文件。紧密配对的顶点与片元可以共文件。共用全屏顶点继续用 fullscreen.vert。多个算法可独立阅读、资源接口差异大、调试与复用边界不同的，按子效果分文件。仅被一个效果使用的函数留在本文件。
+2. 源文件名与程序 ID 分离。现有 [清单](../../shaders/shaders.json) 把 bloom.glsl 展开为三个 fragment 程序。编译阶段由清单指定，互斥宏选择入口，零选或多选在编译期失败。每个产物独立反射、缓存、打包，切勿按源文件去重。采样数量、阈值等连续可调参数走运行时数据。
+3. 新的变体组语法属于待实施项。先把共用 source、target_env、product、entry 放到组上，组内只列 id、stage 和 defines。展开为现有编译单元后再进入统一校验。保留普通条目。禁止另写一套加载器或在 C++ 再拼一份宏表。编译缓存必须区分阶段、入口、宏、编译选项、目标环境、工具版本及传递依赖。
+4. 参数按用途命名，保留 C++ / GLSL 共享布局和反射。开发者应能沿着 settings.threshold → params.threshold → bloom.threshold 到达算法。系统填充字段在共享头标出来源。Shader 文件顶部标明输入输出空间、变体与参数头。F5 重载同源程序时按受影响的整组准备，失败继续使用旧组并报告具体变体。
+
+### 11.4 后续切片与退出条件
+
+| 切片 | 改动与验收 |
+|---|---|
+| S1 Shader 变体组 | 先走读 scripts/compile_shader.py、清单消费者、反射、安装检查和 F5。用 Bloom 试点，验证展开前后 ID 与参数一致，重复 ID、宏冲突拒绝，改公共 include 只重编依赖者，坏变体保留旧组，安装包可启动。 |
+| S2 操作与输入契约 | 对照 FXAA、GTAO 与已有 EffectPass，合并真正等价的准备和绑定代码。用具名 Surface 输入派生声明与绑定，禁止依赖数组顺序。覆盖失效代次、格式尺寸错误、禁用、空步骤、错误发生后无后续登记、重准备失败保旧。迁完消费者再删重复入口。 |
+| S3 计算与几何 | 选一个真实计算效果及 GBuffer / Shadow。复用已有 dispatchThreads，保留组尺寸、读写范围和越界保护。几何侧集中校验 Direct / Indirect、容量、能力与字节前缀。保留 Reverse-Z、标准阴影深度、Mask 和透明排序等不同语义。 |
+| S4 产品回归 | 核对开启和关闭时的依赖、屏障、热重载、计时标签、Heap 主路径与 Set 对照、安装包及编辑器。比较固定场景像素和相同条件下 GPU 时间。记录新增一个效果的实际修改文件、重复字段及调用路径。 |
+
+每次只迁一个有回归证据的调用链。公共工具保持在 render 私有目录。禁止新增全局效果注册中心、万能基类、隐式资源扫描或第二套 RenderGraph。没有两个相同用途时优先保留效果私有实现。阶段末再统一评审，T131 的运动画质与性能验收仍独立进行。
+
+### 11.5 读一帧时怎样区分新纹理、已有内容和历史
+
+先看 [RenderPipeline](../../engine/render/src/RenderPipeline.cpp) 的生产者和消费者，再看效果调用点。下表描述常规 Final 路径。开关关闭时跳过相应步骤，调试模式只以实际存活的读写为准。
+
+| 步骤 | 主要读取 | 输出从哪里来 | 旧内容怎么处理 |
+|---|---|---|---|
+| Shadow | 投影体、光源变换，Mask 时还读材质 | 新建 ShadowDepth | 清为 1，标准 Z |
+| GBuffer | 可见几何、材质、相机 | 新建四张颜色图和主深度 | 清颜色，主深度清 0，Reverse-Z |
+| GTAO Depth | 主深度、相机 | 可选的新建视空间深度链 | 分级写入，不改主深度 |
+| GTAO Main → Blur | 深度、法线、相机，可选深度链 | 新建 GtaoRaw，随后读它并写另一张 GtaoFiltered | 两个目标都覆盖，保留主视图输入 |
+| DeferredLighting | GBuffer、灯光、可选阴影、IBL 和 AO | 新建 LightingHDR，发布为当前场景 HDR | 首次写入 |
+| Skybox | 主深度和天空环境 | 沿用当前 HDR 附件，写出下一版本 | Load 保留前景，合成背景 |
+| Sorted Alpha | 透明几何、光照、只读主深度 | 沿用当前 HDR 附件 | Load 后按远到近混合 |
+| OIT Accum → Composite | 透明几何与只读主深度，随后采样累积与透射率 | 先新建两张临时图，再合成到当前 HDR | 临时图清空，合成时 Load 原 HDR。与 Sorted Alpha 二选一 |
+| Shader Lab | 当前 HDR | 新建 ShaderLabHdr，替换当前 HDR 引用 | 原 HDR 只读 |
+| Bloom | 当前 HDR | 新建独立 BloomChain，供 Display 读取 Mip 0 | 降采样覆盖，升采样叠加，原 HDR 保持不变 |
+| Display | 当前 HDR 和可选 Bloom | 开 FXAA 时新建 DisplayLdr，否则写调用方目标 | 清目标再输出 |
+| FXAA | DisplayLdr | 写调用方目标 | 覆盖 |
+| Overlay | UI 顶点、索引与纹理 | 常规路径沿用最终颜色附件 | Load 保留场景，单独 UI 路径可以清屏 |
+
+读 [RgTexture](../../engine/render/include/render/graph/RenderGraphTypes.h) 时分清四件事。
+
+- 同一图代次内，id 表示逻辑纹理。createTexture 创建逻辑资源，物理显存可被池复用。导入的视口、交换链和持久图由外部所有者提供。
+- version 表示该图内的写入次序。writeColor 返回同一 id 的新版本。旧句柄不保证保存旧像素。需要同时采样旧图并写新图时，使用独立目标或明确互不重叠的子资源。
+- mip 表示同一纹理的分辨率层级。读 Mip 2、写 Mip 1 不涉及上一帧。Load 决定保留目标旧内容，管线混合状态决定怎样合成。两者都不等于把目标作为采样纹理读取。
+- previousFrame 仅指经历史所有者保存、下一帧重新导入且通过有效性检查的资源。FrameBlackboard 预留的 history 字段不代表已实现 TAA。graphGen 用来拒绝过期图句柄，不能当成帧号。
+
+三层 Bloom 的同一逻辑纹理依次产生五个版本。v1 写亮点到 Mip 0，v2 读 0 写 1，v3 读 1 写 2，v4 读 2 叠加到已有 1，v5 读更新后的 1 叠加到已有 0。Display 同时读取原 HDR 和 v5 的 0 层。
+
+### 11.6 字段与调用点的可读性验收
+
+这一条适用于整个引擎。评审时先只看调用点，指出输入的含义、来源、读写动作和结果去向，再打开实现确认。若必须进入私有实现才能判断单位、身份、生命周期或覆盖行为，先修正接口。
+
+| 场景 | 约定 |
+|---|---|
+| 同类型参数紧邻 | 用具名初始化或领域类型，特别是 normal / material、宽高、两个 bool、几个相同类型的 ID。短小的标准数学运算保留常规写法。 |
+| 名称依赖上下文 | 在局部循环中可用 mip 和 i，跨阶段字段应写清语义。当前场景颜色、前一帧颜色、上一层降采样结果分别表达。不要给所有字段机械追加相同前缀。 |
+| 写入行为 | 在调用点显式表达创建、导入、覆盖、保留混合和发布。单源滤波用 buildNewChain、readMip、overwriteMip、addToMip，写入策略与混合管线类型匹配。 |
+| 数值与坐标 | 明确 radiusMeters、rotationRadians、viewNormal、worldPosition、byteOffset、commandCapacity。区分元素数、字节数、可见数和实际发出数。GPU 打包向量的通道含义在共享头定义一次，算法侧使用具名访问。 |
+| 资源身份 | 分清对象 ID、紧凑索引、资源句柄、Shader 槽位、帧槽和修订号。若相互传错仍能通过类型检查且后果严重，用现有强类型或窄接口隔离。 |
+| 权限与时点 | 明确借用、拥有、待提交、已提交、已呈现和已完成。场景候选与活动状态分开，失败不发布。命令发起方无需知道后台如何回收。 |
+
+迁移时先从真实调用点选取一个错误反例。优先使用类型防止误接，其次用构图校验或有区分度的数值测试。不要为改名破坏已存 JSON、INI、Shader 产物 ID、反射布局或外部脚本。对外契约变更单独安排迁移。

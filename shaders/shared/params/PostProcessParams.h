@@ -7,21 +7,21 @@
 AR_SHARED_NAMESPACE_BEGIN
 
 // Production HDR multi-mip Bloom push parameters (32 bytes):
-// mode 0 = prefilter+downsample (soft threshold), 1 = 13-tap downsample, 2 = 3x3 tent upsample.
+// All three bloom.glsl variants use the same packet. The stage is selected at compile time.
 AR_GPU_PUSH_STRUCT(RenderBloomPushParams) {
     ar_uint sourceSlot;
     ar_uint samplerSlot;
     ar_uint dstWidth;
     ar_uint dstHeight;
-    ar_uint mode;
-    ar_float threshold;
-    ar_float knee;
-    ar_float filterRadius;
+    ar_uint reserved;      // Keep the original 32-byte layout.
+    ar_float threshold;   // Prefilter: brightness cutoff in linear HDR.
+    ar_float knee;        // Prefilter: soft transition as a fraction of threshold.
+    ar_float filterRadius; // Upsample: tent radius in destination pixels.
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(sizeof(RenderBloomPushParams) == 32u, "RenderBloomPushParams size");
 AR_GPU_STATIC_ASSERT(
-    offsetof(RenderBloomPushParams, mode) == 16u, "RenderBloomPushParams mode offset");
+    offsetof(RenderBloomPushParams, threshold) == 20u, "RenderBloomPushParams threshold offset");
 #endif
 
 // Production LDR FXAA 3.11 push parameters (32 bytes).

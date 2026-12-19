@@ -337,7 +337,7 @@ std::expected<OitAccumOutputs, core::Error> OitAccumulationPass::addToGraph(
     inputs.depth = bb.gbuffer.depth;
     inputs.geometry = geometry;
     inputs.draws = draws;
-    inputs.light = bb.lightUbo;
+    inputs.light = bb.directionalLightBuffer;
     inputs.localLights = bb.localLightsBuffer;
     inputs.localLightCount = bb.localLightCount;
     if (bb.shadow.directionalDepth.valid()) {

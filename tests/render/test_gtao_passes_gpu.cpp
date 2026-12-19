@@ -234,12 +234,12 @@ TEST_CASE(
 
             render::FrameBlackboard bb{};
             bb.samplers = shared.slots();
-            bb.frameCameraUbo = graph.importBuffer(
+            bb.cameraFrameBuffer = graph.importBuffer(
                 "FrameUbo",
                 device.buffers(),
                 frameBuf,
                 {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
-            bb.lightUbo = graph.importBuffer(
+            bb.directionalLightBuffer = graph.importBuffer(
                 "LightUbo",
                 device.buffers(),
                 lightBuf,
@@ -362,12 +362,12 @@ TEST_CASE(
             if (enableGtao) {
                 // Both inputs are live graph handles but have the wrong layout.
                 auto invalid = bb;
-                invalid.frameCameraUbo = bb.lightUbo;
+                invalid.cameraFrameBuffer = bb.directionalLightBuffer;
                 auto shortFrame = gtaoPass.addToGraph(
                     graph,
                     {invalid.gbuffer.depth,
                      invalid.gbuffer.normal,
-                     invalid.frameCameraUbo,
+                     invalid.cameraFrameBuffer,
                      invalid.samplers.bindingEpoch},
                     pp.gtao);
                 REQUIRE_FALSE(shortFrame.has_value());
@@ -378,7 +378,7 @@ TEST_CASE(
                     graph,
                     {wrongFormat.gbuffer.depth,
                      wrongFormat.gbuffer.normal,
-                     wrongFormat.frameCameraUbo,
+                     wrongFormat.cameraFrameBuffer,
                      wrongFormat.samplers.bindingEpoch},
                     pp.gtao);
                 REQUIRE_FALSE(badNormal.has_value());
@@ -387,7 +387,7 @@ TEST_CASE(
             }
             auto aoTex = gtaoPass.addToGraph(
                 graph,
-                {bb.gbuffer.depth, bb.gbuffer.normal, bb.frameCameraUbo, bb.samplers.bindingEpoch},
+                {bb.gbuffer.depth, bb.gbuffer.normal, bb.cameraFrameBuffer, bb.samplers.bindingEpoch},
                 pp.gtao);
             REQUIRE(aoTex.has_value());
             CHECK_FALSE(bb.post.screenSpaceAo.valid());
@@ -839,12 +839,12 @@ TEST_CASE(
 
             render::FrameBlackboard bb{};
             bb.samplers = shared.slots();
-            bb.frameCameraUbo = graph.importBuffer(
+            bb.cameraFrameBuffer = graph.importBuffer(
                 "FrameUbo",
                 device.buffers(),
                 frameBuf,
                 {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
-            bb.lightUbo = graph.importBuffer(
+            bb.directionalLightBuffer = graph.importBuffer(
                 "LightUbo",
                 device.buffers(),
                 lightBuf,
@@ -966,7 +966,7 @@ TEST_CASE(
             pp.gtao.debugVisualize = debugVisualize;
             auto aoTex = gtaoPass.addToGraph(
                 graph,
-                {bb.gbuffer.depth, bb.gbuffer.normal, bb.frameCameraUbo, bb.samplers.bindingEpoch},
+                {bb.gbuffer.depth, bb.gbuffer.normal, bb.cameraFrameBuffer, bb.samplers.bindingEpoch},
                 pp.gtao);
             REQUIRE(aoTex.has_value());
             CHECK_FALSE(bb.post.screenSpaceAo.valid());

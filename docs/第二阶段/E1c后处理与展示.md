@@ -4,8 +4,26 @@
 
 ## 当前进度（T131 采样对照）
 
-- **已完成**：`render::PostProcessSettings` / `ToneMapMode`（ACES / AgX / Reinhard / Khronos PBR Neutral）、自治 `BloomPass`（`engine/render/src/passes/postprocess/BloomPass.cpp` + `shaders/postprocess/render_bloom.frag`，13-tap Karis 降采样 + 3×3 Tent 加法上采样）、`FxaaPass`（`engine/render/src/passes/postprocess/FxaaPass.cpp` + `shaders/postprocess/render_fxaa.frag`，位于 `DisplayPass` 后、`OverlayPass` 前）、`RenderPipeline` 编排、`RuntimeSession::setPostProcess` 与编辑器 Render Settings 面板实时调参（Set 1.3 / Heap 1.4 逐像素等价）。
+- **已完成**：`render::PostProcessSettings` / `ToneMapMode`（ACES / AgX / Reinhard / Khronos PBR Neutral）、自治 `BloomPass`（`engine/render/src/passes/postprocess/BloomPass.cpp` + `shaders/postprocess/bloom.glsl`，13-tap Karis 降采样 + 3×3 Tent 加法上采样）、`FxaaPass`（`engine/render/src/passes/postprocess/FxaaPass.cpp` + `shaders/postprocess/render_fxaa.frag`，位于 `DisplayPass` 后、`OverlayPass` 前）、`RenderPipeline` 编排、`RuntimeSession::setPostProcess` 与编辑器 Render Settings 面板实时调参（Set 1.3 / Heap 1.4 逐像素等价）。
 - **尚未完成**：GTAO 多场景运动画质与 GPU 耗时验收、后处理设置随场景持久化、Bloom/FXAA 专项数值边界夹具与 `FeatureTest` 综合展示场景。
+
+### 从 Bloom 看一次全屏效果怎样执行
+
+从 [BloomPass::addToGraph](../../engine/render/src/passes/postprocess/BloomPass.cpp) 读起。假设画面为 1920×1080，先在编辑器中把 Bloom Mips 设为 1，再设为 3。三层时可以沿下表在 [bloom.glsl](../../shaders/postprocess/bloom.glsl) 中查找对应宏。每一行代表一次全屏三角形绘制。
+
+| GPU 标签 | 编译宏 | 读取 | 写入 | 画面变化 |
+|---|---|---|---|---|
+| BloomDown.0 | BLOOM_PREFILTER | 场景 HDR | Mip 0，960×540 | 依据 threshold 和 knee 提取高亮，Karis 权重抑制孤立亮点 |
+| BloomDown.1 | BLOOM_DOWNSAMPLE | Mip 0 | Mip 1，480×270 | 13 个采样点加权降采样 |
+| BloomDown.2 | BLOOM_DOWNSAMPLE | Mip 1 | Mip 2，240×135 | 再次缩小，覆盖更大区域 |
+| BloomUp.1 | BLOOM_UPSAMPLE | Mip 2 | Mip 1 | 3×3 帐篷滤波，叠加到已有亮度 |
+| BloomUp.0 | BLOOM_UPSAMPLE | Mip 1 | Mip 0 | 得到最终光晕 |
+
+**参数从哪来？** [参数头](../../shaders/shared/params/PostProcessParams.h) 中的 RenderBloomPushParams 是一次绘制的 32 字节数据。BloomPass 填写阈值、软过渡和滤波半径。LinearFilterPyramid 借用共享线性采样器，由 FilterChain 填写采样器索引。[FullscreenFilter](../../engine/render/src/passes/common/FullscreenFilter.h) 先声明要读写的层，再在录制时把源层解析为 sourceSlot，从目标获取 dstWidth 和 dstHeight，最后调用 pushConstants 和 draw。Shader 通过 bloom.threshold 等字段读取。上采样的 Add 同时开启加法混合与 Load，因此旧内容被保留。[Display](../../shaders/output/render_display.frag) 在线性 HDR 中把 Mip 0 乘以 intensity 后加回场景。
+
+**如何自己试？** 在开发版中打开 Bloom，固定曝光，先调高阈值，观察哪些亮点最先失去光晕。再把 Mips 设为 1，此时只有首行执行。改动 upsampleTent 后按 F5，此时应看不到这段改动的影响。把 Mips 改为 3，再观察变化。实验后恢复代码并再次按 F5。
+
+[编译清单](../../shaders/shaders.json) 将同一源文件以三个互斥宏分别编译为三个片元程序。prepare 取得对应管线并借用共享采样器。修改函数体可使用开发版 F5，增加变体、修改共享数据布局或 C++ 时需重新构建并启动编辑器。
 
 ### T131 空间采样与滤波对照
 
@@ -45,7 +63,7 @@ RTX 4060 Laptop，Vulkan 1.4 Heap，RelWithDebInfo，1280×720，半径 0.75 m�
 | `engine/render/src/passes/postprocess/BloomPass.cpp`、`FxaaPass.cpp`、`DisplayPass.cpp` | 自治效果 Pass，直接经 `render::RenderGraph` 声明瞬态资源、子资源 per-mip 读写与窄录制上下文，零修改 `ar_rhi` | 已落地 |
 | `engine/render/src/passes/lighting/GtaoPass.cpp` | 空间 GTAO + 深度/法线保边滤波，输出 AO 供 `DeferredLightingPass` 间接光消费 | 已接入，待综合验收 |
 | `engine/render/src/RenderPipeline.cpp` | 拼合 `GBuffer → (GTAO) → Lighting → Skybox → (Transparent) → (Bloom) → Display/ToneMap → (FXAA) → Overlay` | Bloom/ToneMap/FXAA 已落地 |
-| `shaders/postprocess/render_bloom.frag`、`render_fxaa.frag`、`render_display.frag`、`shaders/lighting/render_gtao.frag`、`render_gtao_blur.frag` | 独立具名产品 Shader，与 `shaders/shared/params/` 共享 Push DTO，Set/Heap 复用同一 SPIR-V | Bloom/FXAA/Display/GTAO 已落地 |
+| `shaders/postprocess/bloom.glsl`、`render_fxaa.frag`、`render_display.frag`、`shaders/lighting/render_gtao.frag`、`render_gtao_blur.frag` | 独立具名产品 Shader，与 `shaders/shared/params/` 共享 Push DTO，Set/Heap 复用同一 SPIR-V | Bloom/FXAA/Display/GTAO 已落地 |
 | `engine/runtime`、`editor/EditorShell.cpp` | `RuntimeSession::setPostProcess`、Render Settings 实时控件及后续 `scene.json` 持久化 | 实时控制已落地，持久化待补 |
 | `editor/content/feature_test`（候选） | 综合效果展示夹具，原 `showroom` 独立保留作为回归基线 | 尚未开始 |
 

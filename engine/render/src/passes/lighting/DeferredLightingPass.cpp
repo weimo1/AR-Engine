@@ -265,8 +265,8 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     bool debugVisualizeGtao) const {
     DeferredLightingInputs inputs{};
     inputs.gbuffer = bb.gbuffer;
-    inputs.frame = bb.frameCameraUbo;
-    inputs.light = bb.lightUbo;
+    inputs.frame = bb.cameraFrameBuffer;
+    inputs.light = bb.directionalLightBuffer;
     inputs.localLights = bb.localLightsBuffer;
     inputs.localLightCount = bb.localLightCount;
     if (bb.shadow.directionalDepth.valid()) {

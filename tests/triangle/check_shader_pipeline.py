@@ -14,7 +14,9 @@ from tempfile import TemporaryDirectory
 EXPECTED_PRODUCT_SHADERS = sorted(
     [
         "fullscreen.vert",
-        "render_bloom.frag",
+        "render_bloom_prefilter.frag",
+        "render_bloom_downsample.frag",
+        "render_bloom_upsample.frag",
         "render_deferred.frag",
         "render_display.frag",
         "render_fxaa.frag",
@@ -155,8 +157,17 @@ def check_built_repo_manifest(manifest_path: Path, expected_config: str, spirv_v
         raise RuntimeError("shader manifest must record glslc_version and spirv_val_version")
 
     entries = data.get("shaders", [])
-    if len(entries) != 56:
-        raise RuntimeError(f"expected 56 compiled shader entries, got {len(entries)}")
+    bloom = {s["id"]: s for s in entries if s["id"].startswith("render_bloom_")}
+    for stage in ("prefilter", "downsample", "upsample"):
+        variant = bloom.get(f"render_bloom_{stage}.frag")
+        if not variant or variant["source"] != "postprocess/bloom.glsl" or (
+            variant["defines"].get(f"BLOOM_{stage.upper()}") != "1"
+        ):
+            raise RuntimeError(f"missing or misconfigured Bloom variant: {stage}")
+    if len({s["spirv_sha256"] for s in bloom.values()}) != 3:
+        raise RuntimeError("Bloom variants must compile to three distinct programs")
+    if len(entries) != 58:
+        raise RuntimeError(f"expected 58 compiled shader entries, got {len(entries)}")
 
     shader_dir = manifest_path.parent
     product_ids: list[str] = []

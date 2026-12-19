@@ -2,16 +2,10 @@
 
 #include <cstdint>
 #include <expected>
-#include <optional>
 
 #include "core/Error.h"
-#include "render/graph/PassContext.h"
-#include "render/graph/RenderGraph.h"
-#include "render/graph/RenderGraphTypes.h"
+#include "passes/common/FullscreenFilter.h"
 #include "render/View.h"
-#include "rhi/Binding.h"
-#include "rhi/Handles.h"
-#include "rhi/Types.h"
 
 namespace ar::render {
 
@@ -35,24 +29,21 @@ public:
     BloomPass(const BloomPass&) = delete;
     BloomPass& operator=(const BloomPass&) = delete;
 
-    [[nodiscard]] std::expected<void, core::Error> prepare(
-        PassPrepareContext& ctx,
-        std::optional<std::uint32_t> sharedLinearSamplerSlot = std::nullopt);
+    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
 
     [[nodiscard]] std::expected<BloomPassOutputs, core::Error>
     addToGraph(RenderGraph& graph, BloomInputs inputs, const BloomSettings& settings) const;
 
-    void release(rhi::BindingSystem& binding) noexcept;
+    void release() noexcept;
 
     [[nodiscard]] static std::uint32_t
     computeMipCount(rhi::Extent2D hdrExtent, std::uint32_t requestedMips) noexcept;
 
 private:
-    rhi::PipelineHandle m_downPipeline{};
-    rhi::PipelineHandle m_upPipeline{};
-    rhi::BindlessHandle m_linearSamplerBinding{};
-    std::uint32_t m_linearSamplerSlot = 0u;
-    std::uint64_t m_bindingEpoch = 0u;
+    LinearFilterPyramid m_pyramid;
+    FullscreenFilter<FilterWrite::Replace> m_prefilter{};
+    FullscreenFilter<FilterWrite::Replace> m_downsample{};
+    FullscreenFilter<FilterWrite::Add> m_upsample{};
 };
 
 } // namespace ar::render
