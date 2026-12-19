@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 // Depth- and normal-aware bilateral edge-preserving filter for GTAO.
 #include "common/depth.glsl"
 #include "common/effect_prelude.glsl"
@@ -48,11 +49,14 @@ void main() {
     float planeSigma = max(centerLinearZ * 0.03, 0.015);
     float depthSigma = max(centerLinearZ * 0.04, 0.02);
 
+    // exp(-0.18 * d^2) for offsets 0, 1 and 2. The spatial Gaussian is separable;
+    // depth and normal weights still use the full 2D neighborhood.
+    const float spatial[3] = float[3](1.0, 0.8352702114, 0.4867522560);
     float aoSum = centerAo;
     float weightSum = 1.0;
 
-    for (int dy = -2; dy <= 2; ++dy) {
-        for (int dx = -2; dx <= 2; ++dx) {
+    [[unroll]] for (int dy = -2; dy <= 2; ++dy) {
+        [[unroll]] for (int dx = -2; dx <= 2; ++dx) {
             if (dx == 0 && dy == 0) {
                 continue;
             }
@@ -80,19 +84,19 @@ void main() {
                 wDepth = exp(-depthDiff / depthSigma);
             }
 
-            float wNormal = 1.0;
+            float w = spatial[abs(dx)] * spatial[abs(dy)] * wDepth;
             if (hasCenterNormal) {
                 vec3 sNormal = arFetch2D(pc.params.normalSlot, sPix, 0).xyz;
                 float snLenSq = dot(sNormal, sNormal);
                 if (snLenSq > 1e-8) {
                     sNormal *= inversesqrt(snLenSq);
-                    wNormal = pow(max(dot(centerNormal, sNormal), 0.0), 8.0);
+                    float cosine = clamp(dot(centerNormal, sNormal), 0.0, 1.0);
+                    float cosine2 = cosine * cosine;
+                    float cosine4 = cosine2 * cosine2;
+                    w *= cosine4 * cosine4;
                 }
             }
 
-            float distSq = float(dx * dx + dy * dy);
-            float wSpatial = exp(-distSq * 0.18);
-            float w = wSpatial * wDepth * wNormal;
             if (w > 1e-5) {
                 aoSum += arFetch2D(pc.params.rawAoSlot, sPix, 0).r * w;
                 weightSum += w;

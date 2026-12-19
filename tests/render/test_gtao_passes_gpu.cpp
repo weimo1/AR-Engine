@@ -716,6 +716,7 @@ TEST_CASE(
 
         auto runScenario = [&](const std::vector<float>& depthData,
                                const std::vector<std::uint16_t>& normalHalf,
+                               render::GtaoSampling budget,
                                bool debugVisualize,
                                std::vector<std::uint8_t>& outAo,
                                std::vector<std::array<float, 4>>& outHdr) {
@@ -925,6 +926,7 @@ TEST_CASE(
 
             render::PostProcessSettings pp{};
             pp.gtao.enabled = true;
+            pp.gtao.sampling = budget;
             pp.gtao.radiusMeters = 1.0F;
             pp.gtao.strength = 1.0F;
             pp.gtao.falloff = 0.65F;
@@ -1016,86 +1018,94 @@ TEST_CASE(
             return static_cast<float>(buf[std::size_t{y} * kWidth + x]) / 255.0F;
         };
 
-        // Scenario A: Open 45-degree tilted plane (normal = normalize(-1, 0, 1)) + sky band.
-        // Verifies correct Jimenez slice normalization, zero self-occlusion, smooth plane-aware
-        // bilateral filtering, screen edges, and isolated gtao.debugVisualize output.
-        {
-            std::vector<float> depthData(kPixelCount, 0.0F);
-            std::vector<std::uint16_t> normalHalf(kPixelCount * 4u, 0u);
-            const glm::vec3 n45 = glm::normalize(glm::vec3(-1.0F, 0.0F, 1.0F));
-            for (std::uint32_t y = 0u; y < kHeight; ++y) {
-                for (std::uint32_t x = 0u; x < kWidth; ++x) {
-                    const std::size_t idx = std::size_t{y} * kWidth + x;
-                    if (y < 4u) {
-                        depthData[idx] = 0.0F;
-                        continue;
+        for (auto budget :
+             {render::GtaoSampling::Baseline32,
+              render::GtaoSampling::Balanced18,
+              render::GtaoSampling::Radial16}) {
+            INFO("GTAO sampling preset " << static_cast<unsigned>(budget));
+            // Scenario A: Open 45-degree tilted plane (normal = normalize(-1, 0, 1)) + sky band.
+            // Verifies correct Jimenez slice normalization, zero self-occlusion, smooth plane-aware
+            // bilateral filtering, screen edges, and isolated gtao.debugVisualize output.
+            {
+                std::vector<float> depthData(kPixelCount, 0.0F);
+                std::vector<std::uint16_t> normalHalf(kPixelCount * 4u, 0u);
+                const glm::vec3 n45 = glm::normalize(glm::vec3(-1.0F, 0.0F, 1.0F));
+                for (std::uint32_t y = 0u; y < kHeight; ++y) {
+                    for (std::uint32_t x = 0u; x < kWidth; ++x) {
+                        const std::size_t idx = std::size_t{y} * kWidth + x;
+                        if (y < 4u) {
+                            depthData[idx] = 0.0F;
+                            continue;
+                        }
+                        const float rx =
+                            (2.0F * (static_cast<float>(x) + 0.5F) / float(kWidth) - 1.0F) /
+                            proj[0][0];
+                        // Plane: -x + z = -4.0 (normal = normalize(-1, 0, 1)), view ray x = -rx * z
+                        // => z * (1.0 + rx) = -4.0.
+                        const float zView = -4.0F / (1.0F + rx);
+                        depthData[idx] = depthOf(zView);
+                        normalHalf[idx * 4u + 0u] = packF16(n45.x);
+                        normalHalf[idx * 4u + 1u] = packF16(n45.y);
+                        normalHalf[idx * 4u + 2u] = packF16(n45.z);
+                        normalHalf[idx * 4u + 3u] = packF16(1.0F);
                     }
-                    const float rx =
-                        (2.0F * (static_cast<float>(x) + 0.5F) / float(kWidth) - 1.0F) / proj[0][0];
-                    // Plane: -x + z = -4.0 (normal = normalize(-1, 0, 1)), view ray x = -rx * z
-                    // => z * (1.0 + rx) = -4.0.
-                    const float zView = -4.0F / (1.0F + rx);
-                    depthData[idx] = depthOf(zView);
-                    normalHalf[idx * 4u + 0u] = packF16(n45.x);
-                    normalHalf[idx * 4u + 1u] = packF16(n45.y);
-                    normalHalf[idx * 4u + 2u] = packF16(n45.z);
-                    normalHalf[idx * 4u + 3u] = packF16(1.0F);
                 }
+                std::vector<std::uint8_t> ao;
+                std::vector<std::array<float, 4>> hdrDebug;
+                runScenario(depthData, normalHalf, budget, true, ao, hdrDebug);
+
+                // Open 45-degree plane remains unoccluded and smooth across interior & screen
+                // edges.
+                const float centerAo = aoAt(ao, 32u, 32u);
+                const float leftEdgeAo = aoAt(ao, 0u, 32u);
+                const float rightEdgeAo = aoAt(ao, 63u, 32u);
+                const float bottomEdgeAo = aoAt(ao, 32u, 63u);
+                CHECK(centerAo >= 0.94F);
+                CHECK(leftEdgeAo >= 0.90F);
+                CHECK(rightEdgeAo >= 0.90F);
+                CHECK(bottomEdgeAo >= 0.90F);
+
+                // Debug visualization outputs pure grayscale AO isolated from direct/emissive
+                // lighting, and background pixels (y = 1) render exact white (1, 1, 1).
+                const auto& bgPix = hdrDebug[std::size_t{1u} * kWidth + 32u];
+                CHECK(std::fabs(bgPix[0] - 1.0F) < 1e-3F);
+                CHECK(std::fabs(bgPix[1] - 1.0F) < 1e-3F);
+                CHECK(std::fabs(bgPix[2] - 1.0F) < 1e-3F);
+                const auto& fgPix = hdrDebug[std::size_t{32u} * kWidth + 32u];
+                CHECK(std::fabs(fgPix[0] - centerAo) < 0.02F);
+                CHECK(std::fabs(fgPix[1] - fgPix[0]) < 1e-3F);
+                CHECK(std::fabs(fgPix[2] - fgPix[0]) < 1e-3F);
             }
-            std::vector<std::uint8_t> ao;
-            std::vector<std::array<float, 4>> hdrDebug;
-            runScenario(depthData, normalHalf, true, ao, hdrDebug);
 
-            // Open 45-degree plane remains unoccluded and smooth across interior & screen edges.
-            const float centerAo = aoAt(ao, 32u, 32u);
-            const float leftEdgeAo = aoAt(ao, 0u, 32u);
-            const float rightEdgeAo = aoAt(ao, 63u, 32u);
-            const float bottomEdgeAo = aoAt(ao, 32u, 63u);
-            CHECK(centerAo >= 0.94F);
-            CHECK(leftEdgeAo >= 0.90F);
-            CHECK(rightEdgeAo >= 0.90F);
-            CHECK(bottomEdgeAo >= 0.90F);
-
-            // Debug visualization outputs pure grayscale AO isolated from direct/emissive lighting,
-            // and background pixels (y = 1) render exact white (1, 1, 1).
-            const auto& bgPix = hdrDebug[std::size_t{1u} * kWidth + 32u];
-            CHECK(std::fabs(bgPix[0] - 1.0F) < 1e-3F);
-            CHECK(std::fabs(bgPix[1] - 1.0F) < 1e-3F);
-            CHECK(std::fabs(bgPix[2] - 1.0F) < 1e-3F);
-            const auto& fgPix = hdrDebug[std::size_t{32u} * kWidth + 32u];
-            CHECK(std::fabs(fgPix[0] - centerAo) < 0.02F);
-            CHECK(std::fabs(fgPix[1] - fgPix[0]) < 1e-3F);
-            CHECK(std::fabs(fgPix[2] - fgPix[0]) < 1e-3F);
-        }
-
-        // Scenario B: Detached foreground occluder at z = -1.5 in front of a back wall at z = -4.0
-        // (separation 2.5m > radius 1.0m). Background wall adjacent to the silhouette must not
-        // suffer a dark halo from the distant foreground object.
-        {
-            std::vector<float> depthData(kPixelCount, 0.0F);
-            std::vector<std::uint16_t> normalHalf(kPixelCount * 4u, 0u);
-            for (std::uint32_t y = 0u; y < kHeight; ++y) {
-                for (std::uint32_t x = 0u; x < kWidth; ++x) {
-                    const std::size_t idx = std::size_t{y} * kWidth + x;
-                    const bool inOccluder = (x >= 20u && x < 44u && y >= 20u && y < 44u);
-                    depthData[idx] = depthOf(inOccluder ? -1.5F : -4.0F);
-                    normalHalf[idx * 4u + 0u] = packF16(0.0F);
-                    normalHalf[idx * 4u + 1u] = packF16(0.0F);
-                    normalHalf[idx * 4u + 2u] = packF16(1.0F);
-                    normalHalf[idx * 4u + 3u] = packF16(1.0F);
+            // Scenario B: Detached foreground occluder at z = -1.5 in front of a back wall at z =
+            // -4.0 (separation 2.5m > radius 1.0m). Background wall adjacent to the silhouette must
+            // not suffer a dark halo from the distant foreground object.
+            {
+                std::vector<float> depthData(kPixelCount, 0.0F);
+                std::vector<std::uint16_t> normalHalf(kPixelCount * 4u, 0u);
+                for (std::uint32_t y = 0u; y < kHeight; ++y) {
+                    for (std::uint32_t x = 0u; x < kWidth; ++x) {
+                        const std::size_t idx = std::size_t{y} * kWidth + x;
+                        const bool inOccluder = (x >= 20u && x < 44u && y >= 20u && y < 44u);
+                        depthData[idx] = depthOf(inOccluder ? -1.5F : -4.0F);
+                        normalHalf[idx * 4u + 0u] = packF16(0.0F);
+                        normalHalf[idx * 4u + 1u] = packF16(0.0F);
+                        normalHalf[idx * 4u + 2u] = packF16(1.0F);
+                        normalHalf[idx * 4u + 3u] = packF16(1.0F);
+                    }
                 }
+                std::vector<std::uint8_t> ao;
+                std::vector<std::array<float, 4>> hdr;
+                runScenario(depthData, normalHalf, budget, false, ao, hdr);
+
+                // Adjacent background wall pixels right outside the foreground silhouette (x=19,
+                // x=44).
+                CHECK(aoAt(ao, 19u, 32u) >= 0.95F);
+                CHECK(aoAt(ao, 44u, 32u) >= 0.95F);
+                CHECK(aoAt(ao, 32u, 19u) >= 0.95F);
+                CHECK(aoAt(ao, 32u, 44u) >= 0.95F);
             }
-            std::vector<std::uint8_t> ao;
-            std::vector<std::array<float, 4>> hdr;
-            runScenario(depthData, normalHalf, false, ao, hdr);
-
-            // Adjacent background wall pixels right outside the foreground silhouette (x=19, x=44).
-            CHECK(aoAt(ao, 19u, 32u) >= 0.95F);
-            CHECK(aoAt(ao, 44u, 32u) >= 0.95F);
-            CHECK(aoAt(ao, 32u, 19u) >= 0.95F);
-            CHECK(aoAt(ao, 32u, 44u) >= 0.95F);
         }
-
         command->reset();
         lightingPass.release(device.binding());
         gtaoPass.release();
