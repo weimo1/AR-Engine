@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "editor/core/CommandService.h"
@@ -38,28 +39,65 @@ template <class View>
 concept HasNodeAccess = requires(View& v) { v.nodes; };
 template <class View>
 concept HasHierarchyAccess = requires(View& v) { v.hierarchy; };
+template <class View>
+concept HasLightingAccess = requires(View& v) { v.lighting; };
 
 static_assert(
     HasMaterialAccess<MaterialCommandView> && !HasNodeAccess<MaterialCommandView> &&
-    !HasHierarchyAccess<MaterialCommandView>);
+    !HasHierarchyAccess<MaterialCommandView> && !HasLightingAccess<MaterialCommandView>);
 static_assert(
     HasNodeAccess<NodeCommandView> && !HasMaterialAccess<NodeCommandView> &&
-    !HasHierarchyAccess<NodeCommandView>);
+    !HasHierarchyAccess<NodeCommandView> && !HasLightingAccess<NodeCommandView>);
 static_assert(
     HasHierarchyAccess<HierarchyCommandView> && !HasMaterialAccess<HierarchyCommandView> &&
-    !HasNodeAccess<HierarchyCommandView>);
+    !HasNodeAccess<HierarchyCommandView> && !HasLightingAccess<HierarchyCommandView>);
+static_assert(
+    HasLightingAccess<LightingCommandView> && !HasMaterialAccess<LightingCommandView> &&
+    !HasNodeAccess<LightingCommandView> && !HasHierarchyAccess<LightingCommandView>);
 
 class InMemoryCommandBackend final : public ICommandBackend {
 public:
     std::uint64_t generation = 1u;
     bool failNextTransform = false;
     bool failNextRename = false;
+    bool failNextDirectionalLight = false;
     std::uint64_t nextSpawnId = 1000u;
+    ar::render::DirectionalLight directionalLight{};
     std::unordered_map<std::uint64_t, ar::runtime::SceneNodeDetails> nodes;
     std::unordered_map<std::uint64_t, ar::runtime::MaterialSnapshot> materials;
 
     std::uint64_t activeSceneGeneration() const noexcept override {
         return generation;
+    }
+
+    std::optional<ar::render::DirectionalLight> activeDirectionalLight() const noexcept override {
+        return directionalLight;
+    }
+
+    std::expected<void, ar::core::Error>
+    setDirectionalLight(const ar::render::DirectionalLight& light) override {
+        if (failNextDirectionalLight) {
+            failNextDirectionalLight = false;
+            return std::unexpected(
+                ar::core::Error{
+                    ar::core::ErrorCategory::InvalidArguments,
+                    ar::core::ErrorStage::Validation,
+                    "injected directional light failure",
+                    std::nullopt});
+        }
+        const float lenSq = light.direction[0] * light.direction[0] +
+                            light.direction[1] * light.direction[1] +
+                            light.direction[2] * light.direction[2];
+        if (!(lenSq > 0.0F) || !(light.intensity >= 0.0F)) {
+            return std::unexpected(
+                ar::core::Error{
+                    ar::core::ErrorCategory::InvalidArguments,
+                    ar::core::ErrorStage::Validation,
+                    "directional light direction must be non-zero",
+                    std::nullopt});
+        }
+        directionalLight = light;
+        return {};
     }
 
     std::optional<ar::runtime::SceneNodeDetails>
@@ -1391,49 +1429,129 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "External persistent edit failure poisons frame receipt and blocks same-frame save",
+    "Directional light commands coalesce previews, support undo/redo, and block save on failure",
     "[editor-material-transactions][command-service]") {
     InMemoryCommandBackend backend{};
-    ar::runtime::SceneNodeDetails node{};
-    node.id = 10u;
-    node.sceneGeneration = 1u;
-    node.name = "Hero";
-    backend.nodes.emplace(10u, node);
+    ar::render::DirectionalLight initial{};
+    initial.direction = {0.0F, -1.0F, 0.0F};
+    initial.color = {1.0F, 1.0F, 1.0F};
+    initial.intensity = 2.0F;
+    initial.castShadows = true;
+    backend.directionalLight = initial;
 
     ar::app::CommandService commands{};
-    ar::app::EditorSelection selection{1u, 10u};
+    ar::app::EditorSelection selection{};
     ar::app::CommandEnv env{backend, selection, {}};
     const ar::app::DocumentService document("scene.json");
 
-    // Record an external persistent edit failure (e.g. directional light rejection) in the same
-    // frame as a valid queued rename and save request.
-    commands.markDirty();
-    commands.recordExternalEditFailure(1u, "directional light direction must be non-zero");
-    commands.enqueue(std::make_unique<ar::app::RenameNodeCmd>(1u, 10u, "Hero", "HeroRenamed"));
+    SECTION("Preview coalesces multi-frame drag into a single undoable step") {
+        ar::render::DirectionalLight step1 = initial;
+        step1.intensity = 4.0F;
+        ar::render::DirectionalLight step2 = initial;
+        step2.intensity = 6.5F;
 
-    const auto receipt = commands.flush(env);
-    CHECK(receipt.anyFailed);
-    CHECK_FALSE(receipt.statusOk);
-    CHECK(receipt.statusMessage == "directional light direction must be non-zero");
+        commands.updatePreview(
+            ar::app::makeDirectionalLightPreview(
+                1u, initial, step1, "dir_light_intensity", "Directional Light Intensity"));
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(4.0F));
+        CHECK(commands.undoCount() == 0u);
 
-    int writeCalls = 0;
-    const auto blocked = document.save(commands, env, receipt, [&](const std::filesystem::path&) {
-        ++writeCalls;
-        return std::expected<void, ar::core::Error>{};
-    });
-    CHECK_FALSE(blocked.has_value());
-    CHECK(writeCalls == 0);
-    CHECK(commands.isDirty());
+        commands.updatePreview(
+            ar::app::makeDirectionalLightPreview(
+                1u, initial, step2, "dir_light_intensity", "Directional Light Intensity"));
+        commands.requestCommitPreview();
+        const auto committed = commands.flush(env);
+        REQUIRE_FALSE(committed.anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(6.5F));
+        CHECK(commands.undoCount() == 1u);
+        CHECK(commands.isDirty());
 
-    // Next frame without any new edit failure flushes cleanly and allows saving.
-    const auto cleanReceipt = commands.flush(env);
-    CHECK_FALSE(cleanReceipt.anyFailed);
-    const auto saved =
-        document.save(commands, env, cleanReceipt, [&](const std::filesystem::path&) {
-            ++writeCalls;
-            return std::expected<void, ar::core::Error>{};
-        });
-    REQUIRE(saved.has_value());
-    CHECK(writeCalls == 1);
-    CHECK_FALSE(commands.isDirty());
+        commands.requestUndo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(2.0F));
+        CHECK_FALSE(commands.isDirty());
+
+        commands.requestRedo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(6.5F));
+        CHECK(commands.isDirty());
+    }
+
+    SECTION("Preview cancel restores initial directional light without writing history") {
+        ar::render::DirectionalLight dragged = initial;
+        dragged.intensity = 9.0F;
+
+        commands.updatePreview(
+            ar::app::makeDirectionalLightPreview(
+                1u, initial, dragged, "dir_light_intensity", "Directional Light Intensity"));
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(9.0F));
+
+        commands.requestCancelPreview();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(2.0F));
+        CHECK(commands.undoCount() == 0u);
+        CHECK_FALSE(commands.isDirty());
+    }
+
+    SECTION("Deferred-capture command and invalid light failure gate same-frame save") {
+        ar::render::DirectionalLight toggled = initial;
+        toggled.castShadows = false;
+        commands.enqueue(
+            std::make_unique<ar::app::DirectionalLightEditCmd>(
+                1u, toggled, "Toggle Directional Shadows"));
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK_FALSE(backend.directionalLight.castShadows);
+        CHECK(commands.undoCount() == 1u);
+        CHECK(commands.isDirty());
+
+        ar::render::DirectionalLight invalid = toggled;
+        invalid.direction = {0.0F, 0.0F, 0.0F};
+        commands.enqueue(
+            std::make_unique<ar::app::DirectionalLightEditCmd>(
+                1u, invalid, "Invalid Directional Light"));
+        const auto failedReceipt = commands.flush(env);
+        CHECK(failedReceipt.anyFailed);
+        CHECK_FALSE(failedReceipt.statusOk);
+        CHECK(failedReceipt.statusMessage == "directional light direction must be non-zero");
+        CHECK(backend.directionalLight.direction[1] == Catch::Approx(-1.0F));
+
+        int writeCalls = 0;
+        const auto blocked =
+            document.save(commands, env, failedReceipt, [&](const std::filesystem::path&) {
+                ++writeCalls;
+                return std::expected<void, ar::core::Error>{};
+            });
+        CHECK_FALSE(blocked.has_value());
+        CHECK(writeCalls == 0);
+        CHECK(commands.isDirty());
+
+        // Stale scene generation command is rejected without mutating light.
+        ar::render::DirectionalLight stale = toggled;
+        stale.intensity = 11.0F;
+        commands.enqueue(
+            std::make_unique<ar::app::DirectionalLightEditCmd>(
+                999u, stale, "Stale Directional Light"));
+        const auto staleReceipt = commands.flush(env);
+        CHECK(staleReceipt.anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(2.0F));
+
+        // Next clean frame flushes cleanly and allows saving.
+        const auto cleanReceipt = commands.flush(env);
+        CHECK_FALSE(cleanReceipt.anyFailed);
+        const auto saved =
+            document.save(commands, env, cleanReceipt, [&](const std::filesystem::path&) {
+                ++writeCalls;
+                return std::expected<void, ar::core::Error>{};
+            });
+        REQUIRE(saved.has_value());
+        CHECK(writeCalls == 1);
+        CHECK_FALSE(commands.isDirty());
+
+        // Undo the earlier valid toggle restores castShadows = true.
+        commands.requestUndo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.castShadows);
+    }
 }

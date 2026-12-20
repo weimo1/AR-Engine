@@ -3,6 +3,10 @@
 #include "editor/ui/panels/IEditorPanel.h"
 
 #include <array>
+#include <optional>
+#include <string>
+
+#include "render/scene/StaticRenderInput.h"
 
 namespace ar::app {
 
@@ -24,6 +28,8 @@ public:
 private:
     std::array<char, 256> m_hdrPathBuf{};
     bool m_hdrPathInitialized = false;
+    std::optional<render::DirectionalLight> m_dragInitialLight;
+    std::string m_activeLightPreviewKey;
 };
 
 } // namespace ar::app

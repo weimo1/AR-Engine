@@ -135,4 +135,42 @@ private:
     std::string key,
     std::string label = "Edit Light");
 
+class DirectionalLightEditCmd final : public ILightingCommand {
+public:
+    DirectionalLightEditCmd(
+        std::uint64_t sceneGeneration,
+        render::DirectionalLight before,
+        render::DirectionalLight after,
+        std::string label = "Edit Directional Light");
+
+    DirectionalLightEditCmd(
+        std::uint64_t sceneGeneration,
+        render::DirectionalLight after,
+        std::string label = "Edit Directional Light");
+
+    [[nodiscard]] std::string_view label() const noexcept override {
+        return m_label;
+    }
+    [[nodiscard]] std::uint64_t sceneGeneration() const noexcept override {
+        return m_sceneGeneration;
+    }
+
+private:
+    [[nodiscard]] std::expected<void, core::Error>
+    executeLighting(LightingCommandView view) override;
+    [[nodiscard]] std::expected<void, core::Error> undoLighting(LightingCommandView view) override;
+
+    std::uint64_t m_sceneGeneration = 0u;
+    std::optional<render::DirectionalLight> m_before;
+    render::DirectionalLight m_after{};
+    std::string m_label;
+};
+
+PreviewTransaction makeDirectionalLightPreview(
+    std::uint64_t sceneGeneration,
+    const render::DirectionalLight& initial,
+    const render::DirectionalLight& latest,
+    std::string key,
+    std::string label = "Edit Directional Light");
+
 } // namespace ar::app

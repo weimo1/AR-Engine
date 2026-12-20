@@ -179,6 +179,21 @@ public:
     std::uint64_t activeSceneGeneration() const noexcept override {
         return s.sceneGeneration();
     }
+    std::optional<ar::render::DirectionalLight> activeDirectionalLight() const noexcept override {
+        if (const auto* scene = s.scene()) {
+            if (const auto light = scene->directionalLight()) {
+                return ar::render::DirectionalLight{
+                    light->direction, light->color, light->intensity, light->castShadows};
+            }
+        }
+        return std::nullopt;
+    }
+    std::expected<void, ar::core::Error>
+    setDirectionalLight(const ar::render::DirectionalLight& light) override {
+        return commandResult(s.setDirectionalLight(
+            ar::scene::DirectionalLight{
+                light.direction, light.color, light.intensity, light.castShadows}));
+    }
     std::optional<ar::runtime::SceneNodeDetails> findSceneNode(std::uint64_t id) const override {
         return s.findSceneNode(id);
     }
@@ -1356,6 +1371,16 @@ TEST_CASE(
             const std::string savedBytes = readBytes(saveTarget);
             CHECK(savedBytes != initialBytes);
             CHECK(savedBytes.find("4.5") != std::string::npos);
+
+            // F4: Directional light edit entered unified CommandService undo history.
+            REQUIRE(shell.commands().canUndo());
+            shell.commands().requestUndo();
+            REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+            REQUIRE(session.activeDirectionalLight().has_value());
+            CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(3.25F));
+            shell.commands().requestRedo();
+            REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+            CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(4.5F));
         }
 
         REQUIRE(ImGui::GetCurrentContext() != nullptr);

@@ -24,6 +24,7 @@ namespace ar::app {
 using runtime::IHierarchyEdits;
 using runtime::IMaterialEdits;
 using runtime::INodeEdits;
+using runtime::ISceneLightingEdits;
 using runtime::ISceneQueries;
 using ICommandBackend = runtime::ISceneEdits;
 
@@ -31,11 +32,12 @@ struct CommandEnv {
     using MaterialRemaps = std::vector<std::pair<std::uint64_t, std::uint32_t>>;
     CommandEnv(ICommandBackend& backend, EditorSelection& selected, MaterialRemaps remaps = {})
         : queries(backend), materials(backend), nodes(backend), hierarchy(backend),
-          selection(selected), remappedMaterialIds(std::move(remaps)) {}
+          lighting(backend), selection(selected), remappedMaterialIds(std::move(remaps)) {}
     const ISceneQueries& queries;
     IMaterialEdits& materials;
     INodeEdits& nodes;
     IHierarchyEdits& hierarchy;
+    ISceneLightingEdits& lighting;
     EditorSelection& selection;
     // Filled by subtree-restore commands so CommandService can remap cached material IDs
     // in sibling commands on the same undo stack.
@@ -55,6 +57,10 @@ struct CommandEnv {
         EditorSelection& selection;
         MaterialRemaps& remappedMaterialIds;
     };
+    struct LightingView {
+        const ISceneQueries& queries;
+        ISceneLightingEdits& lighting;
+    };
 
     [[nodiscard]] MaterialView materialView() noexcept {
         return MaterialView{queries, materials};
@@ -65,11 +71,15 @@ struct CommandEnv {
     [[nodiscard]] HierarchyView hierarchyView() noexcept {
         return HierarchyView{queries, hierarchy, selection, remappedMaterialIds};
     }
+    [[nodiscard]] LightingView lightingView() noexcept {
+        return LightingView{queries, lighting};
+    }
 };
 
 using MaterialCommandView = CommandEnv::MaterialView;
 using NodeCommandView = CommandEnv::NodeView;
 using HierarchyCommandView = CommandEnv::HierarchyView;
+using LightingCommandView = CommandEnv::LightingView;
 
 enum class CommandProgress { Pending, Committed };
 
@@ -157,6 +167,22 @@ protected:
     executeHierarchy(HierarchyCommandView view) = 0;
     [[nodiscard]] virtual std::expected<void, core::Error>
     undoHierarchy(HierarchyCommandView view) = 0;
+};
+
+class ILightingCommand : public IEditorCommand {
+public:
+    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) final {
+        return executeLighting(env.lightingView());
+    }
+    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) final {
+        return undoLighting(env.lightingView());
+    }
+
+protected:
+    [[nodiscard]] virtual std::expected<void, core::Error>
+    executeLighting(LightingCommandView view) = 0;
+    [[nodiscard]] virtual std::expected<void, core::Error>
+    undoLighting(LightingCommandView view) = 0;
 };
 
 // Executes a sequence of child commands atomically: if any child fails during execute(),
@@ -298,13 +324,6 @@ public:
         m_externalDirty = true;
         ++m_editRevision;
     }
-    // Records a failed same-frame persistent edit that bypassed the undo stack (e.g. directional
-    // light) so the frame's single FrameEditReceipt reports anyFailed=true and blocks
-    // DocumentService save / save-and-exit without introducing a parallel transaction system.
-    void recordExternalEditFailure(std::uint64_t sceneGeneration, std::string message) {
-        m_externalEditFailure = ExternalEditFailure{sceneGeneration, std::move(message)};
-        ++m_editRevision;
-    }
     void onSaveResult(bool succeeded) noexcept;
 
     void clear() noexcept;
@@ -335,12 +354,6 @@ private:
     std::deque<std::unique_ptr<IEditorCommand>> m_pendingQueue;
     std::size_t m_pendingUndoCount = 0u;
     std::size_t m_pendingRedoCount = 0u;
-
-    struct ExternalEditFailure {
-        std::uint64_t sceneGeneration = 0u;
-        std::string message;
-    };
-    std::optional<ExternalEditFailure> m_externalEditFailure;
 
     std::deque<PreviewTransaction> m_previews;
 };

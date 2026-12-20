@@ -253,16 +253,6 @@ FrameEditReceipt CommandService::flush(CommandEnv& env, CommandFlushOptions opti
     const std::uint64_t activeGen = env.queries.activeSceneGeneration();
     onSceneGenerationChanged(activeGen);
 
-    if (m_externalEditFailure.has_value()) {
-        auto failure = std::move(*m_externalEditFailure);
-        m_externalEditFailure.reset();
-        if (failure.sceneGeneration == activeGen || failure.sceneGeneration == 0u) {
-            result.anyFailed = true;
-            result.statusOk = false;
-            result.statusMessage = std::move(failure.message);
-        }
-    }
-
     // 1. Resolve active preview transitions (cancel / apply / commit).
     if (!resolvePreviews(env, activeGen, options.commitActivePreview, result)) {
         finalizeReceipt(activeGen, result);
@@ -365,7 +355,6 @@ std::expected<void, core::Error> CommandService::cancelPendingEdits(CommandEnv& 
     m_pendingQueue.clear();
     m_pendingUndoCount = 0;
     m_pendingRedoCount = 0;
-    m_externalEditFailure.reset();
     ++m_editRevision;
     const auto generation = env.queries.activeSceneGeneration();
     while (!m_previews.empty()) {
@@ -412,7 +401,6 @@ void CommandService::clear() noexcept {
     m_pendingQueue.clear();
     m_pendingUndoCount = 0u;
     m_pendingRedoCount = 0u;
-    m_externalEditFailure.reset();
     m_previews.clear();
     ++m_editRevision;
 }

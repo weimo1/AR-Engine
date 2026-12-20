@@ -210,16 +210,6 @@ void applyDeveloperActions(
 
 FrameEditReceipt applySceneActions(
     runtime::RuntimeSession& session, EditorShell& shell, const EditorFrameActions& actions) {
-    if (actions.requestedLight) {
-        const std::uint64_t activeGen = session.sceneOutline().sceneGeneration;
-        const std::uint64_t revBefore = session.sceneContentRevision();
-        if (auto ok = session.setDirectionalLight(*actions.requestedLight); !ok) {
-            shell.setStatus(false, ok.error().message);
-            shell.commands().recordExternalEditFailure(activeGen, ok.error().message);
-        } else if (session.hasActiveStaticScene() && session.sceneContentRevision() != revBefore) {
-            shell.markSceneDirty();
-        }
-    }
     if (actions.requestedPickRay) {
         const auto pickedId = session.pickNodeByRay(
             actions.requestedPickRay->origin, actions.requestedPickRay->direction);
@@ -232,8 +222,8 @@ FrameEditReceipt applySceneActions(
     enqueueSceneNodeActions(shell.commands(), session.sceneOutline().sceneGeneration, actions);
     const bool wantsSave = actions.requestSaveScene || actions.requestSaveAndExit;
     // One mutation point after all panels consumed their immutable frame snapshots.
-    // When saving with an active preview and no pending async import, resolve preview commit
-    // inside this single flush so the receipt captures the final commit state in one pass.
+    // All persistent scene edits (transform, material, node, local light, directional light)
+    // converge here into a single FrameEditReceipt before DocumentService::save().
     return shell.flushCommands(
         session.sceneEdits(),
         {.commitActivePreview = wantsSave && !shell.commands().hasPendingCommands()});

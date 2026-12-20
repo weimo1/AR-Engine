@@ -167,6 +167,68 @@ PreviewTransaction makeLightPreview(
     return tx;
 }
 
+// ---- DirectionalLightEditCmd ----
+
+DirectionalLightEditCmd::DirectionalLightEditCmd(
+    std::uint64_t sceneGeneration,
+    render::DirectionalLight before,
+    render::DirectionalLight after,
+    std::string label)
+    : m_sceneGeneration(sceneGeneration), m_before(before), m_after(after),
+      m_label(std::move(label)) {}
+
+DirectionalLightEditCmd::DirectionalLightEditCmd(
+    std::uint64_t sceneGeneration, render::DirectionalLight after, std::string label)
+    : m_sceneGeneration(sceneGeneration), m_after(after), m_label(std::move(label)) {}
+
+std::expected<void, core::Error>
+DirectionalLightEditCmd::executeLighting(LightingCommandView view) {
+    if (!m_before.has_value()) {
+        const auto current = view.queries.activeDirectionalLight();
+        if (!current.has_value()) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::InvalidState,
+                    core::ErrorStage::Capability,
+                    "no active directional light to edit"});
+        }
+        m_before = *current;
+    }
+    return view.lighting.setDirectionalLight(m_after);
+}
+
+std::expected<void, core::Error> DirectionalLightEditCmd::undoLighting(LightingCommandView view) {
+    if (!m_before.has_value()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "directional light command has no prior state to restore"});
+    }
+    return view.lighting.setDirectionalLight(*m_before);
+}
+
+PreviewTransaction makeDirectionalLightPreview(
+    std::uint64_t sceneGeneration,
+    const render::DirectionalLight& initial,
+    const render::DirectionalLight& latest,
+    std::string key,
+    std::string label) {
+    PreviewTransaction tx{};
+    tx.key = std::move(key);
+    tx.sceneGeneration = sceneGeneration;
+    tx.applyLatest = [latest](CommandEnv& env) {
+        return env.lightingView().lighting.setDirectionalLight(latest);
+    };
+    tx.revertToInitial = [initial](CommandEnv& env) {
+        return env.lightingView().lighting.setDirectionalLight(initial);
+    };
+    tx.buildCommitCommand = [sceneGeneration, initial, latest, label = std::move(label)] {
+        return std::make_unique<DirectionalLightEditCmd>(sceneGeneration, initial, latest, label);
+    };
+    return tx;
+}
+
 namespace {
 
 class DeferredRenameCmd final : public INodeCommand {
@@ -380,10 +442,15 @@ private:
 
 void enqueueSceneNodeActions(
     CommandService& commands, std::uint64_t generation, const EditorFrameActions& actions) {
-    if (actions.requestedSpawnMesh || actions.requestedSpawnLight || actions.requestedNodeRename ||
-        actions.requestedDuplicateNode || actions.requestedDeleteNode ||
-        actions.requestedNodeReparent) {
+    if (actions.requestedLight || actions.requestedSpawnMesh || actions.requestedSpawnLight ||
+        actions.requestedNodeRename || actions.requestedDuplicateNode ||
+        actions.requestedDeleteNode || actions.requestedNodeReparent) {
         commands.requestCommitPreview();
+    }
+
+    if (actions.requestedLight) {
+        commands.enqueue(
+            std::make_unique<DirectionalLightEditCmd>(generation, *actions.requestedLight));
     }
 
     if (actions.requestedSpawnMesh) {

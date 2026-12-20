@@ -1,5 +1,6 @@
 #include "runtime/PresentationTypes.h"
 #include "editor/ui/panels/RenderSettingsPanel.h"
+#include "editor/core/commands/SceneNodeCommands.h"
 
 #include <algorithm>
 #include <array>
@@ -364,33 +365,92 @@ void RenderSettingsPanel::onDraw(
             actions.requestedExposureEV = 0.F;
         }
 
-        render::DirectionalLight light = input.activeLight;
+        const render::DirectionalLight currentLight = input.activeLight;
+        render::DirectionalLight light = currentLight;
         bool lightChanged = false;
+        bool lightSingleStep = false;
+        bool lightDeactivated = false;
+        const char* lightPropKey = "directional_light";
+        std::string lightPropLabel = "Edit Directional Light";
+
         if (input.shadowsSupported) {
             if (ImGui::Checkbox("Cast Directional Shadows", &light.castShadows)) {
                 lightChanged = true;
+                lightSingleStep = true;
+                lightPropLabel = "Toggle Directional Shadows";
             }
         } else {
             ImGui::TextDisabled("Directional Shadows: Disabled at startup");
         }
         if (ImGui::SliderFloat("Intensity", &light.intensity, 0.0F, 12.0F, "%.2f")) {
             lightChanged = true;
+            lightPropKey = "intensity";
+            lightPropLabel = "Directional Light Intensity";
         }
+        lightDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
         float azimuth = 0.F;
         float elevation = 0.F;
         directionToAngles(light.direction, azimuth, elevation);
         bool anglesChanged = false;
-        anglesChanged |= ImGui::SliderFloat("Light Azimuth", &azimuth, -180.F, 180.F, "%.1f deg");
-        anglesChanged |= ImGui::SliderFloat("Light Elevation", &elevation, 8.F, 88.F, "%.1f deg");
+        if (ImGui::SliderFloat("Light Azimuth", &azimuth, -180.F, 180.F, "%.1f deg")) {
+            anglesChanged = true;
+            lightPropKey = "direction";
+            lightPropLabel = "Directional Light Direction";
+        }
+        lightDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::SliderFloat("Light Elevation", &elevation, 8.F, 88.F, "%.1f deg")) {
+            anglesChanged = true;
+            lightPropKey = "direction";
+            lightPropLabel = "Directional Light Direction";
+        }
+        lightDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
         if (anglesChanged) {
             light.direction = anglesToDirection(azimuth, elevation);
             lightChanged = true;
         }
         if (ImGui::ColorEdit3("Light Color", light.color.data())) {
             lightChanged = true;
+            lightPropKey = "color";
+            lightPropLabel = "Directional Light Color";
         }
+        lightDeactivated |= ImGui::IsItemDeactivatedAfterEdit();
+
         if (lightChanged) {
-            actions.requestedLight = light;
+            if (input.outline != nullptr) {
+                const std::uint64_t sceneGeneration = input.outline->sceneGeneration;
+                if (lightSingleStep) {
+                    ctx.commands.requestCommitPreview();
+                    m_dragInitialLight.reset();
+                    m_activeLightPreviewKey.clear();
+                    ctx.commands.enqueue(
+                        std::make_unique<DirectionalLightEditCmd>(
+                            sceneGeneration, currentLight, light, std::move(lightPropLabel)));
+                } else {
+                    const std::string key = std::string("dir_light_") + lightPropKey;
+                    if (!ctx.commands.hasActivePreview() || !m_dragInitialLight.has_value() ||
+                        m_activeLightPreviewKey != key) {
+                        m_activeLightPreviewKey = key;
+                        m_dragInitialLight = currentLight;
+                    }
+                    ctx.commands.updatePreview(makeDirectionalLightPreview(
+                        sceneGeneration,
+                        *m_dragInitialLight,
+                        light,
+                        key,
+                        std::move(lightPropLabel)));
+                }
+            } else {
+                actions.requestedLight = light;
+            }
+        }
+        if (lightDeactivated && ctx.commands.hasActivePreview()) {
+            ctx.commands.requestCommitPreview();
+            m_dragInitialLight.reset();
+            m_activeLightPreviewKey.clear();
+        } else if (!ctx.commands.hasActivePreview() && m_dragInitialLight.has_value()) {
+            m_dragInitialLight.reset();
+            m_activeLightPreviewKey.clear();
         }
 
         ImGui::SeparatorText("Camera & Preset");

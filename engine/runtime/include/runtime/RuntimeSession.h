@@ -126,8 +126,9 @@ public:
     [[nodiscard]] std::expected<void, core::Error> setCamera(const render::StaticCamera& camera);
     [[nodiscard]] std::optional<render::StaticCamera> activeCamera() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
-    setDirectionalLight(const render::DirectionalLight& light);
-    [[nodiscard]] std::optional<render::DirectionalLight> activeDirectionalLight() const noexcept;
+    setDirectionalLight(const render::DirectionalLight& light) override;
+    [[nodiscard]] std::optional<render::DirectionalLight>
+    activeDirectionalLight() const noexcept override;
     [[nodiscard]] bool shadowsAvailable() const noexcept;
     [[nodiscard]] std::expected<void, core::Error> setExposureEV(float exposureEV);
     [[nodiscard]] float activeExposureEV() const noexcept;

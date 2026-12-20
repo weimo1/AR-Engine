@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "core/Error.h"
+#include "render/scene/StaticRenderInput.h"
 #include "runtime/SceneOutline.h"
 
 namespace ar::runtime {
@@ -15,6 +16,8 @@ class ISceneQueries {
 public:
     virtual ~ISceneQueries() = default;
     [[nodiscard]] virtual std::uint64_t activeSceneGeneration() const noexcept = 0;
+    [[nodiscard]] virtual std::optional<render::DirectionalLight>
+    activeDirectionalLight() const noexcept = 0;
     [[nodiscard]] virtual std::optional<SceneNodeDetails>
     findSceneNode(std::uint64_t objectId) const = 0;
     [[nodiscard]] virtual std::optional<MaterialSnapshot>
@@ -71,10 +74,18 @@ public:
     restoreSubtreeSnapshot(const SceneSubtreeSnapshot& snapshot) = 0;
 };
 
+class ISceneLightingEdits {
+public:
+    virtual ~ISceneLightingEdits() = default;
+    [[nodiscard]] virtual std::expected<void, core::Error>
+    setDirectionalLight(const render::DirectionalLight& light) = 0;
+};
+
 class ISceneEdits : public ISceneQueries,
                     public IMaterialEdits,
                     public INodeEdits,
-                    public IHierarchyEdits {
+                    public IHierarchyEdits,
+                    public ISceneLightingEdits {
 public:
     ~ISceneEdits() override = default;
 };
