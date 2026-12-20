@@ -37,6 +37,18 @@ class EditorApp {
 public:
     int run(const LaunchOptions& options, const AppPaths& paths, bool hasExplicitSceneArg);
 
+    [[nodiscard]] static std::expected<bool, core::Error> processActions(
+        runtime::RuntimeSession& session,
+        EditorShell& shell,
+        RenderConfigStore& renderConfig,
+        render::FreeCameraController& camera,
+        const EditorFrameActions& actions,
+        const DocumentService& document,
+        const std::filesystem::path& assetRoot,
+        const std::filesystem::path& bundledPresets,
+        const std::string& sceneRef,
+        const std::optional<render::StaticCamera>& initialSceneCamera);
+
 private:
     int runScene(
         const LaunchOptions& options,
@@ -95,17 +107,5 @@ private:
         bool capture,
         runtime::FrameScreenshot& screenshot,
         const InteractiveStageResult& interactive);
-
-    std::expected<bool, core::Error> processActions(
-        runtime::RuntimeSession& session,
-        EditorShell& shell,
-        RenderConfigStore& renderConfig,
-        render::FreeCameraController& camera,
-        const EditorFrameActions& actions,
-        const DocumentService& document,
-        const std::filesystem::path& assetRoot,
-        const std::filesystem::path& bundledPresets,
-        const std::string& sceneRef,
-        const std::optional<render::StaticCamera>& initialSceneCamera);
 };
 } // namespace ar::app

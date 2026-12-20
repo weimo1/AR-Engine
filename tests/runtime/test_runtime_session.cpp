@@ -3096,6 +3096,7 @@ TEST_CASE(
         // Verify RuntimeSession input & cursor-mode bridge on hidden window.
         const auto sampledInput = (*session)->sampleWindowInput();
         REQUIRE(sampledInput.has_value());
+        (*session)->finishFrameWithoutPresent();
         REQUIRE((*session)->setCursorMode(ar::platform::CursorMode::Normal));
         CHECK((*session)->cursorMode() == ar::platform::CursorMode::Normal);
         const auto rejectedDisabled = (*session)->setCursorMode(ar::platform::CursorMode::Disabled);
@@ -4204,15 +4205,14 @@ TEST_CASE(
         list.commands.push_back(cmd);
     };
 
-    const auto pixelAt = [](const render::FrameScreenshot& frame,
-                            std::uint32_t x,
-                            std::uint32_t y) {
-        const std::size_t idx = (static_cast<std::size_t>(y) * frame.width + x) * 4u;
-        return std::array<int, 3>{
-            static_cast<int>(frame.rgba[idx]),
-            static_cast<int>(frame.rgba[idx + 1u]),
-            static_cast<int>(frame.rgba[idx + 2u])};
-    };
+    const auto pixelAt =
+        [](const render::FrameScreenshot& frame, std::uint32_t x, std::uint32_t y) {
+            const std::size_t idx = (static_cast<std::size_t>(y) * frame.width + x) * 4u;
+            return std::array<int, 3>{
+                static_cast<int>(frame.rgba[idx]),
+                static_cast<int>(frame.rgba[idx + 1u]),
+                static_cast<int>(frame.rgba[idx + 2u])};
+        };
 
     struct OffscreenRun {
         render::FrameScreenshot directBase;
@@ -4561,6 +4561,103 @@ TEST_CASE(
     for (std::string line; std::getline(events, line);) {
         CHECK(Json::parse(line).at("event_id") != "rhi.validation.error");
     }
+}
+
+TEST_CASE(
+    "N2 single-poll window input contract enforces pollFrameInput, sampleWindowInput, "
+    "AlreadyPolled, pause/minimize, and skipped present",
+    "[sample-resize]") {
+    const std::string titleUtf8 =
+        "AR N2 single poll contract " + std::to_string(GetCurrentProcessId());
+    const std::wstring title(titleUtf8.begin(), titleUtf8.end());
+    runtime::RuntimeConfig config;
+    config.mode = runtime::QueryMode::Development;
+    config.query.requestedApi = rhi::makeApiVersion(1, 3);
+    config.query.createGraphicsDevice = true;
+    config.shaderDirectory = std::filesystem::path(AR_TEST_SHADER_DIR);
+    config.window = ar::platform::WindowConfig{160, 96, titleUtf8, false};
+    config.diagnostics.outputRoot = freshRunDirectory("n2-single-poll");
+    config.diagnostics.runId = "n2-single-poll";
+
+    auto session = runtime::RuntimeSession::start(config);
+    REQUIRE(session.has_value());
+    const HWND window = FindWindowW(nullptr, title.c_str());
+    REQUIRE(window != nullptr);
+
+    const auto presentWith = [&](runtime::EventPollPolicy policy) {
+        return (*session)->presentFrame(
+            runtime::PresentFrameRequest{
+                .screenshot = nullptr,
+                .overlay = nullptr,
+                .pollPolicy = policy,
+            });
+    };
+
+    // 1. pollFrameInput rejects duplicate pollFrameInput and sampleWindowInput, allows
+    //    sampleCameraInput, rejects PollAtEntry without clearing the slot, and accepts
+    //    AlreadyPolled.
+    REQUIRE((*session)->pollFrameInput().has_value());
+    {
+        const auto dupPoll = (*session)->pollFrameInput();
+        REQUIRE_FALSE(dupPoll.has_value());
+        CHECK(dupPoll.error().category == core::ErrorCategory::InvalidState);
+
+        const auto dupSample = (*session)->sampleWindowInput();
+        REQUIRE_FALSE(dupSample.has_value());
+        CHECK(dupSample.error().category == core::ErrorCategory::InvalidState);
+
+        CHECK((*session)->sampleCameraInput().has_value());
+
+        const auto dupPresent = presentWith(runtime::EventPollPolicy::PollAtEntry);
+        REQUIRE_FALSE(dupPresent.has_value());
+        CHECK(dupPresent.error().category == core::ErrorCategory::InvalidState);
+    }
+    const auto presentedAfterPoll = presentWith(runtime::EventPollPolicy::AlreadyPolled);
+    REQUIRE(presentedAfterPoll.has_value());
+    CHECK(*presentedAfterPoll == runtime::FrameStatus::Presented);
+
+    // 2. Standalone tool path: sampleWindowInput occupies the same poll slot, blocks duplicate
+    //    polling and PollAtEntry, allows read-only sampleCameraInput, and completes via
+    //    AlreadyPolled.
+    REQUIRE((*session)->sampleWindowInput().has_value());
+    CHECK_FALSE((*session)->sampleWindowInput().has_value());
+    CHECK_FALSE((*session)->pollFrameInput().has_value());
+    CHECK_FALSE(presentWith(runtime::EventPollPolicy::PollAtEntry).has_value());
+    CHECK((*session)->sampleCameraInput().has_value());
+    const auto presentedAfterSample = presentWith(runtime::EventPollPolicy::AlreadyPolled);
+    REQUIRE(presentedAfterSample.has_value());
+    CHECK(*presentedAfterSample == runtime::FrameStatus::Presented);
+
+    // 3. Skipped present: finishFrameWithoutPresent() releases the poll slot so standalone tools
+    //    or early-exit interactive frames can poll again on the next iteration.
+    REQUIRE((*session)->sampleWindowInput().has_value());
+    (*session)->finishFrameWithoutPresent();
+    REQUIRE((*session)->sampleWindowInput().has_value());
+    (*session)->finishFrameWithoutPresent();
+    REQUIRE((*session)->pollFrameInput().has_value());
+    (*session)->finishFrameWithoutPresent();
+    const auto normalPollAtEntry = presentWith(runtime::EventPollPolicy::PollAtEntry);
+    REQUIRE(normalPollAtEntry.has_value());
+    CHECK(*normalPollAtEntry == runtime::FrameStatus::Presented);
+
+    // 4. Minimize / pause resets the poll slot so the next frame can poll and recover cleanly.
+    const LONG_PTR normalStyle = GetWindowLongPtrW(window, GWL_STYLE);
+    REQUIRE(SetWindowLongPtrW(window, GWL_STYLE, normalStyle | WS_MINIMIZE) != 0);
+    REQUIRE(IsIconic(window));
+    REQUIRE((*session)->pollFrameInput().has_value());
+    const auto paused = presentWith(runtime::EventPollPolicy::AlreadyPolled);
+    REQUIRE(paused.has_value());
+    CHECK(*paused == runtime::FrameStatus::Paused);
+    REQUIRE(SetWindowLongPtrW(window, GWL_STYLE, normalStyle) != 0);
+    REQUIRE_FALSE(IsIconic(window));
+    REQUIRE((*session)->pollFrameInput().has_value());
+    const auto restored = presentWith(runtime::EventPollPolicy::AlreadyPolled);
+    REQUIRE(restored.has_value());
+    CHECK(*restored == runtime::FrameStatus::Presented);
+
+    const auto closed = (*session)->close();
+    REQUIRE(closed.result == core::ResultKind::Success);
+    REQUIRE(closed.resourcesReleased);
 }
 
 TEST_CASE(

@@ -169,9 +169,11 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
         }
     }
     if (actions.requestedLight) {
+        const std::uint64_t activeGen = session.sceneOutline().sceneGeneration;
         const std::uint64_t revBefore = session.sceneContentRevision();
         if (auto ok = session.setDirectionalLight(*actions.requestedLight); !ok) {
             shell.setStatus(false, ok.error().message);
+            shell.commands().recordExternalEditFailure(activeGen, ok.error().message);
         } else if (session.hasActiveStaticScene() && session.sceneContentRevision() != revBefore) {
             shell.markSceneDirty();
         }

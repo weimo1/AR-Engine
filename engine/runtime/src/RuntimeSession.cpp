@@ -644,6 +644,11 @@ std::expected<FrameInputSnapshot, core::Error> RuntimeSession::pollFrameInput() 
     }
     return m_impl->frames.pollFrameInput();
 }
+void RuntimeSession::finishFrameWithoutPresent() noexcept {
+    if (!m_impl->closed) {
+        m_impl->frames.finishFrameWithoutPresent();
+    }
+}
 std::expected<void, core::Error> RuntimeSession::setUiCapture(bool keyboard, bool mouse) {
     if (m_impl->closed) {
         return std::unexpected(makeError(

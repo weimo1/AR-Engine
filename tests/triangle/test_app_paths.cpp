@@ -4,6 +4,7 @@
 #include "assets/StaticAssetCache.h"
 #include "render/scene/StaticSceneDrawData.h"
 #include "runtime/ObservationSettings.h"
+#include "runtime/RuntimeSession.h"
 #include "runtime/StaticSceneSession.h"
 
 #include <array>
@@ -523,10 +524,45 @@ TEST_CASE(
         CHECK_FALSE(autoResolved->hasShowcaseSky);
         CHECK(autoResolved->renderConfigBaseline == ar::app::RenderConfigBaseline::Standard);
 
-        // 4. Capability-query factory stays strictly device-less and window-less.
+        // 4. Capability-query factory separates mode defaults from explicit API overrides so
+        //    conflicts are rejected by unified RuntimeSession validation instead of downgraded.
         const auto queryCfg = ar::runtime::RuntimeConfig::forCapabilityQuery();
         CHECK(queryCfg.mode == ar::runtime::QueryMode::Inspect);
+        CHECK(queryCfg.query.requestedApi == ar::rhi::kApiVersion1_4);
         CHECK_FALSE(queryCfg.query.createGraphicsDevice);
         CHECK_FALSE(queryCfg.window.has_value());
+
+        const auto devDefault =
+            ar::runtime::RuntimeConfig::forCapabilityQuery(ar::runtime::QueryMode::Development);
+        CHECK(devDefault.mode == ar::runtime::QueryMode::Development);
+        CHECK(devDefault.query.requestedApi == ar::rhi::makeApiVersion(1, 3));
+
+        const auto prodDefault =
+            ar::runtime::RuntimeConfig::forCapabilityQuery(ar::runtime::QueryMode::RequireProduct);
+        CHECK(prodDefault.mode == ar::runtime::QueryMode::RequireProduct);
+        CHECK(prodDefault.query.requestedApi == ar::rhi::kApiVersion1_4);
+
+        const auto devConflict = ar::runtime::RuntimeConfig::forCapabilityQuery(
+            ar::runtime::QueryMode::Development, ar::rhi::kApiVersion1_4);
+        CHECK(devConflict.mode == ar::runtime::QueryMode::Development);
+        CHECK(devConflict.query.requestedApi == ar::rhi::kApiVersion1_4);
+        const auto devStart = ar::runtime::RuntimeSession::start(devConflict);
+        REQUIRE_FALSE(devStart.has_value());
+        CHECK(devStart.error().endResult.result == ar::core::ResultKind::InvalidArguments);
+        REQUIRE(devStart.error().endResult.primaryError.has_value());
+        CHECK(
+            devStart.error().endResult.primaryError->category ==
+            ar::core::ErrorCategory::InvalidArguments);
+
+        const auto prodConflict = ar::runtime::RuntimeConfig::forCapabilityQuery(
+            ar::runtime::QueryMode::RequireProduct, ar::rhi::makeApiVersion(1, 3));
+        CHECK(prodConflict.query.requestedApi == ar::rhi::makeApiVersion(1, 3));
+        const auto prodStart = ar::runtime::RuntimeSession::start(prodConflict);
+        REQUIRE_FALSE(prodStart.has_value());
+        CHECK(prodStart.error().endResult.result == ar::core::ResultKind::InvalidArguments);
+        REQUIRE(prodStart.error().endResult.primaryError.has_value());
+        CHECK(
+            prodStart.error().endResult.primaryError->category ==
+            ar::core::ErrorCategory::InvalidArguments);
     }
 }

@@ -638,14 +638,20 @@ bool StaticSceneSession::hasPendingOpen() const noexcept {
 }
 void StaticSceneSession::cancelOpen() {
     if (!m_state->publishing && m_state->loader) {
-        m_state->loader->cancel();
+        // Cancel only the pending candidate scene open; keep live scene mesh prefetches intact.
+        // Old-generation prefetches are cancelled on successful scene switch (commitPrepared),
+        // and all requests are cleaned up together during full shutdown (closeAssetRequests).
+        m_state->loader->cancelPendingOpen();
     }
 }
 void StaticSceneSession::closeAssetRequests() {
     if (m_state->publishing) {
         return;
     }
-    m_state->loader.reset();
+    if (m_state->loader) {
+        m_state->loader->cancel();
+        m_state->loader.reset();
+    }
     m_state->ownedJobs.reset();
 }
 std::expected<void, StaticSceneError>

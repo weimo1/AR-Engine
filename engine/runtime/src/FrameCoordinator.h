@@ -35,6 +35,9 @@ public:
         const std::function<void()>& beforeFrame,
         const PresentFrameRequest& request);
     std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
+    void finishFrameWithoutPresent() noexcept {
+        m_frameInputPolled = false;
+    }
     void cancelCloseRequest() noexcept {
         if (m_window) {
             m_window->cancelCloseRequest();

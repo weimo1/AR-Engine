@@ -318,9 +318,11 @@ ar::app::EditorApp::stepInteractiveStage(
         config.sceneRef,
         workspace.initialCamera);
     if (!actionResult) {
+        session.finishFrameWithoutPresent();
         return std::unexpected(actionResult.error());
     }
     if (*actionResult) {
+        session.finishFrameWithoutPresent();
         result.disposition = StepDisposition::ExitRequested;
         return result;
     }
@@ -328,6 +330,7 @@ ar::app::EditorApp::stepInteractiveStage(
         if (editorShell->isSceneDirty() || editorShell->commands().hasActivePreview()) {
             editorShell->setStatus(false, "Save pending edits before switching scenes.");
         } else {
+            session.finishFrameWithoutPresent();
             state.next = actions.openScene;
             result.disposition = StepDisposition::ExitRequested;
             return result;
@@ -338,6 +341,7 @@ ar::app::EditorApp::stepInteractiveStage(
     if (auto camOk = updateInteractiveCamera(
             session, *editorShell, *freeCamera, workspace.cursorMode, actions, deltaSeconds);
         !camOk) {
+        session.finishFrameWithoutPresent();
         return std::unexpected(camOk.error());
     }
 

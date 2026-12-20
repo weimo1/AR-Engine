@@ -1462,4 +1462,78 @@ TEST_CASE(
 
         coordinator.closeAssetRequests();
     }
+
+    SECTION(
+        "StaticSceneSession separates cancelOpen, scene-switch prefetch cancellation, and full "
+        "shutdown") {
+        auto jobs = ar::core::JobSystem::create(ar::core::JobSystemConfig{0u, 32u, "n3-cancel"});
+        REQUIRE(jobs.has_value());
+        ar::runtime::StaticSceneSession session(showroomAssets, true, jobs->get());
+        REQUIRE(session.open(showroomScene).has_value());
+        REQUIRE(session.scene() != nullptr);
+
+        // Pick a real mesh asset reference already present in the showroom scene.
+        std::filesystem::path meshAsset;
+        for (const auto& node : session.scene()->nodes()) {
+            if (node.mesh.has_value()) {
+                meshAsset = node.mesh->asset;
+                break;
+            }
+        }
+        REQUIRE_FALSE(meshAsset.empty());
+        const ar::scene::Transform spawnXform{
+            {1.F, 2.F, 3.F}, {0.F, 0.F, 0.F, 1.F}, {1.F, 1.F, 1.F}};
+
+        // 1. Opening candidate B and cancelling it must NOT cancel live scene A's mesh prefetch.
+        auto prefetchA1 = session.requestMeshPrefetch(meshAsset);
+        REQUIRE(prefetchA1.has_value());
+        REQUIRE(session.requestOpen(showroomScene).has_value());
+        REQUIRE(session.hasPendingOpen());
+        session.cancelOpen();
+        CHECK_FALSE(session.hasPendingOpen());
+
+        auto spawnedA1 =
+            session.pollSpawnMeshNode(*prefetchA1, "AfterCancelCandidateB", spawnXform);
+        REQUIRE(spawnedA1.has_value());
+        REQUIRE(spawnedA1->has_value());
+        CHECK((*spawnedA1)->name == "AfterCancelCandidateB");
+
+        // 2. Calling cancelOpen() with no pending candidate must NOT affect active scene prefetch.
+        auto prefetchA2 = session.requestMeshPrefetch(meshAsset);
+        REQUIRE(prefetchA2.has_value());
+        CHECK_FALSE(session.hasPendingOpen());
+        session.cancelOpen();
+
+        auto spawnedA2 = session.pollSpawnMeshNode(*prefetchA2, "AfterNoOpCancelOpen", spawnXform);
+        REQUIRE(spawnedA2.has_value());
+        REQUIRE(spawnedA2->has_value());
+        CHECK((*spawnedA2)->name == "AfterNoOpCancelOpen");
+
+        // 3. Successful scene switch cancels old-generation prefetches and never publishes to B.
+        const auto genA = session.sceneGeneration();
+        auto stalePrefetch = session.requestMeshPrefetch(meshAsset);
+        REQUIRE(stalePrefetch.has_value());
+        REQUIRE(session.requestOpen(showroomScene).has_value());
+        auto switched = session.pollOpen();
+        REQUIRE(switched.has_value());
+        REQUIRE(*switched);
+        CHECK(session.sceneGeneration() == genA + 1u);
+        const std::size_t nodeCountB = session.scene()->nodes().size();
+
+        auto staleSpawn = session.pollSpawnMeshNode(*stalePrefetch, "MustNotLeakToB", spawnXform);
+        CHECK_FALSE(staleSpawn.has_value());
+        CHECK(session.scene()->nodes().size() == nodeCountB);
+
+        // 4. Full shutdown (closeAssetRequests) cleans up both pending open and active prefetches.
+        auto prefetchB = session.requestMeshPrefetch(meshAsset);
+        REQUIRE(prefetchB.has_value());
+        REQUIRE(session.requestOpen(showroomScene).has_value());
+        REQUIRE(session.hasPendingOpen());
+
+        session.closeAssetRequests();
+        CHECK_FALSE(session.hasPendingOpen());
+        CHECK_FALSE(session.pollSpawnMeshNode(*prefetchB, "AfterClose", spawnXform).has_value());
+        CHECK_FALSE(session.requestOpen(showroomScene).has_value());
+        CHECK_FALSE(session.requestMeshPrefetch(meshAsset).has_value());
+    }
 }

@@ -140,13 +140,18 @@ struct RuntimeConfig {
 
     [[nodiscard]] static RuntimeConfig forCapabilityQuery(
         QueryMode queryMode = QueryMode::Inspect,
-        std::uint32_t requestedApi = rhi::kApiVersion1_4) {
+        std::optional<std::uint32_t> requestedApi = std::nullopt) {
         RuntimeConfig config{};
         config.mode = queryMode;
-        config.query.requestedApi =
-            (queryMode == QueryMode::Development && requestedApi == rhi::kApiVersion1_4)
-                ? rhi::makeApiVersion(1, 3)
-                : requestedApi;
+        if (requestedApi.has_value()) {
+            // Preserve explicit caller-specified API version so RuntimeSession::start() rejects
+            // mode/API conflicts explicitly rather than silently downgrading.
+            config.query.requestedApi = *requestedApi;
+        } else {
+            config.query.requestedApi = (queryMode == QueryMode::Development)
+                                            ? rhi::makeApiVersion(1, 3)
+                                            : rhi::kApiVersion1_4;
+        }
         config.query.createGraphicsDevice = false;
         return config;
     }

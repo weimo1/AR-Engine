@@ -166,6 +166,13 @@ std::expected<FrameInputSnapshot, core::Error> FrameCoordinator::pollFrameInput(
             core::ErrorStage::Capability,
             "this runtime session has no active window"));
     }
+    if (m_frameInputPolled) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Validation,
+            "frame input was already polled this frame; present with AlreadyPolled or call "
+            "finishFrameWithoutPresent()"));
+    }
     auto& window = *m_window;
     window.pollEvents();
     m_frameInputPolled = true;
@@ -214,6 +221,14 @@ std::expected<platform::InputState, core::Error> FrameCoordinator::sampleWindowI
             core::ErrorStage::Capability,
             "this runtime session has no active window"));
     }
+    if (m_frameInputPolled) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Validation,
+            "window input was already polled this frame; use sampleCameraInput() or call "
+            "finishFrameWithoutPresent()"));
+    }
+    m_frameInputPolled = true;
     return m_window->sampleInput(platform::EventPollPolicy::PollAtEntry);
 }
 

@@ -1389,3 +1389,51 @@ TEST_CASE(
         CHECK_FALSE(backend.materials[10u].isInstanceOverride);
     }
 }
+
+TEST_CASE(
+    "External persistent edit failure poisons frame receipt and blocks same-frame save",
+    "[editor-material-transactions][command-service]") {
+    InMemoryCommandBackend backend{};
+    ar::runtime::SceneNodeDetails node{};
+    node.id = 10u;
+    node.sceneGeneration = 1u;
+    node.name = "Hero";
+    backend.nodes.emplace(10u, node);
+
+    ar::app::CommandService commands{};
+    ar::app::EditorSelection selection{1u, 10u};
+    ar::app::CommandEnv env{backend, selection, {}};
+    const ar::app::DocumentService document("scene.json");
+
+    // Record an external persistent edit failure (e.g. directional light rejection) in the same
+    // frame as a valid queued rename and save request.
+    commands.markDirty();
+    commands.recordExternalEditFailure(1u, "directional light direction must be non-zero");
+    commands.enqueue(std::make_unique<ar::app::RenameNodeCmd>(1u, 10u, "Hero", "HeroRenamed"));
+
+    const auto receipt = commands.flush(env);
+    CHECK(receipt.anyFailed);
+    CHECK_FALSE(receipt.statusOk);
+    CHECK(receipt.statusMessage == "directional light direction must be non-zero");
+
+    int writeCalls = 0;
+    const auto blocked = document.save(commands, env, receipt, [&](const std::filesystem::path&) {
+        ++writeCalls;
+        return std::expected<void, ar::core::Error>{};
+    });
+    CHECK_FALSE(blocked.has_value());
+    CHECK(writeCalls == 0);
+    CHECK(commands.isDirty());
+
+    // Next frame without any new edit failure flushes cleanly and allows saving.
+    const auto cleanReceipt = commands.flush(env);
+    CHECK_FALSE(cleanReceipt.anyFailed);
+    const auto saved =
+        document.save(commands, env, cleanReceipt, [&](const std::filesystem::path&) {
+            ++writeCalls;
+            return std::expected<void, ar::core::Error>{};
+        });
+    REQUIRE(saved.has_value());
+    CHECK(writeCalls == 1);
+    CHECK_FALSE(commands.isDirty());
+}

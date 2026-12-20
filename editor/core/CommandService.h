@@ -298,6 +298,13 @@ public:
         m_externalDirty = true;
         ++m_editRevision;
     }
+    // Records a failed same-frame persistent edit that bypassed the undo stack (e.g. directional
+    // light) so the frame's single FrameEditReceipt reports anyFailed=true and blocks
+    // DocumentService save / save-and-exit without introducing a parallel transaction system.
+    void recordExternalEditFailure(std::uint64_t sceneGeneration, std::string message) {
+        m_externalEditFailure = ExternalEditFailure{sceneGeneration, std::move(message)};
+        ++m_editRevision;
+    }
     void onSaveResult(bool succeeded) noexcept;
 
     void clear() noexcept;
@@ -328,6 +335,12 @@ private:
     std::deque<std::unique_ptr<IEditorCommand>> m_pendingQueue;
     std::size_t m_pendingUndoCount = 0u;
     std::size_t m_pendingRedoCount = 0u;
+
+    struct ExternalEditFailure {
+        std::uint64_t sceneGeneration = 0u;
+        std::string message;
+    };
+    std::optional<ExternalEditFailure> m_externalEditFailure;
 
     std::deque<PreviewTransaction> m_previews;
 };

@@ -8,6 +8,7 @@
 #include "editor/core/commands/SceneNodeCommands.h"
 #include "editor/EditorPreferences.h"
 #include "editor/EditorShell.h"
+#include "editor/app/EditorApp.h"
 #include "editor/app/EditorWorkspace.h"
 #include <imgui.h>
 #include "editor/EditorTypes.h"
@@ -1281,6 +1282,105 @@ TEST_CASE(
             }
         }
         CHECK(ppChangedPixels > 100u);
+
+        // 6. N1 persistent directional-light edit failure must block same-frame Save and
+        //    Save & Exit through CommandService/FrameEditReceipt/DocumentService without writing
+        //    stale scene data or reporting success.
+        {
+            const fs::path saveTarget = shellCfg.storageDirectory / "n1_light_save.json";
+            REQUIRE(session.saveStaticScene(saveTarget).has_value());
+            auto readBytes = [](const fs::path& p) {
+                std::ifstream in(p, std::ios::binary);
+                REQUIRE(in.good());
+                return std::string(
+                    std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            };
+            const std::string initialBytes = readBytes(saveTarget);
+
+            ar::app::RenderConfigStore renderCfgStore;
+            const ar::app::DocumentService doc(saveTarget);
+            const auto initialCam = session.activeCamera();
+            REQUIRE(initialCam.has_value());
+            auto freeCam = ar::render::FreeCameraController::create(*initialCam);
+            REQUIRE(freeCam.has_value());
+
+            // Make the scene dirty first so we verify failed save preserves dirty state.
+            const auto activeLightOpt = session.activeDirectionalLight();
+            REQUIRE(activeLightOpt.has_value());
+            auto dirtyLight = *activeLightOpt;
+            dirtyLight.intensity = 3.25F;
+            REQUIRE(session.setDirectionalLight(dirtyLight).has_value());
+            shell.markSceneDirty();
+            REQUIRE(shell.isSceneDirty());
+
+            ar::render::DirectionalLight badLight = dirtyLight;
+            badLight.direction = {0.F, 0.F, 0.F}; // Invalid zero direction vector.
+
+            // Same-frame failed light edit + Save -> blocked, file untouched, dirty preserved.
+            ar::app::EditorFrameActions badSaveActions{};
+            badSaveActions.requestedLight = badLight;
+            badSaveActions.requestSaveScene = true;
+            const auto badSaveRes = ar::app::EditorApp::processActions(
+                session,
+                shell,
+                renderCfgStore,
+                *freeCam,
+                badSaveActions,
+                doc,
+                assetRoot,
+                {},
+                "showroom",
+                initialCam);
+            REQUIRE(badSaveRes.has_value());
+            CHECK_FALSE(*badSaveRes);
+            CHECK(shell.isSceneDirty());
+            CHECK(readBytes(saveTarget) == initialBytes);
+
+            // Same-frame failed light edit + Save & Exit -> blocked (does NOT exit), file
+            // untouched.
+            ar::app::EditorFrameActions badSaveExitActions{};
+            badSaveExitActions.requestedLight = badLight;
+            badSaveExitActions.requestSaveAndExit = true;
+            const auto badSaveExitRes = ar::app::EditorApp::processActions(
+                session,
+                shell,
+                renderCfgStore,
+                *freeCam,
+                badSaveExitActions,
+                doc,
+                assetRoot,
+                {},
+                "showroom",
+                initialCam);
+            REQUIRE(badSaveExitRes.has_value());
+            CHECK_FALSE(*badSaveExitRes);
+            CHECK(shell.isSceneDirty());
+            CHECK(readBytes(saveTarget) == initialBytes);
+
+            // Subsequent valid light edit + Save & Exit -> succeeds, writes updated light, exits.
+            ar::render::DirectionalLight goodLight = dirtyLight;
+            goodLight.intensity = 4.5F;
+            ar::app::EditorFrameActions goodSaveExitActions{};
+            goodSaveExitActions.requestedLight = goodLight;
+            goodSaveExitActions.requestSaveAndExit = true;
+            const auto goodSaveExitRes = ar::app::EditorApp::processActions(
+                session,
+                shell,
+                renderCfgStore,
+                *freeCam,
+                goodSaveExitActions,
+                doc,
+                assetRoot,
+                {},
+                "showroom",
+                initialCam);
+            REQUIRE(goodSaveExitRes.has_value());
+            CHECK(*goodSaveExitRes);
+            CHECK_FALSE(shell.isSceneDirty());
+            const std::string savedBytes = readBytes(saveTarget);
+            CHECK(savedBytes != initialBytes);
+            CHECK(savedBytes.find("4.5") != std::string::npos);
+        }
 
         REQUIRE(ImGui::GetCurrentContext() != nullptr);
         workspace.close(session);

@@ -132,6 +132,9 @@ public:
     [[nodiscard]] std::uint32_t activeInstanceCount() const noexcept;
 
     [[nodiscard]] std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
+    // Ends the current frame's polled-input cycle when a caller skips presentFrame() (e.g. early
+    // exit or standalone tool input sampling loops), allowing the next iteration to poll again.
+    void finishFrameWithoutPresent() noexcept;
     // Defer OS close while the editor resolves save/discard/cancel. Does not close resources.
     void cancelCloseRequest() noexcept;
     [[nodiscard]] std::expected<void, core::Error>
