@@ -4,7 +4,7 @@
 
 ## 证据和假设
 
-[extractChanges](../../../engine/runtime/src/StaticSceneSession.cpp#L367) 提取变更后复制整个 [StaticRenderInput](../../../engine/render/include/render/scene/StaticRenderInput.h#L88)，包括 draws 和 localLights。共享网格不会深复制，但会复制每条绘制记录与共享引用。材质变更还扫描 materialIdByNodeId。[RuntimeRenderer::applyStaticSceneDelta](../../../engine/runtime/src/RuntimeRenderer.cpp#L1142) 已有 supportsDelta 分支，然而传进来的 fallback 已经建好。只改形参不能消除上游复制。尚无性能数据证明它在当前场景里是瓶颈。
+[extractChanges](../../../engine/runtime/src/scene/StaticSceneSession.cpp#L367) 提取变更后复制整个 [StaticRenderInput](../../../engine/render/include/render/scene/StaticRenderInput.h#L88)，包括 draws 和 localLights。共享网格不会深复制，但会复制每条绘制记录与共享引用。材质变更还扫描 materialIdByNodeId。[RuntimeRenderer::applyStaticSceneDelta](../../../engine/runtime/src/RuntimeRenderer.cpp#L1142) 已有 supportsDelta 分支，然而传进来的 fallback 已经建好。只改形参不能消除上游复制。尚无性能数据证明它在当前场景里是瓶颈。
 
 ## G1 先测量
 

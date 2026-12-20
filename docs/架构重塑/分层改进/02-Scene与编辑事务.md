@@ -4,7 +4,7 @@
 
 ## 从一个可复查的问题开始
 
-[RuntimeSession::setDirectionalLight](../../../engine/runtime/src/RuntimeSession.cpp#L642) 已先做大量校验。[SceneCoordinator::acceptLighting](../../../engine/runtime/src/SceneCoordinator.cpp#L410) 先写 m_published 再丢弃场景写回结果。acceptObservation 也走这里。[StaticSceneSession::setDirectionalLight](../../../engine/runtime/src/StaticSceneSession.cpp#L1873) 拒绝无场景，未使用普通节点编辑的 publishing 守卫或 revision 递增。[StaticScene::setDirectionalLight](../../../engine/scene/src/StaticScene.cpp#L904) 验证后写入源数据。
+[RuntimeSession::setDirectionalLight](../../../engine/runtime/src/RuntimeSession.cpp#L642) 已先做大量校验。[SceneCoordinator::acceptLighting](../../../engine/runtime/src/SceneCoordinator.cpp#L410) 先写 m_published 再丢弃场景写回结果。acceptObservation 也走这里。[StaticSceneSession::setDirectionalLight](../../../engine/runtime/src/scene/StaticSceneSession.cpp#L1873) 拒绝无场景，未使用普通节点编辑的 publishing 守卫或 revision 递增。[StaticScene::setDirectionalLight](../../../engine/scene/src/StaticScene.cpp#L904) 验证后写入源数据。
 
 可确认的是错误返回被丢弃。有效输入是否能让两层校验产生分歧尚需测试。无活动场景时只调预览可能合法，不能简单把所有忽略返回改为向上传错。
 

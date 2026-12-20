@@ -11,7 +11,12 @@ set(_ar_runtime_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RuntimeSession.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SceneAssetLoader.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SceneCoordinator.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/StaticSceneSession.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/scene/SceneEditTransaction.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/scene/SceneHierarchyEdits.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/scene/SceneLightEdits.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/scene/SceneMaterialEdits.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/scene/ScenePicking.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/scene/StaticSceneSession.cpp"
 )
 
 target_sources(ar_engine_lib PRIVATE ${_ar_runtime_sources})

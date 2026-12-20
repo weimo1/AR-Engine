@@ -1536,4 +1536,89 @@ TEST_CASE(
         CHECK_FALSE(session.requestOpen(showroomScene).has_value());
         CHECK_FALSE(session.requestMeshPrefetch(meshAsset).has_value());
     }
+
+    SECTION(
+        "F1 SceneEditTransaction preserves unrelated pending changes across rename, failed light "
+        "edit rollback, and subtree removal") {
+        auto jobs = ar::core::JobSystem::create(ar::core::JobSystemConfig{0u, 32u, "f1-tx"});
+        REQUIRE(jobs.has_value());
+        ar::runtime::StaticSceneSession session(showroomAssets, true, jobs->get());
+        REQUIRE(session.open(showroomScene).has_value());
+        REQUIRE(session.scene() != nullptr);
+
+        // Find two distinct nodes in showroom (nodeA for rejected transform, nodeB for rename).
+        const auto nodes = session.scene()->nodes();
+        REQUIRE(nodes.size() >= 2u);
+        const std::uint64_t nodeA = nodes[0].id;
+        const std::uint64_t nodeB = nodes[1].id;
+
+        // Spawn two independent light nodes: nodeC (failed light edit rollback) and nodeD
+        // (removed).
+        ar::scene::LocalLight ptLight{};
+        ptLight.kind = ar::scene::LocalLightKind::Point;
+        ptLight.intensity = 20.F;
+        ptLight.range = 6.F;
+        const auto spawnedC = session.spawnLightNode(ptLight, "TxLightC", {});
+        REQUIRE(spawnedC.has_value());
+        const std::uint64_t nodeC = spawnedC->id;
+        const auto spawnedD = session.spawnLightNode(ptLight, "TxLightD", {});
+        REQUIRE(spawnedD.has_value());
+        const std::uint64_t nodeD = spawnedD->id;
+
+        const auto rejectPrepare = [](const ar::runtime::ScenePrepareView&)
+            -> std::expected<void, ar::runtime::StaticSceneError> {
+            return std::unexpected(
+                ar::runtime::StaticSceneError{
+                    ar::runtime::StaticSceneStage::Validate, {}, "injected render prepare reject"});
+        };
+
+        // 1. Clean rename when no pending changes exist acknowledges cleanly.
+        REQUIRE(session.renameNode(nodeB, "CleanRenameFirst").has_value());
+        const auto batchAfterCleanRename = session.scene()->prepareChanges();
+        REQUIRE(batchAfterCleanRename.has_value());
+        CHECK(batchAfterCleanRename->entries().empty());
+
+        // 2. Transform edit on nodeA fails during PrepareRender and rolls back authoritative state
+        //    while leaving nodeA's unacknowledged dirty change for retry (N4 contract).
+        ar::scene::Transform movedA = session.scene()->findNode(nodeA)->localTransform;
+        movedA.position[0] += 2.5F;
+        REQUIRE_FALSE(session.setNodeTransform(nodeA, movedA, rejectPrepare).has_value());
+        const auto hasPendingNodeA = [&]() {
+            const auto batch = session.scene()->prepareChanges();
+            if (!batch) {
+                return false;
+            }
+            return std::ranges::any_of(batch->entries(), [&](const ar::scene::SceneChange& e) {
+                return e.node.id == nodeA && e.flags != ar::scene::SceneChangeFlags::Name;
+            });
+        };
+        REQUIRE(hasPendingNodeA());
+
+        // 3. Subsequent rename on nodeB must NOT clear nodeA's pending change.
+        REQUIRE(session.renameNode(nodeB, "RenamedWhileAPending").has_value());
+        CHECK(hasPendingNodeA());
+
+        // 4. Subsequent failed light edit rollback on nodeC must NOT clear nodeA's pending change.
+        ar::runtime::LightEditRequest lightReq{};
+        lightReq.sceneGeneration = session.sceneGeneration();
+        lightReq.objectId = nodeC;
+        ar::scene::LocalLight brighter = ptLight;
+        brighter.intensity = 90.F;
+        lightReq.light = brighter;
+        REQUIRE_FALSE(session.updateNodeLight(lightReq, rejectPrepare).has_value());
+        CHECK(session.findSceneNode(nodeC)->light->intensity == Catch::Approx(20.F));
+        CHECK(hasPendingNodeA());
+
+        // 5. Subsequent subtree removal of nodeD must NOT clear nodeA's pending change.
+        REQUIRE(session.removeNode(nodeD).has_value());
+        CHECK_FALSE(session.findSceneNode(nodeD).has_value());
+        CHECK(hasPendingNodeA());
+
+        // 6. Retrying nodeA transform succeeds and acknowledges cleanly.
+        REQUIRE(session.setNodeTransform(nodeA, movedA).has_value());
+        CHECK(session.findSceneNode(nodeA)->position == movedA.position);
+        const auto batchAfterRetry = session.scene()->prepareChanges();
+        REQUIRE(batchAfterRetry.has_value());
+        CHECK(batchAfterRetry->entries().empty());
+    }
 }
