@@ -208,6 +208,9 @@ std::string_view RgGraphState::internLabel(std::string_view label) {
         return {};
     }
     void* mem = arena->allocate(label.size(), 1u);
+    if (mem == nullptr) {
+        return {};
+    }
     std::memcpy(mem, label.data(), label.size());
     return std::string_view(static_cast<const char*>(mem), label.size());
 }
@@ -318,6 +321,26 @@ bool RenderGraph::hasSetupError() const noexcept {
 const std::optional<core::Error>& RenderGraph::setupError() const noexcept {
     static const std::optional<core::Error> kNoError{};
     return m_state != nullptr ? m_state->setupError : kNoError;
+}
+
+void RenderGraph::setBindingTrace(BindingTraceSession* session) noexcept {
+    if (m_state != nullptr) {
+        if (session != nullptr) {
+            m_state->bindingTrace = session->weakState();
+            m_state->hasBindingTrace = true;
+        } else {
+            m_state->bindingTrace.reset();
+            m_state->hasBindingTrace = false;
+        }
+    }
+}
+
+bool RenderGraph::hasBindingTrace() const noexcept {
+    return m_state != nullptr && m_state->hasBindingTrace && !m_state->bindingTrace.expired();
+}
+
+std::string_view RenderGraph::internFrameString(std::string_view text) {
+    return m_state != nullptr ? m_state->internLabel(text) : std::string_view{};
 }
 
 std::optional<std::uint64_t> RenderGraph::bufferSize(RgBuffer buffer) const noexcept {

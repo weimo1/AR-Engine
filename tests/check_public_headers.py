@@ -83,6 +83,7 @@ EXPECTED_STEMS = (
     "header_render_presentation_spec",
     "header_render_static_scene_draw",
     "header_render_shared_sampler_slots",
+    "header_render_binding_trace",
     "header_render_graph_types",
     "header_render_pass_context",
     "header_render_graph",

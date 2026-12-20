@@ -136,6 +136,14 @@ public:
         }
     }
 
+    template <typename Fn> void forEach(Fn&& fn) const {
+        for (std::uint32_t i = 0u; i < m_slots.size(); ++i) {
+            if (m_slots[i].value.has_value()) {
+                fn(HandleType::make(i + 1u, m_slots[i].generation), *m_slots[i].value);
+            }
+        }
+    }
+
     void clear() noexcept {
         m_freeHead = kInvalidFreeIndex;
         m_liveCount = 0u;

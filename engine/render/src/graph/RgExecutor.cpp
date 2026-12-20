@@ -247,45 +247,85 @@ std::uint64_t TransientBindingCache::cacheMisses() const noexcept {
     return m_impl->misses;
 }
 
+std::optional<rhi::BindingInfo> TransientBindingCache::findImageBindingInfo(
+    rhi::ImageViewHandle view, rhi::BindlessKind kind) const noexcept {
+    const ImageViewBindingKey key{view.raw, kind};
+    const auto it = m_impl->imageViews.find(key);
+    if (it == m_impl->imageViews.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+std::optional<rhi::BindingInfo> TransientBindingCache::findBufferBindingInfo(
+    rhi::BufferHandle buffer,
+    std::uint64_t offset,
+    std::uint64_t size,
+    rhi::BindlessKind kind) const noexcept {
+    const BufferBindingKey key{buffer.raw, offset, size, kind};
+    const auto it = m_impl->buffers.find(key);
+    if (it == m_impl->buffers.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
 // ============================================================================
 // RgExecutionReceipt
 // ============================================================================
 
-RgExecutionReceipt::~RgExecutionReceipt() noexcept {
+void RgExecutionReceipt::retireConservatively() noexcept {
+    rhi::SyncPoint conservative{};
     if (active() && m_device != nullptr && !m_device->isClosed()) {
-        const rhi::SyncPoint conservative = m_device->queues().lastSubmitted(m_queueRole);
-        if (conservative.valid()) {
-            commit(*m_device, conservative);
-        } else {
-            abort(*m_device);
+        conservative = m_device->queues().lastSubmitted(m_queueRole);
+        const rhi::SyncPoint releaseFence = conservative.valid() ? conservative : rhi::SyncPoint{};
+        for (const rhi::ImageHandle img : m_uniqueImages) {
+            m_device->transientImages().release(img, releaseFence);
         }
+        for (const rhi::BufferHandle buf : m_uniqueBuffers) {
+            m_device->transientBuffers().release(buf, releaseFence);
+        }
+        m_uniqueImages.clear();
+        m_uniqueBuffers.clear();
     }
+    if (m_traceCaptureToken != 0u) {
+        // Conservative retirement protects transient GPU resources without fabricating an explicit
+        // Submitted state for an unconfirmed recording.
+        detail::bindingTraceMarkConservativelyRetired(
+            m_bindingTrace, m_traceCaptureToken, conservative);
+        m_bindingTrace.reset();
+        m_traceCaptureToken = 0u;
+    }
+    m_device = nullptr;
+}
+
+RgExecutionReceipt::~RgExecutionReceipt() noexcept {
+    retireConservatively();
 }
 
 RgExecutionReceipt::RgExecutionReceipt(RgExecutionReceipt&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr)), m_queueRole(other.m_queueRole),
       m_uniqueImages(std::move(other.m_uniqueImages)),
-      m_uniqueBuffers(std::move(other.m_uniqueBuffers)) {
+      m_uniqueBuffers(std::move(other.m_uniqueBuffers)),
+      m_bindingTrace(std::move(other.m_bindingTrace)),
+      m_traceCaptureToken(std::exchange(other.m_traceCaptureToken, 0u)) {
     other.m_uniqueImages.clear();
     other.m_uniqueBuffers.clear();
+    other.m_bindingTrace.reset();
 }
 
 RgExecutionReceipt& RgExecutionReceipt::operator=(RgExecutionReceipt&& other) noexcept {
     if (this != &other) {
-        if (active() && m_device != nullptr && !m_device->isClosed()) {
-            const rhi::SyncPoint conservative = m_device->queues().lastSubmitted(m_queueRole);
-            if (conservative.valid()) {
-                commit(*m_device, conservative);
-            } else {
-                abort(*m_device);
-            }
-        }
+        retireConservatively();
         m_device = std::exchange(other.m_device, nullptr);
         m_queueRole = other.m_queueRole;
         m_uniqueImages = std::move(other.m_uniqueImages);
         m_uniqueBuffers = std::move(other.m_uniqueBuffers);
+        m_bindingTrace = std::move(other.m_bindingTrace);
+        m_traceCaptureToken = std::exchange(other.m_traceCaptureToken, 0u);
         other.m_uniqueImages.clear();
         other.m_uniqueBuffers.clear();
+        other.m_bindingTrace.reset();
     }
     return *this;
 }
@@ -299,6 +339,11 @@ void RgExecutionReceipt::commit(rhi::Device& device, rhi::SyncPoint submitPoint)
     }
     m_uniqueImages.clear();
     m_uniqueBuffers.clear();
+    if (m_traceCaptureToken != 0u) {
+        detail::bindingTraceMarkSubmitted(m_bindingTrace, m_traceCaptureToken, submitPoint);
+        m_bindingTrace.reset();
+        m_traceCaptureToken = 0u;
+    }
     m_device = nullptr;
 }
 
@@ -311,6 +356,11 @@ void RgExecutionReceipt::abort(rhi::Device& device) noexcept {
     }
     m_uniqueImages.clear();
     m_uniqueBuffers.clear();
+    if (m_traceCaptureToken != 0u) {
+        detail::bindingTraceMarkAborted(m_bindingTrace, m_traceCaptureToken);
+        m_bindingTrace.reset();
+        m_traceCaptureToken = 0u;
+    }
     m_device = nullptr;
 }
 
@@ -433,6 +483,127 @@ std::uint64_t RgExecutionState::resolveBufferDeviceAddress(const RgBufferAccessR
         return 0u;
     }
     return device->buffers().deviceAddress(physBuf);
+}
+
+BindingTraceEntry RgExecutionState::buildTextureTraceEntry(
+    const RgTextureAccessRecord& access,
+    rhi::BindlessKind kind,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    BindingTraceEntry entry{};
+    entry.fieldName = std::string(fieldName);
+    if (!debugAlias.empty() && debugAlias != fieldName) {
+        entry.debugAlias = std::string(debugAlias);
+    }
+    entry.resourceUsage = std::string(resourceUsage);
+    entry.isTexture = true;
+    entry.bindlessKind = kind;
+    entry.rgResourceId = access.textureId;
+    entry.rgVersion = access.isWrite ? access.outputVersion : access.inputVersion;
+    entry.rgGraphGen = graph != nullptr ? graph->graphGen : 0u;
+    entry.subresourceRange = access.range;
+    if (graph == nullptr || device == nullptr || bindingCache == nullptr ||
+        access.textureId >= graph->textures.size()) {
+        return entry;
+    }
+    const auto& tex = graph->textures[access.textureId];
+    entry.rgResourceName = std::string(tex.label);
+    entry.textureFormat = tex.desc.format;
+    entry.textureExtent = rhi::Extent2D{tex.desc.width, tex.desc.height};
+    entry.textureMipLevels = tex.desc.mipLevels;
+    if (entry.subresourceRange.levelCount == rhi::kRemainingMipLevels) {
+        entry.subresourceRange.levelCount =
+            tex.desc.mipLevels > entry.subresourceRange.baseMipLevel
+                ? (tex.desc.mipLevels - entry.subresourceRange.baseMipLevel)
+                : 0u;
+    }
+    if (entry.subresourceRange.layerCount == rhi::kRemainingArrayLayers) {
+        entry.subresourceRange.layerCount =
+            tex.desc.arrayLayers > entry.subresourceRange.baseArrayLayer
+                ? (tex.desc.arrayLayers - entry.subresourceRange.baseArrayLayer)
+                : 0u;
+    }
+
+    const rhi::ImageHandle physImg = resolvedImages[access.textureId];
+    entry.physicalResourceRaw = physImg.raw;
+    if (physImg.valid()) {
+        auto view = resolveImageViewForRange(*device, physImg, tex.desc, access.range, false);
+        if (view) {
+            entry.physicalViewRaw = view->raw;
+            if (const auto info = bindingCache->findImageBindingInfo(*view, kind)) {
+                entry.cpuHandleIndex = info->handle.index();
+                entry.cpuHandleGeneration = info->handle.generation();
+                entry.shaderIndex = info->shaderIndex;
+                entry.bindlessKind = info->kind;
+            }
+        }
+    }
+    return entry;
+}
+
+BindingTraceEntry RgExecutionState::buildBufferTraceEntry(
+    const RgBufferAccessRecord& access,
+    rhi::BindlessKind kind,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    BindingTraceEntry entry{};
+    entry.fieldName = std::string(fieldName);
+    if (!debugAlias.empty() && debugAlias != fieldName) {
+        entry.debugAlias = std::string(debugAlias);
+    }
+    entry.resourceUsage = std::string(resourceUsage);
+    entry.isBuffer = true;
+    entry.bindlessKind = kind;
+    entry.rgResourceId = access.bufferId;
+    entry.rgVersion = access.isWrite ? access.outputVersion : access.inputVersion;
+    entry.rgGraphGen = graph != nullptr ? graph->graphGen : 0u;
+    if (graph == nullptr || device == nullptr || bindingCache == nullptr ||
+        access.bufferId >= graph->buffers.size()) {
+        return entry;
+    }
+    const auto& buf = graph->buffers[access.bufferId];
+    entry.rgResourceName = std::string(buf.label);
+    entry.bufferOffset = 0u;
+    entry.bufferSize = buf.desc.size;
+    const rhi::BufferHandle physBuf = resolvedBuffers[access.bufferId];
+    entry.physicalResourceRaw = physBuf.raw;
+    if (physBuf.valid()) {
+        if (const auto info =
+                bindingCache->findBufferBindingInfo(physBuf, 0u, buf.desc.size, kind)) {
+            entry.cpuHandleIndex = info->handle.index();
+            entry.cpuHandleGeneration = info->handle.generation();
+            entry.shaderIndex = info->shaderIndex;
+            entry.bindlessKind = info->kind;
+        }
+    }
+    return entry;
+}
+
+BindingTraceEntry RgExecutionState::buildSamplerTraceEntry(
+    std::uint32_t samplerSlot,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    BindingTraceEntry entry{};
+    entry.fieldName = std::string(fieldName);
+    if (!debugAlias.empty() && debugAlias != fieldName) {
+        entry.debugAlias = std::string(debugAlias);
+    }
+    entry.resourceUsage = std::string(resourceUsage);
+    entry.isSampler = true;
+    entry.bindlessKind = rhi::BindlessKind::Sampler;
+    entry.shaderIndex = samplerSlot;
+    if (device != nullptr) {
+        if (const auto info =
+                device->binding().findActiveBySlot(rhi::BindlessKind::Sampler, samplerSlot)) {
+            entry.cpuHandleIndex = info->handle.index();
+            entry.cpuHandleGeneration = info->handle.generation();
+            entry.shaderIndex = info->shaderIndex;
+        }
+    }
+    return entry;
 }
 
 } // namespace detail
@@ -644,6 +815,75 @@ rhi::Extent2D RasterContext::renderExtent() const noexcept {
     return m_renderArea.extent;
 }
 
+bool RasterContext::isBindingTraceActive() const noexcept {
+    return m_exec != nullptr && m_exec->bindingTrace != nullptr &&
+           detail::bindingTraceMatchesPass(m_exec->bindingTrace, passLabel());
+}
+
+std::string_view RasterContext::passLabel() const noexcept {
+    if (m_exec == nullptr || m_exec->graph == nullptr ||
+        m_passIndex >= m_exec->graph->passes.size()) {
+        return {};
+    }
+    return m_exec->graph->passes[m_passIndex].label;
+}
+
+rhi::BindingBackend RasterContext::bindingBackend() const noexcept {
+    return (m_exec != nullptr && m_exec->device != nullptr) ? m_exec->device->binding().backend()
+                                                            : rhi::BindingBackend::DescriptorSet13;
+}
+
+BindingTraceEntry RasterContext::inspectSampledBinding(
+    RgSampledTexture token,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    if (m_exec == nullptr || !token.valid() || token.passId() != m_passIndex) {
+        return {};
+    }
+    const auto* acc =
+        m_exec->resolveTextureAccess(m_passIndex, token.accessIndex(), token.graphGen());
+    return acc != nullptr
+               ? m_exec->buildTextureTraceEntry(
+                     *acc, rhi::BindlessKind::SampledImage, fieldName, resourceUsage, debugAlias)
+               : BindingTraceEntry{};
+}
+
+BindingTraceEntry RasterContext::inspectBufferBinding(
+    RgBufferRead token,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    if (m_exec == nullptr || !token.valid() || token.passId() != m_passIndex) {
+        return {};
+    }
+    const auto* acc =
+        m_exec->resolveBufferAccess(m_passIndex, token.accessIndex(), token.graphGen());
+    if (acc == nullptr) {
+        return {};
+    }
+    const auto kind = (acc->kind == detail::RgBufferAccessKind::UniformRead)
+                          ? rhi::BindlessKind::UniformBuffer
+                          : rhi::BindlessKind::StorageBuffer;
+    return m_exec->buildBufferTraceEntry(*acc, kind, fieldName, resourceUsage, debugAlias);
+}
+
+BindingTraceEntry RasterContext::inspectSamplerBinding(
+    std::uint32_t samplerSlot,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    return m_exec != nullptr
+               ? m_exec->buildSamplerTraceEntry(samplerSlot, fieldName, resourceUsage, debugAlias)
+               : BindingTraceEntry{};
+}
+
+void RasterContext::emitBindingTracePass(BindingTracePassSnapshot&& snapshot) {
+    if (m_exec != nullptr && m_exec->bindingTrace != nullptr) {
+        detail::bindingTraceRecordPass(m_exec->bindingTrace, std::move(snapshot));
+    }
+}
+
 bool RasterContext::validateFrameArrayOwner(RgGraphIdentity owner) {
     if (m_exec == nullptr || m_exec->graph == nullptr) {
         return false;
@@ -833,6 +1073,91 @@ bool ComputeContext::validateFrameArrayOwner(RgGraphIdentity owner) {
         return false;
     }
     return true;
+}
+
+bool ComputeContext::isBindingTraceActive() const noexcept {
+    return m_exec != nullptr && m_exec->bindingTrace != nullptr &&
+           detail::bindingTraceMatchesPass(m_exec->bindingTrace, passLabel());
+}
+
+std::string_view ComputeContext::passLabel() const noexcept {
+    if (m_exec == nullptr || m_exec->graph == nullptr ||
+        m_passIndex >= m_exec->graph->passes.size()) {
+        return {};
+    }
+    return m_exec->graph->passes[m_passIndex].label;
+}
+
+rhi::BindingBackend ComputeContext::bindingBackend() const noexcept {
+    return (m_exec != nullptr && m_exec->device != nullptr) ? m_exec->device->binding().backend()
+                                                            : rhi::BindingBackend::DescriptorSet13;
+}
+
+BindingTraceEntry ComputeContext::inspectSampledBinding(
+    RgSampledTexture token,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    if (m_exec == nullptr || !token.valid() || token.passId() != m_passIndex) {
+        return {};
+    }
+    const auto* acc =
+        m_exec->resolveTextureAccess(m_passIndex, token.accessIndex(), token.graphGen());
+    return acc != nullptr
+               ? m_exec->buildTextureTraceEntry(
+                     *acc, rhi::BindlessKind::SampledImage, fieldName, resourceUsage, debugAlias)
+               : BindingTraceEntry{};
+}
+
+BindingTraceEntry ComputeContext::inspectBufferBinding(
+    RgBufferRead token,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    if (m_exec == nullptr || !token.valid() || token.passId() != m_passIndex) {
+        return {};
+    }
+    const auto* acc =
+        m_exec->resolveBufferAccess(m_passIndex, token.accessIndex(), token.graphGen());
+    if (acc == nullptr) {
+        return {};
+    }
+    const auto kind = (acc->kind == detail::RgBufferAccessKind::UniformRead)
+                          ? rhi::BindlessKind::UniformBuffer
+                          : rhi::BindlessKind::StorageBuffer;
+    return m_exec->buildBufferTraceEntry(*acc, kind, fieldName, resourceUsage, debugAlias);
+}
+
+BindingTraceEntry ComputeContext::inspectBufferWriteBinding(
+    RgBufferWrite token,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    if (m_exec == nullptr || !token.valid() || token.passId() != m_passIndex) {
+        return {};
+    }
+    const auto* acc =
+        m_exec->resolveBufferAccess(m_passIndex, token.accessIndex(), token.graphGen());
+    return acc != nullptr
+               ? m_exec->buildBufferTraceEntry(
+                     *acc, rhi::BindlessKind::StorageBuffer, fieldName, resourceUsage, debugAlias)
+               : BindingTraceEntry{};
+}
+
+BindingTraceEntry ComputeContext::inspectSamplerBinding(
+    std::uint32_t samplerSlot,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    return m_exec != nullptr
+               ? m_exec->buildSamplerTraceEntry(samplerSlot, fieldName, resourceUsage, debugAlias)
+               : BindingTraceEntry{};
+}
+
+void ComputeContext::emitBindingTracePass(BindingTracePassSnapshot&& snapshot) {
+    if (m_exec != nullptr && m_exec->bindingTrace != nullptr) {
+        detail::bindingTraceRecordPass(m_exec->bindingTrace, std::move(snapshot));
+    }
 }
 
 void TransferContext::copyBuffer(
@@ -1033,12 +1358,24 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
                 "RenderGraph::execute requires an actively recording rhi::CommandContext"});
     }
 
+    std::uint64_t traceCaptureToken = 0u;
+    std::shared_ptr<detail::BindingTraceState> activeTrace{};
+    if (st.hasBindingTrace) [[unlikely]] {
+        if (auto locked = st.bindingTrace.lock()) {
+            traceCaptureToken = detail::bindingTraceBegin(locked, device.binding().backend());
+            if (traceCaptureToken != 0u) {
+                activeTrace = std::move(locked);
+            }
+        }
+    }
+
     std::pmr::memory_resource* mr = &*st.arenaResource;
     detail::RgExecutionState exec{
         &st,
         &device,
         &cmd,
         &bindingCache,
+        activeTrace,
         std::pmr::vector<rhi::ImageHandle>(st.textures.size(), rhi::ImageHandle{}, mr),
         std::pmr::vector<rhi::BufferHandle>(st.buffers.size(), rhi::BufferHandle{}, mr),
         std::pmr::vector<rhi::ImageLayout>(mr),
@@ -1077,6 +1414,10 @@ std::expected<RgExecutionReceipt, core::Error> RenderGraph::execute(
     RgExecutionReceipt receipt;
     receipt.m_device = &device;
     receipt.m_queueRole = cmd.queueType();
+    if (traceCaptureToken != 0u) {
+        receipt.m_bindingTrace = activeTrace;
+        receipt.m_traceCaptureToken = traceCaptureToken;
+    }
     std::pmr::vector<rhi::ImageBarrier> imgBarriers(mr);
     std::pmr::vector<rhi::BufferBarrier> bufBarriers(mr);
     imgBarriers.reserve(16u);

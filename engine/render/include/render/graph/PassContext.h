@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "core/Error.h"
+#include "render/graph/BindingTrace.h"
 #include "render/graph/RenderGraphTypes.h"
 #include "render/graph/SharedSamplerSlots.h"
 #include "rhi/Binding.h"
@@ -286,6 +287,28 @@ public:
     [[nodiscard]] rhi::Rect2D renderArea() const noexcept;
     [[nodiscard]] rhi::Extent2D renderExtent() const noexcept;
 
+    // On-demand Binding Trace inspection hooks. When tracing is disabled or the current pass is
+    // filtered out, isBindingTraceActive() returns false with a single pointer check.
+    [[nodiscard]] bool isBindingTraceActive() const noexcept;
+    [[nodiscard]] std::string_view passLabel() const noexcept;
+    [[nodiscard]] rhi::BindingBackend bindingBackend() const noexcept;
+    [[nodiscard]] BindingTraceEntry inspectSampledBinding(
+        RgSampledTexture token,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias = {}) const;
+    [[nodiscard]] BindingTraceEntry inspectBufferBinding(
+        RgBufferRead token,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias = {}) const;
+    [[nodiscard]] BindingTraceEntry inspectSamplerBinding(
+        std::uint32_t samplerSlot,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias = {}) const;
+    void emitBindingTracePass(BindingTracePassSnapshot&& snapshot);
+
     template <typename T>
         requires kIsFrameCopyable<T>
     [[nodiscard]] std::span<const T> readArray(const FrameArray<T>& data) {
@@ -344,6 +367,31 @@ public:
     [[nodiscard]] rhi::BufferView bufferView(RgBufferWrite token);
     [[nodiscard]] std::uint64_t deviceAddress(RgBufferRead token);
     [[nodiscard]] std::uint64_t deviceAddress(RgBufferWrite token);
+
+    [[nodiscard]] bool isBindingTraceActive() const noexcept;
+    [[nodiscard]] std::string_view passLabel() const noexcept;
+    [[nodiscard]] rhi::BindingBackend bindingBackend() const noexcept;
+    [[nodiscard]] BindingTraceEntry inspectSampledBinding(
+        RgSampledTexture token,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias = {}) const;
+    [[nodiscard]] BindingTraceEntry inspectBufferBinding(
+        RgBufferRead token,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias = {}) const;
+    [[nodiscard]] BindingTraceEntry inspectBufferWriteBinding(
+        RgBufferWrite token,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias = {}) const;
+    [[nodiscard]] BindingTraceEntry inspectSamplerBinding(
+        std::uint32_t samplerSlot,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias = {}) const;
+    void emitBindingTracePass(BindingTracePassSnapshot&& snapshot);
 
     template <typename T>
         requires kIsFrameCopyable<T>

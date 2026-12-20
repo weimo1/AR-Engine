@@ -88,6 +88,9 @@ public:
 
     [[nodiscard]] std::optional<std::uint32_t> resolve(BindlessHandle handle) const noexcept;
     [[nodiscard]] std::optional<BindingInfo> info(BindlessHandle handle) const noexcept;
+    // Device-owner-thread reverse lookup for on-demand binding diagnostics (unused on hot path).
+    [[nodiscard]] std::optional<BindingInfo>
+    findActiveBySlot(BindlessKind kind, std::uint32_t shaderIndex) const noexcept;
 
     void unregister(BindlessHandle handle);
 

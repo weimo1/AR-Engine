@@ -1061,6 +1061,18 @@ std::optional<BindingInfo> BindingSystem::info(BindlessHandle handle) const noex
     return BindingInfo{handle, rec->slot, rec->kind};
 }
 
+std::optional<BindingInfo>
+BindingSystem::findActiveBySlot(BindlessKind kind, std::uint32_t shaderIndex) const noexcept {
+    m_impl->ownerThread.assertOwnerThread();
+    std::optional<BindingInfo> found;
+    m_impl->handlePool.forEach([&](BindlessHandle handle, const Impl::SlotRecord& rec) noexcept {
+        if (!found.has_value() && rec.kind == kind && rec.slot == shaderIndex) {
+            found = BindingInfo{handle, rec.slot, rec.kind};
+        }
+    });
+    return found;
+}
+
 void BindingSystem::unregister(BindlessHandle handle) {
     m_impl->unregisterHandleInternal(handle);
 }

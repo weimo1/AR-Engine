@@ -191,6 +191,8 @@ struct RgGraphState {
 
     std::optional<core::Error> setupError;
     RgCompileStats stats{};
+    std::weak_ptr<detail::BindingTraceState> bindingTrace{};
+    bool hasBindingTrace = false;
 
     std::pmr::vector<RgTextureRecord> textures;
     std::pmr::vector<RgBufferRecord> buffers;
@@ -233,6 +235,7 @@ struct RgExecutionState {
     rhi::Device* device = nullptr;
     rhi::CommandContext* cmd = nullptr;
     TransientBindingCache* bindingCache = nullptr;
+    std::shared_ptr<detail::BindingTraceState> bindingTrace{};
 
     std::pmr::vector<rhi::ImageHandle> resolvedImages;
     std::pmr::vector<rhi::BufferHandle> resolvedBuffers;
@@ -248,6 +251,23 @@ struct RgExecutionState {
     resolveTextureBindlessSlot(const RgTextureAccessRecord& access, rhi::BindlessKind kind);
     [[nodiscard]] std::uint32_t
     resolveBufferBindlessSlot(const RgBufferAccessRecord& access, rhi::BindlessKind kind);
+    [[nodiscard]] BindingTraceEntry buildTextureTraceEntry(
+        const RgTextureAccessRecord& access,
+        rhi::BindlessKind kind,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias) const;
+    [[nodiscard]] BindingTraceEntry buildBufferTraceEntry(
+        const RgBufferAccessRecord& access,
+        rhi::BindlessKind kind,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias) const;
+    [[nodiscard]] BindingTraceEntry buildSamplerTraceEntry(
+        std::uint32_t samplerSlot,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias) const;
     [[nodiscard]] rhi::BufferView resolveBufferView(const RgBufferAccessRecord& access);
     [[nodiscard]] std::uint64_t resolveBufferDeviceAddress(const RgBufferAccessRecord& access);
     void failRecord(core::ErrorCategory category, std::string message);

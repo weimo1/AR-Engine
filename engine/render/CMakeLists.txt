@@ -23,6 +23,7 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/world/InstanceBuffers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/world/InstanceTable.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/world/GpuResources.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/graph/BindingTrace.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/graph/RgCompiler.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/graph/RgExecutor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/graph/RgResources.cpp"

@@ -375,6 +375,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_static_scene_draw.cpp
     public_headers/header_render_environment_settings.cpp
     public_headers/header_render_shared_sampler_slots.cpp
+    public_headers/header_render_binding_trace.cpp
     public_headers/header_render_graph_types.cpp
     public_headers/header_render_pass_context.cpp
     public_headers/header_render_graph.cpp

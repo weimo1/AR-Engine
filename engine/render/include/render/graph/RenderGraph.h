@@ -17,6 +17,7 @@
 #include "core/Error.h"
 #include "core/Memory.h"
 #include "core/Uuid.h"
+#include "render/graph/BindingTrace.h"
 #include "render/graph/PassContext.h"
 #include "render/graph/RenderGraphTypes.h"
 #include "rhi/Binding.h"
@@ -64,6 +65,15 @@ public:
         std::uint64_t offset = 0u,
         std::uint64_t size = rhi::kWholeSize);
 
+    // Read-only diagnostic queries (do not mutate cache counters or register new slots).
+    [[nodiscard]] std::optional<rhi::BindingInfo>
+    findImageBindingInfo(rhi::ImageViewHandle view, rhi::BindlessKind kind) const noexcept;
+    [[nodiscard]] std::optional<rhi::BindingInfo> findBufferBindingInfo(
+        rhi::BufferHandle buffer,
+        std::uint64_t offset,
+        std::uint64_t size,
+        rhi::BindlessKind kind) const noexcept;
+
     void pruneInvalid(const rhi::Device& device);
     void clear(rhi::BindingSystem& binding);
 
@@ -107,10 +117,14 @@ public:
 private:
     friend class RenderGraph;
 
+    void retireConservatively() noexcept;
+
     rhi::Device* m_device = nullptr;
     rhi::QueueType m_queueRole = rhi::QueueType::Graphics;
     std::vector<rhi::ImageHandle> m_uniqueImages;
     std::vector<rhi::BufferHandle> m_uniqueBuffers;
+    std::weak_ptr<detail::BindingTraceState> m_bindingTrace{};
+    std::uint64_t m_traceCaptureToken = 0u;
 };
 
 // Per-frame dynamic RenderGraph backed by a caller-owned core::FrameLinearArena.
@@ -139,6 +153,17 @@ public:
     [[nodiscard]] std::size_t frameCopiedBytes() const noexcept;
     [[nodiscard]] bool hasSetupError() const noexcept;
     [[nodiscard]] const std::optional<core::Error>& setupError() const noexcept;
+
+    // Attaches or detaches a caller-owned on-demand BindingTraceSession via weak lifetime tracking.
+    // Destroying the session before execute()/commit()/abort() is safe. When disabled or detached,
+    // recording incurs zero per-draw heap allocations and zero std::string formatting (graph setup
+    // retains small linear FrameLinearArena string copies for deferred-record lifetime safety).
+    void setBindingTrace(BindingTraceSession* session) noexcept;
+    [[nodiscard]] bool hasBindingTrace() const noexcept;
+
+    // Copies a transient string into the bound FrameLinearArena so deferred recording callbacks
+    // never hold dangling std::string_view references.
+    [[nodiscard]] std::string_view internFrameString(std::string_view text);
 
     [[nodiscard]] static constexpr std::optional<std::size_t>
     checkedCopyByteCount(std::size_t elementCount, std::size_t elementBytes) noexcept {
