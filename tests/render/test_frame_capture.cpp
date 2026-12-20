@@ -61,9 +61,31 @@ TEST_CASE("CaptureTicket default state and onSubmitted contract", "[render-frame
     CHECK_FALSE(ticket.syncPoint.has_value());
 
     // onSubmitted on an invalid ticket is a safe no-op.
+    capture.onSubmitted(ticket, ar::rhi::SyncPoint{0u, 1u});
+    CHECK_FALSE(ticket.submitted);
+    CHECK_FALSE(ticket.syncPoint.has_value());
+
+    // Simulate a live readback ticket handle to verify single-handoff SyncPoint immutability.
+    ticket.readbackBuffer = ar::rhi::BufferHandle::make(1u, 1u);
+    REQUIRE(ticket.valid());
+
+    // Invalid SyncPoint is rejected without marking the ticket submitted.
     capture.onSubmitted(ticket, ar::rhi::SyncPoint{});
     CHECK_FALSE(ticket.submitted);
     CHECK_FALSE(ticket.syncPoint.has_value());
+
+    // First valid SyncPoint binds once; a duplicate onSubmitted call must not overwrite it.
+    const ar::rhi::SyncPoint firstPoint{0u, 42u};
+    const ar::rhi::SyncPoint duplicatePoint{0u, 99u};
+    capture.onSubmitted(ticket, firstPoint);
+    REQUIRE(ticket.submitted);
+    REQUIRE(ticket.syncPoint.has_value());
+    CHECK(*ticket.syncPoint == firstPoint);
+
+    capture.onSubmitted(ticket, duplicatePoint);
+    CHECK(ticket.submitted);
+    REQUIRE(ticket.syncPoint.has_value());
+    CHECK(*ticket.syncPoint == firstPoint);
 }
 
 TEST_CASE(

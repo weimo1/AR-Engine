@@ -99,7 +99,9 @@ public:
     [[nodiscard]] std::expected<CaptureTicket, core::Error>
     addToGraph(rhi::Device& device, RenderGraph& graph, const CaptureRequest& request);
 
-    // Binds the GPU completion point after `Renderer::endFrame()` succeeds.
+    // Binds the GPU completion point once after `RenderFrame::submit()` succeeds.
+    // Ignores invalid tickets, invalid SyncPoints, or duplicate calls on an already-submitted
+    // ticket so a previously handed-off completion point is never overwritten.
     void onSubmitted(CaptureTicket& ticket, rhi::SyncPoint syncPoint) noexcept;
 
     // Releases an unsubmitted ticket when the frame fails or is cancelled before `endFrame()`

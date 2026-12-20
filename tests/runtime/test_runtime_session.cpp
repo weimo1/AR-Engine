@@ -4470,6 +4470,100 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "Post-submit present OutOfDate and fatal errors retire submitted capture safely without "
+    "pre-submit rollback or leaks",
+    "[sample-resize]") {
+    runtime::RuntimeConfig config;
+    config.mode = runtime::QueryMode::Development;
+    config.query.requestedApi = rhi::makeApiVersion(1, 3);
+    config.query.createGraphicsDevice = true;
+    config.query.enableScreenshot = true;
+    config.shaderDirectory = std::filesystem::path(AR_TEST_SHADER_DIR);
+    config.window = ar::platform::WindowConfig{128, 80, "AR post-submit present faults", false};
+    const auto& build = core::buildInfo();
+    const auto root = freshRunDirectory("post-submit-present-faults");
+    auto diagnostics = core::DiagnosticSession::create(
+        {root, "post-submit-present-faults"},
+        {build.buildId, build.inputHash, build.configuration, build.source});
+    REQUIRE(diagnostics);
+    runtime::detail::FrameCoordinator window;
+    REQUIRE(window.openWindow(config, config.query));
+    {
+        auto modern = runtime::detail::RuntimeRenderer::open(config, config.query, **diagnostics);
+        REQUIRE(modern);
+
+        runtime::detail::FrameParams params;
+        params.width = 128;
+        params.height = 80;
+
+        // Baseline presented frame with screenshot capture.
+        render::FrameScreenshot baseline;
+        params.screenshot = &baseline;
+        auto baseStatus = (*modern)->presentFrame(params);
+        REQUIRE(baseStatus.has_value());
+        CHECK(*baseStatus == render::PresentStatus::Presented);
+        REQUIRE(baseline.rgba.size() == 128u * 80u * 4u);
+
+        // 1. Post-submit recoverable OutOfDate with an active CaptureTicket:
+        //    must return Retry (never mark swapchainUnrecoverable), retire the submitted capture
+        //    buffer safely via RetireQueue, and recover across subsequent frames and captures.
+        render::FrameScreenshot skippedShot;
+        params.screenshot = &skippedShot;
+        runtime::detail::injectNextPresentFaultForTesting(
+            runtime::detail::PresentFaultInjection::PostSubmitOutOfDate);
+        auto retryStatus = (*modern)->presentFrame(params);
+        REQUIRE(retryStatus.has_value());
+        CHECK(*retryStatus == render::PresentStatus::Retry);
+        CHECK(skippedShot.rgba.empty());
+
+        params.screenshot = nullptr;
+        for (int i = 0; i < 4; ++i) {
+            auto recovered = (*modern)->presentFrame(params);
+            REQUIRE(recovered.has_value());
+            CHECK(*recovered == render::PresentStatus::Presented);
+        }
+        render::FrameScreenshot recoveredShot;
+        params.screenshot = &recoveredShot;
+        auto recoveredWithShot = (*modern)->presentFrame(params);
+        REQUIRE(recoveredWithShot.has_value());
+        CHECK(*recoveredWithShot == render::PresentStatus::Presented);
+        REQUIRE(recoveredShot.rgba.size() == baseline.rgba.size());
+        CHECK(std::ranges::equal(recoveredShot.rgba, baseline.rgba));
+
+        // 2. Post-submit fatal present error with an active CaptureTicket:
+        //    must return OutputFailed, retire submitted capture safely without calling pre-submit
+        //    rollback, latch unrecoverable state for subsequent calls, and close idempotently.
+        render::FrameScreenshot fatalShot;
+        params.screenshot = &fatalShot;
+        runtime::detail::injectNextPresentFaultForTesting(
+            runtime::detail::PresentFaultInjection::PostSubmitFatalError);
+        auto fatalStatus = (*modern)->presentFrame(params);
+        REQUIRE_FALSE(fatalStatus.has_value());
+        CHECK(fatalStatus.error().category == core::ErrorCategory::OutputFailed);
+        CHECK(fatalShot.rgba.empty());
+
+        params.screenshot = nullptr;
+        auto latched = (*modern)->presentFrame(params);
+        REQUIRE_FALSE(latched.has_value());
+        CHECK(latched.error().category == core::ErrorCategory::OutputFailed);
+
+        const auto firstClose = (*modern)->close();
+        REQUIRE(firstClose.errors.empty());
+        REQUIRE(firstClose.resourcesReleased);
+        const auto secondClose = (*modern)->close();
+        REQUIRE(secondClose.errors.empty());
+        REQUIRE(secondClose.resourcesReleased);
+    }
+    window.closeWindow({});
+    diagnostics->reset();
+    std::ifstream events(root / "post-submit-present-faults" / "events.jsonl");
+    REQUIRE(events);
+    for (std::string line; std::getline(events, line);) {
+        CHECK(Json::parse(line).at("event_id") != "rhi.validation.error");
+    }
+}
+
+TEST_CASE(
     "RuntimeSession switches SortedAlpha and WeightedBlendedOIT across viewport resizes without "
     "losing camera/materials, records CPU/GPU transparent timings, rejects unsupported OIT while "
     "preserving prior mode, and matches Set/Heap parity",

@@ -106,6 +106,16 @@ private:
 // Forces the next RuntimeRenderer::presentFrame() to fail AFTER swapchain->acquireNextImage()
 // and BEFORE swapchain->present(), verifying swapchain image & semaphore recovery.
 void failNextPresentAfterAcquireForTesting() noexcept;
+
+enum class PresentFaultInjection : std::uint8_t {
+    None = 0u,
+    PostSubmitOutOfDate,
+    PostSubmitFatalError,
+};
+
+// Overrides the post-submit present outcome on the next RuntimeRenderer::presentFrame() after the
+// real vkQueuePresentKHR executes, verifying post-submit retirement and recovery semantics.
+void injectNextPresentFaultForTesting(PresentFaultInjection fault) noexcept;
 #endif
 
 } // namespace ar::runtime::detail

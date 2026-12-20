@@ -255,7 +255,7 @@ FrameCapture::addToGraph(rhi::Device& device, RenderGraph& graph, const CaptureR
 }
 
 void FrameCapture::onSubmitted(CaptureTicket& ticket, rhi::SyncPoint syncPoint) noexcept {
-    if (!ticket.valid()) {
+    if (!ticket.valid() || ticket.submitted || !syncPoint.valid()) {
         return;
     }
     ticket.syncPoint = syncPoint;
@@ -263,6 +263,10 @@ void FrameCapture::onSubmitted(CaptureTicket& ticket, rhi::SyncPoint syncPoint) 
 }
 
 void FrameCapture::onAborted(rhi::Device& device, CaptureTicket& ticket) noexcept {
+    if (ticket.submitted) {
+        discardSubmitted(device, ticket);
+        return;
+    }
     if (ticket.readbackBuffer.valid()) {
         static_cast<void>(device.buffers().destroy(ticket.readbackBuffer));
     }
@@ -271,7 +275,8 @@ void FrameCapture::onAborted(rhi::Device& device, CaptureTicket& ticket) noexcep
 
 void FrameCapture::discardSubmitted(rhi::Device& device, CaptureTicket& ticket) noexcept {
     if (ticket.readbackBuffer.valid()) {
-        // RetireQueue keeps the buffer alive until the submitted SyncPoint completes.
+        // RetireQueue keeps the buffer alive until the submitted SyncPoint recorded during
+        // command submission completes; never waitIdle or reclaim eagerly here.
         static_cast<void>(device.buffers().destroy(ticket.readbackBuffer));
     }
     ticket = {};

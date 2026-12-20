@@ -47,6 +47,7 @@ namespace {
 
 #ifdef AR_ENABLE_TEST_HOOKS
 std::atomic<bool> gFailNextPresentAfterAcquire{false};
+std::atomic<PresentFaultInjection> gNextPresentFault{PresentFaultInjection::None};
 #endif
 
 core::Error makeError(core::ErrorCategory category, core::ErrorStage stage, std::string message) {
@@ -287,6 +288,51 @@ struct RuntimeRenderer::Impl {
         bool scheduledGpuCounts = false;
     };
 
+    // Private post-submit handoff correlating the GPU SyncPoint, frame slot, submitted frame
+    // number, capture ticket, and CPU timestamps after RenderFrame::submit() succeeds.
+    // Ownership of the submitted frame remains exclusively with RenderFrame prior to submit.
+    struct SubmittedFrameHandoff {
+        rhi::SyncPoint completion{};
+        std::uint32_t slotIndex = 0u;
+        std::uint64_t submittedFrame = 0u;
+        render::CaptureTicket captureTicket{};
+        bool scheduledGpuCounts = false;
+        std::chrono::steady_clock::time_point cpuStart{};
+        std::chrono::steady_clock::time_point recordSubmitStart{};
+
+        SubmittedFrameHandoff() = default;
+        SubmittedFrameHandoff(const SubmittedFrameHandoff&) = delete;
+        SubmittedFrameHandoff& operator=(const SubmittedFrameHandoff&) = delete;
+        SubmittedFrameHandoff(SubmittedFrameHandoff&&) noexcept = default;
+        SubmittedFrameHandoff& operator=(SubmittedFrameHandoff&&) noexcept = default;
+    };
+
+    // Completes post-submit handoff in a single place:
+    // 1. RenderFrame::submit() has already notified RenderWorld::onSubmitted() exactly once.
+    // 2. Move the CaptureTicket into SubmittedFrameHandoff and bind its GPU completion point once.
+    // 3. Disarm the pre-submit recovery guard only after ownership has been handed off.
+    [[nodiscard]] SubmittedFrameHandoff handoffSubmittedFrame(
+        rhi::SyncPoint completion,
+        render::FrameSlotInfo slotInfo,
+        std::chrono::steady_clock::time_point cpuStart,
+        std::chrono::steady_clock::time_point recordSubmitStart,
+        FrameWorkState& work,
+        SwapchainFrameRecoveryGuard& frameGuard) noexcept {
+        SubmittedFrameHandoff handoff{};
+        handoff.completion = completion;
+        handoff.slotIndex = slotInfo.slotIndex;
+        handoff.submittedFrame = slotInfo.frameIndex;
+        handoff.captureTicket = std::move(work.captureTicket);
+        work.captureTicket = {};
+        handoff.scheduledGpuCounts = work.scheduledGpuCounts;
+        handoff.cpuStart = cpuStart;
+        handoff.recordSubmitStart = recordSubmitStart;
+
+        frameCapture.onSubmitted(handoff.captureTicket, handoff.completion);
+        frameGuard.markSubmitted();
+        return handoff;
+    }
+
     void destroyOwnedGpuResources() noexcept {
         if (!device) {
             return;
@@ -525,16 +571,16 @@ struct RuntimeRenderer::Impl {
     // requested synchronous screenshot readback.
     [[nodiscard]] std::expected<render::PresentStatus, core::Error> collectPresentedFrame(
         const FrameParams& params,
-        std::uint32_t slotIdx,
-        std::uint64_t frameIndex,
+        SubmittedFrameHandoff& handoff,
         rhi::SwapchainStatus presentStatus,
-        std::chrono::steady_clock::time_point cpuStart,
-        std::chrono::steady_clock::time_point recordSubmitStart,
         std::chrono::steady_clock::time_point cpuEnd,
-        FrameWorkState& work) {
+        const FrameWorkState& work) {
         if (presentStatus == rhi::SwapchainStatus::OutOfDate ||
             presentStatus == rhi::SwapchainStatus::Minimized) {
-            frameCapture.discardSubmitted(*device, work.captureTicket);
+            if (presentStatus == rhi::SwapchainStatus::OutOfDate) {
+                swapchainSuboptimal = true;
+            }
+            frameCapture.discardSubmitted(*device, handoff.captureTicket);
             return render::PresentStatus::Retry;
         }
         if (presentStatus == rhi::SwapchainStatus::Suboptimal) {
@@ -549,19 +595,20 @@ struct RuntimeRenderer::Impl {
         cpuTiming.transparentCullMs = stats.transparentCullMs;
         cpuTiming.transparentSortMs = stats.transparentSortMs;
         cpuTiming.recordSubmitMs =
-            std::chrono::duration<double, std::milli>(cpuEnd - recordSubmitStart).count();
-        cpuTiming.totalCpuMs = std::chrono::duration<double, std::milli>(cpuEnd - cpuStart).count();
+            std::chrono::duration<double, std::milli>(cpuEnd - handoff.recordSubmitStart).count();
+        cpuTiming.totalCpuMs =
+            std::chrono::duration<double, std::milli>(cpuEnd - handoff.cpuStart).count();
         cpuTiming.visibleCount = stats.visibleCount;
         cpuTiming.drawCount = stats.drawCount;
         cpuTiming.transparentInstanceCount = stats.transparentTotalCount;
         cpuTiming.transparentDrawCount = stats.transparentVisibleCount;
         cpuTiming.overflowed = stats.overflowed;
-        cpuTiming.scheduledGpuCountsReadback = work.scheduledGpuCounts;
+        cpuTiming.scheduledGpuCountsReadback = handoff.scheduledGpuCounts;
         cpuTiming.indirectCapacity = indirectCapacity;
-        frameTelemetry.recordPresentedFrame(frameIndex, slotIdx, cpuTiming);
+        frameTelemetry.recordPresentedFrame(handoff.submittedFrame, handoff.slotIndex, cpuTiming);
 
-        if (work.captureTicket.valid() && params.screenshot != nullptr) {
-            auto decoded = frameCapture.waitAndDecode(*device, work.captureTicket);
+        if (handoff.captureTicket.valid() && params.screenshot != nullptr) {
+            auto decoded = frameCapture.waitAndDecode(*device, handoff.captureTicket);
             if (!decoded) {
                 return std::unexpected(decoded.error());
             }
@@ -902,7 +949,6 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         work.captureTicket,
         m_impl->swapchainUnrecoverable};
 
-    const std::uint32_t slotIdx = slotInfo.slotIndex;
     {
         AR_PROFILE_SCOPE_N("RuntimeRenderer.PrepareViewAndWorld");
         if (auto prepared = m_impl->prepareViewAndWorld(*frame, work); !prepared) {
@@ -961,32 +1007,40 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
         return failWithRecovery(submitted.error());
     }
 
-    // Submission succeeded: publish GPU ownership to RenderWorld and FrameCapture, then disarm the
-    // pre-submit recovery guard so post-submit present issues never double-submit or drop GPU use.
-    frameGuard.markSubmitted();
-    m_impl->frameCapture.onSubmitted(work.captureTicket, *submitted);
+    // Submission succeeded: RenderFrame::submit() already notified RenderWorld::onSubmitted() once.
+    // Bind capture ownership to the completion point and disarm pre-submit recovery in one handoff
+    // so post-submit present failures never invoke pre-submit rollback or drop in-flight GPU use.
+    auto handoff = m_impl->handoffSubmittedFrame(
+        *submitted, slotInfo, cpuStart, recordSubmitStart, work, frameGuard);
 
     // Stage 5: Present to swapchain & collect frame telemetry / capture output.
     auto presented = [&]() {
         AR_PROFILE_SCOPE_N("RuntimeRenderer.Present");
         return m_impl->swapchain->present(acquired->imageIndex);
     }();
+#ifdef AR_ENABLE_TEST_HOOKS
+    switch (gNextPresentFault.exchange(PresentFaultInjection::None, std::memory_order_relaxed)) {
+    case PresentFaultInjection::None:
+        break;
+    case PresentFaultInjection::PostSubmitOutOfDate:
+        presented = rhi::SwapchainStatus::OutOfDate;
+        break;
+    case PresentFaultInjection::PostSubmitFatalError:
+        presented = std::unexpected(makeError(
+            core::ErrorCategory::OutputFailed,
+            core::ErrorStage::Output,
+            "injected post-submit present fatal failure to verify retirement"));
+        break;
+    }
+#endif
     const auto cpuEnd = std::chrono::steady_clock::now();
     if (!presented) {
-        m_impl->frameCapture.discardSubmitted(*m_impl->device, work.captureTicket);
+        m_impl->frameCapture.discardSubmitted(*m_impl->device, handoff.captureTicket);
         m_impl->swapchainUnrecoverable = true;
         return std::unexpected(presented.error());
     }
 
-    return m_impl->collectPresentedFrame(
-        params,
-        slotIdx,
-        slotInfo.frameIndex,
-        *presented,
-        cpuStart,
-        recordSubmitStart,
-        cpuEnd,
-        work);
+    return m_impl->collectPresentedFrame(params, handoff, *presented, cpuEnd, work);
 }
 
 std::expected<void, core::Error>
@@ -1401,6 +1455,10 @@ rhi::CloseResult RuntimeRenderer::close() {
 #ifdef AR_ENABLE_TEST_HOOKS
 void failNextPresentAfterAcquireForTesting() noexcept {
     gFailNextPresentAfterAcquire.store(true, std::memory_order_relaxed);
+}
+
+void injectNextPresentFaultForTesting(PresentFaultInjection fault) noexcept {
+    gNextPresentFault.store(fault, std::memory_order_relaxed);
 }
 #endif
 
