@@ -1620,5 +1620,64 @@ TEST_CASE(
         const auto batchAfterRetry = session.scene()->prepareChanges();
         REQUIRE(batchAfterRetry.has_value());
         CHECK(batchAfterRetry->entries().empty());
+
+        // 7. RestoreShared rollback preserves the orphaned override material intact without
+        //    re-allocating during rollback; retrying RestoreShared succeeds cleanly.
+        const auto matBefore = session.findNodeMaterial(nodeA);
+        REQUIRE(matBefore.has_value());
+        ar::runtime::MaterialEditRequest ovReq{};
+        ovReq.sceneGeneration = session.sceneGeneration();
+        ovReq.objectId = nodeA;
+        ovReq.expectedMaterialId = matBefore->materialId;
+        ovReq.scope = ar::runtime::MaterialEditScope::InstanceOverride;
+        ovReq.parameters = matBefore->parameters;
+        ovReq.parameters.baseColorFactor = {0.2F, 0.8F, 0.3F, 1.0F};
+        const auto overridden = session.updateNodeMaterial(ovReq);
+        REQUIRE(overridden.has_value());
+        REQUIRE(overridden->isInstanceOverride);
+        const std::uint32_t overrideMatId = overridden->materialId;
+
+        ar::runtime::MaterialEditRequest restoreReq{};
+        restoreReq.sceneGeneration = session.sceneGeneration();
+        restoreReq.objectId = nodeA;
+        restoreReq.expectedMaterialId = overrideMatId;
+        restoreReq.scope = ar::runtime::MaterialEditScope::RestoreShared;
+        REQUIRE_FALSE(session.updateNodeMaterial(restoreReq, rejectPrepare).has_value());
+        const auto afterFailedRestore = session.findNodeMaterial(nodeA);
+        REQUIRE(afterFailedRestore.has_value());
+        CHECK(afterFailedRestore->isInstanceOverride);
+        CHECK(afterFailedRestore->materialId == overrideMatId);
+        CHECK(afterFailedRestore->parameters.baseColorFactor[1] == Catch::Approx(0.8F));
+
+        const auto restoredOk = session.updateNodeMaterial(restoreReq);
+        REQUIRE(restoredOk.has_value());
+        CHECK_FALSE(restoredOk->isInstanceOverride);
+
+        // 8. Throwing PrepareRender during duplicateNode unwinds via EditTransaction without
+        //    leaking the duplicate node or override material bindings.
+        const std::size_t nodeCountBeforeDup = session.scene()->nodes().size();
+        const auto throwPrepare = [](const ar::runtime::ScenePrepareView&)
+            -> std::expected<void, ar::runtime::StaticSceneError> {
+            throw std::runtime_error("injected prepare exception");
+        };
+        bool caught = false;
+        try {
+            static_cast<void>(session.duplicateNode(nodeA, throwPrepare));
+        } catch (const std::runtime_error&) {
+            caught = true;
+        }
+        CHECK(caught);
+        CHECK(session.scene()->nodes().size() == nodeCountBeforeDup);
+
+        // 9. Failed restoreSubtreeSnapshot leaves zero leaked nodes.
+        const auto snap = session.captureSubtreeSnapshot(nodeB);
+        REQUIRE(snap.has_value());
+        REQUIRE(session.removeNode(nodeB).has_value());
+        const std::size_t countAfterRemove = session.scene()->nodes().size();
+        REQUIRE_FALSE(session.restoreSubtreeSnapshot(*snap, rejectPrepare).has_value());
+        CHECK(session.scene()->nodes().size() == countAfterRemove);
+        CHECK_FALSE(session.findSceneNode(nodeB).has_value());
+        REQUIRE(session.restoreSubtreeSnapshot(*snap).has_value());
+        CHECK(session.findSceneNode(nodeB).has_value());
     }
 }

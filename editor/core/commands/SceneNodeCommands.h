@@ -139,13 +139,13 @@ class DirectionalLightEditCmd final : public ILightingCommand {
 public:
     DirectionalLightEditCmd(
         std::uint64_t sceneGeneration,
-        render::DirectionalLight before,
-        render::DirectionalLight after,
+        std::optional<render::DirectionalLight> beforeOverride,
+        std::optional<render::DirectionalLight> afterOverride,
         std::string label = "Edit Directional Light");
 
     DirectionalLightEditCmd(
         std::uint64_t sceneGeneration,
-        render::DirectionalLight after,
+        std::optional<render::DirectionalLight> afterOverride,
         std::string label = "Edit Directional Light");
 
     [[nodiscard]] std::string_view label() const noexcept override {
@@ -162,13 +162,14 @@ private:
 
     std::uint64_t m_sceneGeneration = 0u;
     std::optional<render::DirectionalLight> m_before;
-    render::DirectionalLight m_after{};
+    bool m_beforeCaptured = false;
+    std::optional<render::DirectionalLight> m_after;
     std::string m_label;
 };
 
 PreviewTransaction makeDirectionalLightPreview(
     std::uint64_t sceneGeneration,
-    const render::DirectionalLight& initial,
+    std::optional<render::DirectionalLight> initialOverride,
     const render::DirectionalLight& latest,
     std::string key,
     std::string label = "Edit Directional Light");

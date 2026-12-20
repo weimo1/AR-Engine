@@ -15,7 +15,7 @@ enum class LightingIntent : std::uint8_t {
 struct PreparedLighting {
     std::uint64_t expectedGeneration = 0u;
     std::uint64_t expectedContentRevision = 0u;
-    scene::DirectionalLight source{};
+    std::optional<scene::DirectionalLight> source;
     render::EffectiveDirectionalLight effective{};
     render::DirectionalLightingState state{};
 };
@@ -115,6 +115,8 @@ public:
     [[nodiscard]] const ScenePublication& published() const noexcept {
         return m_published;
     }
+    [[nodiscard]] std::optional<render::DirectionalLight>
+    sceneDirectionalLightOverride() const noexcept;
     [[nodiscard]] std::shared_ptr<const render::StaticRenderInput> input() const;
     [[nodiscard]] std::uint64_t generation() const noexcept;
     [[nodiscard]] std::uint64_t contentRevision() const noexcept;

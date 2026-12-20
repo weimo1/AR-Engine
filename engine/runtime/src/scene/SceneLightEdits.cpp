@@ -70,6 +70,12 @@ std::expected<render::LocalLight, StaticSceneError> extractWorldLocalLight(
 
 std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::updateNodeLight(
     const LightEditRequest& request, const PrepareRender& prepareRender) {
+    struct UndoState {
+        std::uint64_t id = 0u;
+        std::optional<scene::LocalLight> prevLight;
+        bool applied = false;
+    } undo{request.objectId, std::nullopt, false};
+
     auto tx = State::EditTransaction::begin(
         *m_state, request.sceneGeneration, "stale sceneGeneration in light edit request");
     if (!tx) {
@@ -87,15 +93,18 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::updateNode
     if (before->light == request.light) {
         return *findSceneNode(request.objectId);
     }
-    const auto prevLight = before->light;
+    undo.prevLight = before->light;
+    // Register rollback before mutating authoritative scene; never acknowledge unrelated pending
+    // scene changes.
+    tx->onRollback([&active, &undo]() {
+        if (undo.applied) {
+            static_cast<void>(active.scene.setNodeLight(undo.id, undo.prevLight));
+        }
+    });
     if (auto updated = active.scene.setNodeLight(request.objectId, request.light); !updated) {
         return std::unexpected(detail::sceneError(std::move(updated.error())));
     }
-    // Restore only the authoritative light field on failure; never acknowledge unrelated pending
-    // scene changes.
-    tx->onRollback([&active, id = request.objectId, prevLight]() noexcept {
-        static_cast<void>(active.scene.setNodeLight(id, prevLight));
-    });
+    undo.applied = true;
     auto published =
         tx->publish(prepareRender, {.rebuildOutline = true, .bumpRevisionWhenUnchanged = true});
     if (!published) {
@@ -111,11 +120,20 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnLight
     std::uint64_t parentId,
     const PrepareRender& prepareRender,
     SceneSubtreeSnapshot* undoSnapshot) {
+    struct UndoState {
+        std::uint64_t newId = 0u;
+    } undo{};
+
     auto tx = State::EditTransaction::begin(*m_state);
     if (!tx) {
         return std::unexpected(std::move(tx.error()));
     }
     auto& active = tx->active();
+    tx->onRollback([&active, &undo]() {
+        if (undo.newId != 0u) {
+            static_cast<void>(active.scene.removeNode(undo.newId));
+        }
+    });
     scene::SceneNode node{};
     node.id = 0u;
     node.parentId = parentId;
@@ -129,8 +147,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnLight
         return std::unexpected(detail::sceneError(std::move(addedId.error())));
     }
     const std::uint64_t newId = *addedId;
-    tx->onRollback(
-        [&active, newId]() noexcept { static_cast<void>(active.scene.removeNode(newId)); });
+    undo.newId = newId;
 
     std::optional<SceneSubtreeSnapshot> preparedUndo;
     auto published = tx->publish(
@@ -161,7 +178,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::spawnLight
 
 std::expected<DirectionalLightWriteOutcome, StaticSceneError>
 StaticSceneSession::applyDirectionalLight(
-    const scene::DirectionalLight& light,
+    const std::optional<scene::DirectionalLight>& light,
     std::optional<std::uint64_t> expectedGeneration,
     std::optional<std::uint64_t> expectedContentRevision) {
     if (m_state->publishing) {
@@ -191,33 +208,36 @@ StaticSceneSession::applyDirectionalLight(
                     std::to_string(m_state->contentRevision) + ")"});
     }
 
-    const auto finiteVec = [](const std::array<float, 3>& v) noexcept {
-        return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
-    };
-    if (!finiteVec(light.direction) || !finiteVec(light.color) || !std::isfinite(light.intensity)) {
-        return std::unexpected(
-            StaticSceneError{
-                StaticSceneStage::Validate,
-                m_state->active->source,
-                "directional light contains NaN/Inf"});
-    }
-    const float lenSq = light.direction[0] * light.direction[0] +
-                        light.direction[1] * light.direction[1] +
-                        light.direction[2] * light.direction[2];
-    if (lenSq < 1e-8F) {
-        return std::unexpected(
-            StaticSceneError{
-                StaticSceneStage::Validate,
-                m_state->active->source,
-                "directional light direction cannot be zero"});
-    }
-    if (light.color[0] < 0.F || light.color[1] < 0.F || light.color[2] < 0.F ||
-        light.intensity < 0.F) {
-        return std::unexpected(
-            StaticSceneError{
-                StaticSceneStage::Validate,
-                m_state->active->source,
-                "directional light color and intensity must be non-negative"});
+    if (light.has_value()) {
+        const auto finiteVec = [](const std::array<float, 3>& v) noexcept {
+            return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+        };
+        if (!finiteVec(light->direction) || !finiteVec(light->color) ||
+            !std::isfinite(light->intensity)) {
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Validate,
+                    m_state->active->source,
+                    "directional light contains NaN/Inf"});
+        }
+        const float lenSq = light->direction[0] * light->direction[0] +
+                            light->direction[1] * light->direction[1] +
+                            light->direction[2] * light->direction[2];
+        if (lenSq < 1e-8F) {
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Validate,
+                    m_state->active->source,
+                    "directional light direction cannot be zero"});
+        }
+        if (light->color[0] < 0.F || light->color[1] < 0.F || light->color[2] < 0.F ||
+            light->intensity < 0.F) {
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Validate,
+                    m_state->active->source,
+                    "directional light color and intensity must be non-negative"});
+        }
     }
 
 #if defined(AR_ENABLE_TEST_HOOKS)
@@ -230,7 +250,7 @@ StaticSceneSession::applyDirectionalLight(
 #endif
 
     const auto previous = m_state->active->scene.directionalLight();
-    if (previous.has_value() && *previous == light) {
+    if (previous == light) {
         return DirectionalLightWriteOutcome::Unchanged;
     }
     // Prepare candidate input snapshot BEFORE mutating authoritative scene so allocation failure
@@ -238,11 +258,19 @@ StaticSceneSession::applyDirectionalLight(
     std::shared_ptr<render::StaticRenderInput> candidateInput;
     if (m_state->active->input != nullptr) {
         candidateInput = std::make_shared<render::StaticRenderInput>(*m_state->active->input);
-        candidateInput->directionalLight = render::DirectionalLight{
-            light.direction, light.color, light.intensity, light.castShadows};
+        if (light.has_value()) {
+            candidateInput->directionalLight = render::DirectionalLight{
+                light->direction, light->color, light->intensity, light->castShadows};
+        } else {
+            candidateInput->directionalLight.reset();
+        }
     }
-    if (auto ok = m_state->active->scene.setDirectionalLight(light); !ok) {
-        return std::unexpected(detail::sceneError(std::move(ok.error())));
+    if (light.has_value()) {
+        if (auto ok = m_state->active->scene.setDirectionalLight(*light); !ok) {
+            return std::unexpected(detail::sceneError(std::move(ok.error())));
+        }
+    } else {
+        m_state->active->scene.clearDirectionalLight();
     }
     if (candidateInput != nullptr) {
         m_state->active->input = std::move(candidateInput);

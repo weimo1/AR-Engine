@@ -15,10 +15,13 @@
 #include "editor/MaterialProperties.h"
 #include "editor/SceneGizmo.h"
 #include "editor/ThumbnailManager.h"
+#include "render/lighting/DirectionalShadow.h"
 #include "render/lighting/EnvironmentLighting.h"
 #include "passes/postprocess/BloomPass.h"
+#include "runtime/ObservationSettings.h"
 #include "runtime/RuntimeSession.h"
 #include "runtime/StaticSceneSession.h"
+#include "scene/StaticScene.h"
 
 #include <algorithm>
 #include <array>
@@ -185,14 +188,36 @@ public:
                 return ar::render::DirectionalLight{
                     light->direction, light->color, light->intensity, light->castShadows};
             }
+            return ar::render::defaultDirectionalLight();
+        }
+        return std::nullopt;
+    }
+    std::optional<ar::render::DirectionalLight>
+    sceneDirectionalLightOverride() const noexcept override {
+        if (const auto* scene = s.scene()) {
+            if (const auto light = scene->directionalLight()) {
+                return ar::render::DirectionalLight{
+                    light->direction, light->color, light->intensity, light->castShadows};
+            }
         }
         return std::nullopt;
     }
     std::expected<void, ar::core::Error>
     setDirectionalLight(const ar::render::DirectionalLight& light) override {
+        return setDirectionalLightOverride(light);
+    }
+    std::expected<void, ar::core::Error>
+    setDirectionalLightOverride(const std::optional<ar::render::DirectionalLight>& light) override {
+        if (!light.has_value()) {
+            auto res = commandResult(s.applyDirectionalLight(std::nullopt));
+            if (!res) {
+                return std::unexpected(std::move(res.error()));
+            }
+            return {};
+        }
         return commandResult(s.setDirectionalLight(
             ar::scene::DirectionalLight{
-                light.direction, light.color, light.intensity, light.castShadows}));
+                light->direction, light->color, light->intensity, light->castShadows}));
     }
     std::optional<ar::runtime::SceneNodeDetails> findSceneNode(std::uint64_t id) const override {
         return s.findSceneNode(id);
@@ -1381,6 +1406,183 @@ TEST_CASE(
             shell.commands().requestRedo();
             REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
             CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(4.5F));
+
+            // Boundary 1: Observation preset directional light participates in unified Undo/Redo.
+            {
+                auto baseLight = *session.activeDirectionalLight();
+                baseLight.intensity = 1.0F;
+                REQUIRE(session.setDirectionalLight(baseLight).has_value());
+                shell.commands().clear();
+                shell.commands().onSceneGenerationChanged(session.activeSceneGeneration());
+                REQUIRE_FALSE(shell.isSceneDirty());
+
+                // Save a preset with intensity = 8.0 and distinct exposure/view/camera.
+                const fs::path presetPath = temp.path / "preset_intensity_8.json";
+                auto capturedPreset = session.captureObservationSettings("bright", "showroom");
+                REQUIRE(capturedPreset.has_value());
+                capturedPreset->directionalLight = baseLight;
+                capturedPreset->directionalLight.intensity = 8.0F;
+                capturedPreset->exposureEV = 1.25F;
+                capturedPreset->viewMode = ar::render::DebugViewMode::ViewNormal;
+                REQUIRE(
+                    ar::runtime::saveObservationSettings(presetPath, *capturedPreset).has_value());
+
+                // 1 -> manual 3
+                auto light3 = baseLight;
+                light3.intensity = 3.0F;
+                ar::app::EditorFrameActions manual3{};
+                manual3.requestedLight = light3;
+                REQUIRE(ar::app::processEditorActions(actionCtx, manual3).has_value());
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(3.0F));
+                CHECK(shell.commands().undoCount() == 1u);
+                CHECK(shell.isSceneDirty());
+
+                // 3 -> load preset 8
+                ar::app::EditorFrameActions loadPreset{};
+                loadPreset.requestLoadPreset = presetPath;
+                REQUIRE(ar::app::processEditorActions(actionCtx, loadPreset).has_value());
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(8.0F));
+                CHECK(session.activeExposureEV() == Catch::Approx(1.25F));
+                CHECK(session.activeDebugView() == ar::render::DebugViewMode::ViewNormal);
+                CHECK(shell.commands().undoCount() == 2u);
+                CHECK(shell.isSceneDirty());
+
+                // Reloading identical preset produces no redundant undo step.
+                REQUIRE(ar::app::processEditorActions(actionCtx, loadPreset).has_value());
+                CHECK(shell.commands().undoCount() == 2u);
+
+                // Loading a missing/invalid preset fails without mutating light or history.
+                ar::app::EditorFrameActions loadMissing{};
+                loadMissing.requestLoadPreset = temp.path / "does_not_exist.json";
+                REQUIRE(ar::app::processEditorActions(actionCtx, loadMissing).has_value());
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(8.0F));
+                CHECK(shell.commands().undoCount() == 2u);
+
+                // Undo 8 -> 3 -> 1 (clean at saved cursor), Redo 1 -> 3 -> 8.
+                shell.commands().requestUndo();
+                REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(3.0F));
+                CHECK(shell.isSceneDirty());
+
+                shell.commands().requestUndo();
+                REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(1.0F));
+                CHECK_FALSE(shell.isSceneDirty());
+
+                shell.commands().requestRedo();
+                REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(3.0F));
+                CHECK(shell.isSceneDirty());
+
+                shell.commands().requestRedo();
+                REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(8.0F));
+                CHECK(shell.isSceneDirty());
+
+                // Save -> clean -> reload identical preset stays clean -> Undo becomes dirty.
+                ar::app::EditorFrameActions saveAct{};
+                saveAct.requestSaveScene = true;
+                REQUIRE(ar::app::processEditorActions(actionCtx, saveAct).has_value());
+                CHECK_FALSE(shell.isSceneDirty());
+                REQUIRE(ar::app::processEditorActions(actionCtx, loadPreset).has_value());
+                CHECK_FALSE(shell.isSceneDirty());
+                shell.commands().requestUndo();
+                REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(3.0F));
+                CHECK(shell.isSceneDirty());
+            }
+
+            // Boundary 2: Unset directional_light scene restores nullopt (no JSON field) on undo
+            // and preview cancel, while explicit directional_light scenes preserve their values.
+            {
+                auto loadedScene = ar::scene::StaticScene::load(showroomDir / "scene.json");
+                REQUIRE(loadedScene.has_value());
+                loadedScene->clearDirectionalLight();
+                const fs::path unsetScenePath = temp.path / "unset_dir_light.json";
+                REQUIRE(loadedScene->save(unsetScenePath).has_value());
+                REQUIRE(
+                    readBytes(unsetScenePath).find("\"directional_light\"") == std::string::npos);
+
+                REQUIRE(session.openStaticScene(unsetScenePath).has_value());
+                const std::uint64_t unsetGen = session.activeSceneGeneration();
+                shell.commands().onSceneGenerationChanged(unsetGen);
+                REQUIRE_FALSE(session.sceneDirectionalLightOverride().has_value());
+                const auto defaultEffective = session.activeDirectionalLight();
+                REQUIRE(defaultEffective.has_value());
+
+                const ar::app::DocumentService unsetDoc(unsetScenePath);
+                const ar::app::EditorActionContext unsetCtx{
+                    session, shell, unsetDoc, renderCfgStore, *freeCam, actionEnv};
+
+                // Preview drag -> cancel restores unset state and JSON still omits
+                // directional_light.
+                auto dragged = *defaultEffective;
+                dragged.intensity = 5.25F;
+                shell.commands().updatePreview(
+                    ar::app::makeDirectionalLightPreview(
+                        unsetGen, std::nullopt, dragged, "dir_light_intensity", "Intensity"));
+                REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+                REQUIRE(session.sceneDirectionalLightOverride().has_value());
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(5.25F));
+
+                shell.commands().requestCancelPreview();
+                REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+                CHECK_FALSE(session.sceneDirectionalLightOverride().has_value());
+                CHECK(
+                    session.activeDirectionalLight()->intensity ==
+                    Catch::Approx(defaultEffective->intensity));
+                const fs::path afterCancelSave = temp.path / "after_cancel.json";
+                REQUIRE(session.saveStaticScene(afterCancelSave).has_value());
+                CHECK(
+                    readBytes(afterCancelSave).find("\"directional_light\"") == std::string::npos);
+
+                // First committed edit -> Undo restores unset state, default render light, and JSON
+                // without directional_light.
+                auto committedLight = *defaultEffective;
+                committedLight.intensity = 6.25F;
+                ar::app::EditorFrameActions editUnset{};
+                editUnset.requestedLight = committedLight;
+                REQUIRE(ar::app::processEditorActions(unsetCtx, editUnset).has_value());
+                REQUIRE(session.sceneDirectionalLightOverride().has_value());
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(6.25F));
+
+                shell.commands().requestUndo();
+                REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+                CHECK_FALSE(session.sceneDirectionalLightOverride().has_value());
+                CHECK(
+                    session.activeDirectionalLight()->intensity ==
+                    Catch::Approx(defaultEffective->intensity));
+                CHECK_FALSE(shell.isSceneDirty());
+                const fs::path afterUndoSave = temp.path / "after_undo.json";
+                REQUIRE(session.saveStaticScene(afterUndoSave).has_value());
+                CHECK(readBytes(afterUndoSave).find("\"directional_light\"") == std::string::npos);
+
+                // Scene with explicit default directional_light keeps the field after edit + undo.
+                auto explicitDefault = ar::render::defaultDirectionalLight();
+                REQUIRE(session.setDirectionalLight(explicitDefault).has_value());
+                shell.commands().clear();
+                shell.commands().onSceneGenerationChanged(unsetGen);
+                REQUIRE(session.sceneDirectionalLightOverride().has_value());
+
+                auto editedFromDefault = explicitDefault;
+                editedFromDefault.intensity = 7.5F;
+                ar::app::EditorFrameActions editExplicit{};
+                editExplicit.requestedLight = editedFromDefault;
+                REQUIRE(ar::app::processEditorActions(unsetCtx, editExplicit).has_value());
+                CHECK(session.activeDirectionalLight()->intensity == Catch::Approx(7.5F));
+
+                shell.commands().requestUndo();
+                REQUIRE_FALSE(shell.flushCommands(session.sceneEdits()).anyFailed);
+                REQUIRE(session.sceneDirectionalLightOverride().has_value());
+                CHECK(
+                    session.sceneDirectionalLightOverride()->intensity ==
+                    Catch::Approx(explicitDefault.intensity));
+                const fs::path afterExplicitUndoSave = temp.path / "after_explicit_undo.json";
+                REQUIRE(session.saveStaticScene(afterExplicitUndoSave).has_value());
+                CHECK(
+                    readBytes(afterExplicitUndoSave).find("\"directional_light\"") !=
+                    std::string::npos);
+            }
         }
 
         REQUIRE(ImGui::GetCurrentContext() != nullptr);

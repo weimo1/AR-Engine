@@ -4693,9 +4693,88 @@ TEST_CASE(
     REQUIRE(afterScopePresent.has_value());
     CHECK(*afterScopePresent == runtime::FrameStatus::Presented);
 
-    const auto closed = (*session)->close();
-    REQUIRE(closed.result == core::ResultKind::Success);
-    REQUIRE(closed.resourcesReleased);
+    // 6. Stale InputFrameScope mixed with manual finishFrameWithoutPresent() / presentFrame(),
+    //    move assignment over a stale scope, and safe destruction after session close().
+    {
+        auto scope1 = (*session)->beginInputFrame();
+        REQUIRE(scope1.has_value());
+        CHECK(scope1->active());
+
+        // Manually finish cycle 1 while scope1 is still alive; cycle 2 then begins.
+        (*session)->finishFrameWithoutPresent();
+        CHECK_FALSE(scope1->active());
+
+        auto scope2 = (*session)->beginInputFrame();
+        REQUIRE(scope2.has_value());
+        CHECK(scope2->active());
+
+        // Presenting stale scope1 fails cleanly and does NOT disturb active scope2.
+        const auto stalePresent = scope1->present();
+        REQUIRE_FALSE(stalePresent.has_value());
+        CHECK(stalePresent.error().category == core::ErrorCategory::InvalidState);
+        CHECK(scope2->active());
+        CHECK_FALSE((*session)->beginInputFrame().has_value());
+
+        const auto scope2Present = scope2->present();
+        REQUIRE(scope2Present.has_value());
+        CHECK(*scope2Present == runtime::FrameStatus::Presented);
+    }
+    {
+        auto staleScope = (*session)->beginInputFrame();
+        REQUIRE(staleScope.has_value());
+        const auto manualPresent = presentWith(runtime::EventPollPolicy::AlreadyPolled);
+        REQUIRE(manualPresent.has_value());
+        CHECK(*manualPresent == runtime::FrameStatus::Presented);
+        CHECK_FALSE(staleScope->active());
+
+        auto freshScope = (*session)->beginInputFrame();
+        REQUIRE(freshScope.has_value());
+        CHECK(freshScope->active());
+
+        // Move-assigning freshScope into staleScope must NOT release freshScope's active cycle.
+        *staleScope = std::move(*freshScope);
+        CHECK_FALSE(freshScope->active());
+        CHECK(staleScope->active());
+        CHECK_FALSE((*session)->pollFrameInput().has_value());
+
+        // Self move-assignment preserves the active cycle.
+        auto& alias = *staleScope;
+        *staleScope = std::move(alias);
+        CHECK(staleScope->active());
+
+        const auto movedPresent = staleScope->present();
+        REQUIRE(movedPresent.has_value());
+        CHECK(*movedPresent == runtime::FrameStatus::Presented);
+    }
+    {
+        // Stale scope whose cycle ended via manual finishFrameWithoutPresent() is destroyed
+        // while a new scope is active: destructor must be a no-op for the newer cycle.
+        auto outerScope = (*session)->beginInputFrame();
+        REQUIRE(outerScope.has_value());
+        (*session)->finishFrameWithoutPresent();
+        {
+            auto innerScope = (*session)->beginInputFrame();
+            REQUIRE(innerScope.has_value());
+            outerScope->finishWithoutPresent();
+            CHECK(innerScope->active());
+            CHECK_FALSE((*session)->pollFrameInput().has_value());
+            REQUIRE(innerScope->present().has_value());
+        }
+    }
+
+    // Scope held across session->close() becomes inactive, rejects present(), and destroys safely
+    // while RuntimeSession still outlives it.
+    {
+        auto scopeAcrossClose = (*session)->beginInputFrame();
+        REQUIRE(scopeAcrossClose.has_value());
+        const auto closed = (*session)->close();
+        REQUIRE(closed.result == core::ResultKind::Success);
+        REQUIRE(closed.resourcesReleased);
+        CHECK_FALSE(scopeAcrossClose->active());
+        const auto postClosePresent = scopeAcrossClose->present();
+        REQUIRE_FALSE(postClosePresent.has_value());
+        CHECK(postClosePresent.error().category == core::ErrorCategory::InvalidState);
+    }
 }
 
 TEST_CASE(

@@ -635,16 +635,19 @@ void RuntimeSession::cancelCloseRequest() noexcept {
     }
 }
 
-InputFrameScope::InputFrameScope(RuntimeSession& session, FrameInputSnapshot input) noexcept
-    : m_session(&session), m_input(std::move(input)) {}
+InputFrameScope::InputFrameScope(
+    RuntimeSession& session, std::uint64_t inputCycle, FrameInputSnapshot input) noexcept
+    : m_session(&session), m_inputCycle(inputCycle), m_input(std::move(input)) {}
 
 InputFrameScope::InputFrameScope(InputFrameScope&& other) noexcept
-    : m_session(std::exchange(other.m_session, nullptr)), m_input(std::move(other.m_input)) {}
+    : m_session(std::exchange(other.m_session, nullptr)),
+      m_inputCycle(std::exchange(other.m_inputCycle, 0u)), m_input(std::move(other.m_input)) {}
 
 InputFrameScope& InputFrameScope::operator=(InputFrameScope&& other) noexcept {
     if (this != &other) {
         finishWithoutPresent();
         m_session = std::exchange(other.m_session, nullptr);
+        m_inputCycle = std::exchange(other.m_inputCycle, 0u);
         m_input = std::move(other.m_input);
     }
     return *this;
@@ -654,23 +657,59 @@ InputFrameScope::~InputFrameScope() noexcept {
     finishWithoutPresent();
 }
 
+bool InputFrameScope::active() const noexcept {
+    return m_session != nullptr && m_inputCycle != 0u &&
+           m_session->isInputCycleActive(m_inputCycle);
+}
+
 void InputFrameScope::finishWithoutPresent() noexcept {
     if (m_session != nullptr) {
         auto* session = std::exchange(m_session, nullptr);
-        session->finishFrameWithoutPresent();
+        const std::uint64_t cycle = std::exchange(m_inputCycle, 0u);
+        session->finishInputCycle(cycle);
     }
 }
 
 std::expected<FrameStatus, core::Error> InputFrameScope::present(
     render::FrameScreenshot* screenshot, const render::OverlayDrawList* overlay) {
-    if (m_session == nullptr) {
+    if (m_session == nullptr || m_inputCycle == 0u) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Validation,
             "InputFrameScope is empty or already presented"));
     }
     auto* session = std::exchange(m_session, nullptr);
-    return session->presentFrame(
+    const std::uint64_t cycle = std::exchange(m_inputCycle, 0u);
+    return session->presentInputCycle(cycle, screenshot, overlay);
+}
+
+bool RuntimeSession::isInputCycleActive(std::uint64_t cycle) const noexcept {
+    return m_impl && !m_impl->closed && m_impl->frames.isInputCycleActive(cycle);
+}
+
+void RuntimeSession::finishInputCycle(std::uint64_t cycle) noexcept {
+    if (m_impl && !m_impl->closed) {
+        m_impl->frames.finishInputCycle(cycle);
+    }
+}
+
+std::expected<FrameStatus, core::Error> RuntimeSession::presentInputCycle(
+    std::uint64_t cycle,
+    render::FrameScreenshot* screenshot,
+    const render::OverlayDrawList* overlay) {
+    if (!m_impl || m_impl->closed) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "this runtime session has no active window"));
+    }
+    if (!m_impl->frames.isInputCycleActive(cycle)) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Validation,
+            "InputFrameScope is stale; its input cycle has already ended"));
+    }
+    return presentFrame(
         PresentFrameRequest{
             .screenshot = screenshot,
             .overlay = overlay,
@@ -692,7 +731,7 @@ std::expected<InputFrameScope, core::Error> RuntimeSession::beginInputFrame() {
     if (!snapshot) {
         return std::unexpected(std::move(snapshot.error()));
     }
-    return InputFrameScope(*this, std::move(*snapshot));
+    return InputFrameScope(*this, m_impl->frames.activeInputCycle(), std::move(*snapshot));
 }
 void RuntimeSession::finishFrameWithoutPresent() noexcept {
     if (!m_impl->closed) {
@@ -741,6 +780,11 @@ std::optional<platform::CursorMode> RuntimeSession::cursorMode() const noexcept 
 
 std::expected<void, core::Error>
 RuntimeSession::setDirectionalLight(const render::DirectionalLight& light) {
+    return setDirectionalLightOverride(light);
+}
+
+std::expected<void, core::Error>
+RuntimeSession::setDirectionalLightOverride(const std::optional<render::DirectionalLight>& light) {
     if (m_impl->closed || !m_impl->hasBackend() || !m_impl->scenes.hasSession() ||
         !m_impl->config.query.deferredLighting) {
         return std::unexpected(makeError(
@@ -748,15 +792,17 @@ RuntimeSession::setDirectionalLight(const render::DirectionalLight& light) {
             core::ErrorStage::Capability,
             "deferred lighting session is not active"));
     }
-    if (auto valid = render::validateDirectionalLight(light); !valid) {
-        return valid;
-    }
     const bool shadowPipelineEnabled = m_impl->backendShadowsEnabled();
-    if (!shadowPipelineEnabled && light.castShadows) {
-        return std::unexpected(makeError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Capability,
-            "directional shadows require the shadow pipeline to be enabled at startup"));
+    if (light.has_value()) {
+        if (auto valid = render::validateDirectionalLight(*light); !valid) {
+            return valid;
+        }
+        if (!shadowPipelineEnabled && light->castShadows) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Capability,
+                "directional shadows require the shadow pipeline to be enabled at startup"));
+        }
     }
     auto effective = render::resolveDirectionalLight(light, shadowPipelineEnabled);
     if (!effective) {
@@ -778,10 +824,13 @@ RuntimeSession::setDirectionalLight(const render::DirectionalLight& light) {
     detail::PreparedLighting candidate{};
     candidate.expectedGeneration = m_impl->scenes.generation();
     candidate.expectedContentRevision = m_impl->scenes.contentRevision();
-    candidate.source.direction = effective->directionWorld;
-    candidate.source.color = effective->color;
-    candidate.source.intensity = effective->intensity;
-    candidate.source.castShadows = effective->castShadows;
+    if (light.has_value()) {
+        candidate.source = scene::DirectionalLight{
+            effective->directionWorld,
+            effective->color,
+            effective->intensity,
+            effective->castShadows};
+    }
     candidate.effective = *effective;
     candidate.state = *state;
 
@@ -803,8 +852,12 @@ RuntimeSession::setDirectionalLight(const render::DirectionalLight& light) {
                 ? (state->shadowEnabled
                        ? "directional lighting preview updated (shadows=on, no active scene)"
                        : "directional lighting preview updated (shadows=off, no active scene)")
-                : (state->shadowEnabled ? "directional lighting updated (shadows=on)"
-                                        : "directional lighting updated (shadows=off)");
+                : (light.has_value()
+                       ? (state->shadowEnabled ? "directional lighting updated (shadows=on)"
+                                               : "directional lighting updated (shadows=off)")
+                       : (state->shadowEnabled
+                              ? "directional lighting reset to scene default (shadows=on)"
+                              : "directional lighting reset to scene default (shadows=off)"));
         static_cast<void>(m_impl->diagnostics->emit(
             {core::LogLevel::Info, "rhi", "rhi.lighting.directional", message, std::nullopt}));
     }
@@ -817,6 +870,14 @@ std::optional<render::DirectionalLight> RuntimeSession::activeDirectionalLight()
     }
     const auto& eff = *m_impl->scenes.published().light;
     return render::DirectionalLight{eff.directionWorld, eff.color, eff.intensity, eff.castShadows};
+}
+
+std::optional<render::DirectionalLight>
+RuntimeSession::sceneDirectionalLightOverride() const noexcept {
+    if (m_impl->closed) {
+        return std::nullopt;
+    }
+    return m_impl->scenes.sceneDirectionalLightOverride();
 }
 
 bool RuntimeSession::shadowsAvailable() const noexcept {
@@ -1024,10 +1085,8 @@ RuntimeSession::applyObservationSettings(const ObservationSettings& settings) {
     candidate.camera = settings.camera;
     candidate.lighting.expectedGeneration = m_impl->scenes.generation();
     candidate.lighting.expectedContentRevision = m_impl->scenes.contentRevision();
-    candidate.lighting.source.direction = effective->directionWorld;
-    candidate.lighting.source.color = effective->color;
-    candidate.lighting.source.intensity = effective->intensity;
-    candidate.lighting.source.castShadows = effective->castShadows;
+    candidate.lighting.source = scene::DirectionalLight{
+        effective->directionWorld, effective->color, effective->intensity, effective->castShadows};
     candidate.lighting.effective = *effective;
     candidate.lighting.state = *lightingState;
 

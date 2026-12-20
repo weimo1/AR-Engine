@@ -49,9 +49,11 @@ struct StartFailure {
 // Single owner thread, not copyable and not movable, so the address stays stable for rhi.
 class RuntimeSession;
 
-// Move-only RAII scope owning one polled input frame on a RuntimeSession.
-// Calling present() consumes the polled input cycle via EventPollPolicy::AlreadyPolled;
-// exiting early without presenting automatically releases the poll slot on destruction.
+// Move-only RAII scope owning one polled input cycle on a RuntimeSession.
+// Lifetime: borrows RuntimeSession* for at most one frame; callers must destroy or release the
+// scope before destroying RuntimeSession. Each scope carries a monotonic cycle token so stale
+// scopes (e.g. after manual finishFrameWithoutPresent()/presentFrame() or close()) become inactive,
+// reject present(), and never disturb a later input cycle on destruction or move assignment.
 class InputFrameScope {
 public:
     InputFrameScope() = default;
@@ -61,9 +63,7 @@ public:
     InputFrameScope(InputFrameScope&& other) noexcept;
     InputFrameScope& operator=(InputFrameScope&& other) noexcept;
 
-    [[nodiscard]] bool active() const noexcept {
-        return m_session != nullptr;
-    }
+    [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] const FrameInputSnapshot& input() const noexcept {
         return m_input;
     }
@@ -74,9 +74,11 @@ public:
 
 private:
     friend class RuntimeSession;
-    InputFrameScope(RuntimeSession& session, FrameInputSnapshot input) noexcept;
+    InputFrameScope(
+        RuntimeSession& session, std::uint64_t inputCycle, FrameInputSnapshot input) noexcept;
 
     RuntimeSession* m_session = nullptr;
+    std::uint64_t m_inputCycle = 0u;
     FrameInputSnapshot m_input{};
 };
 
@@ -127,8 +129,12 @@ public:
     [[nodiscard]] std::optional<render::StaticCamera> activeCamera() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
     setDirectionalLight(const render::DirectionalLight& light) override;
+    [[nodiscard]] std::expected<void, core::Error>
+    setDirectionalLightOverride(const std::optional<render::DirectionalLight>& light) override;
     [[nodiscard]] std::optional<render::DirectionalLight>
     activeDirectionalLight() const noexcept override;
+    [[nodiscard]] std::optional<render::DirectionalLight>
+    sceneDirectionalLightOverride() const noexcept override;
     [[nodiscard]] bool shadowsAvailable() const noexcept;
     [[nodiscard]] std::expected<void, core::Error> setExposureEV(float exposureEV);
     [[nodiscard]] float activeExposureEV() const noexcept;
@@ -266,9 +272,16 @@ public:
     core::EndResult close();
 
 private:
+    friend class InputFrameScope;
     struct Impl;
 
     explicit RuntimeSession(std::unique_ptr<Impl> impl) noexcept;
+    [[nodiscard]] bool isInputCycleActive(std::uint64_t cycle) const noexcept;
+    void finishInputCycle(std::uint64_t cycle) noexcept;
+    [[nodiscard]] std::expected<FrameStatus, core::Error> presentInputCycle(
+        std::uint64_t cycle,
+        render::FrameScreenshot* screenshot,
+        const render::OverlayDrawList* overlay);
 
     std::unique_ptr<Impl> m_impl;
 };

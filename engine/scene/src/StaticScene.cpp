@@ -1004,6 +1004,12 @@ std::expected<void, FileError> StaticScene::setDirectionalLight(const Directiona
     return {};
 }
 
+void StaticScene::clearDirectionalLight() noexcept {
+    if (m_data) {
+        m_data->directionalLight.reset();
+    }
+}
+
 std::vector<Instance> StaticScene::instances() const {
     std::vector<Instance> result;
     const auto view = std::as_const(m_data->registry)

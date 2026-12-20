@@ -171,46 +171,48 @@ PreviewTransaction makeLightPreview(
 
 DirectionalLightEditCmd::DirectionalLightEditCmd(
     std::uint64_t sceneGeneration,
-    render::DirectionalLight before,
-    render::DirectionalLight after,
+    std::optional<render::DirectionalLight> beforeOverride,
+    std::optional<render::DirectionalLight> afterOverride,
     std::string label)
-    : m_sceneGeneration(sceneGeneration), m_before(before), m_after(after),
-      m_label(std::move(label)) {}
+    : m_sceneGeneration(sceneGeneration), m_before(beforeOverride), m_beforeCaptured(true),
+      m_after(afterOverride), m_label(std::move(label)) {}
 
 DirectionalLightEditCmd::DirectionalLightEditCmd(
-    std::uint64_t sceneGeneration, render::DirectionalLight after, std::string label)
-    : m_sceneGeneration(sceneGeneration), m_after(after), m_label(std::move(label)) {}
+    std::uint64_t sceneGeneration,
+    std::optional<render::DirectionalLight> afterOverride,
+    std::string label)
+    : m_sceneGeneration(sceneGeneration), m_after(afterOverride), m_label(std::move(label)) {}
 
 std::expected<void, core::Error>
 DirectionalLightEditCmd::executeLighting(LightingCommandView view) {
-    if (!m_before.has_value()) {
-        const auto current = view.queries.activeDirectionalLight();
-        if (!current.has_value()) {
-            return std::unexpected(
-                core::Error{
-                    core::ErrorCategory::InvalidState,
-                    core::ErrorStage::Capability,
-                    "no active directional light to edit"});
-        }
-        m_before = *current;
+    std::optional<render::DirectionalLight> capturedBefore = m_before;
+    if (!m_beforeCaptured) {
+        capturedBefore = view.queries.sceneDirectionalLightOverride();
     }
-    return view.lighting.setDirectionalLight(m_after);
+    if (auto applied = view.lighting.setDirectionalLightOverride(m_after); !applied) {
+        return applied;
+    }
+    if (!m_beforeCaptured) {
+        m_before = capturedBefore;
+        m_beforeCaptured = true;
+    }
+    return {};
 }
 
 std::expected<void, core::Error> DirectionalLightEditCmd::undoLighting(LightingCommandView view) {
-    if (!m_before.has_value()) {
+    if (!m_beforeCaptured) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "directional light command has no prior state to restore"});
     }
-    return view.lighting.setDirectionalLight(*m_before);
+    return view.lighting.setDirectionalLightOverride(m_before);
 }
 
 PreviewTransaction makeDirectionalLightPreview(
     std::uint64_t sceneGeneration,
-    const render::DirectionalLight& initial,
+    std::optional<render::DirectionalLight> initialOverride,
     const render::DirectionalLight& latest,
     std::string key,
     std::string label) {
@@ -218,13 +220,17 @@ PreviewTransaction makeDirectionalLightPreview(
     tx.key = std::move(key);
     tx.sceneGeneration = sceneGeneration;
     tx.applyLatest = [latest](CommandEnv& env) {
-        return env.lightingView().lighting.setDirectionalLight(latest);
+        return env.lightingView().lighting.setDirectionalLightOverride(latest);
     };
-    tx.revertToInitial = [initial](CommandEnv& env) {
-        return env.lightingView().lighting.setDirectionalLight(initial);
+    tx.revertToInitial = [initialOverride](CommandEnv& env) {
+        return env.lightingView().lighting.setDirectionalLightOverride(initialOverride);
     };
-    tx.buildCommitCommand = [sceneGeneration, initial, latest, label = std::move(label)] {
-        return std::make_unique<DirectionalLightEditCmd>(sceneGeneration, initial, latest, label);
+    tx.buildCommitCommand = [sceneGeneration, initialOverride, latest, label = std::move(label)] {
+        return std::make_unique<DirectionalLightEditCmd>(
+            sceneGeneration,
+            initialOverride,
+            std::optional<render::DirectionalLight>(latest),
+            label);
     };
     return tx;
 }

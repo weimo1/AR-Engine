@@ -96,6 +96,17 @@ void CommandService::enqueue(std::unique_ptr<IEditorCommand> command) {
     }
 }
 
+void CommandService::recordCommittedCommand(std::unique_ptr<IEditorCommand> command) {
+    if (command == nullptr) {
+        return;
+    }
+    if (m_sceneGeneration != 0u && command->sceneGeneration() != m_sceneGeneration) {
+        return;
+    }
+    pushCommitted(std::move(command));
+    ++m_editRevision;
+}
+
 void CommandService::updatePreview(PreviewTransaction transaction) {
     if (!m_previews.empty() && m_previews.back().key == transaction.key &&
         m_previews.back().sceneGeneration == transaction.sceneGeneration) {

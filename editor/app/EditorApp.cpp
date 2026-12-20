@@ -206,6 +206,7 @@ ar::app::EditorFrameInput buildEditorFrameInput(
     editorInput.oitSupport = session.oitSupport();
     editorInput.activeLight =
         session.activeDirectionalLight().value_or(ar::render::defaultDirectionalLight());
+    editorInput.activeSceneLightOverride = session.sceneDirectionalLightOverride();
     editorInput.shadowsSupported = true;
     editorInput.activeViewMode = session.activeDebugView();
     editorInput.activeSkySettings = session.activeSkySettings();

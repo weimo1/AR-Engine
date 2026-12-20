@@ -421,21 +421,26 @@ void RenderSettingsPanel::onDraw(
                 const std::uint64_t sceneGeneration = input.outline->sceneGeneration;
                 if (lightSingleStep) {
                     ctx.commands.requestCommitPreview();
-                    m_dragInitialLight.reset();
+                    m_hasDragInitialLight = false;
+                    m_dragInitialLightOverride.reset();
                     m_activeLightPreviewKey.clear();
                     ctx.commands.enqueue(
                         std::make_unique<DirectionalLightEditCmd>(
-                            sceneGeneration, currentLight, light, std::move(lightPropLabel)));
+                            sceneGeneration,
+                            input.activeSceneLightOverride,
+                            std::optional<render::DirectionalLight>(light),
+                            std::move(lightPropLabel)));
                 } else {
                     const std::string key = std::string("dir_light_") + lightPropKey;
-                    if (!ctx.commands.hasActivePreview() || !m_dragInitialLight.has_value() ||
+                    if (!ctx.commands.hasActivePreview() || !m_hasDragInitialLight ||
                         m_activeLightPreviewKey != key) {
                         m_activeLightPreviewKey = key;
-                        m_dragInitialLight = currentLight;
+                        m_hasDragInitialLight = true;
+                        m_dragInitialLightOverride = input.activeSceneLightOverride;
                     }
                     ctx.commands.updatePreview(makeDirectionalLightPreview(
                         sceneGeneration,
-                        *m_dragInitialLight,
+                        m_dragInitialLightOverride,
                         light,
                         key,
                         std::move(lightPropLabel)));
@@ -446,10 +451,12 @@ void RenderSettingsPanel::onDraw(
         }
         if (lightDeactivated && ctx.commands.hasActivePreview()) {
             ctx.commands.requestCommitPreview();
-            m_dragInitialLight.reset();
+            m_hasDragInitialLight = false;
+            m_dragInitialLightOverride.reset();
             m_activeLightPreviewKey.clear();
-        } else if (!ctx.commands.hasActivePreview() && m_dragInitialLight.has_value()) {
-            m_dragInitialLight.reset();
+        } else if (!ctx.commands.hasActivePreview() && m_hasDragInitialLight) {
+            m_hasDragInitialLight = false;
+            m_dragInitialLightOverride.reset();
             m_activeLightPreviewKey.clear();
         }
 

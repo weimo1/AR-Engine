@@ -36,6 +36,12 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::updateNode
 
 std::expected<void, StaticSceneError> StaticSceneSession::setNodeTransform(
     std::uint64_t id, const scene::Transform& localTransform, const PrepareRender& prepareRender) {
+    struct UndoState {
+        std::uint64_t id = 0u;
+        scene::Transform prev{};
+        bool applied = false;
+    } undo{id, {}, false};
+
     auto tx = State::EditTransaction::begin(*m_state);
     if (!tx) {
         return std::unexpected(std::move(tx.error()));
@@ -46,12 +52,16 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeTransform(
         return std::unexpected(
             StaticSceneError{StaticSceneStage::Validate, active.source, "unknown object ID"});
     }
+    undo.prev = previous->localTransform;
+    tx->onRollback([&active, &undo]() {
+        if (undo.applied) {
+            static_cast<void>(active.scene.setLocalTransform(undo.id, undo.prev));
+        }
+    });
     if (auto updated = active.scene.setLocalTransform(id, localTransform); !updated) {
         return std::unexpected(detail::sceneError(std::move(updated.error())));
     }
-    tx->onRollback([&active, id, prev = previous->localTransform]() noexcept {
-        static_cast<void>(active.scene.setLocalTransform(id, prev));
-    });
+    undo.applied = true;
     auto published = tx->publish(prepareRender);
     if (!published) {
         return std::unexpected(std::move(published.error()));
@@ -65,6 +75,13 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
     scene::ReparentMode mode,
     const PrepareRender& prepareRender,
     std::optional<scene::Transform> localTransform) {
+    struct UndoState {
+        std::uint64_t id = 0u;
+        std::uint64_t prevParent = scene::kNoParent;
+        scene::Transform prevLocal{};
+        bool applied = false;
+    } undo{id, scene::kNoParent, {}, false};
+
     auto tx = State::EditTransaction::begin(*m_state);
     if (!tx) {
         return std::unexpected(std::move(tx.error()));
@@ -75,16 +92,19 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
         return std::unexpected(
             StaticSceneError{StaticSceneStage::Validate, active.source, "unknown object ID"});
     }
+    undo.prevParent = previous->parentId;
+    undo.prevLocal = previous->localTransform;
+    tx->onRollback([&active, &undo]() {
+        if (undo.applied) {
+            static_cast<void>(
+                active.scene.setParent(undo.id, undo.prevParent, scene::ReparentMode::KeepLocal));
+            static_cast<void>(active.scene.setLocalTransform(undo.id, undo.prevLocal));
+        }
+    });
     if (auto updated = active.scene.setParent(id, newParentId, mode); !updated) {
         return std::unexpected(detail::sceneError(std::move(updated.error())));
     }
-    tx->onRollback([&active,
-                    id,
-                    prevParent = previous->parentId,
-                    prevLocal = previous->localTransform]() noexcept {
-        static_cast<void>(active.scene.setParent(id, prevParent, scene::ReparentMode::KeepLocal));
-        static_cast<void>(active.scene.setLocalTransform(id, prevLocal));
-    });
+    undo.applied = true;
     if (localTransform) {
         if (auto updated = active.scene.setLocalTransform(id, *localTransform); !updated) {
             return std::unexpected(detail::sceneError(std::move(updated.error())));
@@ -99,6 +119,13 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
 
 std::expected<void, StaticSceneError> StaticSceneSession::setNodeVisibility(
     std::uint64_t id, bool visible, bool castShadows, const PrepareRender& prepareRender) {
+    struct UndoState {
+        std::uint64_t id = 0u;
+        bool prevVis = true;
+        bool prevShadow = false;
+        bool applied = false;
+    } undo{id, true, false, false};
+
     auto tx = State::EditTransaction::begin(*m_state);
     if (!tx) {
         return std::unexpected(std::move(tx.error()));
@@ -112,15 +139,18 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeVisibility(
                 active.source,
                 "object does not exist or has no MeshRenderer"});
     }
+    undo.prevVis = previous->mesh->visible;
+    undo.prevShadow = previous->mesh->castShadows;
+    tx->onRollback([&active, &undo]() {
+        if (undo.applied) {
+            static_cast<void>(
+                active.scene.setMeshVisibility(undo.id, undo.prevVis, undo.prevShadow));
+        }
+    });
     if (auto updated = active.scene.setMeshVisibility(id, visible, castShadows); !updated) {
         return std::unexpected(detail::sceneError(std::move(updated.error())));
     }
-    tx->onRollback([&active,
-                    id,
-                    prevVis = previous->mesh->visible,
-                    prevShadow = previous->mesh->castShadows]() noexcept {
-        static_cast<void>(active.scene.setMeshVisibility(id, prevVis, prevShadow));
-    });
+    undo.applied = true;
     auto published = tx->publish(prepareRender, {.rebuildOutline = true});
     if (!published) {
         return std::unexpected(std::move(published.error()));
@@ -138,11 +168,46 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::State::pub
     std::uint64_t parentId,
     const PrepareRender& prepareRender,
     SceneSubtreeSnapshot* undoSnapshot) {
+    struct PublishMeshUndo {
+        std::uint64_t newId = 0u;
+        std::uint32_t sharedMatId = 0u;
+        std::uint32_t prevNextMatId = 0u;
+        bool createdSharedMat = false;
+        bool insertedVersion = false;
+        std::u8string keyU8;
+    } undo{};
+
     auto tx = State::EditTransaction::begin(*session.m_state);
     if (!tx) {
         return std::unexpected(std::move(tx.error()));
     }
     auto& sceneData = tx->active();
+    undo.keyU8 = assetRef.generic_u8string();
+    undo.prevNextMatId = sceneData.nextMaterialId;
+    const std::string assetKeyUtf8(undo.keyU8.begin(), undo.keyU8.end());
+
+    // Register rollback before any authoritative scene or binding mutation.
+    tx->onRollback([&sceneData, &undo]() {
+        if (undo.insertedVersion) {
+            sceneData.versions.erase(undo.keyU8);
+        }
+        if (undo.newId != 0u) {
+            sceneData.isOverrideByNodeId.erase(undo.newId);
+            sceneData.sharedMaterialIdByNodeId.erase(undo.newId);
+            sceneData.materialIdByNodeId.erase(undo.newId);
+            sceneData.meshByNodeId.erase(undo.newId);
+        }
+        if (undo.createdSharedMat) {
+            sceneData.assetDefaultParamsBySharedId.erase(undo.sharedMatId);
+            sceneData.assetKeyBySharedMaterialId.erase(undo.sharedMatId);
+            sceneData.materialParamsById.erase(undo.sharedMatId);
+            sceneData.nextMaterialId = undo.prevNextMatId;
+        }
+        if (undo.newId != 0u) {
+            static_cast<void>(sceneData.scene.removeNode(undo.newId));
+        }
+    });
+
     scene::SceneNode node{};
     node.id = 0u;
     node.parentId = parentId;
@@ -158,12 +223,9 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::State::pub
         return std::unexpected(detail::sceneError(std::move(addedId.error())));
     }
     const std::uint64_t newId = *addedId;
+    undo.newId = newId;
 
-    const auto keyU8 = assetRef.generic_u8string();
-    const std::string assetKeyUtf8(keyU8.begin(), keyU8.end());
     std::uint32_t sharedMatId = 0u;
-    bool createdSharedMat = false;
-    const std::uint32_t prevNextMatId = sceneData.nextMaterialId;
     for (const auto& [matId, existingKey] : sceneData.assetKeyBySharedMaterialId) {
         if (existingKey == assetKeyUtf8) {
             sharedMatId = matId;
@@ -172,7 +234,8 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::State::pub
     }
     if (sharedMatId == 0u) {
         sharedMatId = sceneData.nextMaterialId++;
-        createdSharedMat = true;
+        undo.sharedMatId = sharedMatId;
+        undo.createdSharedMat = true;
         const MaterialParameters assetDefaults =
             detail::materialParametersFromAsset(loaded.mesh->material);
         MaterialParameters resolvedShared = assetDefaults;
@@ -188,31 +251,10 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::State::pub
     sceneData.materialIdByNodeId.emplace(newId, sharedMatId);
     sceneData.sharedMaterialIdByNodeId.emplace(newId, sharedMatId);
     sceneData.isOverrideByNodeId.emplace(newId, false);
-    const auto [versionIt, insertedVersion] = sceneData.versions.try_emplace(keyU8, loaded.version);
+    const auto [versionIt, insertedVersion] =
+        sceneData.versions.try_emplace(undo.keyU8, loaded.version);
     (void)versionIt;
-
-    tx->onRollback([&sceneData,
-                    insertedVersion,
-                    keyU8,
-                    newId,
-                    createdSharedMat,
-                    sharedMatId,
-                    prevNextMatId]() noexcept {
-        if (insertedVersion) {
-            sceneData.versions.erase(keyU8);
-        }
-        sceneData.isOverrideByNodeId.erase(newId);
-        sceneData.sharedMaterialIdByNodeId.erase(newId);
-        sceneData.materialIdByNodeId.erase(newId);
-        sceneData.meshByNodeId.erase(newId);
-        if (createdSharedMat) {
-            sceneData.assetDefaultParamsBySharedId.erase(sharedMatId);
-            sceneData.assetKeyBySharedMaterialId.erase(sharedMatId);
-            sceneData.materialParamsById.erase(sharedMatId);
-            sceneData.nextMaterialId = prevNextMatId;
-        }
-        static_cast<void>(sceneData.scene.removeNode(newId));
-    });
+    undo.insertedVersion = insertedVersion;
 
     std::optional<SceneSubtreeSnapshot> preparedUndo;
     auto published = tx->publish(
@@ -347,6 +389,13 @@ StaticSceneSession::renameNode(std::uint64_t id, std::string name) {
 
 std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::duplicateNode(
     std::uint64_t id, const PrepareRender& prepareRender, SceneSubtreeSnapshot* undoSnapshot) {
+    struct DuplicateUndo {
+        std::uint64_t newId = 0u;
+        std::uint32_t newMatId = 0u;
+        std::uint32_t prevNextMatId = 0u;
+        bool createdOverrideMat = false;
+    } undo{};
+
     auto tx = State::EditTransaction::begin(*m_state);
     if (!tx) {
         return std::unexpected(std::move(tx.error()));
@@ -359,6 +408,41 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::duplicateN
                 StaticSceneStage::Validate,
                 active.source,
                 "cannot duplicate unknown object ID " + std::to_string(id)});
+    }
+
+    // Validate all read-only source mesh/material bindings BEFORE mutating scene state.
+    decltype(active.meshByNodeId)::mapped_type srcMesh;
+    std::uint32_t srcMatId = 0u;
+    std::uint32_t srcSharedMatId = 0u;
+    bool srcIsOverride = false;
+    MaterialParameters srcOverrideParams{};
+    if (src->mesh) {
+        const auto meshIt = active.meshByNodeId.find(id);
+        const auto matIt = active.materialIdByNodeId.find(id);
+        const auto sharedIt = active.sharedMaterialIdByNodeId.find(id);
+        if (meshIt == active.meshByNodeId.end() || matIt == active.materialIdByNodeId.end() ||
+            sharedIt == active.sharedMaterialIdByNodeId.end()) {
+            return std::unexpected(
+                StaticSceneError{
+                    StaticSceneStage::Asset,
+                    active.source,
+                    "source node has incomplete mesh/material bindings"});
+        }
+        srcMesh = meshIt->second;
+        srcMatId = matIt->second;
+        srcSharedMatId = sharedIt->second;
+        srcIsOverride = active.isOverrideByNodeId.contains(id) && active.isOverrideByNodeId.at(id);
+        if (srcIsOverride) {
+            const auto paramsIt = active.materialParamsById.find(srcMatId);
+            if (paramsIt == active.materialParamsById.end()) {
+                return std::unexpected(
+                    StaticSceneError{
+                        StaticSceneStage::Asset,
+                        active.source,
+                        "source node has missing override material parameters"});
+            }
+            srcOverrideParams = paramsIt->second;
+        }
     }
 
     scene::SceneNode copy = *src;
@@ -376,55 +460,43 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::duplicateN
         copy.name = "Node " + std::to_string(id) + " Copy";
     }
 
+    undo.prevNextMatId = active.nextMaterialId;
+    tx->onRollback([&active, &undo]() {
+        if (undo.newId != 0u) {
+            active.isOverrideByNodeId.erase(undo.newId);
+            active.sharedMaterialIdByNodeId.erase(undo.newId);
+            active.materialIdByNodeId.erase(undo.newId);
+            active.meshByNodeId.erase(undo.newId);
+        }
+        if (undo.createdOverrideMat) {
+            active.materialParamsById.erase(undo.newMatId);
+            active.nextMaterialId = undo.prevNextMatId;
+        }
+        if (undo.newId != 0u) {
+            static_cast<void>(active.scene.removeNode(undo.newId));
+        }
+    });
+
     auto addedId = active.scene.addNode(std::move(copy));
     if (!addedId) {
         return std::unexpected(detail::sceneError(std::move(addedId.error())));
     }
     const std::uint64_t newId = *addedId;
+    undo.newId = newId;
 
-    bool createdOverrideMat = false;
-    std::uint32_t newMatId = 0u;
-    const std::uint32_t prevNextMatId = active.nextMaterialId;
     if (src->mesh) {
-        const auto meshIt = active.meshByNodeId.find(id);
-        const auto matIt = active.materialIdByNodeId.find(id);
-        const auto sharedIt = active.sharedMaterialIdByNodeId.find(id);
-        if (meshIt == active.meshByNodeId.end() || matIt == active.materialIdByNodeId.end() ||
-            sharedIt == active.sharedMaterialIdByNodeId.end()) {
-            static_cast<void>(active.scene.removeNode(newId));
-            return std::unexpected(
-                StaticSceneError{
-                    StaticSceneStage::Asset,
-                    active.source,
-                    "source node has incomplete mesh/material bindings"});
-        }
-        const bool srcIsOverride =
-            active.isOverrideByNodeId.contains(id) && active.isOverrideByNodeId.at(id);
+        std::uint32_t newMatId = srcMatId;
         if (srcIsOverride) {
             newMatId = active.nextMaterialId++;
-            createdOverrideMat = true;
-            active.materialParamsById.emplace(
-                newMatId, active.materialParamsById.at(matIt->second));
-        } else {
-            newMatId = matIt->second;
+            undo.newMatId = newMatId;
+            undo.createdOverrideMat = true;
+            active.materialParamsById.emplace(newMatId, srcOverrideParams);
         }
-        active.meshByNodeId.emplace(newId, meshIt->second);
+        active.meshByNodeId.emplace(newId, std::move(srcMesh));
         active.materialIdByNodeId.emplace(newId, newMatId);
-        active.sharedMaterialIdByNodeId.emplace(newId, sharedIt->second);
+        active.sharedMaterialIdByNodeId.emplace(newId, srcSharedMatId);
         active.isOverrideByNodeId.emplace(newId, srcIsOverride);
     }
-
-    tx->onRollback([&active, newId, createdOverrideMat, newMatId, prevNextMatId]() noexcept {
-        active.isOverrideByNodeId.erase(newId);
-        active.sharedMaterialIdByNodeId.erase(newId);
-        active.materialIdByNodeId.erase(newId);
-        active.meshByNodeId.erase(newId);
-        if (createdOverrideMat) {
-            active.materialParamsById.erase(newMatId);
-            active.nextMaterialId = prevNextMatId;
-        }
-        static_cast<void>(active.scene.removeNode(newId));
-    });
 
     std::optional<SceneSubtreeSnapshot> preparedUndo;
     auto published = tx->publish(
@@ -581,6 +653,15 @@ StaticSceneSession::captureSubtreeSnapshot(std::uint64_t rootId) const {
 
 std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSubtreeSnapshot(
     const SceneSubtreeSnapshot& snapshot, const PrepareRender& prepareRender) {
+    // Declared before EditTransaction so tx always unwinds while undo vectors remain alive.
+    struct RestoreUndo {
+        std::vector<std::uint64_t> addedIds;
+        std::vector<std::uint32_t> createdSharedMatIds;
+        std::vector<std::uint32_t> createdOverrideMatIds;
+        std::vector<std::u8string> addedVersionKeys;
+        std::uint32_t prevNextMatId = 0u;
+    } undo{};
+
     auto tx = State::EditTransaction::begin(*m_state);
     if (!tx) {
         return std::unexpected(std::move(tx.error()));
@@ -595,7 +676,8 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
     }
     auto& active = tx->active();
 
-    // Pre-load all referenced meshes before mutating scene state.
+    // Performance watch item (tracked for T134): subtree restore currently pre-loads referenced
+    // meshes synchronously via loadSingleMesh before mutating scene state.
     std::vector<std::optional<detail::SceneAssetLoader::LoadedMesh>> loadedMeshes(
         snapshot.nodes.size());
     for (std::size_t i = 0u; i < snapshot.nodes.size(); ++i) {
@@ -608,22 +690,19 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
         }
     }
 
-    auto addedIds = std::make_shared<std::vector<std::uint64_t>>();
-    auto createdSharedMatIds = std::make_shared<std::vector<std::uint32_t>>();
-    auto createdOverrideMatIds = std::make_shared<std::vector<std::uint32_t>>();
-    auto addedVersionKeys = std::make_shared<std::vector<std::u8string>>();
-    const std::uint32_t prevNextMatId = active.nextMaterialId;
+    // Pre-reserve undo tracking vectors BEFORE mutating scene state so recording progress cannot
+    // fail with bad_alloc mid-loop.
+    undo.addedIds.reserve(snapshot.nodes.size());
+    undo.createdSharedMatIds.reserve(snapshot.nodes.size());
+    undo.createdOverrideMatIds.reserve(snapshot.nodes.size());
+    undo.addedVersionKeys.reserve(snapshot.nodes.size());
+    undo.prevNextMatId = active.nextMaterialId;
 
-    tx->onRollback([&active,
-                    addedIds,
-                    createdSharedMatIds,
-                    createdOverrideMatIds,
-                    addedVersionKeys,
-                    prevNextMatId]() noexcept {
-        for (const auto& key : *addedVersionKeys) {
+    tx->onRollback([&active, &undo]() {
+        for (const auto& key : undo.addedVersionKeys) {
             active.versions.erase(key);
         }
-        for (auto it = addedIds->rbegin(); it != addedIds->rend(); ++it) {
+        for (auto it = undo.addedIds.rbegin(); it != undo.addedIds.rend(); ++it) {
             const std::uint64_t nid = *it;
             active.isOverrideByNodeId.erase(nid);
             active.sharedMaterialIdByNodeId.erase(nid);
@@ -631,15 +710,15 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
             active.meshByNodeId.erase(nid);
             static_cast<void>(active.scene.removeNode(nid));
         }
-        for (const auto mid : *createdOverrideMatIds) {
+        for (const auto mid : undo.createdOverrideMatIds) {
             active.materialParamsById.erase(mid);
         }
-        for (const auto smid : *createdSharedMatIds) {
+        for (const auto smid : undo.createdSharedMatIds) {
             active.assetDefaultParamsBySharedId.erase(smid);
             active.assetKeyBySharedMaterialId.erase(smid);
             active.materialParamsById.erase(smid);
         }
-        active.nextMaterialId = prevNextMatId;
+        active.nextMaterialId = undo.prevNextMatId;
     });
 
     for (std::size_t i = 0u; i < snapshot.nodes.size(); ++i) {
@@ -649,7 +728,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
             return std::unexpected(detail::sceneError(std::move(added.error())));
         }
         const std::uint64_t nid = *added;
-        addedIds->push_back(nid);
+        undo.addedIds.push_back(nid);
 
         if (node.mesh && loadedMeshes[i]) {
             const auto keyU8 = node.mesh->asset.generic_u8string();
@@ -663,7 +742,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
             }
             if (sharedMatId == 0u) {
                 sharedMatId = active.nextMaterialId++;
-                createdSharedMatIds->push_back(sharedMatId);
+                undo.createdSharedMatIds.push_back(sharedMatId);
                 const MaterialParameters assetDefaults =
                     detail::materialParametersFromAsset(loadedMeshes[i]->mesh->material);
                 MaterialParameters resolvedShared = assetDefaults;
@@ -679,7 +758,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
             bool isOverride = false;
             if (node.mesh->materialOverride && !node.mesh->materialOverride->empty()) {
                 assignedMatId = active.nextMaterialId++;
-                createdOverrideMatIds->push_back(assignedMatId);
+                undo.createdOverrideMatIds.push_back(assignedMatId);
                 const MaterialParameters baseParams = active.materialParamsById.at(sharedMatId);
                 active.materialParamsById.emplace(
                     assignedMatId,
@@ -692,7 +771,7 @@ std::expected<SceneNodeDetails, StaticSceneError> StaticSceneSession::restoreSub
             active.sharedMaterialIdByNodeId.emplace(nid, sharedMatId);
             active.isOverrideByNodeId.emplace(nid, isOverride);
             if (active.versions.try_emplace(keyU8, loadedMeshes[i]->version).second) {
-                addedVersionKeys->push_back(keyU8);
+                undo.addedVersionKeys.push_back(keyU8);
             }
         }
     }

@@ -18,6 +18,8 @@ public:
     [[nodiscard]] virtual std::uint64_t activeSceneGeneration() const noexcept = 0;
     [[nodiscard]] virtual std::optional<render::DirectionalLight>
     activeDirectionalLight() const noexcept = 0;
+    [[nodiscard]] virtual std::optional<render::DirectionalLight>
+    sceneDirectionalLightOverride() const noexcept = 0;
     [[nodiscard]] virtual std::optional<SceneNodeDetails>
     findSceneNode(std::uint64_t objectId) const = 0;
     [[nodiscard]] virtual std::optional<MaterialSnapshot>
@@ -79,6 +81,8 @@ public:
     virtual ~ISceneLightingEdits() = default;
     [[nodiscard]] virtual std::expected<void, core::Error>
     setDirectionalLight(const render::DirectionalLight& light) = 0;
+    [[nodiscard]] virtual std::expected<void, core::Error>
+    setDirectionalLightOverride(const std::optional<render::DirectionalLight>& light) = 0;
 };
 
 class ISceneEdits : public ISceneQueries,

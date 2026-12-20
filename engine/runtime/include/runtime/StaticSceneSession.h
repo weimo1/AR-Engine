@@ -139,7 +139,7 @@ public:
     setDirectionalLight(const scene::DirectionalLight& light);
     [[nodiscard]] std::expected<DirectionalLightWriteOutcome, StaticSceneError>
     applyDirectionalLight(
-        const scene::DirectionalLight& light,
+        const std::optional<scene::DirectionalLight>& light,
         std::optional<std::uint64_t> expectedGeneration = std::nullopt,
         std::optional<std::uint64_t> expectedContentRevision = std::nullopt);
 

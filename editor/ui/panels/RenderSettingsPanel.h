@@ -28,7 +28,8 @@ public:
 private:
     std::array<char, 256> m_hdrPathBuf{};
     bool m_hdrPathInitialized = false;
-    std::optional<render::DirectionalLight> m_dragInitialLight;
+    bool m_hasDragInitialLight = false;
+    std::optional<render::DirectionalLight> m_dragInitialLightOverride;
     std::string m_activeLightPreviewKey;
 };
 

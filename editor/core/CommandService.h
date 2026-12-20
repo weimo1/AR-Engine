@@ -259,6 +259,9 @@ public:
 
     // Deferred queue API (called during UI panel onDraw; executed in frame-end flush).
     void enqueue(std::unique_ptr<IEditorCommand> command);
+    // Records an already-applied persistent scene mutation (e.g. atomic observation preset load)
+    // directly into undo/redo history so subsequent undo/redo and dirty tracking remain consistent.
+    void recordCommittedCommand(std::unique_ptr<IEditorCommand> command);
     void requestUndo() noexcept {
         m_pendingUndoCount += 1u;
         ++m_editRevision;

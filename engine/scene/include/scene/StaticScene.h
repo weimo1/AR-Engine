@@ -184,6 +184,7 @@ public:
     [[nodiscard]] Camera camera() const;
     [[nodiscard]] std::optional<DirectionalLight> directionalLight() const;
     [[nodiscard]] std::expected<void, FileError> setDirectionalLight(const DirectionalLight& light);
+    void clearDirectionalLight() noexcept;
     [[nodiscard]] std::vector<Instance> instances() const;
 
     [[nodiscard]] std::vector<SceneNode> nodes() const;

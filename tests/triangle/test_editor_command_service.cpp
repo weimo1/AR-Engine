@@ -8,6 +8,7 @@
 #include "editor/core/commands/MaterialCommands.h"
 #include "editor/core/commands/SceneNodeCommands.h"
 #include "editor/core/commands/TransformCommands.h"
+#include "render/lighting/DirectionalShadow.h"
 
 #include <limits>
 #include <memory>
@@ -62,7 +63,8 @@ public:
     bool failNextRename = false;
     bool failNextDirectionalLight = false;
     std::uint64_t nextSpawnId = 1000u;
-    ar::render::DirectionalLight directionalLight{};
+    ar::render::DirectionalLight directionalLight = ar::render::defaultDirectionalLight();
+    std::optional<ar::render::DirectionalLight> directionalLightOverride;
     std::unordered_map<std::uint64_t, ar::runtime::SceneNodeDetails> nodes;
     std::unordered_map<std::uint64_t, ar::runtime::MaterialSnapshot> materials;
 
@@ -74,8 +76,18 @@ public:
         return directionalLight;
     }
 
+    std::optional<ar::render::DirectionalLight>
+    sceneDirectionalLightOverride() const noexcept override {
+        return directionalLightOverride;
+    }
+
     std::expected<void, ar::core::Error>
     setDirectionalLight(const ar::render::DirectionalLight& light) override {
+        return setDirectionalLightOverride(light);
+    }
+
+    std::expected<void, ar::core::Error>
+    setDirectionalLightOverride(const std::optional<ar::render::DirectionalLight>& light) override {
         if (failNextDirectionalLight) {
             failNextDirectionalLight = false;
             return std::unexpected(
@@ -85,10 +97,15 @@ public:
                     "injected directional light failure",
                     std::nullopt});
         }
-        const float lenSq = light.direction[0] * light.direction[0] +
-                            light.direction[1] * light.direction[1] +
-                            light.direction[2] * light.direction[2];
-        if (!(lenSq > 0.0F) || !(light.intensity >= 0.0F)) {
+        if (!light.has_value()) {
+            directionalLightOverride.reset();
+            directionalLight = ar::render::defaultDirectionalLight();
+            return {};
+        }
+        const float lenSq = light->direction[0] * light->direction[0] +
+                            light->direction[1] * light->direction[1] +
+                            light->direction[2] * light->direction[2];
+        if (!(lenSq > 0.0F) || !(light->intensity >= 0.0F)) {
             return std::unexpected(
                 ar::core::Error{
                     ar::core::ErrorCategory::InvalidArguments,
@@ -96,7 +113,8 @@ public:
                     "directional light direction must be non-zero",
                     std::nullopt});
         }
-        directionalLight = light;
+        directionalLightOverride = *light;
+        directionalLight = *light;
         return {};
     }
 
@@ -1438,6 +1456,7 @@ TEST_CASE(
     initial.intensity = 2.0F;
     initial.castShadows = true;
     backend.directionalLight = initial;
+    backend.directionalLightOverride = initial;
 
     ar::app::CommandService commands{};
     ar::app::EditorSelection selection{};
@@ -1553,5 +1572,120 @@ TEST_CASE(
         commands.requestUndo();
         REQUIRE_FALSE(commands.flush(env).anyFailed);
         CHECK(backend.directionalLight.castShadows);
+        REQUIRE(backend.directionalLightOverride.has_value());
+        CHECK(backend.directionalLightOverride->castShadows);
+    }
+
+    SECTION("Unset scene directional light restores to nullopt on undo and preview cancel") {
+        backend.directionalLightOverride.reset();
+        backend.directionalLight = ar::render::defaultDirectionalLight();
+
+        ar::render::DirectionalLight edited = ar::render::defaultDirectionalLight();
+        edited.intensity = 5.5F;
+
+        // Preview cancel on an unset scene restores nullopt override and default effective light.
+        commands.updatePreview(
+            ar::app::makeDirectionalLightPreview(
+                1u, std::nullopt, edited, "dir_light_intensity", "Directional Light Intensity"));
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        REQUIRE(backend.directionalLightOverride.has_value());
+        CHECK(backend.directionalLightOverride->intensity == Catch::Approx(5.5F));
+
+        commands.requestCancelPreview();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK_FALSE(backend.directionalLightOverride.has_value());
+        CHECK(
+            backend.directionalLight.intensity ==
+            Catch::Approx(ar::render::defaultDirectionalLight().intensity));
+        CHECK_FALSE(commands.isDirty());
+
+        // Deferred-capture edit on an unset scene restores nullopt on Undo, and re-applies on
+        // Redo.
+        commands.enqueue(
+            std::make_unique<ar::app::DirectionalLightEditCmd>(
+                1u, edited, "Edit Directional Light"));
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        REQUIRE(backend.directionalLightOverride.has_value());
+        CHECK(backend.directionalLightOverride->intensity == Catch::Approx(5.5F));
+
+        commands.requestUndo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK_FALSE(backend.directionalLightOverride.has_value());
+        CHECK(
+            backend.directionalLight.intensity ==
+            Catch::Approx(ar::render::defaultDirectionalLight().intensity));
+        CHECK_FALSE(commands.isDirty());
+
+        commands.requestRedo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        REQUIRE(backend.directionalLightOverride.has_value());
+        CHECK(backend.directionalLightOverride->intensity == Catch::Approx(5.5F));
+    }
+
+    SECTION("Explicit default directional light stays explicit after undo") {
+        const ar::render::DirectionalLight explicitDefault = ar::render::defaultDirectionalLight();
+        backend.directionalLight = explicitDefault;
+        backend.directionalLightOverride = explicitDefault;
+
+        ar::render::DirectionalLight edited = explicitDefault;
+        edited.intensity = 7.0F;
+        commands.enqueue(
+            std::make_unique<ar::app::DirectionalLightEditCmd>(
+                1u, edited, "Edit Directional Light"));
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        REQUIRE(backend.directionalLightOverride.has_value());
+        CHECK(backend.directionalLightOverride->intensity == Catch::Approx(7.0F));
+
+        commands.requestUndo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        REQUIRE(backend.directionalLightOverride.has_value());
+        CHECK(
+            backend.directionalLightOverride->intensity ==
+            Catch::Approx(explicitDefault.intensity));
+    }
+
+    SECTION("recordCommittedCommand integrates external preset edits into undo/redo chain") {
+        ar::render::DirectionalLight l1 = initial;
+        l1.intensity = 1.0F;
+        backend.directionalLight = l1;
+        backend.directionalLightOverride = l1;
+
+        ar::render::DirectionalLight l3 = l1;
+        l3.intensity = 3.0F;
+        commands.enqueue(
+            std::make_unique<ar::app::DirectionalLightEditCmd>(1u, l3, "Manual Light"));
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(3.0F));
+
+        // Simulate atomic preset application (3 -> 8) recorded as committed command.
+        ar::render::DirectionalLight l8 = l1;
+        l8.intensity = 8.0F;
+        REQUIRE(backend.setDirectionalLightOverride(l8).has_value());
+        commands.recordCommittedCommand(
+            std::make_unique<ar::app::DirectionalLightEditCmd>(1u, l3, l8, "Load Preset"));
+        CHECK(commands.undoCount() == 2u);
+        CHECK(commands.isDirty());
+
+        // Foreign generation command is ignored.
+        commands.recordCommittedCommand(
+            std::make_unique<ar::app::DirectionalLightEditCmd>(99u, l8, l1, "Stale"));
+        CHECK(commands.undoCount() == 2u);
+
+        commands.requestUndo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(3.0F));
+
+        commands.requestUndo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(1.0F));
+        CHECK_FALSE(commands.isDirty());
+
+        commands.requestRedo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(3.0F));
+
+        commands.requestRedo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.directionalLight.intensity == Catch::Approx(8.0F));
     }
 }

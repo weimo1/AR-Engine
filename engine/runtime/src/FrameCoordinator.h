@@ -35,8 +35,19 @@ public:
         const std::function<void()>& beforeFrame,
         const PresentFrameRequest& request);
     std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
+    [[nodiscard]] std::uint64_t activeInputCycle() const noexcept {
+        return m_activeInputCycle;
+    }
+    [[nodiscard]] bool isInputCycleActive(std::uint64_t cycle) const noexcept {
+        return cycle != 0u && m_activeInputCycle == cycle;
+    }
     void finishFrameWithoutPresent() noexcept {
-        m_frameInputPolled = false;
+        m_activeInputCycle = 0u;
+    }
+    void finishInputCycle(std::uint64_t cycle) noexcept {
+        if (cycle != 0u && m_activeInputCycle == cycle) {
+            m_activeInputCycle = 0u;
+        }
     }
     void cancelCloseRequest() noexcept {
         if (m_window) {
@@ -74,6 +85,7 @@ private:
     std::unique_ptr<platform::Window> m_window;
     FrameSettings m_settings;
     std::optional<core::Error> m_error;
-    bool m_frameInputPolled = false;
+    std::uint64_t m_activeInputCycle = 0u;
+    std::uint64_t m_nextInputCycle = 1u;
 };
 } // namespace ar::runtime::detail

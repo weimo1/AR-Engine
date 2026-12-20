@@ -52,6 +52,7 @@ FrameCoordinator::openWindow(const RuntimeConfig& config, QueryConfig& query) {
 }
 
 void FrameCoordinator::closeWindow(const std::vector<core::ResidualResource>& retained) noexcept {
+    m_activeInputCycle = 0u;
     if (std::ranges::any_of(retained, [](const auto& resource) {
             return resource.kind == core::ResourceKind::Presentation;
         })) {
@@ -84,7 +85,7 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
     if (m_error) {
         return std::unexpected(*m_error);
     }
-    if (request.pollPolicy == EventPollPolicy::PollAtEntry && m_frameInputPolled) {
+    if (request.pollPolicy == EventPollPolicy::PollAtEntry && m_activeInputCycle != 0u) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Validation,
@@ -94,7 +95,7 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
     if (request.pollPolicy == EventPollPolicy::PollAtEntry) {
         window.pollEvents();
     }
-    m_frameInputPolled = false;
+    m_activeInputCycle = 0u;
     if (window.shouldClose()) {
         return FrameStatus::Closed;
     }
@@ -166,7 +167,7 @@ std::expected<FrameInputSnapshot, core::Error> FrameCoordinator::pollFrameInput(
             core::ErrorStage::Capability,
             "this runtime session has no active window"));
     }
-    if (m_frameInputPolled) {
+    if (m_activeInputCycle != 0u) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Validation,
@@ -175,7 +176,9 @@ std::expected<FrameInputSnapshot, core::Error> FrameCoordinator::pollFrameInput(
     }
     auto& window = *m_window;
     window.pollEvents();
-    m_frameInputPolled = true;
+    const std::uint64_t cycle = (m_nextInputCycle == 0u) ? 1u : m_nextInputCycle;
+    m_nextInputCycle = cycle + 1u;
+    m_activeInputCycle = cycle;
     FrameInputSnapshot snapshot{};
     snapshot.windowSize = window.windowSize();
     snapshot.framebufferSize = window.framebufferSize();
@@ -221,14 +224,16 @@ std::expected<platform::InputState, core::Error> FrameCoordinator::sampleWindowI
             core::ErrorStage::Capability,
             "this runtime session has no active window"));
     }
-    if (m_frameInputPolled) {
+    if (m_activeInputCycle != 0u) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Validation,
             "window input was already polled this frame; use sampleCameraInput() or call "
             "finishFrameWithoutPresent()"));
     }
-    m_frameInputPolled = true;
+    const std::uint64_t cycle = (m_nextInputCycle == 0u) ? 1u : m_nextInputCycle;
+    m_nextInputCycle = cycle + 1u;
+    m_activeInputCycle = cycle;
     return m_window->sampleInput(platform::EventPollPolicy::PollAtEntry);
 }
 

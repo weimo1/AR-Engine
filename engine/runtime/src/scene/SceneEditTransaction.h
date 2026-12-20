@@ -48,7 +48,11 @@ public:
 
     // Registers a rollback action executed in reverse registration order if this transaction exits
     // without calling publish(), commitMetadataOnly(), or commitAlreadyPublished().
-    void onRollback(std::move_only_function<void() noexcept> rollbackFn);
+    // Callers should register rollback before mutating authoritative state and keep rollback paths
+    // free of unnecessary allocations; ~EditTransaction catches any unexpected exception so a
+    // failed rollback never triggers std::terminate.
+    void onRollback(std::move_only_function<void()> rollbackFn);
+    void reserveRollbacks(std::size_t count);
 
     // Extracts scene changes (with optional changedMaterial fan-out), calls prepareRender via
     // confirmPublication, updates active->input and revisions, and disarms rollback on success.
@@ -69,12 +73,12 @@ public:
     void commitAlreadyPublished(bool rebuildOutline);
 
 private:
-    explicit EditTransaction(State& state) noexcept : m_state(&state) {}
+    explicit EditTransaction(State& state);
 
     void advanceRevisions(bool rebuildOutline);
 
     State* m_state = nullptr;
-    std::vector<std::move_only_function<void() noexcept>> m_rollbacks;
+    std::vector<std::move_only_function<void()>> m_rollbacks;
     bool m_committed = false;
 };
 

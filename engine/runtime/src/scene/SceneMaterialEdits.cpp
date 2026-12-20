@@ -236,6 +236,22 @@ std::optional<MaterialSnapshot> StaticSceneSession::findNodeMaterial(std::uint64
 
 std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNodeMaterial(
     const MaterialEditRequest& request, const PrepareRender& prepareRender) {
+    struct MaterialUndoState {
+        std::uint64_t objectId = 0u;
+        std::uint32_t currentMatId = 0u;
+        std::uint32_t targetMatId = 0u;
+        std::uint32_t prevNextId = 0u;
+        MaterialParameters prevParams{};
+        bool prevIsOverride = false;
+        bool mutatedMaps = false;
+        bool createdNewId = false;
+        bool mutatedNodeOverride = false;
+        bool mutatedSharedOverride = false;
+        std::optional<scene::MaterialParameterOverrides> prevNodeOverride;
+        std::optional<std::string> sharedAssetKey;
+        std::optional<scene::MaterialParameterOverrides> prevSharedOverride;
+    } undo{};
+
     auto tx = State::EditTransaction::begin(
         *m_state, request.sceneGeneration, "stale sceneGeneration in material edit request");
     if (!tx) {
@@ -283,17 +299,62 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
     const std::optional<scene::MaterialParameterOverrides> prevSharedOverride =
         sharedAssetKey ? active.scene.findSharedMaterialOverride(*sharedAssetKey) : std::nullopt;
 
+    if (request.scope == MaterialEditScope::RestoreShared && !prevIsOverride &&
+        currentMatId == sharedMatId) {
+        return *findNodeMaterial(request.objectId);
+    }
+
+    undo.objectId = request.objectId;
+    undo.currentMatId = currentMatId;
+    undo.targetMatId = currentMatId;
+    undo.prevNextId = prevNextId;
+    undo.prevParams = prevParams;
+    undo.prevIsOverride = prevIsOverride;
+    undo.prevNodeOverride = prevNodeOverride;
+    undo.sharedAssetKey = sharedAssetKey;
+    undo.prevSharedOverride = prevSharedOverride;
+
+    // Register rollback BEFORE mutating any map or authoritative scene field so an allocation
+    // failure mid-edit cannot leave state split. Restoring existing map keys uses in-place lookup
+    // (no allocations), and erasing an orphaned override material is deferred until after publish()
+    // succeeds so rollback never has to re-allocate a map node.
+    tx->onRollback([&active, &undo]() {
+        if (undo.mutatedMaps) {
+            if (undo.createdNewId) {
+                active.materialParamsById.erase(undo.targetMatId);
+                active.nextMaterialId = undo.prevNextId;
+            } else if (const auto it = active.materialParamsById.find(undo.currentMatId);
+                       it != active.materialParamsById.end()) {
+                it->second = undo.prevParams;
+            }
+            if (const auto idIt = active.materialIdByNodeId.find(undo.objectId);
+                idIt != active.materialIdByNodeId.end()) {
+                idIt->second = undo.currentMatId;
+            }
+            if (const auto ovIt = active.isOverrideByNodeId.find(undo.objectId);
+                ovIt != active.isOverrideByNodeId.end()) {
+                ovIt->second = undo.prevIsOverride;
+            }
+        }
+        if (undo.mutatedNodeOverride) {
+            static_cast<void>(
+                active.scene.setNodeMaterialOverride(undo.objectId, undo.prevNodeOverride));
+        }
+        if (undo.mutatedSharedOverride && undo.sharedAssetKey) {
+            static_cast<void>(active.scene.setSharedMaterialOverride(
+                *undo.sharedAssetKey, undo.prevSharedOverride));
+        }
+    });
+
     std::uint32_t targetMatId = currentMatId;
-    bool createdNewId = false;
-    bool erasedOldOverrideId = false;
+    std::optional<std::uint32_t> orphanOverrideToEraseAfterCommit;
 
     if (request.scope == MaterialEditScope::RestoreShared) {
-        if (!prevIsOverride && currentMatId == sharedMatId) {
-            return *findNodeMaterial(request.objectId);
-        }
         targetMatId = sharedMatId;
-        active.materialIdByNodeId[request.objectId] = sharedMatId;
-        active.isOverrideByNodeId[request.objectId] = false;
+        undo.targetMatId = targetMatId;
+        undo.mutatedMaps = true;
+        active.materialIdByNodeId.at(request.objectId) = sharedMatId;
+        active.isOverrideByNodeId.at(request.objectId) = false;
         std::uint32_t remainingRefs = 0u;
         for (const auto& [nodeId, assignedId] : active.materialIdByNodeId) {
             (void)nodeId;
@@ -302,9 +363,9 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
             }
         }
         if (currentMatId != sharedMatId && remainingRefs == 0u) {
-            active.materialParamsById.erase(currentMatId);
-            erasedOldOverrideId = true;
+            orphanOverrideToEraseAfterCommit = currentMatId;
         }
+        undo.mutatedNodeOverride = true;
         static_cast<void>(active.scene.setNodeMaterialOverride(request.objectId, std::nullopt));
     } else if (request.scope == MaterialEditScope::InstanceOverride) {
         std::uint32_t sharers = 0u;
@@ -315,19 +376,25 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
             }
         }
         if (prevIsOverride && sharers == 1u) {
-            active.materialParamsById[currentMatId] = request.parameters;
+            undo.mutatedMaps = true;
+            active.materialParamsById.at(currentMatId) = request.parameters;
         } else {
             targetMatId = active.nextMaterialId++;
-            createdNewId = true;
+            undo.targetMatId = targetMatId;
+            undo.createdNewId = true;
+            undo.mutatedMaps = true;
             active.materialParamsById.emplace(targetMatId, request.parameters);
-            active.materialIdByNodeId[request.objectId] = targetMatId;
-            active.isOverrideByNodeId[request.objectId] = true;
+            active.materialIdByNodeId.at(request.objectId) = targetMatId;
+            active.isOverrideByNodeId.at(request.objectId) = true;
         }
+        undo.mutatedNodeOverride = true;
         static_cast<void>(active.scene.setNodeMaterialOverride(
             request.objectId, detail::toFullSceneMaterialOverrides(request.parameters)));
     } else {
-        active.materialParamsById[currentMatId] = request.parameters;
+        undo.mutatedMaps = true;
+        active.materialParamsById.at(currentMatId) = request.parameters;
         if (prevIsOverride) {
+            undo.mutatedNodeOverride = true;
             static_cast<void>(active.scene.setNodeMaterialOverride(
                 request.objectId, detail::toFullSceneMaterialOverrides(request.parameters)));
         } else if (sharedAssetKey) {
@@ -337,42 +404,10 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
                     ? detail::diffSceneMaterialOverrides(defIt->second, request.parameters)
                     : std::optional<scene::MaterialParameterOverrides>(
                           detail::toFullSceneMaterialOverrides(request.parameters));
+            undo.mutatedSharedOverride = true;
             static_cast<void>(active.scene.setSharedMaterialOverride(*sharedAssetKey, diff));
         }
     }
-
-    tx->onRollback([&active,
-                    objectId = request.objectId,
-                    createdNewId,
-                    erasedOldOverrideId,
-                    targetMatId,
-                    currentMatId,
-                    prevParams,
-                    prevIsOverride,
-                    prevNextId,
-                    prevNodeOverride,
-                    sharedAssetKey,
-                    prevSharedOverride]() noexcept {
-        if (createdNewId) {
-            active.materialParamsById.erase(targetMatId);
-            active.materialIdByNodeId[objectId] = currentMatId;
-            active.isOverrideByNodeId[objectId] = prevIsOverride;
-            active.nextMaterialId = prevNextId;
-        } else if (erasedOldOverrideId) {
-            active.materialParamsById.emplace(currentMatId, prevParams);
-            active.materialIdByNodeId[objectId] = currentMatId;
-            active.isOverrideByNodeId[objectId] = prevIsOverride;
-        } else {
-            active.materialParamsById[currentMatId] = prevParams;
-            active.materialIdByNodeId[objectId] = currentMatId;
-            active.isOverrideByNodeId[objectId] = prevIsOverride;
-        }
-        static_cast<void>(active.scene.setNodeMaterialOverride(objectId, prevNodeOverride));
-        if (sharedAssetKey) {
-            static_cast<void>(
-                active.scene.setSharedMaterialOverride(*sharedAssetKey, prevSharedOverride));
-        }
-    });
 
     auto published = tx->publish(
         prepareRender,
@@ -381,6 +416,9 @@ std::expected<MaterialSnapshot, StaticSceneError> StaticSceneSession::updateNode
          .bumpRevisionWhenUnchanged = true});
     if (!published) {
         return std::unexpected(std::move(published.error()));
+    }
+    if (orphanOverrideToEraseAfterCommit.has_value()) {
+        active.materialParamsById.erase(*orphanOverrideToEraseAfterCommit);
     }
     return *findNodeMaterial(request.objectId);
 }

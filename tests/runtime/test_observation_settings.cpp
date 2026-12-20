@@ -239,10 +239,8 @@ TEST_CASE(
         PreparedLighting cand{};
         cand.expectedGeneration = expectedGen;
         cand.expectedContentRevision = expectedRev;
-        cand.source.direction = eff->directionWorld;
-        cand.source.color = eff->color;
-        cand.source.intensity = eff->intensity;
-        cand.source.castShadows = eff->castShadows;
+        cand.source = ar::scene::DirectionalLight{
+            eff->directionWorld, eff->color, eff->intensity, eff->castShadows};
         cand.effective = *eff;
         cand.state.directionWorld = eff->directionWorld;
         cand.state.color = eff->color;

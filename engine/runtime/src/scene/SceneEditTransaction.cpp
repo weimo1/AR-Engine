@@ -294,6 +294,10 @@ StaticSceneSession::State::EditTransaction::begin(
     return EditTransaction(state);
 }
 
+StaticSceneSession::State::EditTransaction::EditTransaction(State& state) : m_state(&state) {
+    m_rollbacks.reserve(4u);
+}
+
 StaticSceneSession::State::EditTransaction::EditTransaction(EditTransaction&& other) noexcept
     : m_state(std::exchange(other.m_state, nullptr)), m_rollbacks(std::move(other.m_rollbacks)),
       m_committed(std::exchange(other.m_committed, true)) {}
@@ -304,14 +308,23 @@ StaticSceneSession::State::EditTransaction::~EditTransaction() noexcept {
     }
     for (auto it = m_rollbacks.rbegin(); it != m_rollbacks.rend(); ++it) {
         if (*it) {
-            (*it)();
+            try {
+                (*it)();
+            } catch (...) {
+                // Swallow unexpected allocation/runtime errors during unwinding so destructor
+                // rollback never triggers std::terminate.
+            }
         }
     }
 }
 
 void StaticSceneSession::State::EditTransaction::onRollback(
-    std::move_only_function<void() noexcept> rollbackFn) {
+    std::move_only_function<void()> rollbackFn) {
     m_rollbacks.push_back(std::move(rollbackFn));
+}
+
+void StaticSceneSession::State::EditTransaction::reserveRollbacks(std::size_t count) {
+    m_rollbacks.reserve(count);
 }
 
 std::expected<bool, StaticSceneError> StaticSceneSession::State::EditTransaction::publish(

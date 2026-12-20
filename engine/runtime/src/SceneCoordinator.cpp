@@ -390,6 +390,18 @@ SceneCoordinator::publishObservation(const PreparedObservation& candidate, Light
     m_published.camera = candidate.camera;
     return *changed;
 }
+std::optional<render::DirectionalLight>
+SceneCoordinator::sceneDirectionalLightOverride() const noexcept {
+    if (!hasActiveScene()) {
+        return std::nullopt;
+    }
+    const auto light = m_session->scene()->directionalLight();
+    if (!light.has_value()) {
+        return std::nullopt;
+    }
+    return render::DirectionalLight{
+        light->direction, light->color, light->intensity, light->castShadows};
+}
 std::shared_ptr<const render::StaticRenderInput> SceneCoordinator::input() const {
     return m_session ? m_session->input() : nullptr;
 }

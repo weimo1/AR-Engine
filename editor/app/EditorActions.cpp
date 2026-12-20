@@ -353,12 +353,31 @@ void applyViewportAndPresetActions(
         if (!loaded) {
             shell.setStatus(false, loaded.error().message);
         } else {
+            if (shell.commands().hasActivePreview()) {
+                auto selection = shell.selection();
+                CommandEnv env{session.sceneEdits(), selection, {}};
+                const auto committed = shell.commands().commitPreviewsOnly(env);
+                shell.setSelection(selection);
+                if (committed.anyFailed) {
+                    shell.setStatus(false, committed.statusMessage);
+                    return;
+                }
+            }
+            const std::uint64_t sceneGeneration = session.sceneEdits().activeSceneGeneration();
+            const std::optional<render::DirectionalLight> beforeOverride =
+                session.sceneDirectionalLightOverride();
             const std::uint64_t revBefore = session.sceneContentRevision();
             if (auto applied = session.applyObservationSettings(*loaded); !applied) {
                 shell.setStatus(false, applied.error().message);
             } else {
                 if (session.hasActiveStaticScene() && session.sceneContentRevision() != revBefore) {
-                    shell.markSceneDirty();
+                    shell.commands().onSceneGenerationChanged(sceneGeneration);
+                    shell.commands().recordCommittedCommand(
+                        std::make_unique<DirectionalLightEditCmd>(
+                            sceneGeneration,
+                            beforeOverride,
+                            session.sceneDirectionalLightOverride(),
+                            "Load Preset: " + pathToUtf8(loadTarget.filename())));
                 }
                 if (auto camReset = camera.reset(loaded->camera); !camReset) {
                     shell.setStatus(false, camReset.error().message);
