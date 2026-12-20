@@ -1,4 +1,6 @@
 #version 450
+// OitPasses.cpp / OitComposite -> LightingHDR (RGBA16F, Load + premultiplied alpha blend)
+// Textures: accumSlot (RGBA16F weighted color sum), revealageSlot (R16F transmittance product)
 #include "common/bindless_access.glsl"
 #include "shared/params/TransparencyParams.h"
 

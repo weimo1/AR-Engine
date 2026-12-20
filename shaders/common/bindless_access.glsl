@@ -48,4 +48,8 @@ vec4 arFetch2D(uint texSlot, ivec2 pixel, int lod) {
     return texelFetch(gBindlessTex2D[nonuniformEXT(texSlot)], pixel, lod);
 }
 
+ivec2 arTexSize2D(uint texSlot, int lod) {
+    return textureSize(gBindlessTex2D[nonuniformEXT(texSlot)], lod);
+}
+
 #endif // AR_SHADERS_COMMON_BINDLESS_ACCESS_GLSL

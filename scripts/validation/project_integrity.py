@@ -60,6 +60,12 @@ def check_public_header_probes(repo_root: Path) -> list[str]:
     return list(checker.verify_probe_coverage(repo_root))
 
 
+def _expand_shader_manifest(data: dict) -> list[dict]:
+    compiler_script = REPO_ROOT / "scripts" / "compile_shader.py"
+    compiler = _load_module("ar_compile_shader", compiler_script)
+    return list(compiler.expand_manifest_entries(data, require_build_fields=False))
+
+
 def check_shader_manifest(repo_root: Path) -> list[str]:
     errors: list[str] = []
     shader_root = repo_root / "shaders"
@@ -71,9 +77,10 @@ def check_shader_manifest(repo_root: Path) -> list[str]:
     except json.JSONDecodeError as exc:
         return [f"invalid shaders.json: {exc}"]
 
-    entries = data.get("shaders", [])
-    if not isinstance(entries, list) or not entries:
-        return ["shaders.json must declare a non-empty 'shaders' array"]
+    try:
+        entries = _expand_shader_manifest(data)
+    except ValueError as exc:
+        return [f"invalid shaders.json: {exc}"]
 
     seen_ids: set[str] = set()
     registered_sources: set[str] = set()
@@ -95,9 +102,16 @@ def check_shader_manifest(repo_root: Path) -> list[str]:
 
     for file_path in sorted(shader_root.rglob("*")):
         rel = file_path.relative_to(shader_root)
-        if rel.parts[0] == "tests" or file_path.suffix not in SHADER_STAGE_SUFFIXES:
+        if not file_path.is_file():
             continue
-        if file_path.is_file() and rel.as_posix() not in registered_sources:
+        top = rel.parts[0]
+        if top == "tests":
+            continue
+        is_stage_file = file_path.suffix in SHADER_STAGE_SUFFIXES
+        is_product_multi_variant = file_path.suffix == ".glsl" and top not in ("common", "shared")
+        if not (is_stage_file or is_product_multi_variant):
+            continue
+        if rel.as_posix() not in registered_sources:
             errors.append(f"unregistered product shader source: shaders/{rel.as_posix()}")
     return errors
 

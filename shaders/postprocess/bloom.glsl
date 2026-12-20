@@ -1,6 +1,10 @@
 #version 450
-// One source, three fragment programs. See shaders.json for the compile-time selector.
-// HDR scene -> prefilter -> smaller mips -> additive upsample -> display composition.
+// BloomPass.cpp / BloomDown.<mip> & BloomUp.<mip> -> PostProcess.BloomChain (RGBA16F)
+// Variants (shaders.json variant_groups "bloom"):
+//   - BLOOM_PREFILTER  : 13-tap Karis soft-threshold extract from full-res HDR -> mip 0 (overwrite)
+//   - BLOOM_DOWNSAMPLE : 13-tap box/tent filter from mip - 1 -> mip (overwrite)
+//   - BLOOM_UPSAMPLE   : 3x3 tent filter from coarse mip -> finer mip (Load + additive ONE/ONE)
+// Textures: sourceSlot (HDR or previous mip), samplerSlot (LinearClamp)
 #include "common/bindless_access.glsl"
 #include "shared/params/PostProcessParams.h"
 

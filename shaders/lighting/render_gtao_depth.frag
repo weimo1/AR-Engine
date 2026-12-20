@@ -1,15 +1,21 @@
 #version 450
-#include "common/depth.glsl"
+// GtaoDepthPass.cpp / GtaoDepth.<mip> -> Gtao.ViewDepth (R32Float positive view distance, 0 = sky)
+// Textures:
+//   - sourceSlot : Level 0 = main Reverse-Z D32 depth; Level > 0 = previous R32F view-depth mip
+// Buffer:
+//   - frameSlot  : Level 0 only -> FrameGpu (view, invViewProj)
 #include "common/effect_prelude.glsl"
 #include "shared/FrameGpu.h"
-#include "shared/params/LightingParams.h"
+#include "shared/params/GtaoParams.h"
+
+layout(push_constant) uniform RenderGtaoDepthPush {
+    RenderGtaoDepthPushParams params;
+} pc;
 
 layout(set = 0, binding = 2, std430) readonly buffer Frames {
     FrameGpu value;
 } frameBuffers[];
-layout(push_constant) uniform RenderGtaoDepthPush {
-    RenderGtaoDepthPushParams params;
-} pc;
+
 layout(location = 0) out float outDepth;
 
 // Positive view distance, with zero reserved for empty sky at every level.
@@ -27,7 +33,7 @@ void main() {
     }
 
     // Each input view spans only the previous level. Partition odd edges without dropping texels.
-    ivec2 src = textureSize(gBindlessTex2D[nonuniformEXT(slot)], 0);
+    ivec2 src = arTexSize2D(slot, 0);
     ivec2 begin = dst * src / extent;
     ivec2 end = (dst + 1) * src / extent;
     float taps[9];

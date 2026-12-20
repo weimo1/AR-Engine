@@ -48,6 +48,38 @@ class ProjectIntegrityTests(unittest.TestCase):
             (root / "editor/CMakeLists.txt").write_text("set(srcs OtherFoo.cpp) # Foo.cpp\n")
             self.assertTrue(pi.check_cmake_sources(root))
 
+    def test_variant_groups_and_unregistered_glsl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "shaders" / "postprocess").mkdir(parents=True)
+            (root / "shaders" / "common").mkdir(parents=True)
+            (root / "shaders" / "postprocess" / "bloom.glsl").write_text("#version 450\n", encoding="utf-8")
+            (root / "shaders" / "postprocess" / "orphan.glsl").write_text("#version 450\n", encoding="utf-8")
+            (root / "shaders" / "common" / "helper.glsl").write_text("// common include\n", encoding="utf-8")
+            (root / "shaders" / "shaders.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "variant_groups": [
+                            {
+                                "name": "bloom",
+                                "source": "postprocess/bloom.glsl",
+                                "stage": "fragment",
+                                "target_env": "vulkan1.3",
+                                "product": True,
+                                "variants": [
+                                    {"id": "bloom_a.frag", "defines": {"A": 1}},
+                                    {"id": "bloom_b.frag", "defines": {"B": 1}},
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            errors = pi.check_shader_manifest(root)
+            self.assertEqual(errors, ["unregistered product shader source: shaders/postprocess/orphan.glsl"])
+
     def test_architecture_checks_existing_files_and_unknown_modules(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

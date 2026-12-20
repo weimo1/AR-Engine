@@ -218,42 +218,133 @@ def validate_extra_flags(raw_flags: object) -> list[str]:
     return flags
 
 
-def load_manifest(manifest_path: Path, shader_root: Path, global_defines: dict[str, str]) -> list[dict]:
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if data.get("schema_version") != 1 or not isinstance(data.get("shaders"), list) or not data["shaders"]:
-        raise ValueError(f"invalid shader manifest schema: {manifest_path}")
+def merge_raw_defines(group_defines: object, variant_defines: object, context: str) -> dict:
+    if not isinstance(group_defines, dict):
+        raise ValueError(f"{context}: group defines must be a JSON object")
+    if not isinstance(variant_defines, dict):
+        raise ValueError(f"{context}: variant defines must be a JSON object")
+    merged = dict(group_defines)
+    for key, val in variant_defines.items():
+        if key in merged:
+            raise ValueError(f"{context}: conflicting macro '{key}' in group and variant defines")
+        merged[key] = val
+    return merged
+
+
+def expand_manifest_entries(data: object, *, require_build_fields: bool = True) -> list[dict]:
+    """Expand standalone 'shaders' and declarative 'variant_groups' into normalized entries."""
+    if not isinstance(data, dict):
+        raise ValueError("invalid shader manifest schema (expected JSON object)")
+    if require_build_fields and data.get("schema_version") != 1:
+        raise ValueError("invalid shader manifest schema (expected schema_version == 1)")
+
+    raw_shaders = data.get("shaders", [])
+    raw_groups = data.get("variant_groups", [])
+    if not isinstance(raw_shaders, list):
+        raise ValueError("shader manifest 'shaders' must be a JSON array")
+    if not isinstance(raw_groups, list):
+        raise ValueError("shader manifest 'variant_groups' must be a JSON array")
+
+    expanded: list[dict] = []
     seen_ids: set[str] = set()
-    specs: list[dict] = []
-    for raw in data["shaders"]:
-        if not isinstance(raw, dict):
-            raise ValueError("shader manifest entry must be an object")
+
+    def add_entry(raw: dict, context: str) -> None:
         shader_id = raw.get("id")
         if not isinstance(shader_id, str) or not SAFE_ID_RE.fullmatch(shader_id) or ".." in shader_id:
-            raise ValueError(f"invalid shader id: {shader_id!r}")
+            raise ValueError(f"{context}: invalid shader id: {shader_id!r}")
         if shader_id in seen_ids:
             raise ValueError(f"duplicate shader id: {shader_id}")
         seen_ids.add(shader_id)
 
         source_rel = validate_rel_posix(raw.get("source"))
+        stage = raw.get("stage")
+        entry = raw.get("entry", "main")
+        target_env = raw.get("target_env")
+        product = raw.get("product")
+        if require_build_fields:
+            if stage not in VALID_STAGES:
+                raise ValueError(f"invalid stage for {shader_id}: {stage!r}")
+            if entry != "main":
+                raise ValueError(f"unsupported entry point for {shader_id}: {entry!r}")
+            if target_env not in VALID_TARGET_ENVS:
+                raise ValueError(f"invalid target_env for {shader_id}: {target_env!r}")
+            if not isinstance(product, bool):
+                raise ValueError(f"shader {shader_id} requires boolean 'product'")
+
+        expanded.append(
+            {
+                "id": shader_id,
+                "source": source_rel,
+                "stage": stage,
+                "entry": entry,
+                "target_env": target_env,
+                "defines": raw.get("defines", {}),
+                "extra_flags": raw.get("extra_flags", []),
+                "product": product,
+            }
+        )
+
+    for idx, raw in enumerate(raw_shaders):
+        if not isinstance(raw, dict):
+            raise ValueError(f"shaders[{idx}] must be a JSON object")
+        add_entry(raw, f"shaders[{idx}]")
+
+    for g_idx, group in enumerate(raw_groups):
+        if not isinstance(group, dict):
+            raise ValueError(f"variant_groups[{g_idx}] must be a JSON object")
+        g_name = group.get("name") or f"variant_groups[{g_idx}]"
+        variants = group.get("variants")
+        if not isinstance(variants, list) or not variants:
+            raise ValueError(f"variant group '{g_name}' must declare a non-empty 'variants' array")
+        group_source = group.get("source")
+        group_stage = group.get("stage")
+        group_entry = group.get("entry", "main")
+        group_target_env = group.get("target_env")
+        group_product = group.get("product")
+        group_defines = group.get("defines", {})
+        group_flags = validate_extra_flags(group.get("extra_flags", []))
+
+        for v_idx, variant in enumerate(variants):
+            if not isinstance(variant, dict):
+                raise ValueError(f"variant group '{g_name}' variants[{v_idx}] must be a JSON object")
+            v_ctx = f"variant group '{g_name}' variants[{v_idx}]"
+            merged_defines = merge_raw_defines(group_defines, variant.get("defines", {}), v_ctx)
+            variant_flags = validate_extra_flags(variant.get("extra_flags", []))
+            merged_flags = list(dict.fromkeys([*group_flags, *variant_flags]))
+            merged_entry = {
+                "id": variant.get("id"),
+                "source": variant.get("source", group_source),
+                "stage": variant.get("stage", group_stage),
+                "entry": variant.get("entry", group_entry),
+                "target_env": variant.get("target_env", group_target_env),
+                "defines": merged_defines,
+                "extra_flags": merged_flags,
+                "product": variant.get("product", group_product),
+            }
+            add_entry(merged_entry, v_ctx)
+
+    if not expanded:
+        raise ValueError("shader manifest defines zero shaders")
+    return expanded
+
+
+def load_manifest(manifest_path: Path, shader_root: Path, global_defines: dict[str, str]) -> list[dict]:
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries = expand_manifest_entries(data)
+    specs: list[dict] = []
+    for raw in entries:
+        shader_id = raw["id"]
+        source_rel = raw["source"]
         source_path = within(shader_root, shader_root / source_rel)
         if not source_path.is_file():
             raise ValueError(f"missing shader source for {shader_id}: {source_path}")
 
-        stage = raw.get("stage")
-        if stage not in VALID_STAGES:
-            raise ValueError(f"invalid stage for {shader_id}: {stage!r}")
-        entry = raw.get("entry", "main")
-        if entry != "main":
-            raise ValueError(f"unsupported entry point for {shader_id}: {entry!r}")
-        target_env = raw.get("target_env")
-        if target_env not in VALID_TARGET_ENVS:
-            raise ValueError(f"invalid target_env for {shader_id}: {target_env!r}")
-        product = raw.get("product")
-        if not isinstance(product, bool):
-            raise ValueError(f"shader {shader_id} requires boolean 'product'")
-
-        defines = normalize_defines(raw.get("defines", {}), global_defines)
-        extra_flags = validate_extra_flags(raw.get("extra_flags", []))
+        stage = raw["stage"]
+        entry = raw["entry"]
+        target_env = raw["target_env"]
+        product = raw["product"]
+        defines = normalize_defines(raw["defines"], global_defines)
+        extra_flags = validate_extra_flags(raw["extra_flags"])
         includes = collect_transitive_includes(shader_root, source_path)
         source_sha256 = sha256_file(source_path)
 
@@ -637,17 +728,47 @@ def build_shaders(args: argparse.Namespace) -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
-    parser.add_argument("--shader-root", required=True, type=Path)
-    parser.add_argument("--output-dir", required=True, type=Path)
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--glslc", required=True)
-    parser.add_argument("--spirv-val", required=True)
+    parser.add_argument(
+        "--list-entries",
+        action="store_true",
+        help="Print expanded shader manifest entries as JSON and exit (for CMake/tooling).",
+    )
+    parser.add_argument("--shader-root", type=Path, default=None)
+    parser.add_argument("--output-dir", type=Path, default=None)
+    parser.add_argument("--config", default=None)
+    parser.add_argument("--glslc", default=None)
+    parser.add_argument("--spirv-val", default=None)
     parser.add_argument("--reflector", default=None)
     parser.add_argument("--binding-limits", type=Path, default=None)
     parser.add_argument("--deploy-dir", type=Path, default=None)
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
     args = parser.parse_args(argv)
     try:
+        if args.list_entries:
+            data = json.loads(args.manifest.resolve().read_text(encoding="utf-8"))
+            entries = expand_manifest_entries(data)
+            payload = {
+                "entries": [
+                    {
+                        "id": item["id"],
+                        "source": item["source"],
+                        "stage": item["stage"],
+                        "product": item["product"],
+                    }
+                    for item in entries
+                ]
+            }
+            print(json.dumps(payload, ensure_ascii=False))
+            return 0
+        for flag, value in (
+            ("--shader-root", args.shader_root),
+            ("--output-dir", args.output_dir),
+            ("--config", args.config),
+            ("--glslc", args.glslc),
+            ("--spirv-val", args.spirv_val),
+        ):
+            if value is None:
+                parser.error(f"{flag} is required unless --list-entries is passed")
         return build_shaders(args)
     except Exception as exc:  # noqa: BLE001
         print(f"compile_shader: ERROR: {exc}", file=sys.stderr)

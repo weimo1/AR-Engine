@@ -25,7 +25,7 @@ Bindless 表示 Shader 用索引选择资源。项目有两种承载方式，Set
 
 例子使用假设值。GBuffer 某个物体应该读红图却变成蓝图。先固定相机、曝光、物体、材质和后端，排除光照，切到 BaseColor。取同一帧同一 draw 的证据。
 
-1. 查 [render_scene_gbuffer.frag](../../../shaders/geometry/render_scene_gbuffer.frag#L15-L18)。`materialsSlot` 先选材质缓冲，`materialIndex` 再选记录。[material_alpha.glsl](../../../shaders/common/material_alpha.glsl#L15-L16) 中 `textureSlots0.x` 选底色，`samplerSlot` 独立选采样器。先分清这四个数字。还要考虑颜色因子、UV 与 alpha discard。
+1. 查 [gbuffer.glsl](../../../shaders/geometry/gbuffer.glsl#L73-L77)。`materialsSlot` 先选材质缓冲，`materialIndex` 再选记录。[material_alpha.glsl](../../../shaders/common/material_alpha.glsl#L15-L16) 中 `textureSlots0.x` 选底色，`samplerSlot` 独立选采样器。先分清这四个数字。还要考虑颜色因子、UV 与 alpha discard。
 2. 查 [Binding.h](../../../engine/rhi/include/rhi/Binding.h)。设备所有者线程用 `BindingSystem::info(handle)` 查 kind、`shaderIndex` 和句柄，`resolve` 只给当前有效索引。`activeSlotCount` 和 `retiredPendingCount` 用于看压力。旧句柄注销后不能靠今天的 `info` 还原昨天的映射。不要把 handle 数值直接传 Shader。
 3. 假设 `SampledImage=37`、`Sampler=3`。Set 应写 set 0、binding 0 的元素 37，以及 binding 4 的元素 3。见 [SetBindingBackend.cpp](../../../engine/rhi/src/vulkan/binding/SetBindingBackend.cpp#L306)。注意 `BindlessKind` 枚举序号与 binding 号并不完全一致，尤其 `UniformBuffer` 和 `StorageBuffer`。用命名常量。
 4. Heap 在 [DescriptorHeapBackend.cpp](../../../engine/rhi/src/vulkan/binding/DescriptorHeapBackend.cpp#L455) 分别检查 resource heap 内的 `sampledImageBaseOffset + 37 * imageStride`，以及 sampler heap 内的 `3 * samplerStride`。两者是各自堆内的字节偏移。核对实际写入的 view、格式、mip/layer、布局、对应的 Shader 映射、范围及绑定。不可把描述符字节当纹理数据。

@@ -1254,19 +1254,84 @@ std::expected<ShaderReloadSummary, core::Error> RuntimeRenderer::reloadChangedSh
     ShaderReloadSummary summary{};
     const auto sources = m_impl->device->shaders().loadedSources();
     summary.checkedCount = sources.size();
+
+    // Stage 1: pre-validate every changed variant on disk before mutating any live pipeline, so
+    // a broken sibling variant in a multi-variant batch keeps the entire active set intact.
+    struct PendingReload {
+        rhi::LoadedShaderSource source{};
+        std::vector<std::uint32_t> spirvWords{};
+        rhi::ShaderMeta meta{};
+    };
+    std::vector<PendingReload> pending{};
+    pending.reserve(sources.size());
+
     for (const auto& src : sources) {
         const rhi::ShaderMeta* activeMeta = m_impl->device->shaders().findMeta(src.handle);
+        rhi::ShaderMeta candidateMeta{};
         if (!src.metaPath.empty()) {
-            const auto diskMeta = rhi::ShaderLibrary::parseMetaFile(src.metaPath);
-            if (diskMeta && activeMeta != nullptr && activeMeta->contentHash64 != 0u &&
+            auto diskMeta = rhi::ShaderLibrary::parseMetaFile(src.metaPath);
+            if (!diskMeta) {
+                const std::string errText = src.debugId + ": " + diskMeta.error().message;
+                summary.errors.push_back(errText);
+                continue;
+            }
+            if (activeMeta != nullptr && activeMeta->contentHash64 != 0u &&
                 diskMeta->contentHash64 == activeMeta->contentHash64) {
                 continue;
             }
+            if (activeMeta != nullptr && diskMeta->stage != activeMeta->stage) {
+                summary.errors.push_back(src.debugId + ": shader stage changed across hot reload");
+                continue;
+            }
+            candidateMeta = std::move(*diskMeta);
+        } else if (activeMeta != nullptr) {
+            candidateMeta = *activeMeta;
+            candidateMeta.contentHash64 = 0u;
         }
+
+        std::ifstream file(src.spvPath, std::ios::binary | std::ios::ate);
+        if (!file) {
+            summary.errors.push_back(
+                src.debugId + ": unable to open reload SPIR-V file: " + src.spvPath.string());
+            continue;
+        }
+        const std::streamsize byteSize = file.tellg();
+        if (byteSize <= 0 || (byteSize % 4) != 0) {
+            summary.errors.push_back(
+                src.debugId +
+                ": reload SPIR-V file size is zero or not 4-byte aligned: " + src.spvPath.string());
+            continue;
+        }
+        file.seekg(0, std::ios::beg);
+        std::vector<std::uint32_t> words(static_cast<std::size_t>(byteSize) / 4u);
+        if (!file.read(reinterpret_cast<char*>(words.data()), byteSize)) {
+            summary.errors.push_back(
+                src.debugId + ": failed reading reload SPIR-V file: " + src.spvPath.string());
+            continue;
+        }
+        pending.push_back(PendingReload{src, std::move(words), std::move(candidateMeta)});
+    }
+
+    if (!summary.errors.empty()) {
+        if (m_impl->diagnostics) {
+            for (const auto& errText : summary.errors) {
+                core::Event evt{};
+                evt.level = core::LogLevel::Error;
+                evt.module = "runtime";
+                evt.eventId = "runtime.shader.reload.failed";
+                evt.message = errText;
+                static_cast<void>(m_impl->diagnostics->emit(evt));
+            }
+        }
+        return summary;
+    }
+
+    // Stage 2: commit validated variants.
+    for (const auto& item : pending) {
         auto reloaded =
-            m_impl->device->reloadShaderFromFiles(src.handle, src.spvPath, src.metaPath);
+            m_impl->device->reloadShader(item.source.handle, item.spirvWords, item.meta);
         if (!reloaded) {
-            const std::string errText = src.debugId + ": " + reloaded.error().message;
+            const std::string errText = item.source.debugId + ": " + reloaded.error().message;
             summary.errors.push_back(errText);
             if (m_impl->diagnostics) {
                 core::Event evt{};
@@ -1280,13 +1345,13 @@ std::expected<ShaderReloadSummary, core::Error> RuntimeRenderer::reloadChangedSh
         }
         ++summary.reloadedCount;
         summary.rebuiltPipelines += reloaded->rebuiltPipelineCount;
-        summary.reloadedIds.push_back(src.debugId);
+        summary.reloadedIds.push_back(item.source.debugId);
         if (m_impl->diagnostics) {
             core::Event evt{};
             evt.level = core::LogLevel::Info;
             evt.module = "runtime";
             evt.eventId = "runtime.shader.reloaded";
-            evt.message = src.debugId + " (rebuilt " +
+            evt.message = item.source.debugId + " (rebuilt " +
                           std::to_string(reloaded->rebuiltPipelineCount) + " PSOs)";
             static_cast<void>(m_impl->diagnostics->emit(evt));
         }

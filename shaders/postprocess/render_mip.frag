@@ -1,4 +1,6 @@
 #version 450
+// MipChainPass.cpp / MipChain.<mip> -> PostprocessMipChain (RGBA16F box reduction)
+// Textures: sourceSlot (full-res HDR for mip 0, previous mip for mip > 0)
 #include "common/bindless_access.glsl"
 #include "shared/params/OutputParams.h"
 layout(push_constant) uniform Push {
@@ -7,7 +9,7 @@ layout(push_constant) uniform Push {
 pc;
 layout(location = 0) out vec4 color;
 void main() {
-    uvec2 sourceSize = uvec2(textureSize(gBindlessTex2D[nonuniformEXT(pc.params.sourceSlot)], 0));
+    uvec2 sourceSize = uvec2(arTexSize2D(pc.params.sourceSlot, 0));
     uvec2 destinationSize = uvec2(pc.params.destinationWidth, pc.params.destinationHeight);
     uvec2 pixel = uvec2(gl_FragCoord.xy);
     uvec2 begin = (pixel * sourceSize) / destinationSize;

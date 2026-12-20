@@ -1,18 +1,24 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
-// Depth- and normal-aware bilateral edge-preserving filter for GTAO.
-#include "common/depth.glsl"
+// GtaoPass.cpp / GtaoBlur -> PostProcess.GtaoFiltered (R8Unorm edge-preserving bilateral AO)
+// Space: View space plane-distance and normal-angle weights over 5x5 neighborhood.
+// Textures:
+//   - rawAoSlot  : Unfiltered R8 visibility from GtaoMain
+//   - depthSlot  : Main Reverse-Z D32 depth
+//   - normalSlot : View-space normal (RGBA16F)
+// Buffer:
+//   - frameSlot  : FrameGpu (proj, nearFarAndFlags)
 #include "common/effect_prelude.glsl"
 #include "shared/FrameGpu.h"
-#include "shared/params/LightingParams.h"
-
-layout(set = 0, binding = 2, std430) readonly buffer Frames {
-    FrameGpu value;
-} frameBuffers[];
+#include "shared/params/GtaoParams.h"
 
 layout(push_constant) uniform RenderGtaoBlurPush {
     RenderGtaoBlurPushParams params;
 } pc;
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
 
 layout(location = 0) out float aoOut;
 

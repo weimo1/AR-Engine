@@ -1,4 +1,7 @@
 #version 450
+// SkyboxPass.cpp / Skybox -> LightingHDR (RGBA16F, Load + premultiplied blend behind opaque)
+// Textures: depthSlot (Reverse-Z D32, 0.0 = sky), environmentSlot (Cube HDR), samplerSlot (LinearMipClamp)
+// Buffer  : frameSlot -> FrameGpu (invViewProj, cameraPosAndTime)
 #include "common/bindless_access.glsl"
 #include "common/environment_math.glsl"
 #include "shared/FrameGpu.h"
@@ -19,7 +22,7 @@ void main() {
         return;
     }
     FrameGpu frame = frames[nonuniformEXT(pc.params.frameSlot)].value;
-    vec2 size = vec2(textureSize(gBindlessTex2D[nonuniformEXT(pc.params.depthSlot)], 0));
+    vec2 size = vec2(arTexSize2D(pc.params.depthSlot, 0));
     vec2 ndc = 2.0 * gl_FragCoord.xy / size - 1.0;
     vec4 nearPoint = frame.invViewProj * vec4(ndc.x, -ndc.y, 1.0, 1.0);
     vec3 direction = nearPoint.xyz - frame.cameraPosAndTime.xyz * nearPoint.w;

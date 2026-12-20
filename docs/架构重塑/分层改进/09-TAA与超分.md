@@ -68,7 +68,7 @@ Result<FeatureOutput> addReconstruction(
 
 ## 4. 运动矢量的关键细节
 
-[FrameGpu](../../../shaders/shared/FrameGpu.h) 已有固定 320B 布局，[InstanceGpu](../../../shaders/shared/InstanceGpu.h) 有当前 modelMatrix。[顶点入口](../../../shaders/geometry/render_scene_gbuffer.vert#L21) 使用当前 viewProj。建议新增专用 TemporalViewGpu 与历史实例数据，避免无条件扩大全部实例。共享头、偏移静态检查、反射与 GLSL 变体同步。当前帧用于光照重建的 invViewProj 必须匹配实际抖动深度，视锥剔除用未抖动视锥并保留抖动边界余量。阴影相机不跟随主视图抖动。
+[FrameGpu](../../../shaders/shared/FrameGpu.h) 已有固定 320B 布局，[InstanceGpu](../../../shaders/shared/InstanceGpu.h) 有当前 modelMatrix。[顶点入口](../../../shaders/geometry/gbuffer.glsl#L42) 使用当前 viewProj。建议新增专用 TemporalViewGpu 与历史实例数据，避免无条件扩大全部实例。共享头、偏移静态检查、反射与 GLSL 变体同步。当前帧用于光照重建的 invViewProj 必须匹配实际抖动深度，视锥剔除用未抖动视锥并保留抖动边界余量。阴影相机不跟随主视图抖动。
 
 - 静态几何先用抖动深度和对应逆矩阵还原世界位置，再分别投影到两帧无抖动矩阵。上一帧在相机后、w 过小、非有限或越界时拒绝。天空用方向重投影或首版标无效，不能把零深度当近处表面。
 - 移动物体用当前与前次提交的模型变换投影同一局部点。按场景代次、稳定对象身份及必要的子网格身份配对，不能使用压紧后索引或 frameSlot 代替。物体只运动一帧后应恢复零速度。若复用稀疏更新，必须更新上一变换或带前次变更序号，避免持续输出旧速度。

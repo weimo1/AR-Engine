@@ -459,6 +459,215 @@ def run_synthetic_tests(compiler_script: Path, glslc: str, spirv_val: str, temp_
             if res.returncode == 0:
                 raise RuntimeError(f"expected compiler rejection for {label}")
 
+        # 7. Declarative variant_groups: multi-stage single-source GLSL + selective cache reuse
+        #    + group/variant macro conflict rejection + rollback on broken sibling variant.
+        vg_root = base / "case_vg" / "shaders"
+        write_text(vg_root / "common" / "vg_inc.glsl", "const float kVgBias = 0.2;\n")
+        write_text(
+            vg_root / "effect.glsl",
+            "#version 460\n"
+            "#extension GL_GOOGLE_include_directive : require\n"
+            "#ifdef STAGE_VERT\n"
+            "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n"
+            "#elif defined(STAGE_FRAG)\n"
+            '#include "common/vg_inc.glsl"\n'
+            "layout(location = 0) out vec4 outColor;\n"
+            "void main() { outColor = vec4(float(MODE_GAIN) * 0.25 + kVgBias, 0.0, 0.0, 1.0); }\n"
+            "#else\n"
+            "#error Missing stage selector\n"
+            "#endif\n",
+        )
+        write_text(
+            vg_root / "unrelated.frag",
+            "#version 460\n"
+            "layout(location = 0) out vec4 outColor;\n"
+            "void main() { outColor = vec4(1.0); }\n",
+        )
+        vg_manifest = vg_root / "shaders.json"
+        write_text(
+            vg_manifest,
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "shaders": [
+                        {
+                            "id": "unrelated.frag",
+                            "source": "unrelated.frag",
+                            "stage": "fragment",
+                            "entry": "main",
+                            "target_env": "vulkan1.3",
+                            "defines": {},
+                            "extra_flags": [],
+                            "product": True,
+                        }
+                    ],
+                    "variant_groups": [
+                        {
+                            "name": "effect",
+                            "source": "effect.glsl",
+                            "entry": "main",
+                            "target_env": "vulkan1.3",
+                            "product": True,
+                            "variants": [
+                                {
+                                    "id": "effect.vert",
+                                    "stage": "vertex",
+                                    "defines": {"STAGE_VERT": 1},
+                                },
+                                {
+                                    "id": "effect_low.frag",
+                                    "stage": "fragment",
+                                    "defines": {"STAGE_FRAG": 1, "MODE_GAIN": 1},
+                                },
+                                {
+                                    "id": "effect_high.frag",
+                                    "stage": "fragment",
+                                    "defines": {"STAGE_FRAG": 1, "MODE_GAIN": 2},
+                                },
+                            ],
+                        }
+                    ],
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+        vg_out = base / "case_vg" / "out"
+        rvg1 = run_compiler(
+            compiler_script,
+            manifest=vg_manifest,
+            shader_root=vg_root,
+            output_dir=vg_out,
+            config="Debug",
+            glslc=glslc,
+            spirv_val=spirv_val,
+        )
+        if rvg1.returncode != 0:
+            raise RuntimeError(f"variant_groups compile failed:\n{rvg1.stdout}\n{rvg1.stderr}")
+        vg_m1 = json.loads((vg_out / "shader-manifest.json").read_text(encoding="utf-8"))
+        vg_by_id1 = {item["id"]: item for item in vg_m1["shaders"]}
+        if sorted(vg_by_id1) != ["effect.vert", "effect_high.frag", "effect_low.frag", "unrelated.frag"]:
+            raise RuntimeError(f"unexpected variant_groups ids: {sorted(vg_by_id1)}")
+        if vg_by_id1["effect_low.frag"]["spirv_sha256"] == vg_by_id1["effect_high.frag"]["spirv_sha256"]:
+            raise RuntimeError("distinct variant_groups defines produced identical SPIR-V")
+
+        # Selective rebuild: editing vg_inc.glsl must NOT rewrite unrelated.frag.spv
+        unrelated_spv = vg_out / "unrelated.frag.spv"
+        unrelated_mtime_before = unrelated_spv.stat().st_mtime_ns
+        good_vg_manifest = (vg_out / "shader-manifest.json").read_bytes()
+        good_low_spv = (vg_out / "effect_low.frag.spv").read_bytes()
+        write_text(vg_root / "common" / "vg_inc.glsl", "const float kVgBias = 0.6;\n")
+        rvg2 = run_compiler(
+            compiler_script,
+            manifest=vg_manifest,
+            shader_root=vg_root,
+            output_dir=vg_out,
+            config="Debug",
+            glslc=glslc,
+            spirv_val=spirv_val,
+        )
+        if rvg2.returncode != 0:
+            raise RuntimeError(f"variant_groups incremental rebuild failed:\n{rvg2.stdout}\n{rvg2.stderr}")
+        if unrelated_spv.stat().st_mtime_ns != unrelated_mtime_before:
+            raise RuntimeError("editing group include unnecessarily rewrote unrelated shader")
+        vg_m2 = json.loads((vg_out / "shader-manifest.json").read_text(encoding="utf-8"))
+        vg_by_id2 = {item["id"]: item for item in vg_m2["shaders"]}
+        if vg_by_id2["effect_low.frag"]["spirv_sha256"] == vg_by_id1["effect_low.frag"]["spirv_sha256"]:
+            raise RuntimeError("editing group include did not rebuild dependent fragment variant")
+
+        # Broken sibling variant MUST roll back the entire group and keep previous published outputs
+        good_vg_manifest_2 = (vg_out / "shader-manifest.json").read_bytes()
+        good_low_spv_2 = (vg_out / "effect_low.frag.spv").read_bytes()
+        write_text(
+            vg_root / "effect.glsl",
+            "#version 460\n"
+            "#ifdef STAGE_VERT\n"
+            "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n"
+            "#elif defined(STAGE_FRAG)\n"
+            "layout(location = 0) out vec4 outColor;\n"
+            "#if MODE_GAIN == 2\n"
+            "void main() { outColor = UNDEFINED_SYMBOL; }\n"
+            "#else\n"
+            "void main() { outColor = vec4(0.9); }\n"
+            "#endif\n"
+            "#endif\n",
+        )
+        rvg_bad = run_compiler(
+            compiler_script,
+            manifest=vg_manifest,
+            shader_root=vg_root,
+            output_dir=vg_out,
+            config="Debug",
+            glslc=glslc,
+            spirv_val=spirv_val,
+        )
+        if rvg_bad.returncode == 0:
+            raise RuntimeError("expected failure when one variant in variant_groups has compile error")
+        if "effect_high.frag" not in (rvg_bad.stdout + rvg_bad.stderr):
+            raise RuntimeError("broken sibling variant error must name the failing variant id")
+        if (vg_out / "effect_low.frag.spv").read_bytes() != good_low_spv_2:
+            raise RuntimeError("broken sibling variant overwrote healthy sibling .spv")
+        if (vg_out / "shader-manifest.json").read_bytes() != good_vg_manifest_2:
+            raise RuntimeError("broken sibling variant corrupted published shader-manifest.json")
+
+        # Group/variant macro conflict and cross-list duplicate id MUST be rejected
+        for label, bad_vg_payload in [
+            (
+                "variant group macro conflict",
+                {
+                    "schema_version": 1,
+                    "variant_groups": [
+                        {
+                            "name": "conflict",
+                            "source": "unrelated.frag",
+                            "stage": "fragment",
+                            "target_env": "vulkan1.3",
+                            "product": False,
+                            "defines": {"FOO": 1},
+                            "variants": [{"id": "c.frag", "defines": {"FOO": 2}}],
+                        }
+                    ],
+                },
+            ),
+            (
+                "duplicate id across shaders and variant_groups",
+                {
+                    "schema_version": 1,
+                    "shaders": [
+                        {
+                            "id": "dup_cross.frag",
+                            "source": "unrelated.frag",
+                            "stage": "fragment",
+                            "target_env": "vulkan1.3",
+                            "product": False,
+                        }
+                    ],
+                    "variant_groups": [
+                        {
+                            "name": "dup_group",
+                            "source": "unrelated.frag",
+                            "stage": "fragment",
+                            "target_env": "vulkan1.3",
+                            "product": False,
+                            "variants": [{"id": "dup_cross.frag"}],
+                        }
+                    ],
+                },
+            ),
+        ]:
+            write_text(bad_manifest, json.dumps(bad_vg_payload, indent=2) + "\n")
+            res_vg = run_compiler(
+                compiler_script,
+                manifest=bad_manifest,
+                shader_root=vg_root,
+                output_dir=base / "bad_vg_out",
+                config="Debug",
+                glslc=glslc,
+                spirv_val=spirv_val,
+            )
+            if res_vg.returncode == 0:
+                raise RuntimeError(f"expected compiler rejection for {label}")
+
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)

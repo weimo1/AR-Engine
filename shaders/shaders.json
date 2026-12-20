@@ -114,28 +114,6 @@
       "product": false
     },
     {
-      "id": "gbuffer.frag",
-      "source": "tests/gbuffer.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": false
-    },
-    {
-      "id": "gbuffer_bindless.frag",
-      "source": "tests/gbuffer.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {
-        "AR_BINDLESS_MATERIALS": 1
-      },
-      "extra_flags": [],
-      "product": false
-    },
-    {
       "id": "static_indirect.vert",
       "source": "tests/static_indirect.vert",
       "stage": "vertex",
@@ -155,19 +133,6 @@
       "extra_flags": [
         "--target-spv=spv1.5"
       ],
-      "product": false
-    },
-    {
-      "id": "static_indirect.frag",
-      "source": "tests/gbuffer.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {
-        "AR_BINDLESS_MATERIALS": 1,
-        "AR_STATIC_INDIRECT": 1
-      },
-      "extra_flags": [],
       "product": false
     },
     {
@@ -199,53 +164,6 @@
       "defines": {},
       "extra_flags": [],
       "product": true
-    },
-    {
-      "id": "deferred_direct.frag",
-      "source": "tests/deferred_direct.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": false
-    },
-    {
-      "id": "deferred_ibl.frag",
-      "source": "tests/deferred_direct.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {
-        "AR_ENVIRONMENT_LIGHTING": 1
-      },
-      "extra_flags": [],
-      "product": false
-    },
-    {
-      "id": "deferred_shadow.frag",
-      "source": "tests/deferred_direct.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {
-        "AR_SHADOW_MAP": 1
-      },
-      "extra_flags": [],
-      "product": false
-    },
-    {
-      "id": "deferred_ibl_shadow.frag",
-      "source": "tests/deferred_direct.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {
-        "AR_ENVIRONMENT_LIGHTING": 1,
-        "AR_SHADOW_MAP": 1
-      },
-      "extra_flags": [],
-      "product": false
     },
     {
       "id": "skybox.frag",
@@ -358,26 +276,6 @@
       "product": true
     },
     {
-      "id": "render_overlay.vert",
-      "source": "output/render_overlay.vert",
-      "stage": "vertex",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_overlay.frag",
-      "source": "output/render_overlay.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
       "id": "render_scene_cull.comp",
       "source": "geometry/render_scene_cull.comp",
       "stage": "compute",
@@ -387,56 +285,6 @@
       "extra_flags": [
         "--target-spv=spv1.5"
       ],
-      "product": true
-    },
-    {
-      "id": "render_scene_gbuffer.vert",
-      "source": "geometry/render_scene_gbuffer.vert",
-      "stage": "vertex",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_scene_gbuffer.frag",
-      "source": "geometry/render_scene_gbuffer.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_scene_shadow.vert",
-      "source": "lighting/render_scene_shadow.vert",
-      "stage": "vertex",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_scene_shadow_mask.vert",
-      "source": "lighting/render_scene_shadow_mask.vert",
-      "stage": "vertex",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_scene_shadow_mask.frag",
-      "source": "lighting/render_scene_shadow_mask.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
       "product": true
     },
     {
@@ -470,42 +318,6 @@
       "product": false
     },
     {
-      "id": "render_bloom_prefilter.frag",
-      "source": "postprocess/bloom.glsl",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {
-        "BLOOM_PREFILTER": 1
-      },
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_bloom_downsample.frag",
-      "source": "postprocess/bloom.glsl",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {
-        "BLOOM_DOWNSAMPLE": 1
-      },
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_bloom_upsample.frag",
-      "source": "postprocess/bloom.glsl",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {
-        "BLOOM_UPSAMPLE": 1
-      },
-      "extra_flags": [],
-      "product": true
-    },
-    {
       "id": "render_fxaa.frag",
       "source": "postprocess/render_fxaa.frag",
       "stage": "fragment",
@@ -526,48 +338,8 @@
       "product": true
     },
     {
-      "id": "render_scene_transparent.vert",
-      "source": "transparency/render_scene_transparent.vert",
-      "stage": "vertex",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_scene_transparent.frag",
-      "source": "transparency/render_scene_transparent.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_scene_oit_accum.frag",
-      "source": "transparency/render_scene_oit_accum.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
       "id": "render_oit_composite.frag",
       "source": "transparency/render_oit_composite.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {},
-      "extra_flags": [],
-      "product": true
-    },
-    {
-      "id": "render_gtao.frag",
-      "source": "lighting/render_gtao.frag",
       "stage": "fragment",
       "entry": "main",
       "target_env": "vulkan1.3",
@@ -586,16 +358,6 @@
       "product": true
     },
     {
-      "id": "render_gtao_mips.frag",
-      "source": "lighting/render_gtao.frag",
-      "stage": "fragment",
-      "entry": "main",
-      "target_env": "vulkan1.3",
-      "defines": {"AR_GTAO_DEPTH_MIPS": 1},
-      "extra_flags": [],
-      "product": true
-    },
-    {
       "id": "render_gtao_blur.frag",
       "source": "lighting/render_gtao_blur.frag",
       "stage": "fragment",
@@ -604,6 +366,188 @@
       "defines": {},
       "extra_flags": [],
       "product": true
+    }
+  ],
+  "variant_groups": [
+    {
+      "name": "gbuffer",
+      "source": "geometry/gbuffer.glsl",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "product": true,
+      "variants": [
+        {
+          "id": "render_scene_gbuffer.vert",
+          "stage": "vertex",
+          "defines": { "GBUFFER_VERTEX": 1 }
+        },
+        {
+          "id": "render_scene_gbuffer.frag",
+          "stage": "fragment",
+          "defines": { "GBUFFER_FRAGMENT": 1 }
+        }
+      ]
+    },
+    {
+      "name": "shadow",
+      "source": "lighting/shadow.glsl",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "product": true,
+      "variants": [
+        {
+          "id": "render_scene_shadow.vert",
+          "stage": "vertex",
+          "defines": { "SHADOW_VERTEX": 1 }
+        },
+        {
+          "id": "render_scene_shadow_mask.vert",
+          "stage": "vertex",
+          "defines": { "SHADOW_VERTEX": 1, "SHADOW_ALPHA_MASK": 1 }
+        },
+        {
+          "id": "render_scene_shadow_mask.frag",
+          "stage": "fragment",
+          "defines": { "SHADOW_FRAGMENT": 1, "SHADOW_ALPHA_MASK": 1 }
+        }
+      ]
+    },
+    {
+      "name": "transparent",
+      "source": "transparency/transparent.glsl",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "product": true,
+      "variants": [
+        {
+          "id": "render_scene_transparent.vert",
+          "stage": "vertex",
+          "defines": { "TRANSPARENT_VERTEX": 1 }
+        },
+        {
+          "id": "render_scene_transparent.frag",
+          "stage": "fragment",
+          "defines": { "TRANSPARENT_FORWARD_FRAGMENT": 1 }
+        },
+        {
+          "id": "render_scene_oit_accum.frag",
+          "stage": "fragment",
+          "defines": { "TRANSPARENT_OIT_ACCUM_FRAGMENT": 1 }
+        }
+      ]
+    },
+    {
+      "name": "overlay",
+      "source": "output/overlay.glsl",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "product": true,
+      "variants": [
+        {
+          "id": "render_overlay.vert",
+          "stage": "vertex",
+          "defines": { "OVERLAY_VERTEX": 1 }
+        },
+        {
+          "id": "render_overlay.frag",
+          "stage": "fragment",
+          "defines": { "OVERLAY_FRAGMENT": 1 }
+        }
+      ]
+    },
+    {
+      "name": "bloom",
+      "source": "postprocess/bloom.glsl",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "product": true,
+      "variants": [
+        {
+          "id": "render_bloom_prefilter.frag",
+          "defines": { "BLOOM_PREFILTER": 1 }
+        },
+        {
+          "id": "render_bloom_downsample.frag",
+          "defines": { "BLOOM_DOWNSAMPLE": 1 }
+        },
+        {
+          "id": "render_bloom_upsample.frag",
+          "defines": { "BLOOM_UPSAMPLE": 1 }
+        }
+      ]
+    },
+    {
+      "name": "gtao",
+      "source": "lighting/render_gtao.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "product": true,
+      "variants": [
+        {
+          "id": "render_gtao.frag",
+          "defines": {}
+        },
+        {
+          "id": "render_gtao_mips.frag",
+          "defines": { "AR_GTAO_DEPTH_MIPS": 1 }
+        }
+      ]
+    },
+    {
+      "name": "test_gbuffer",
+      "source": "tests/gbuffer.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "product": false,
+      "variants": [
+        {
+          "id": "gbuffer.frag",
+          "defines": {}
+        },
+        {
+          "id": "gbuffer_bindless.frag",
+          "defines": { "AR_BINDLESS_MATERIALS": 1 }
+        },
+        {
+          "id": "static_indirect.frag",
+          "defines": {
+            "AR_BINDLESS_MATERIALS": 1,
+            "AR_STATIC_INDIRECT": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "test_deferred_direct",
+      "source": "tests/deferred_direct.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "product": false,
+      "variants": [
+        {
+          "id": "deferred_direct.frag",
+          "defines": {}
+        },
+        {
+          "id": "deferred_ibl.frag",
+          "defines": { "AR_ENVIRONMENT_LIGHTING": 1 }
+        },
+        {
+          "id": "deferred_shadow.frag",
+          "defines": { "AR_SHADOW_MAP": 1 }
+        },
+        {
+          "id": "deferred_ibl_shadow.frag",
+          "defines": {
+            "AR_ENVIRONMENT_LIGHTING": 1,
+            "AR_SHADOW_MAP": 1
+          }
+        }
+      ]
     }
   ]
 }

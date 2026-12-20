@@ -1,4 +1,6 @@
 #version 450
+// FxaaPass.cpp / FxaaPass -> Output target (LDR FXAA 3.11 edge antialiasing, overwrite)
+// Textures: sourceSlot (LDR tonemapped input), samplerSlot (LinearClamp)
 #include "common/bindless_access.glsl"
 #include "shared/params/PostProcessParams.h"
 

@@ -6,25 +6,30 @@
 
 AR_SHARED_NAMESPACE_BEGIN
 
+// GPU frustum culling compute push parameters (32 bytes).
+// Consumed by shaders/geometry/render_scene_cull.comp (GpuCullPass).
 AR_GPU_PUSH_STRUCT(RenderCullPushParams) {
-    ar_uint instancesSlot;
-    ar_uint frameSlot;
-    ar_uint commandsSlot;
-    ar_uint countsSlot;
-    ar_uint instanceCount;
-    ar_uint capacity;
-    ar_uint pad0;
-    ar_uint pad1;
+    ar_uint instancesSlot; // [system] InstanceGpu[] SSBO slot
+    ar_uint frameSlot;     // [system] FrameGpu SSBO slot (viewProj)
+    ar_uint commandsSlot;  // [system] SceneDrawCommand[] output SSBO slot
+    ar_uint countsSlot;    // [system] CullCounts RW SSBO slot ([0]=visible, [1]=emitted @ +4B)
+    ar_uint instanceCount; // [author] Number of candidate instances to test
+    ar_uint
+        capacity; // [author] Logical command capacity (excess visible instances are counted only)
+    ar_uint pad0; // [system] Padding
+    ar_uint pad1; // [system] Padding
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(sizeof(RenderCullPushParams) == 32u, "RenderCullPushParams size");
 #endif
 
+// Opaque GBuffer geometry pass push parameters (16 bytes).
+// Consumed by shaders/geometry/gbuffer.glsl (GBufferPass).
 AR_GPU_PUSH_STRUCT(RenderGeometryPushParams) {
-    ar_uint instancesSlot;
-    ar_uint materialsSlot;
-    ar_uint frameSlot;
-    ar_uint samplerSlot;
+    ar_uint instancesSlot; // [system] InstanceGpu[] SSBO slot
+    ar_uint materialsSlot; // [system] MaterialGpu[] SSBO slot
+    ar_uint frameSlot;     // [system] FrameGpu SSBO slot
+    ar_uint samplerSlot;   // [system] Shared linear wrap/aniso material sampler slot
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(sizeof(RenderGeometryPushParams) == 16u, "RenderGeometryPushParams size");

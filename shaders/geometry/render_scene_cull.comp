@@ -1,5 +1,11 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
+// GpuCullPass.cpp / GpuCull (local_size_x = 64) -> CullCommands + CullCounts
+// Buffers:
+//   - instancesSlot (RO) : InstanceGpu[instanceCount] (modelMatrix, AABB, draw span)
+//   - frameSlot     (RO) : FrameGpu (viewProj clip matrix)
+//   - commandsSlot  (WO) : VkDrawIndexedIndirectCommand[capacity] (5 uints each)
+//   - countsSlot    (RW) : CullCounts { [0] = visibleCount, [1] = emittedCommandCount (offset 4B) }
 #include "shared/InstanceGpu.h"
 #include "shared/FrameGpu.h"
 #include "shared/params/GeometryParams.h"

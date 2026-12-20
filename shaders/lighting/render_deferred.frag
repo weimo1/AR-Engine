@@ -1,7 +1,17 @@
 #version 450
+// DeferredLightingPass.cpp / DeferredLighting -> LightingHDR (RGBA16F, Clear)
+// Space: Reconstructs world position from Reverse-Z depth; transforms view-space normal via rigid view matrix.
+// Textures:
+//   - Required : baseSlot (RGBA8), normalSlot (RGBA16F view-space), materialSlot (RG8),
+//                emissiveSlot (RGBA16F), depthSlot (Reverse-Z D32)
+//   - Optional : shadowSlot (flags bit 0), irradianceSlot/specularSlot/brdfSlot (flags bit 1),
+//                gtaoSlot (flags bit 2; debug vis = flags bit 3)
+// Samplers: linearSampler (LinearMipClamp), shadowSampler (comparison)
+// Buffers : frameSlot -> FrameGpu, lightSlot -> LightGpu, localLightsSlot -> LocalLightGpu[]
 #include "common/depth.glsl"
 #include "common/lighting.glsl"
 #include "shared/FrameGpu.h"
+#include "shared/LightGpu.h"
 #include "shared/params/LightingParams.h"
 layout(set = 0, binding = 2, std430) readonly buffer Frames {
     FrameGpu value;
@@ -33,7 +43,7 @@ void main() {
     }
     FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
     LightGpu light = lightBuffers[nonuniformEXT(pc.params.lightSlot)].value;
-    ivec2 extent = textureSize(gBindlessTex2D[nonuniformEXT(pc.params.depthSlot)], 0);
+    ivec2 extent = arTexSize2D(pc.params.depthSlot, 0);
     vec2 uv = arPixelToUv(pixel, extent);
     vec3 worldPos;
     if (!arReconstructWorldPosition(uv, depth, frame.invViewProj, worldPos)) {

@@ -1,4 +1,10 @@
 #version 450
+// DisplayPass.cpp / DisplayPass -> DisplayLdr or Swapchain (Clear, ToneMap + sRGB or DebugView)
+// Textures (bound selectively per DebugViewMode to preserve RenderGraph dead-pass culling):
+//   - sourceImageSlot : active color/shadow channel for the selected viewMode
+//   - depthImageSlot  : main Reverse-Z depth (when viewMode reads depth or masks sky)
+//   - bloomImageSlot  : Bloom mip 0 (active only when Final + bloomIntensity > 0)
+// Sampler: samplerSlot (LinearClamp)
 #include "common/bindless_access.glsl"
 #include "shared/params/OutputParams.h"
 

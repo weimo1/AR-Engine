@@ -1,7 +1,6 @@
 #version 450
-// Shader Lab Experiment Entry (P1.3) - HDR Luminance Threshold Visualizer
-// Edit this file and press F5 in the editor to hot-reload live without rebuilding C++.
-//
+// ShaderLabPass.cpp / ShaderLabPass -> PostProcess.ShaderLabHdr (RGBA16F, F5 hot-reload experiment)
+// Textures: sourceSlot (linear HDR scene), samplerSlot (LinearClamp)
 // Parameter mapping (Render Settings -> Shader Lab):
 //   P0: Linear HDR luminance threshold (luma >= P0 is classified as bright side)
 //   P1: Bright-side gain multiplier

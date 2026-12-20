@@ -19,8 +19,18 @@ function(ar_configure_shaders)
         "${_compiler}"
     )
 
-    file(READ "${_manifest}" _manifest_json)
-    string(JSON _shader_count LENGTH "${_manifest_json}" shaders)
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" -B "${_compiler}"
+            --manifest "${_manifest}"
+            --list-entries
+        RESULT_VARIABLE _list_rc
+        OUTPUT_VARIABLE _expanded_json
+        ERROR_VARIABLE _list_err
+    )
+    if(NOT _list_rc EQUAL 0)
+        message(FATAL_ERROR "Failed to expand shader manifest ${_manifest}: ${_list_err}")
+    endif()
+    string(JSON _shader_count LENGTH "${_expanded_json}" entries)
     if(_shader_count LESS 1)
         message(FATAL_ERROR "Shader manifest ${_manifest} defines zero shaders")
     endif()
@@ -29,8 +39,8 @@ function(ar_configure_shaders)
     set(_all_ids)
     math(EXPR _last_index "${_shader_count} - 1")
     foreach(_idx RANGE 0 ${_last_index})
-        string(JSON _id GET "${_manifest_json}" shaders ${_idx} id)
-        string(JSON _is_product GET "${_manifest_json}" shaders ${_idx} product)
+        string(JSON _id GET "${_expanded_json}" entries ${_idx} id)
+        string(JSON _is_product GET "${_expanded_json}" entries ${_idx} product)
         list(APPEND _all_ids "${_id}")
         if(_is_product)
             list(APPEND _product_files "${CMAKE_BINARY_DIR}/shaders/$<CONFIG>/${_id}.spv")
