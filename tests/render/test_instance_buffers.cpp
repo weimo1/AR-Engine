@@ -1043,3 +1043,170 @@ TEST_CASE(
         h.close();
     }
 }
+
+TEST_CASE(
+    "N5 RenderWorld edit cost instrumentation measures idle, single-drag, subtree, shared "
+    "material, and transparency reclassification accurately",
+    "[render-world-dirty-slot-partial-upload][render-world-multiframe-no-hazard]") {
+    Harness h(rhi::BindingBackendPreference::Auto, "n5-edit-cost");
+    {
+        auto mesh = std::make_shared<assets::StaticMesh>();
+        mesh->vertices = {
+            assets::StaticVertex{{-0.5F, -0.5F, 0.F}, {0.F, 0.F}},
+            assets::StaticVertex{{0.5F, -0.5F, 0.F}, {1.F, 0.F}},
+            assets::StaticVertex{{0.F, 0.5F, 0.F}, {0.5F, 1.F}},
+        };
+        mesh->indices = {0u, 1u, 2u};
+        mesh->normals = {{0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}};
+        mesh->tangents = {{1.F, 0.F, 0.F, 1.F}, {1.F, 0.F, 0.F, 1.F}, {1.F, 0.F, 0.F, 1.F}};
+        mesh->width = 1u;
+        mesh->height = 1u;
+        mesh->rgba = {200u, 200u, 200u, 255u};
+
+        auto makeDraw = [&](std::uint64_t id,
+                            float x,
+                            bool castShadow,
+                            std::uint32_t matId,
+                            render::AlphaMode mode,
+                            float rough = 0.5F) {
+            render::StaticDraw d{};
+            d.objectId = id;
+            d.modelMatrix = {
+                1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, x, 0.F, 0.F, 1.F};
+            d.mesh = mesh;
+            d.castShadows = castShadow;
+            d.materialId = matId;
+            render::MaterialOverride ov{};
+            ov.roughnessFactor = rough;
+            ov.alphaMode = mode;
+            d.materialOverride = ov;
+            return d;
+        };
+
+        render::StaticRenderInput input{};
+        input.camera.position = {0.F, 1.F, 6.F};
+        input.camera.orientation = {0.F, 0.F, 0.F, 1.F};
+        input.camera.verticalFovRadians = 0.7853982F;
+        input.camera.nearPlane = 0.1F;
+        input.camera.farPlane = 100.F;
+        // 16 opaque casters (mat 1), 4 mask casters (mat 2), 4 transparent (mat 3).
+        for (std::uint64_t i = 1u; i <= 16u; ++i) {
+            input.draws.push_back(
+                makeDraw(i, static_cast<float>(i), true, 1u, render::AlphaMode::Opaque));
+        }
+        for (std::uint64_t i = 17u; i <= 20u; ++i) {
+            input.draws.push_back(
+                makeDraw(i, static_cast<float>(i), true, 2u, render::AlphaMode::Mask));
+        }
+        for (std::uint64_t i = 21u; i <= 24u; ++i) {
+            input.draws.push_back(
+                makeDraw(i, static_cast<float>(i), false, 3u, render::AlphaMode::Blend));
+        }
+
+        auto world = render::RenderWorld::create(*h.device, input);
+        REQUIRE(world.has_value());
+
+        // Warm up frame slot 0 so subsequent edits report true incremental upload bytes.
+        auto done = h.device->queues().refreshCompletedValues();
+        REQUIRE(done);
+        auto warmup = (*world)->prepareFrame(0u, render::PackedLightGpu{}, *done);
+        REQUIRE(warmup);
+        (*world)->onSubmitted(warmup->ready);
+        REQUIRE((*world)->waitForSlot(0u));
+
+        // 1. Idle (no-op delta): zero forks, zero copy bytes, zero snapshot allocs, zero uploads.
+        REQUIRE((*world)->applyDelta(render::StaticSceneDelta{}));
+        const auto idleCost = (*world)->lastEditCost();
+        CHECK(idleCost.totalBindings == 24u);
+        CHECK(idleCost.forkedStreamCount == 0u);
+        CHECK(idleCost.candidateTableCopyBytes == 0u);
+        CHECK(idleCost.frozenSnapshotAllocatedBytes == 0u);
+        CHECK(idleCost.applyCpuMicroseconds >= 0.0);
+
+        // 2. Continuous single opaque caster drag (with warmup + median/P95 samples):
+        // ONLY main & casters fork; maskCasters, transparent, and materials are NEVER copied;
+        // slot 0 uploads exactly 1 InstanceGpu row per stream; old snapshot remains untouched.
+        const auto snapBeforeDrag = (*world)->snapshot();
+        std::vector<double> dragSamplesUs;
+        for (int iter = 0; iter < 15; ++iter) {
+            render::StaticSceneDelta moveOne{};
+            moveOne.upserts = {makeDraw(
+                1u,
+                1.F + 0.1F * static_cast<float>(iter + 1),
+                true,
+                1u,
+                render::AlphaMode::Opaque)};
+            REQUIRE((*world)->applyDelta(moveOne));
+            const auto cost = (*world)->lastEditCost();
+            CHECK(cost.forkedMain);
+            CHECK(cost.forkedCasters);
+            CHECK_FALSE(cost.forkedMaskCasters);
+            CHECK_FALSE(cost.forkedTransparent);
+            CHECK_FALSE(cost.forkedMaterials);
+            CHECK(cost.forkedStreamCount == 2u);
+            CHECK(cost.candidateTableCopyBytes > 0u);
+            CHECK(cost.frozenSnapshotAllocatedBytes > 0u);
+            if (iter >= 5) {
+                dragSamplesUs.push_back(cost.applyCpuMicroseconds);
+            }
+        }
+        std::ranges::sort(dragSamplesUs);
+        const double medianUs = dragSamplesUs[dragSamplesUs.size() / 2u];
+        const double p95Us = dragSamplesUs[(dragSamplesUs.size() * 95u) / 100u];
+        CHECK(std::isfinite(medianUs));
+        CHECK(std::isfinite(p95Us));
+        CHECK(p95Us >= medianUs);
+        // Old snapshot preserved pre-drag position of object #1.
+        CHECK(snapBeforeDrag->instances(false)[0].modelMatrix[3].x == 1.F);
+        done = h.device->queues().refreshCompletedValues();
+        REQUIRE(done);
+        auto dragFrame = (*world)->prepareFrame(0u, render::PackedLightGpu{}, *done);
+        REQUIRE(dragFrame);
+        CHECK(dragFrame->uploaded.mainInstanceBytes == sizeof(gpu::InstanceGpu));
+        CHECK(dragFrame->uploaded.shadowInstanceBytes == sizeof(gpu::InstanceGpu));
+        CHECK(dragFrame->uploaded.transparentInstanceBytes == 0u);
+        CHECK(dragFrame->uploaded.materialBytes == 0u);
+        (*world)->onSubmitted(dragFrame->ready);
+        REQUIRE((*world)->waitForSlot(0u));
+
+        // 3. Parent driving a 4-node subtree: uploads scale to 4 rows.
+        render::StaticSceneDelta moveSubtree{};
+        for (std::uint64_t id = 2u; id <= 5u; ++id) {
+            moveSubtree.upserts.push_back(
+                makeDraw(id, static_cast<float>(id) + 3.F, true, 1u, render::AlphaMode::Opaque));
+        }
+        REQUIRE((*world)->applyDelta(moveSubtree));
+        const auto subCost = (*world)->lastEditCost();
+        CHECK(subCost.requestedUpserts == 4u);
+        CHECK(subCost.forkedStreamCount == 2u);
+        done = h.device->queues().refreshCompletedValues();
+        REQUIRE(done);
+        auto subFrame = (*world)->prepareFrame(0u, render::PackedLightGpu{}, *done);
+        REQUIRE(subFrame);
+        CHECK(subFrame->uploaded.mainInstanceBytes == 4u * sizeof(gpu::InstanceGpu));
+        (*world)->onSubmitted(subFrame->ready);
+        REQUIRE((*world)->waitForSlot(0u));
+
+        // 4. Shared material edit on mat 1 via object #1 -> forks materials & syncs 15 siblings.
+        render::StaticSceneDelta matEdit{};
+        matEdit.upserts = {makeDraw(1u, 2.5F, true, 1u, render::AlphaMode::Opaque, 0.85F)};
+        REQUIRE((*world)->applyDelta(matEdit));
+        const auto matCost = (*world)->lastEditCost();
+        CHECK(matCost.forkedMaterials);
+        CHECK(matCost.syncedMaterialSiblings == 15u);
+
+        // 5. Transparency reclassification (Opaque -> Blend on mat 1) -> forks main, casters,
+        // transparent, and materials; moves all 16 opaque nodes to transparent.
+        render::StaticSceneDelta reclass{};
+        reclass.upserts = {makeDraw(1u, 2.5F, true, 1u, render::AlphaMode::Blend, 0.85F)};
+        REQUIRE((*world)->applyDelta(reclass));
+        const auto reclassCost = (*world)->lastEditCost();
+        CHECK(reclassCost.forkedMain);
+        CHECK(reclassCost.forkedCasters);
+        CHECK(reclassCost.forkedTransparent);
+        CHECK(reclassCost.forkedMaterials);
+        CHECK((*world)->transparentInstances().size() == 20u);
+        CHECK((*world)->instances(false).size() == 4u);
+    }
+    h.close();
+}

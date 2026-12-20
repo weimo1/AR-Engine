@@ -2,6 +2,7 @@
 #include "world/InstanceTable.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -131,6 +132,13 @@ public:
         return m_candidate ? m_candidate->freeze() : prior;
     }
 
+    [[nodiscard]] bool forked() const noexcept {
+        return m_candidate != nullptr;
+    }
+    [[nodiscard]] std::uint64_t forkedCopyBytes() const noexcept {
+        return m_forkedCopyBytes;
+    }
+
     void publish() noexcept {
         if (m_candidate) {
             m_owner.swap(m_candidate);
@@ -143,12 +151,14 @@ private:
     }
     InstanceTable& writable() {
         if (!m_candidate) {
+            m_forkedCopyBytes = m_owner->estimatedMemoryBytes();
             m_candidate = m_owner->fork();
         }
         return *m_candidate;
     }
     std::unique_ptr<InstanceTable>& m_owner;
     std::unique_ptr<InstanceTable> m_candidate;
+    std::uint64_t m_forkedCopyBytes = 0u;
 };
 } // namespace
 
@@ -209,6 +219,7 @@ struct RenderWorld::Impl {
     std::shared_ptr<const WorldSceneSnapshot> snapshot;
     std::vector<core::Uuid> acknowledged;
     WorldUploadStats candidate;
+    WorldEditCostStats lastEditCost{};
     bool hasScene = false;
     explicit Impl(rhi::Device& d) : device(d) {}
 };
@@ -539,6 +550,7 @@ bool RenderWorld::supportsDelta(const StaticSceneDelta& delta) const noexcept {
     return std::ranges::all_of(delta.removed, [&](auto id) { return p.bindings.contains(id); });
 }
 std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta& delta) {
+    const auto editStart = std::chrono::steady_clock::now();
     auto& p = *m_impl;
     p.thread.assertOwnerThread();
 #ifdef AR_ENABLE_TEST_HOOKS
@@ -550,6 +562,11 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
     }
     if (delta.upserts.empty() && delta.removed.empty() && !delta.localLights.has_value()) {
         p.candidate = {};
+        p.lastEditCost = WorldEditCostStats{};
+        p.lastEditCost.totalBindings = static_cast<std::uint32_t>(p.bindings.size());
+        p.lastEditCost.applyCpuMicroseconds =
+            std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - editStart)
+                .count();
         return {};
     }
     std::optional<std::vector<gpu::LocalLightGpu>> packedLocalLights;
@@ -773,6 +790,40 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
     if (materials) {
         uploaded.textureBytes = materials->textureUploadBytes() - p.materials->textureUploadBytes();
     }
+    const auto frozenBytes = [](const std::shared_ptr<const FrozenInstances>& f) noexcept {
+        return f ? (f->records.size() * sizeof(gpu::InstanceGpu) +
+                    f->ids.size() * sizeof(std::uint64_t))
+                 : 0ull;
+    };
+    WorldEditCostStats editCost{};
+    editCost.totalBindings = static_cast<std::uint32_t>(p.bindings.size());
+    editCost.requestedUpserts = static_cast<std::uint32_t>(delta.upserts.size());
+    editCost.requestedRemovals = static_cast<std::uint32_t>(delta.removed.size());
+    editCost.syncedMaterialSiblings = static_cast<std::uint32_t>(syncedSiblingOverrides.size());
+    editCost.forkedMain = main.forked();
+    editCost.forkedCasters = casters.forked();
+    editCost.forkedMaskCasters = maskCasters.forked();
+    editCost.forkedTransparent = transparent.forked();
+    editCost.forkedMaterials = (materials != nullptr);
+    editCost.forkedStreamCount = static_cast<std::uint32_t>(editCost.forkedMain) +
+                                 static_cast<std::uint32_t>(editCost.forkedCasters) +
+                                 static_cast<std::uint32_t>(editCost.forkedMaskCasters) +
+                                 static_cast<std::uint32_t>(editCost.forkedTransparent);
+    editCost.candidateTableCopyBytes = main.forkedCopyBytes() + casters.forkedCopyBytes() +
+                                       maskCasters.forkedCopyBytes() +
+                                       transparent.forkedCopyBytes();
+    if (editCost.forkedMain) {
+        editCost.frozenSnapshotAllocatedBytes += frozenBytes(snapshot->main);
+    }
+    if (editCost.forkedCasters) {
+        editCost.frozenSnapshotAllocatedBytes += frozenBytes(snapshot->casters);
+    }
+    if (editCost.forkedMaskCasters) {
+        editCost.frozenSnapshotAllocatedBytes += frozenBytes(snapshot->maskCasters);
+    }
+    if (editCost.forkedTransparent) {
+        editCost.frozenSnapshotAllocatedBytes += frozenBytes(snapshot->transparent);
+    }
     auto frozen =
         std::shared_ptr<const WorldSceneSnapshot>(new WorldSceneSnapshot(std::move(snapshot)));
     main.publish();
@@ -794,6 +845,10 @@ std::expected<void, core::Error> RenderWorld::applyDelta(const StaticSceneDelta&
     }
     p.snapshot = std::move(frozen);
     p.candidate = uploaded;
+    editCost.applyCpuMicroseconds =
+        std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - editStart)
+            .count();
+    p.lastEditCost = editCost;
     return {};
 }
 bool RenderWorld::hasScene() const noexcept {
@@ -840,6 +895,9 @@ std::optional<WorldInstanceRef> RenderWorld::findAnyInstance(std::uint64_t id) c
 }
 WorldUploadStats RenderWorld::candidateUploads() const noexcept {
     return m_impl->candidate;
+}
+WorldEditCostStats RenderWorld::lastEditCost() const noexcept {
+    return m_impl->lastEditCost;
 }
 std::shared_ptr<const EnvironmentResources> RenderWorld::environment() const noexcept {
     return m_impl->gpu->environments.active;

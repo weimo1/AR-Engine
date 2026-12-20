@@ -89,6 +89,7 @@ public:
     [[nodiscard]] std::optional<RenderInstanceHandle> findTransparentInstance(std::uint64_t) const;
     [[nodiscard]] std::optional<WorldInstanceRef> findAnyInstance(std::uint64_t) const;
     [[nodiscard]] WorldUploadStats candidateUploads() const noexcept;
+    [[nodiscard]] WorldEditCostStats lastEditCost() const noexcept;
     // Copies for all changed pools go into one Graphics submission; metadata/CPU versions commit
     // together after submit succeeds. Abort before submit leaves the prior complete slot intact.
     [[nodiscard]] std::expected<WorldFrame, core::Error> prepareFrame(

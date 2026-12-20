@@ -280,6 +280,16 @@ std::uint32_t InstanceTable::frameSlots() const noexcept {
     m_impl->thread.assertOwnerThread();
     return static_cast<std::uint32_t>(m_impl->committed.size());
 }
+std::uint64_t InstanceTable::estimatedMemoryBytes() const noexcept {
+    const auto& s = *m_impl;
+    s.thread.assertOwnerThread();
+    const std::uint64_t rowCount = s.models.size();
+    return rowCount *
+               (sizeof(decltype(s.models)::value_type) + sizeof(decltype(s.normals)::value_type) +
+                sizeof(decltype(s.bounds)::value_type) + sizeof(decltype(s.draws)::value_type) +
+                sizeof(std::uint64_t) * 2u) +
+           s.committed.size() * sizeof(std::uint64_t);
+}
 std::expected<InstanceUploadPlan, core::Error>
 InstanceTable::prepare(std::uint32_t slot, bool full) const {
     const auto& s = *m_impl;

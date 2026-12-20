@@ -81,6 +81,7 @@ public:
     [[nodiscard]] std::shared_ptr<const FrozenInstances> freeze() const;
     [[nodiscard]] std::uint32_t size() const noexcept;
     [[nodiscard]] std::uint32_t frameSlots() const noexcept;
+    [[nodiscard]] std::uint64_t estimatedMemoryBytes() const noexcept;
     // Pure snapshot: no acknowledgement, upload or queue wait. fullUpload is used after allocation.
     [[nodiscard]] std::expected<InstanceUploadPlan, core::Error>
     prepare(std::uint32_t slot, bool fullUpload = false) const;
