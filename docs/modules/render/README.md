@@ -9,7 +9,7 @@
 3. `prepareView(input)` 生成独立的 [PreparedView](../../../engine/render/include/render/frame/PreparedView.h)，拥有输入、绘制列表和统计。多个视图共享世界资源，各自剔除和排序。共享要求打包后的光照字节一致。旧视空间方向光可能因相机旋转产生不同的光照，遇到这种组合显式拒绝。
 4. Direct 模式取得交换链图像后，`resizeProjection` 可以按新尺寸重建投影相关的列表。位姿或裁剪面改变会被拒绝，失败保留原视图。截图使用最终相机。
 5. `appendSceneView(target, view, overlay)` 检查图代次、帧号、槽位和场景快照，拒绝过期或已移走的视图。调用返回后图持有录制所需数据。
-6. `submit()` 成功后立即用实际完成点登记世界资源的 GPU 使用。后续呈现失败仍保留该事实。提交前退出会取消图与世界借用，已完成的上传不会撤销。交换链重建和截图票据由 Runtime 处理。
+6. `submit()` 成功后立即用实际完成点登记世界资源的 GPU 使用。后续呈现失败仍保留该事实。提交前退出会取消图与世界借用，已完成的上传不会撤销。交换链重建和截图票据由 Runtime 处理；[FrameCapture](../../../engine/render/include/render/frame/FrameCapture.h) 对已提交票据单次绑定 `SyncPoint`（拒绝无效完成点或重复覆写），呈现异常时经 `discardSubmitted()` 交由 `RetireQueue` 按提交完成点延迟退役，不提前销毁在途读回缓冲。
 
 ### 后处理接口
 
@@ -28,7 +28,7 @@ GTAO、Bloom、Shader Lab 和 FXAA 接收具体纹理、缓冲及必要的采样
 
 ## 编辑中的实例快照
 
-[RenderWorld](../../../engine/render/src/world/RenderWorld.cpp) 按主视图、不透明投影、镂空投影和透明四条流管理编辑。每条流首次发生实际改变才复制实例表，发布前按紧凑行顺序冻结记录和对象 ID。未变化的流与旧快照共享只读数据。失败时销毁候选，旧快照继续服务在途帧。改变的流仍需要线性复制，共享材质变更也可能遍历兄弟实例。性能结论须独立测量。
+[RenderWorld](../../../engine/render/src/world/RenderWorld.cpp) 按主视图、不透明投影、镂空投影和透明四条流管理编辑。每条流首次发生实际改变才复制实例表，发布前按紧凑行顺序冻结记录和对象 ID。未变化的流与旧快照共享只读数据。失败时销毁候选，旧快照继续服务在途帧。改变的流仍需要线性复制，共享材质变更也可能遍历兄弟实例。[WorldEditCostStats](../../../engine/render/include/render/scene/WorldUploadStats.h) 与 `RenderWorld::lastEditCost()` 零堆分配记录每次 `applyDelta` 的绑定数、变更行、实际 fork 流集合、候选表复制字节、冻结快照新分配字节及 CPU 耗时，供 T134 性能基线量化后再决定是否改造存储结构。
 
 
 ## Bindless与GPU效果验证（2026-11-06）

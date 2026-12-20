@@ -449,8 +449,30 @@ TEST_CASE(
     REQUIRE(task.has_value());
     REQUIRE(entered.try_acquire_for(std::chrono::seconds(5)));
     CHECK_FALSE(task->done());
+
+    // Registering a new dependent while the predecessor's callable capture is still being
+    // destroyed (completing == true, finalized == false) must still observe the final publication
+    // without blocking on self.
+    std::atomic<bool> dependentRan{false};
+    const std::array prereqs{task->token()};
+    JobSubmitDesc depDesc{};
+    depDesc.lane = JobLane::Frame;
+    depDesc.prerequisites = prereqs;
+    auto dependent =
+        jobs.submitTask<int>(depDesc, [&](const CancelToken&) -> std::expected<int, Error> {
+            dependentRan.store(true, std::memory_order_release);
+            return 14;
+        });
+    REQUIRE(dependent.has_value());
+    CHECK_FALSE(dependentRan.load(std::memory_order_acquire));
+
     cleanup.release();
     CHECK(*task->waitAndTake(jobs).result == 7);
+    const auto depOutcome = dependent->waitAndTake(jobs);
+    CHECK(depOutcome.status == JobStatus::Succeeded);
+    REQUIRE(depOutcome.result.has_value());
+    CHECK(*depOutcome.result == 14);
+    CHECK(dependentRan.load(std::memory_order_acquire));
 }
 
 TEST_CASE("Copied task handles have one concurrent result claimant", "[core-job-system-v2]") {

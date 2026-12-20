@@ -199,7 +199,8 @@ TEST_CASE(
         savedText.find("r.future.experimentalFlag = custom_value # inline text stays value") !=
         std::string::npos);
 
-    // Invalid key at the end rejects the ENTIRE layer (no partial settings applied).
+    // Invalid key at the end rejects the ENTIRE layer (no partial settings applied), and reports
+    // structured key/source/line diagnostics without overwriting user preferences.
     writeBinary(
         userIni,
         "[Bloom]\n"
@@ -208,7 +209,10 @@ TEST_CASE(
         "r.gtao.radiusMeters=17\n");
     const auto badRange =
         store.load(ar::app::RenderConfigBaseline::Showcase, projectIni, userIni, defaultIni);
-    CHECK_FALSE(badRange.errors.empty());
+    REQUIRE(badRange.errors.size() == 1u);
+    CHECK(badRange.errors[0].file == userIni);
+    CHECK(badRange.errors[0].line == 4u);
+    CHECK(badRange.errors[0].key == "r.gtao.radiusMeters");
     CHECK(badRange.userIniCorrupted);
     CHECK(badRange.resolved.bloom.enabled == true); // Showcase baseline intact, NOT partially false
     CHECK(badRange.resolved.gtao.radiusMeters == Catch::Approx(0.75F));
@@ -216,6 +220,27 @@ TEST_CASE(
     // Corrupted user.ini refuses overwrite on save.
     const auto refusedSave = store.saveUserIni();
     CHECK_FALSE(refusedSave.has_value());
+
+    // A malformed project.ini reports its structured source/key/line while keeping valid user.ini
+    // preferences intact and savable.
+    writeBinary(projectIni, "[Bloom]\nr.bloom.intensity=-0.5\n");
+    writeBinary(userIni, "[Bloom]\nr.bloom.intensity=0.42\n");
+    const auto badProjectGoodUser =
+        store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+    REQUIRE(badProjectGoodUser.errors.size() == 1u);
+    CHECK(badProjectGoodUser.errors[0].file == projectIni);
+    CHECK(badProjectGoodUser.errors[0].line == 2u);
+    CHECK(badProjectGoodUser.errors[0].key == "r.bloom.intensity");
+    CHECK_FALSE(badProjectGoodUser.projectIniLoaded);
+    CHECK(badProjectGoodUser.userIniLoaded);
+    CHECK_FALSE(badProjectGoodUser.userIniCorrupted);
+    CHECK(badProjectGoodUser.resolved.bloom.intensity == Catch::Approx(0.42F));
+    REQUIRE(store.snapshot().findKey("r.bloom.intensity") != nullptr);
+    CHECK(
+        store.snapshot().findKey("r.bloom.intensity")->source ==
+        ar::app::ConfigValueSource::UserIni);
+    CHECK(store.saveUserIni().has_value());
+    fs::remove(projectIni);
 
     // Duplicate key rejects entire layer.
     writeBinary(

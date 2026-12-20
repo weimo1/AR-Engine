@@ -167,3 +167,10 @@ Runtime 连续收口后，SceneCoordinator 已持有发布快照并迁移编辑/
 
 
 Runtime 呈现纯值入口为 `runtime/PresentationTypes.h`，它精确复用既有 RHI 值契约，不复制 DTO、不隔离 ABI；窗口帧输入独立在 `runtime/FrameTypes.h`。`spawnMeshNode` / `duplicateNode` 可借用 `undoSnapshot` 输出指针：仅同步调用期间借用，在候选发布前构造恢复快照、成功后移动交付；失败时不改调用方原快照。
+
+### 应用层与基础系统接口收口（N1–N7）
+
+- **编辑动作、最小权限与保存回执（N1）**：`ViewportNavigation` 以临时控制器两阶段准备并在后端接受后交换状态完成聚焦与重置；`CommandService` 提供 `MaterialCommandView`/`NodeCommandView`/`HierarchyCommandView` 最小权限视图与叶子基类，输出含 `sceneGeneration`/`editRevision`/`hasPendingCommands`/`hasActivePreview`/`isDirty` 的 `FrameEditReceipt`，`DocumentService::save` 严格按当前修订回执裁决且绝不二次推进异步队列。
+- **单帧输入消费与启动配置（N2）**：`platform::EventPollPolicy` 与 `runtime::PresentFrameRequest` 明确事件轮询所有权，`FrameCoordinator` 拦截同帧 `pollFrameInput()` 后的二次 `PollAtEntry`；失焦同步释放 `CursorMode::Disabled`；`RuntimeConfig::forCapabilityQuery`/`forProductWindow` 与纯无副作用 `EditorStartup` 收敛探测与产品启动路径，共享线程池命名为 `assetJobs`。
+- **资产四名额滑动窗口（N3）**：`SceneAssetLoader::takeReady()` 在收割终态后立即补位，保证在途上限 ≤4 且不空占名额；拆分 `cancelPendingOpen()` 与 `cancel()` 隔离候选打开失败和当前活场景在途网格预取；`loadSingleMesh` 仅保留给同步工具与测试。
+- **场景发布与帧交接（N4/N6）**：`StaticSceneSession::State::confirmPublication` 统一完整替换与增量编辑的防重入、准备与最后确认边界，编辑回滚由不可拷贝 `ScopedSceneRollback` 守卫完成并保留脏变化供重试；`RuntimeRenderer` 在 `RenderFrame::submit()` 独占提交并恰好通知 `RenderWorld` 一次后，经私有不可拷贝 `SubmittedFrameHandoff` 关联完成点、帧槽、提交号与捕获票据，先完成捕获交接再解除提交前守卫，呈现可恢复 `OutOfDate` 与致命错误均不触发提交前回滚。
