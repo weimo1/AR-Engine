@@ -633,6 +633,7 @@ add_executable(ar_app_tests
     "${PROJECT_SOURCE_DIR}/editor/ThumbnailManager.cpp"
     "${PROJECT_SOURCE_DIR}/editor/ContentBrowserPanel.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorShell.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/app/EditorStartup.cpp"
     "${PROJECT_SOURCE_DIR}/editor/app/EditorWorkspace.cpp"
     "${PROJECT_SOURCE_DIR}/editor/ui/ImGuiBridge.cpp"
     "${PROJECT_SOURCE_DIR}/editor/ui/EditorWorkbench.cpp"

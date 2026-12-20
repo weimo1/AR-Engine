@@ -1,6 +1,7 @@
 #include "runtime/PresentationTypes.h"
 #include "editor/AppPaths.h"
 #include "editor/app/EditorApp.h"
+#include "editor/app/EditorStartup.h"
 #include "editor/app/EditorWorkspace.h"
 #include "editor/BenchmarkRun.h"
 #include "core/BuildInfo.h"
@@ -46,8 +47,6 @@
 #include <stb_image_write.h>
 
 namespace {
-
-constexpr std::uint32_t kDefaultShadowResolution = 2048u;
 
 bool writeGBufferProbes(
     const std::filesystem::path& path, const ar::runtime::FrameScreenshot& frame) {
@@ -164,21 +163,8 @@ std::string pathToUtf8(const std::filesystem::path& path) {
     return std::string(text.begin(), text.end());
 }
 
-std::string
-sceneReferenceFor(const std::filesystem::path& sceneFile, const std::filesystem::path& contentDir) {
-    std::error_code error;
-    const auto relative = std::filesystem::relative(sceneFile, contentDir, error);
-    if (!error && !relative.empty()) {
-        const auto generic = relative.generic_u8string();
-        std::string text(generic.begin(), generic.end());
-        if (!text.starts_with("..")) {
-            return text;
-        }
-    }
-    const auto filename = sceneFile.filename().generic_u8string();
-    return std::string(filename.begin(), filename.end());
-}
-
+// Builds the read-only per-frame UI snapshot. Borrowed pointers (outline, renderConfig) remain
+// valid strictly until ApplyEdits begins on the same frame.
 ar::app::EditorFrameInput buildEditorFrameInput(
     ar::runtime::RuntimeSession& session,
     const ar::app::EditorShell& shell,
@@ -374,9 +360,12 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::present
     const InteractiveStageResult& interactive) {
     AR_PROFILE_SCOPE_N("ar_engine::presentFrame");
     const auto frame = session.presentFrame(
-        capture ? &screenshot : nullptr,
-        interactive.overlay ? &*interactive.overlay : nullptr,
-        !interactive.inputPolled);
+        ar::runtime::PresentFrameRequest{
+            .screenshot = capture ? &screenshot : nullptr,
+            .overlay = interactive.overlay ? &*interactive.overlay : nullptr,
+            .pollPolicy = interactive.inputPolled ? ar::runtime::EventPollPolicy::AlreadyPolled
+                                                  : ar::runtime::EventPollPolicy::PollAtEntry,
+        });
     if (!frame) {
         return std::unexpected(frame.error());
     }
@@ -479,99 +468,34 @@ int ar::app::EditorApp::runScene(
     bool& started) {
     const auto* options = &launchOptions;
     const auto* paths = &appPaths;
-    const ar::app::StartupDisplayMode startupMode = ar::app::resolveStartupDisplayMode(*options);
-    const bool interactive = (startupMode != ar::app::StartupDisplayMode::DirectAutomated);
-
-    std::filesystem::path resolvedScenePath = options->scene;
-    std::filesystem::path resolvedAssetRoot = options->assetRoot;
-    if (interactive && !hasExplicitSceneArg) {
-        const std::filesystem::path showcaseScene = paths->content / "showcase" / "scene.json";
-        const std::filesystem::path showcaseAssets = paths->content / "showcase" / "assets";
-        std::error_code scErr;
-        if (std::filesystem::is_regular_file(showcaseScene, scErr) && !scErr &&
-            std::filesystem::is_directory(showcaseAssets, scErr) && !scErr) {
-            resolvedScenePath = showcaseScene;
-            resolvedAssetRoot = showcaseAssets;
-        }
-    }
-
-    const auto sceneFile = ar::app::requireReadableFile(resolvedScenePath, "scene file");
-    if (!sceneFile) {
-        std::fprintf(stderr, "%s\n", sceneFile.error().c_str());
-        return 1;
-    }
-    const ar::app::DocumentService document(*sceneFile);
-    const auto assetDir = ar::app::requireReadableDirectory(resolvedAssetRoot, "asset root");
-    if (!assetDir) {
-        std::fprintf(stderr, "%s\n", assetDir.error().c_str());
-        return 1;
-    }
-    const auto shaderDir = ar::app::requireReadableDirectory(paths->shaders, "shader directory");
-    if (!shaderDir) {
-        std::fprintf(stderr, "%s\n", shaderDir.error().c_str());
-        return 1;
-    }
-    const auto writableOutput =
-        ar::app::verifyWritableDirectory(options->output, "output directory");
-    if (!writableOutput) {
-        std::fprintf(stderr, "%s\n", writableOutput.error().c_str());
-        return 1;
-    }
-
-    ar::runtime::RuntimeConfig config;
-    config.mode = options->descriptorHeap ? ar::runtime::QueryMode::RequireProduct
-                                          : ar::runtime::QueryMode::Development;
-    config.query.requestedApi =
-        options->descriptorHeap ? ar::runtime::kApiVersion1_4 : ar::runtime::makeApiVersion(1, 3);
-    config.query.createGraphicsDevice = true;
-    config.query.enableDescriptorHeap = options->descriptorHeap;
-    config.query.enableSetBinding = !options->descriptorHeap;
-    config.query.enableGBuffer = true;
-    config.query.enableScreenshot =
-        options->screenshot.has_value() || options->gbufferProbes.has_value();
-    config.staticAssetRoot = *assetDir;
-    config.shaderDirectory = *shaderDir;
-
-    config.query.staticIndirect.emplace();
-    config.query.staticIndirect->capacity = UINT32_MAX;
-    config.query.deferredLighting.emplace();
-    config.query.deferredLighting->exposureEV = 0.F;
-    config.query.deferredLighting->environmentLighting = true;
-    config.query.deferredLighting->shadow.emplace();
-    config.query.deferredLighting->shadow->resolution = kDefaultShadowResolution;
-
-    config.window.emplace();
-    config.window->title = "AR Engine";
-    config.window->visible = options->visible;
-    config.diagnostics.outputRoot = options->output;
     const auto timestamp = std::chrono::system_clock::now().time_since_epoch().count();
-    config.diagnostics.runId = "engine-" + std::to_string(timestamp);
+    const auto startup = ar::app::resolveEditorStartup(
+        *options, *paths, hasExplicitSceneArg, "engine-" + std::to_string(timestamp));
+    if (!startup) {
+        std::fprintf(stderr, "%s\n", startup.error().c_str());
+        return 1;
+    }
+    const ar::app::StartupDisplayMode startupMode = startup->displayMode;
+    const bool interactive = startup->interactive;
+    const ar::app::DocumentService document(startup->sceneFile);
+    const std::filesystem::path& sceneFile = startup->sceneFile;
+    const std::filesystem::path& assetDir = startup->assetDir;
+    const std::filesystem::path& writableOutput = startup->outputDir;
+    const bool hasShowcaseSky = startup->hasShowcaseSky;
 
-    auto session = ar::runtime::RuntimeSession::start(config);
+    auto session = ar::runtime::RuntimeSession::start(startup->runtime);
     if (!session) {
         reportEndErrors(session.error().endResult);
         return 1;
     }
-    if (auto loaded = (*session)->openStaticScene(*sceneFile); !loaded) {
+    if (auto loaded = (*session)->openStaticScene(sceneFile); !loaded) {
         printError(loaded.error());
         closeAndReport(**session);
         return 1;
     }
-    const std::filesystem::path showcaseSkyHdr = *assetDir / "sky_lake_mountains.hdr";
-    std::error_code skyProbeErr;
-    const bool hasShowcaseSky = interactive &&
-                                std::filesystem::is_regular_file(showcaseSkyHdr, skyProbeErr) &&
-                                !skyProbeErr;
     {
-        // Use neutral Constant ambient while the real HDR skybox loads in interactive mode
-        // (avoiding the rainbow RGB debug cube), while keeping Directional for automated showroom
-        // tests.
-        const bool demo = sceneFile->parent_path().parent_path() == paths->content / "demos";
-        const auto initialPreset = (hasShowcaseSky || demo)
-                                       ? ar::render::EnvironmentPreset::Constant
-                                       : ar::render::EnvironmentPreset::Directional;
-        const auto packed =
-            ar::render::packEnvironmentLighting(ar::render::bakeEnvironmentLighting(initialPreset));
+        const auto packed = ar::render::packEnvironmentLighting(
+            ar::render::bakeEnvironmentLighting(startup->initialEnvironmentPreset));
         if (auto loaded = (*session)->replaceEnvironment(
                 {packed.diffuse, packed.specular, packed.brdf}, false);
             !loaded) {
@@ -586,7 +510,7 @@ int ar::app::EditorApp::runScene(
     if (hasShowcaseSky) {
         ar::runtime::EnvironmentRequest envReq{};
         envReq.kind = ar::runtime::EnvironmentSourceKind::HdrFile;
-        envReq.hdrPath = showcaseSkyHdr;
+        envReq.hdrPath = startup->showcaseSkyHdr;
 #ifdef NDEBUG
         envReq.bakeSettings.skyboxExtent = 1024u;
         envReq.bakeSettings.maxBakeBytes = 128u * 1024u * 1024u;
@@ -606,11 +530,9 @@ int ar::app::EditorApp::runScene(
 
     // Layered INI + CVar render configuration: Factory -> SceneBaseline -> Project -> User.
     RenderConfigStore renderConfig{};
-    const RenderConfigBaseline configBaseline =
-        hasShowcaseSky ? RenderConfigBaseline::Showcase : RenderConfigBaseline::Standard;
-    const auto configDir = *writableOutput / "editor" / "config";
+    const auto configDir = writableOutput / "editor" / "config";
     const auto configReport = renderConfig.load(
-        configBaseline,
+        startup->renderConfigBaseline,
         paths->config / "rendering.ini",
         configDir / "user.ini",
         configDir / "default.ini",
@@ -638,8 +560,8 @@ int ar::app::EditorApp::runScene(
             stderr, "render config post-process setup failed: %s\n", ppOk.error().message.c_str());
     }
 
-    const std::string sceneRef = sceneReferenceFor(*sceneFile, paths->content);
-    const std::filesystem::path presetDir = *writableOutput / "presets";
+    const std::string& sceneRef = startup->sceneRef;
+    const std::filesystem::path presetDir = writableOutput / "presets";
     const ar::core::BuildInfo& build = ar::core::buildInfo();
     const char* uiModeLabel =
         startupMode == ar::app::StartupDisplayMode::EditorWorkbench ? "editor-workbench"
@@ -650,23 +572,23 @@ int ar::app::EditorApp::runScene(
         "shadows=on\nshadow_resolution=%u\nfree_camera=%s\nui_mode=%s\n",
         build.buildId.c_str(),
         build.configuration.c_str(),
-        pathToUtf8(*sceneFile).c_str(),
-        pathToUtf8(*assetDir).c_str(),
-        pathToUtf8(*writableOutput).c_str(),
+        pathToUtf8(sceneFile).c_str(),
+        pathToUtf8(assetDir).c_str(),
+        pathToUtf8(writableOutput).c_str(),
         options->descriptorHeap ? "descriptor-heap" : "set",
-        kDefaultShadowResolution,
+        startup->shadowResolution,
         interactive ? "on" : "off",
         uiModeLabel);
     std::fflush(stdout);
 
-    auto workspace = EditorWorkspace::create(**session, interactive, *writableOutput, startupMode);
+    auto workspace = EditorWorkspace::create(**session, interactive, writableOutput, startupMode);
     if (!workspace) {
         printError(workspace.error());
         closeAndReport(**session);
         return 1;
     }
     const FrameLoopConfig loopConfig{
-        *options, *paths, document, *assetDir, presetDir, sceneRef, interactive, hasShowcaseSky};
+        *options, *paths, document, assetDir, presetDir, sceneRef, interactive, hasShowcaseSky};
     started = true;
     FrameLoopState loopState{};
     ar::runtime::FrameScreenshot screenshot;

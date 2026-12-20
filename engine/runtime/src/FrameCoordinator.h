@@ -33,9 +33,7 @@ public:
         SceneCoordinator&,
         AssetCoordinator&,
         const std::function<void()>& beforeFrame,
-        render::FrameScreenshot*,
-        const render::OverlayDrawList*,
-        bool pollEvents);
+        const PresentFrameRequest& request);
     std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
     void cancelCloseRequest() noexcept {
         if (m_window) {
@@ -73,5 +71,6 @@ private:
     std::unique_ptr<platform::Window> m_window;
     FrameSettings m_settings;
     std::optional<core::Error> m_error;
+    bool m_frameInputPolled = false;
 };
 } // namespace ar::runtime::detail

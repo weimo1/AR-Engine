@@ -66,9 +66,9 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
     SceneCoordinator& scenes,
     AssetCoordinator& assets,
     const std::function<void()>& beforeFrame,
-    render::FrameScreenshot* screenshot,
-    const render::OverlayDrawList* overlay,
-    bool pollEvents) {
+    const PresentFrameRequest& request) {
+    render::FrameScreenshot* screenshot = request.screenshot;
+    const render::OverlayDrawList* overlay = request.overlay;
     if (!m_window) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -84,10 +84,17 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
     if (m_error) {
         return std::unexpected(*m_error);
     }
+    if (request.pollPolicy == EventPollPolicy::PollAtEntry && m_frameInputPolled) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Validation,
+            "frame input was already polled this frame; use EventPollPolicy::AlreadyPolled"));
+    }
     auto& window = *m_window;
-    if (pollEvents) {
+    if (request.pollPolicy == EventPollPolicy::PollAtEntry) {
         window.pollEvents();
     }
+    m_frameInputPolled = false;
     if (window.shouldClose()) {
         return FrameStatus::Closed;
     }
@@ -161,6 +168,7 @@ std::expected<FrameInputSnapshot, core::Error> FrameCoordinator::pollFrameInput(
     }
     auto& window = *m_window;
     window.pollEvents();
+    m_frameInputPolled = true;
     FrameInputSnapshot snapshot{};
     snapshot.windowSize = window.windowSize();
     snapshot.framebufferSize = window.framebufferSize();
@@ -196,7 +204,7 @@ std::expected<platform::InputState, core::Error> FrameCoordinator::sampleCameraI
             core::ErrorStage::Capability,
             "this runtime session has no active window"));
     }
-    return m_window->sampleInput(false);
+    return m_window->sampleInput(platform::EventPollPolicy::AlreadyPolled);
 }
 
 std::expected<platform::InputState, core::Error> FrameCoordinator::sampleWindowInput() {
@@ -206,7 +214,7 @@ std::expected<platform::InputState, core::Error> FrameCoordinator::sampleWindowI
             core::ErrorStage::Capability,
             "this runtime session has no active window"));
     }
-    return m_window->sampleInput(true);
+    return m_window->sampleInput(platform::EventPollPolicy::PollAtEntry);
 }
 
 std::expected<void, core::Error> FrameCoordinator::setCursorMode(platform::CursorMode mode) {

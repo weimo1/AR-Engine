@@ -105,6 +105,25 @@ enum class QueryMode {
     Development,
 };
 
+// High-level options for constructing a product interactive/offscreen window RuntimeConfig
+// without wiring low-level QueryConfig flags manually at every application entry point.
+struct ProductWindowRuntimeOptions {
+    bool descriptorHeap = false;
+    bool visible = true;
+    std::string windowTitle = "AR Engine";
+    int windowWidth = 1280;
+    int windowHeight = 720;
+    bool enableScreenshot = false;
+    std::uint32_t shadowResolution = 2048u;
+    float initialExposureEV = 0.F;
+    rhi::PresentMode presentMode = rhi::PresentMode::Fifo;
+    std::filesystem::path staticAssetRoot;
+    std::filesystem::path shaderDirectory;
+    std::filesystem::path diagnosticsOutputRoot;
+    std::string diagnosticsRunId;
+    std::optional<std::size_t> assetWorkerCount;
+};
+
 // Leaving window unset keeps the surface-free query and device paths.
 struct RuntimeConfig {
     QueryMode mode = QueryMode::Inspect;
@@ -115,9 +134,53 @@ struct RuntimeConfig {
     // Shader directory containing compiled .spv + .meta.json for the RenderGraph pipeline.
     std::filesystem::path shaderDirectory;
     rhi::PresentMode presentMode = rhi::PresentMode::Fifo;
-    // Background worker count for async HDR decode & IBL baking. Defaults to 2 when environment
-    // lighting is enabled; set to 0 for deterministic synchronous execution on the caller thread.
+    // Background worker count for async scene/HDR decode & IBL baking. Defaults to 2 when enabled;
+    // set to 0 for deterministic synchronous execution on the caller thread.
     std::optional<std::size_t> environmentWorkerCount;
+
+    [[nodiscard]] static RuntimeConfig forCapabilityQuery(
+        QueryMode queryMode = QueryMode::Inspect,
+        std::uint32_t requestedApi = rhi::kApiVersion1_4) {
+        RuntimeConfig config{};
+        config.mode = queryMode;
+        config.query.requestedApi =
+            (queryMode == QueryMode::Development && requestedApi == rhi::kApiVersion1_4)
+                ? rhi::makeApiVersion(1, 3)
+                : requestedApi;
+        config.query.createGraphicsDevice = false;
+        return config;
+    }
+
+    [[nodiscard]] static RuntimeConfig forProductWindow(const ProductWindowRuntimeOptions& opts) {
+        RuntimeConfig config{};
+        config.mode = opts.descriptorHeap ? QueryMode::RequireProduct : QueryMode::Development;
+        config.query.requestedApi =
+            opts.descriptorHeap ? rhi::kApiVersion1_4 : rhi::makeApiVersion(1, 3);
+        config.query.createGraphicsDevice = true;
+        config.query.enableDescriptorHeap = opts.descriptorHeap;
+        config.query.enableSetBinding = !opts.descriptorHeap;
+        config.query.enableGBuffer = true;
+        config.query.enableScreenshot = opts.enableScreenshot;
+        config.query.staticIndirect.emplace();
+        config.query.staticIndirect->capacity = UINT32_MAX;
+        config.query.deferredLighting.emplace();
+        config.query.deferredLighting->exposureEV = opts.initialExposureEV;
+        config.query.deferredLighting->environmentLighting = true;
+        config.query.deferredLighting->shadow.emplace();
+        config.query.deferredLighting->shadow->resolution = opts.shadowResolution;
+        config.staticAssetRoot = opts.staticAssetRoot;
+        config.shaderDirectory = opts.shaderDirectory;
+        config.presentMode = opts.presentMode;
+        config.environmentWorkerCount = opts.assetWorkerCount;
+        config.window.emplace();
+        config.window->width = opts.windowWidth;
+        config.window->height = opts.windowHeight;
+        config.window->title = opts.windowTitle;
+        config.window->visible = opts.visible;
+        config.diagnostics.outputRoot = opts.diagnosticsOutputRoot;
+        config.diagnostics.runId = opts.diagnosticsRunId;
+        return config;
+    }
 };
 
 } // namespace ar::runtime

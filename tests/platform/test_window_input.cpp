@@ -45,7 +45,10 @@ TEST_CASE(
         tracker.updateCursorPosition(100.0, 100.0);
         static_cast<void>(tracker.consume());
 
+        tracker.setCursorMode(CursorMode::Disabled);
+        REQUIRE(tracker.cursorMode() == CursorMode::Disabled);
         tracker.setFocused(false);
+        CHECK(tracker.cursorMode() == CursorMode::Normal);
         tracker.updateKeys(KeyInput{true, false, true, false, true, false, true, true});
         tracker.updateLookButton(true);
         tracker.updateCursorPosition(500.0, 500.0);
@@ -206,7 +209,9 @@ TEST_CASE(
     CHECK(window.cursorMode() == ar::platform::CursorMode::Normal);
 
     for (int frame = 0; frame < 3; ++frame) {
-        const auto input = window.sampleInput();
+        const auto policy = frame == 0 ? ar::platform::EventPollPolicy::PollAtEntry
+                                       : ar::platform::EventPollPolicy::AlreadyPolled;
+        const auto input = window.sampleInput(policy);
         CHECK(std::isfinite(input.cursorDeltaX));
         CHECK(std::isfinite(input.cursorDeltaY));
         CHECK(std::isfinite(input.scrollDeltaY));

@@ -1252,7 +1252,25 @@ TEST_CASE(
         REQUIRE(session.setSceneOutputMode(ar::render::SceneOutputMode::Direct).has_value());
         REQUIRE(session.setPostProcess(pp).has_value());
         CHECK(session.activePostProcess() == pp);
-        REQUIRE(session.presentFrame(&out.postProcessShot, nullptr, true).has_value());
+        REQUIRE(session.pollFrameInput().has_value());
+        // N2 single-poll guard: requesting PollAtEntry after pollFrameInput() in the same frame
+        // must fail explicitly rather than double-draining the OS event queue.
+        const auto doublePoll = session.presentFrame(
+            ar::runtime::PresentFrameRequest{
+                .screenshot = nullptr,
+                .overlay = nullptr,
+                .pollPolicy = ar::runtime::EventPollPolicy::PollAtEntry,
+            });
+        CHECK_FALSE(doublePoll.has_value());
+        CHECK(doublePoll.error().category == ar::core::ErrorCategory::InvalidState);
+        REQUIRE(session
+                    .presentFrame(
+                        ar::runtime::PresentFrameRequest{
+                            .screenshot = &out.postProcessShot,
+                            .overlay = nullptr,
+                            .pollPolicy = ar::runtime::EventPollPolicy::AlreadyPolled,
+                        })
+                    .has_value());
         REQUIRE(out.postProcessShot.rgba.size() == out.directBaseline.rgba.size());
         std::size_t ppChangedPixels = 0u;
         for (std::size_t i = 0u; i < out.postProcessShot.rgba.size(); i += 4u) {

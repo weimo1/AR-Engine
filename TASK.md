@@ -142,7 +142,7 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 S10 交接后按[技术方案与验收表](docs/架构重塑/引擎应用层与基础系统接口技术方案.md#8-执行顺序与验收)推进。N1–N4 优先，N5 的量化随 T134，N6–N7 以真实反例决定改动。资产与组件扩展独立立项，见待办池。
 
 - [x] N1 编辑动作与保存。先验证聚焦拒绝、异步命令单次推进和保存失败。（工程已完成：`FreeCameraController::focusOnPoint` 统一相机取景数学，`editor/core/ViewportNavigation.{h,cpp}` 落地两阶段临时控制器准备+后端接受后交换事务覆盖聚焦与重置；`CommandService` 新增 `MaterialCommandView`/`NodeCommandView`/`HierarchyCommandView` 编译期最小权限视图与 `IMaterialCommand`/`INodeCommand`/`IHierarchyCommand` 叶子基类并拆分 `DeferredRenameCmd` 与 `DeferredHierarchyCommand`；落地含 `sceneGeneration`/`editRevision`/`hasPendingCommands`/`hasActivePreview`/`isDirty` 的 `FrameEditReceipt` 与 `commitPreviewsOnly`，`DocumentService::save` 严格按当前修订回执裁决且绝不二次推进异步队列；补齐聚焦拒绝保旧、Pending 连续保存单次推进、拖动中保存与撤销回保存点、陈旧/跨代回执拒绝、子树恢复选区与材质重映射回归；待 N1–N7 双配置全量门禁与统一评审）
-- [ ] N2 输入、启动配置与 Runtime 门面。明确事件消费和快照寿命。
+- [x] N2 输入、启动配置与 Runtime 门面。明确事件消费和快照寿命。（工程已完成：新增 `platform::EventPollPolicy` 与 `runtime::PresentFrameRequest`，`FrameCoordinator` 强制拦截同帧 `pollFrameInput()` 后再次 `PollAtEntry` 防止二次抽干事件队列；`WindowInputTracker::setFocused(false)` 与 `Window::Impl::handleFocus` 失焦同步释放 `CursorMode::Disabled` 鼠标捕获；新增 `RuntimeConfig::forCapabilityQuery`/`forProductWindow` 与纯无副作用 `editor/app/EditorStartup`（`resolveEditorStartup`，`EditorApp.cpp` 净减 79 行）并重命名内部共享池为 `assetJobs`；补齐失焦释放、单帧防重抽与启动优先级黄金回归；待 N1–N7 双配置全量门禁与统一评审）
 - [ ] N3 资产请求与加载。按完成情况补齐四个名额，核对取消与阻塞入口。
 - [ ] N4 场景发布。收敛完整替换与增量编辑的确认边界、失败保旧和错误来源。
 - [ ] N5 RenderWorld 编辑成本。随 T134 测量，按证据决定存储改造。

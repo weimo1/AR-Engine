@@ -129,7 +129,7 @@ struct RuntimeSession::Impl {
     detail::FrameCoordinator frames;
     std::unique_ptr<rhi::CapabilityQuerySession> querySession;
     std::unique_ptr<detail::RuntimeRenderer> modern;
-    std::unique_ptr<core::JobSystem> envJobs; // Shared by scene imports and environment work.
+    std::unique_ptr<core::JobSystem> assetJobs; // Shared by scene imports and environment work.
     detail::AssetCoordinator assets;
     detail::SceneCoordinator scenes;
 
@@ -192,10 +192,10 @@ struct RuntimeSession::Impl {
 
     void shutdownEnvironmentWorkers() noexcept {
         assets.close(scenes);
-        if (envJobs) {
-            envJobs->stopAccepting();
-            envJobs->shutdown();
-            envJobs.reset();
+        if (assetJobs) {
+            assetJobs->stopAccepting();
+            assetJobs->shutdown();
+            assetJobs.reset();
         }
     }
 
@@ -473,14 +473,15 @@ RuntimeSession::start(const RuntimeConfig& config) {
             failure.diagnosticsAvailable = true;
             return std::unexpected(std::move(failure));
         }
-        session->envJobs = std::move(*pool);
+        session->assetJobs = std::move(*pool);
     }
 
-    session->assets.initialize(session->config, session->envJobs.get(), session->diagnostics.get());
+    session->assets.initialize(
+        session->config, session->assetJobs.get(), session->diagnostics.get());
 
     if (config.staticAssetRoot) {
         session->scenes.initialize(
-            *config.staticAssetRoot, query.enableGBuffer, session->envJobs.get());
+            *config.staticAssetRoot, query.enableGBuffer, session->assetJobs.get());
     }
 
     return std::unique_ptr<RuntimeSession>(new RuntimeSession(std::move(session)));
@@ -490,8 +491,8 @@ const rhi::CapabilityReport& RuntimeSession::report() const noexcept {
     return m_impl->report;
 }
 
-std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
-    render::FrameScreenshot* screenshot, const render::OverlayDrawList* overlay, bool pollEvents) {
+std::expected<FrameStatus, core::Error>
+RuntimeSession::presentFrame(const PresentFrameRequest& request) {
     if (m_impl->closed) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -506,9 +507,18 @@ std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
             static_cast<void>(pollStaticSceneUpdates());
             static_cast<void>(pollEnvironmentUpdates());
         },
-        screenshot,
-        overlay,
-        pollEvents);
+        request);
+}
+
+std::expected<FrameStatus, core::Error> RuntimeSession::presentFrame(
+    render::FrameScreenshot* screenshot, const render::OverlayDrawList* overlay, bool pollEvents) {
+    return presentFrame(
+        PresentFrameRequest{
+            .screenshot = screenshot,
+            .overlay = overlay,
+            .pollPolicy =
+                pollEvents ? EventPollPolicy::PollAtEntry : EventPollPolicy::AlreadyPolled,
+        });
 }
 
 std::expected<std::uint64_t, core::Error>

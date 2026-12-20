@@ -37,7 +37,8 @@ public:
     void waitEvents(double seconds) const noexcept;
     [[nodiscard]] std::vector<UiInputEvent> takeUiEvents() noexcept;
     void setUiCapture(bool captureKeyboard, bool captureMouse) noexcept;
-    [[nodiscard]] InputState sampleInput(bool poll = true) noexcept;
+    [[nodiscard]] InputState
+    sampleInput(EventPollPolicy policy = EventPollPolicy::PollAtEntry) noexcept;
     void setCursorMode(CursorMode mode) noexcept;
     [[nodiscard]] CursorMode cursorMode() const noexcept;
     void requestClose() noexcept;

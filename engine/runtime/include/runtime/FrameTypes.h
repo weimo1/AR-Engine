@@ -2,10 +2,20 @@
 
 #include "platform/WindowInput.h"
 #include "platform/Window.h"
+#include "render/frame/FrameOutput.h"
+#include "render/presentation/OverlayTypes.h"
 #include <vector>
 
 namespace ar::runtime {
 enum class FrameStatus { Presented, Paused, Closed };
+
+using EventPollPolicy = platform::EventPollPolicy;
+
+struct PresentFrameRequest {
+    render::FrameScreenshot* screenshot = nullptr;
+    const render::OverlayDrawList* overlay = nullptr;
+    EventPollPolicy pollPolicy = EventPollPolicy::PollAtEntry;
+};
 
 struct FrameInputSnapshot {
     platform::FramebufferSize windowSize{};

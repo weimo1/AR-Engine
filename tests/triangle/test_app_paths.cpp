@@ -1,4 +1,5 @@
 #include "AppPaths.h"
+#include "editor/app/EditorStartup.h"
 
 #include "assets/StaticAssetCache.h"
 #include "render/scene/StaticSceneDrawData.h"
@@ -440,5 +441,92 @@ TEST_CASE(
             CHECK(loaded->sceneRef == "showroom/scene.json");
             CHECK(loaded->directionalLight.castShadows);
         }
+    }
+
+    SECTION(
+        "N2 resolveEditorStartup preserves CLI precedence, showcase policy, and RuntimeConfig "
+        "modes without side effects") {
+        const TempDir temp(testOutputRoot());
+        const fs::path shadersDir = temp.path / "shaders";
+        const fs::path contentDir = temp.path / "content";
+        const fs::path presetsDir = temp.path / "presets";
+        const fs::path outputDir = temp.path / "output";
+        const fs::path configDir = temp.path / "config";
+        const fs::path showroomDir = contentDir / "showroom";
+        const fs::path showroomAssets = showroomDir / "assets";
+        const fs::path showcaseDir = contentDir / "showcase";
+        const fs::path showcaseAssets = showcaseDir / "assets";
+        fs::create_directories(shadersDir);
+        fs::create_directories(showroomAssets);
+        fs::create_directories(showcaseAssets);
+        fs::create_directories(presetsDir);
+        fs::create_directories(configDir);
+        {
+            std::ofstream(showroomDir / "scene.json", std::ios::binary) << "{}";
+            std::ofstream(showcaseDir / "scene.json", std::ios::binary) << "{}";
+            std::ofstream(showcaseAssets / "sky_lake_mountains.hdr", std::ios::binary) << "hdr";
+        }
+        const ar::app::AppPaths paths{shadersDir, contentDir, presetsDir, outputDir, configDir};
+
+        // 1. Zero-arg interactive launch auto-selects showcase when present on disk.
+        const auto zeroOpt = parseArgs({}, paths);
+        REQUIRE(zeroOpt.has_value());
+        const auto interactiveResolved =
+            ar::app::resolveEditorStartup(*zeroOpt, paths, false, "test-run-1");
+        REQUIRE(interactiveResolved.has_value());
+        CHECK(interactiveResolved->interactive);
+        CHECK(interactiveResolved->displayMode == ar::app::StartupDisplayMode::EditorWorkbench);
+        CHECK(interactiveResolved->sceneSource == ar::app::SceneSelectionSource::DefaultShowcase);
+        CHECK(interactiveResolved->hasShowcaseSky);
+        CHECK(interactiveResolved->renderConfigBaseline == ar::app::RenderConfigBaseline::Showcase);
+        CHECK(
+            interactiveResolved->initialEnvironmentPreset ==
+            ar::render::EnvironmentPreset::Constant);
+        CHECK(interactiveResolved->runtime.mode == ar::runtime::QueryMode::Development);
+        CHECK(interactiveResolved->runtime.query.enableSetBinding);
+        CHECK_FALSE(interactiveResolved->runtime.query.enableDescriptorHeap);
+        CHECK(interactiveResolved->runtime.query.createGraphicsDevice);
+        CHECK_FALSE(fs::exists(outputDir / "editor" / "config" / "user.ini"));
+
+        // 2. Explicit --scene + --descriptor-heap honors explicit path and selects RequireProduct
+        // Vulkan 1.4 Heap.
+        const auto explicitOpt = parseArgs(
+            {L"--scene",
+             (showroomDir / "scene.json").wstring(),
+             L"--asset-root",
+             showroomAssets.wstring(),
+             L"--descriptor-heap"},
+            paths);
+        REQUIRE(explicitOpt.has_value());
+        const auto explicitResolved =
+            ar::app::resolveEditorStartup(*explicitOpt, paths, true, "test-run-2");
+        REQUIRE(explicitResolved.has_value());
+        CHECK(explicitResolved->sceneSource == ar::app::SceneSelectionSource::ExplicitCli);
+        CHECK_FALSE(explicitResolved->hasShowcaseSky);
+        CHECK(explicitResolved->renderConfigBaseline == ar::app::RenderConfigBaseline::Standard);
+        CHECK(
+            explicitResolved->initialEnvironmentPreset ==
+            ar::render::EnvironmentPreset::Directional);
+        CHECK(explicitResolved->runtime.mode == ar::runtime::QueryMode::RequireProduct);
+        CHECK(explicitResolved->runtime.query.enableDescriptorHeap);
+        CHECK_FALSE(explicitResolved->runtime.query.enableSetBinding);
+
+        // 3. Automated hidden run keeps DefaultShowroom and Standard baseline.
+        const auto autoOpt = parseArgs({L"--hidden", L"--frames", L"2"}, paths);
+        REQUIRE(autoOpt.has_value());
+        const auto autoResolved =
+            ar::app::resolveEditorStartup(*autoOpt, paths, false, "test-run-3");
+        REQUIRE(autoResolved.has_value());
+        CHECK_FALSE(autoResolved->interactive);
+        CHECK(autoResolved->displayMode == ar::app::StartupDisplayMode::DirectAutomated);
+        CHECK(autoResolved->sceneSource == ar::app::SceneSelectionSource::DefaultShowroom);
+        CHECK_FALSE(autoResolved->hasShowcaseSky);
+        CHECK(autoResolved->renderConfigBaseline == ar::app::RenderConfigBaseline::Standard);
+
+        // 4. Capability-query factory stays strictly device-less and window-less.
+        const auto queryCfg = ar::runtime::RuntimeConfig::forCapabilityQuery();
+        CHECK(queryCfg.mode == ar::runtime::QueryMode::Inspect);
+        CHECK_FALSE(queryCfg.query.createGraphicsDevice);
+        CHECK_FALSE(queryCfg.window.has_value());
     }
 }

@@ -6,6 +6,12 @@ namespace ar::platform {
 
 enum class CursorMode { Normal, Disabled };
 
+// Explicit per-frame OS event pumping policy; prevents double-draining the event queue.
+enum class EventPollPolicy : std::uint8_t {
+    PollAtEntry = 0u,
+    AlreadyPolled = 1u,
+};
+
 enum class KeyCode : std::uint16_t {
     Unknown = 0,
     Tab,

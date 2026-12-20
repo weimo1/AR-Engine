@@ -13,6 +13,7 @@ void WindowInputTracker::setFocused(bool focused) noexcept {
     m_cursorDeltaX = 0.0;
     m_cursorDeltaY = 0.0;
     if (!m_focused) {
+        m_cursorMode = CursorMode::Normal;
         m_keys = {};
         m_prevEscape = false;
         m_escapePressed = false;

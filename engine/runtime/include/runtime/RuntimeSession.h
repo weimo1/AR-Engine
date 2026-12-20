@@ -73,7 +73,9 @@ public:
     [[nodiscard]] const rhi::CapabilityReport& report() const noexcept;
 
     // A paused call waits briefly for window events and does not count as a presented frame.
-    // Set pollEvents=false when the caller already pumped events via pollFrameInput() this frame.
+    // Prefer PresentFrameRequest with explicit EventPollPolicy (PollAtEntry vs AlreadyPolled).
+    [[nodiscard]] std::expected<FrameStatus, core::Error>
+    presentFrame(const PresentFrameRequest& request);
     [[nodiscard]] std::expected<FrameStatus, core::Error> presentFrame(
         render::FrameScreenshot* screenshot = nullptr,
         const render::OverlayDrawList* overlay = nullptr,

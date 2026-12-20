@@ -246,6 +246,9 @@ struct Window::Impl {
     static void handleFocus(GLFWwindow* window, int focused) noexcept {
         if (auto* impl = static_cast<Impl*>(glfwGetWindowUserPointer(window))) {
             const bool isFocused = (focused == GLFW_TRUE);
+            if (!isFocused && impl->tracker.cursorMode() == CursorMode::Disabled) {
+                glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+            }
             impl->tracker.setFocused(isFocused);
             UiInputEvent event{};
             event.kind = UiInputEvent::Kind::Focus;
@@ -344,11 +347,14 @@ void Window::setUiCapture(bool captureKeyboard, bool captureMouse) noexcept {
     m_impl->tracker.setUiCapture(captureKeyboard, captureMouse);
 }
 
-InputState Window::sampleInput(bool poll) noexcept {
-    if (poll) {
+InputState Window::sampleInput(EventPollPolicy policy) noexcept {
+    if (policy == EventPollPolicy::PollAtEntry) {
         glfwPollEvents();
     }
     const bool focused = glfwGetWindowAttrib(m_impl->handle, GLFW_FOCUSED) == GLFW_TRUE;
+    if (!focused && m_impl->tracker.cursorMode() == CursorMode::Disabled) {
+        glfwSetInputMode(m_impl->handle, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    }
     m_impl->tracker.setFocused(focused);
     const auto keyDown = [this](int key) noexcept {
         return glfwGetKey(m_impl->handle, key) == GLFW_PRESS;

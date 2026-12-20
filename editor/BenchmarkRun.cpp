@@ -743,7 +743,12 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
             return false;
         }
         while (true) {
-            const auto status = (*session)->presentFrame(nullptr, nullptr, true);
+            const auto status = (*session)->presentFrame(
+                runtime::PresentFrameRequest{
+                    .screenshot = nullptr,
+                    .overlay = nullptr,
+                    .pollPolicy = runtime::EventPollPolicy::PollAtEntry,
+                });
             if (!status) {
                 std::fprintf(
                     stderr, "benchmark presentFrame failed: %s\n", status.error().message.c_str());
