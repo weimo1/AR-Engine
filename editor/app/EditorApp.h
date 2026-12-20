@@ -6,17 +6,13 @@
 #include "editor/core/EditorFrameTypes.h"
 #include "render/scene/FreeCameraController.h"
 #include "runtime/PresentationTypes.h"
+#include "runtime/RuntimeSession.h"
 
 #include <chrono>
 #include <expected>
 #include <filesystem>
 #include <optional>
 #include <string>
-
-namespace ar::runtime {
-enum class FrameStatus;
-class RuntimeSession;
-} // namespace ar::runtime
 
 namespace ar::app {
 class EditorShell;
@@ -65,7 +61,7 @@ private:
 
     struct InteractiveStageResult {
         StepDisposition disposition = StepDisposition::Continue;
-        bool inputPolled = false;
+        std::optional<runtime::InputFrameScope> inputFrame;
         std::optional<runtime::OverlayDrawList> overlay;
         std::optional<runtime::ViewportRequest> nextViewport;
     };
@@ -94,6 +90,6 @@ private:
         std::chrono::steady_clock::time_point frameStart,
         bool capture,
         runtime::FrameScreenshot& screenshot,
-        const InteractiveStageResult& interactive);
+        InteractiveStageResult& interactive);
 };
 } // namespace ar::app

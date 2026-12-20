@@ -635,6 +635,49 @@ void RuntimeSession::cancelCloseRequest() noexcept {
     }
 }
 
+InputFrameScope::InputFrameScope(RuntimeSession& session, FrameInputSnapshot input) noexcept
+    : m_session(&session), m_input(std::move(input)) {}
+
+InputFrameScope::InputFrameScope(InputFrameScope&& other) noexcept
+    : m_session(std::exchange(other.m_session, nullptr)), m_input(std::move(other.m_input)) {}
+
+InputFrameScope& InputFrameScope::operator=(InputFrameScope&& other) noexcept {
+    if (this != &other) {
+        finishWithoutPresent();
+        m_session = std::exchange(other.m_session, nullptr);
+        m_input = std::move(other.m_input);
+    }
+    return *this;
+}
+
+InputFrameScope::~InputFrameScope() noexcept {
+    finishWithoutPresent();
+}
+
+void InputFrameScope::finishWithoutPresent() noexcept {
+    if (m_session != nullptr) {
+        auto* session = std::exchange(m_session, nullptr);
+        session->finishFrameWithoutPresent();
+    }
+}
+
+std::expected<FrameStatus, core::Error> InputFrameScope::present(
+    render::FrameScreenshot* screenshot, const render::OverlayDrawList* overlay) {
+    if (m_session == nullptr) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Validation,
+            "InputFrameScope is empty or already presented"));
+    }
+    auto* session = std::exchange(m_session, nullptr);
+    return session->presentFrame(
+        PresentFrameRequest{
+            .screenshot = screenshot,
+            .overlay = overlay,
+            .pollPolicy = EventPollPolicy::AlreadyPolled,
+        });
+}
+
 std::expected<FrameInputSnapshot, core::Error> RuntimeSession::pollFrameInput() {
     if (m_impl->closed) {
         return std::unexpected(makeError(
@@ -643,6 +686,13 @@ std::expected<FrameInputSnapshot, core::Error> RuntimeSession::pollFrameInput() 
             "this runtime session has no active window"));
     }
     return m_impl->frames.pollFrameInput();
+}
+std::expected<InputFrameScope, core::Error> RuntimeSession::beginInputFrame() {
+    auto snapshot = pollFrameInput();
+    if (!snapshot) {
+        return std::unexpected(std::move(snapshot.error()));
+    }
+    return InputFrameScope(*this, std::move(*snapshot));
 }
 void RuntimeSession::finishFrameWithoutPresent() noexcept {
     if (!m_impl->closed) {

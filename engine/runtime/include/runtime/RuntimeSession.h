@@ -47,6 +47,39 @@ struct StartFailure {
 
 // Owns diagnostics, an optional platform window and one RHI session.
 // Single owner thread, not copyable and not movable, so the address stays stable for rhi.
+class RuntimeSession;
+
+// Move-only RAII scope owning one polled input frame on a RuntimeSession.
+// Calling present() consumes the polled input cycle via EventPollPolicy::AlreadyPolled;
+// exiting early without presenting automatically releases the poll slot on destruction.
+class InputFrameScope {
+public:
+    InputFrameScope() = default;
+    ~InputFrameScope() noexcept;
+    InputFrameScope(const InputFrameScope&) = delete;
+    InputFrameScope& operator=(const InputFrameScope&) = delete;
+    InputFrameScope(InputFrameScope&& other) noexcept;
+    InputFrameScope& operator=(InputFrameScope&& other) noexcept;
+
+    [[nodiscard]] bool active() const noexcept {
+        return m_session != nullptr;
+    }
+    [[nodiscard]] const FrameInputSnapshot& input() const noexcept {
+        return m_input;
+    }
+    [[nodiscard]] std::expected<FrameStatus, core::Error> present(
+        render::FrameScreenshot* screenshot = nullptr,
+        const render::OverlayDrawList* overlay = nullptr);
+    void finishWithoutPresent() noexcept;
+
+private:
+    friend class RuntimeSession;
+    InputFrameScope(RuntimeSession& session, FrameInputSnapshot input) noexcept;
+
+    RuntimeSession* m_session = nullptr;
+    FrameInputSnapshot m_input{};
+};
+
 class RuntimeSession final : public ISceneEdits, public IViewportResources {
 public:
     static std::expected<std::unique_ptr<RuntimeSession>, StartFailure>
@@ -132,6 +165,9 @@ public:
     [[nodiscard]] std::uint32_t activeInstanceCount() const noexcept;
 
     [[nodiscard]] std::expected<FrameInputSnapshot, core::Error> pollFrameInput();
+    // Polls window events once and returns a move-only RAII scope that automatically finishes the
+    // input cycle if the caller exits early without calling present().
+    [[nodiscard]] std::expected<InputFrameScope, core::Error> beginInputFrame();
     // Ends the current frame's polled-input cycle when a caller skips presentFrame() (e.g. early
     // exit or standalone tool input sampling loops), allowing the next iteration to poll again.
     void finishFrameWithoutPresent() noexcept;

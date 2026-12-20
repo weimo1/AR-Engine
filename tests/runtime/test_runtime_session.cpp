@@ -4655,6 +4655,44 @@ TEST_CASE(
     REQUIRE(restored.has_value());
     CHECK(*restored == runtime::FrameStatus::Presented);
 
+    // 5. F3 RAII InputFrameScope: early scope exit auto-releases poll slot; move preserves single
+    //    ownership; present() consumes the slot via AlreadyPolled and rejects double present.
+    {
+        auto earlyExit = (*session)->beginInputFrame();
+        REQUIRE(earlyExit.has_value());
+        CHECK(earlyExit->active());
+        CHECK(earlyExit->input().framebufferSize.width > 0);
+        CHECK_FALSE((*session)->beginInputFrame().has_value());
+        CHECK_FALSE((*session)->sampleWindowInput().has_value());
+    }
+    // Scope destructor released the poll slot automatically.
+    {
+        runtime::InputFrameScope movedScope{};
+        {
+            auto scopeA = (*session)->beginInputFrame();
+            REQUIRE(scopeA.has_value());
+            movedScope = std::move(*scopeA);
+            CHECK_FALSE(scopeA->active());
+            CHECK(movedScope.active());
+        }
+        // Moved-from scope destruction must not release the active poll slot.
+        CHECK_FALSE((*session)->pollFrameInput().has_value());
+
+        const auto presentedScope = movedScope.present();
+        REQUIRE(presentedScope.has_value());
+        CHECK(*presentedScope == runtime::FrameStatus::Presented);
+        CHECK_FALSE(movedScope.active());
+
+        // Double present on a consumed scope is rejected cleanly.
+        const auto secondPresent = movedScope.present();
+        REQUIRE_FALSE(secondPresent.has_value());
+        CHECK(secondPresent.error().category == core::ErrorCategory::InvalidState);
+    }
+    // Next frame can immediately begin a fresh input frame or PollAtEntry present.
+    const auto afterScopePresent = presentWith(runtime::EventPollPolicy::PollAtEntry);
+    REQUIRE(afterScopePresent.has_value());
+    CHECK(*afterScopePresent == runtime::FrameStatus::Presented);
+
     const auto closed = (*session)->close();
     REQUIRE(closed.result == core::ResultKind::Success);
     REQUIRE(closed.resourcesReleased);

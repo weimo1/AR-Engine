@@ -273,17 +273,18 @@ ar::app::EditorApp::stepInteractiveStage(
         return result;
     }
 
-    const auto frameInput = session.pollFrameInput();
-    if (!frameInput) {
-        return std::unexpected(frameInput.error());
+    auto inputFrame = session.beginInputFrame();
+    if (!inputFrame) {
+        return std::unexpected(inputFrame.error());
     }
-    result.inputPolled = true;
-    if (frameInput->closeRequested) {
+    const auto& frameInput = inputFrame->input();
+    if (frameInput.closeRequested) {
         session.cancelCloseRequest();
         editorShell->requestExit();
     }
-    if (frameInput->minimized || frameInput->framebufferSize.width == 0 ||
-        frameInput->framebufferSize.height == 0) {
+    if (frameInput.minimized || frameInput.framebufferSize.width == 0 ||
+        frameInput.framebufferSize.height == 0) {
+        result.inputFrame = std::move(*inputFrame);
         return result;
     }
 
@@ -292,7 +293,7 @@ ar::app::EditorApp::stepInteractiveStage(
         session,
         *editorShell,
         *freeCamera,
-        *frameInput,
+        frameInput,
         deltaSeconds,
         state.lastCpuFrameMs,
         config.sceneRef,
@@ -307,6 +308,8 @@ ar::app::EditorApp::stepInteractiveStage(
     auto actions = editorShell->tick(editorInput);
 
     // 3. ApplyEdits: execute queued commands and document/panel actions before present.
+    // Any early exit or error return below automatically ends the polled input cycle via
+    // InputFrameScope's destructor.
     const EditorActionEnvironment actionEnv{
         config.assetDir, config.paths.presets, config.sceneRef, workspace.initialCamera};
     const auto actionResult = processEditorActions(
@@ -314,11 +317,9 @@ ar::app::EditorApp::stepInteractiveStage(
             session, *editorShell, config.document, renderConfig, *freeCamera, actionEnv},
         actions);
     if (!actionResult) {
-        session.finishFrameWithoutPresent();
         return std::unexpected(actionResult.error());
     }
     if (*actionResult == EditorActionOutcome::ExitRequested) {
-        session.finishFrameWithoutPresent();
         result.disposition = StepDisposition::ExitRequested;
         return result;
     }
@@ -326,7 +327,6 @@ ar::app::EditorApp::stepInteractiveStage(
         if (editorShell->isSceneDirty() || editorShell->commands().hasActivePreview()) {
             editorShell->setStatus(false, "Save pending edits before switching scenes.");
         } else {
-            session.finishFrameWithoutPresent();
             state.next = actions.openScene;
             result.disposition = StepDisposition::ExitRequested;
             return result;
@@ -337,7 +337,6 @@ ar::app::EditorApp::stepInteractiveStage(
     if (auto camOk = updateInteractiveCamera(
             session, *editorShell, *freeCamera, workspace.cursorMode, actions, deltaSeconds);
         !camOk) {
-        session.finishFrameWithoutPresent();
         return std::unexpected(camOk.error());
     }
 
@@ -347,6 +346,7 @@ ar::app::EditorApp::stepInteractiveStage(
     if (!capture && !actions.pureViewportMode && !actions.drawList.commands.empty()) {
         result.overlay.emplace(std::move(actions.drawList));
     }
+    result.inputFrame = std::move(*inputFrame);
     return result;
 }
 
@@ -357,15 +357,19 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::present
     std::chrono::steady_clock::time_point frameStart,
     bool capture,
     runtime::FrameScreenshot& screenshot,
-    const InteractiveStageResult& interactive) {
+    InteractiveStageResult& interactive) {
     AR_PROFILE_SCOPE_N("ar_engine::presentFrame");
-    const auto frame = session.presentFrame(
-        ar::runtime::PresentFrameRequest{
-            .screenshot = capture ? &screenshot : nullptr,
-            .overlay = interactive.overlay ? &*interactive.overlay : nullptr,
-            .pollPolicy = interactive.inputPolled ? ar::runtime::EventPollPolicy::AlreadyPolled
-                                                  : ar::runtime::EventPollPolicy::PollAtEntry,
-        });
+    const render::OverlayDrawList* overlayPtr =
+        interactive.overlay ? &*interactive.overlay : nullptr;
+    render::FrameScreenshot* screenshotPtr = capture ? &screenshot : nullptr;
+    const auto frame = interactive.inputFrame
+                           ? interactive.inputFrame->present(screenshotPtr, overlayPtr)
+                           : session.presentFrame(
+                                 ar::runtime::PresentFrameRequest{
+                                     .screenshot = screenshotPtr,
+                                     .overlay = overlayPtr,
+                                     .pollPolicy = ar::runtime::EventPollPolicy::PollAtEntry,
+                                 });
     if (!frame) {
         return std::unexpected(frame.error());
     }
@@ -407,7 +411,7 @@ std::expected<ar::app::StepOutcome, ar::core::Error> ar::app::EditorApp::tickFra
                          (state.presentedFrames + 1u == *config.options.frames);
 
     // 2–4. Interactive stages: PollInput -> BuildUi -> ApplyEdits -> UpdateView.
-    const auto interactive = stepInteractiveStage(
+    auto interactive = stepInteractiveStage(
         session, workspace, renderConfig, config, state, deltaSeconds, capture);
     if (!interactive) {
         return std::unexpected(interactive.error());
