@@ -1,6 +1,7 @@
 #include "runtime/PresentationTypes.h"
 #include "editor/AppPaths.h"
 #include "editor/app/EditorApp.h"
+#include "editor/app/EditorActions.h"
 #include "editor/app/EditorStartup.h"
 #include "editor/app/EditorWorkspace.h"
 #include "editor/BenchmarkRun.h"
@@ -306,22 +307,17 @@ ar::app::EditorApp::stepInteractiveStage(
     auto actions = editorShell->tick(editorInput);
 
     // 3. ApplyEdits: execute queued commands and document/panel actions before present.
-    const auto actionResult = processActions(
-        session,
-        *editorShell,
-        renderConfig,
-        *freeCamera,
-        actions,
-        config.document,
-        config.assetDir,
-        config.paths.presets,
-        config.sceneRef,
-        workspace.initialCamera);
+    const EditorActionEnvironment actionEnv{
+        config.assetDir, config.paths.presets, config.sceneRef, workspace.initialCamera};
+    const auto actionResult = processEditorActions(
+        EditorActionContext{
+            session, *editorShell, config.document, renderConfig, *freeCamera, actionEnv},
+        actions);
     if (!actionResult) {
         session.finishFrameWithoutPresent();
         return std::unexpected(actionResult.error());
     }
-    if (*actionResult) {
+    if (*actionResult == EditorActionOutcome::ExitRequested) {
         session.finishFrameWithoutPresent();
         result.disposition = StepDisposition::ExitRequested;
         return result;

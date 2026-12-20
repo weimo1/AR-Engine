@@ -1,15 +1,21 @@
-#include "runtime/PresentationTypes.h"
-#include "editor/app/EditorApp.h"
-#include "editor/EditorShell.h"
-#include "editor/AssetFileImport.h"
-#include "editor/core/ViewportNavigation.h"
-#include "editor/core/commands/SceneNodeCommands.h"
-#include "runtime/ObservationSettings.h"
-#include "runtime/RuntimeSession.h"
+#include "editor/app/EditorActions.h"
 
 #include <cstdio>
 
+#include "editor/AssetFileImport.h"
+#include "editor/EditorShell.h"
+#include "editor/app/config/RenderConfig.h"
+#include "editor/core/DocumentService.h"
+#include "editor/core/ViewportNavigation.h"
+#include "editor/core/commands/SceneNodeCommands.h"
+#include "render/scene/FreeCameraController.h"
+#include "runtime/ObservationSettings.h"
+#include "runtime/PresentationTypes.h"
+#include "runtime/RuntimeSession.h"
+
+namespace ar::app {
 namespace {
+
 std::string pathToUtf8(const std::filesystem::path& path) {
     const auto text = path.u8string();
     return {text.begin(), text.end()};
@@ -65,36 +71,19 @@ DevShaderBuildResult tryBuildDevShaders() {
 #endif
     return out;
 }
-} // namespace
-std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
+
+void applyRenderSettingsActions(
     runtime::RuntimeSession& session,
     EditorShell& shell,
     RenderConfigStore& renderConfig,
-    render::FreeCameraController& camera,
-    const EditorFrameActions& actions,
-    const DocumentService& document,
-    const std::filesystem::path& assetRoot,
-    const std::filesystem::path& bundledPresets,
-    const std::string& sceneRef,
-    const std::optional<render::StaticCamera>& initialSceneCamera) {
-    const auto& sceneFile = document.path();
-    auto& cmdBackend = session.sceneEdits();
-    if (actions.requestExit) {
-        return true;
-    }
-    if (auto cap = session.setUiCapture(actions.wantCaptureKeyboard, actions.wantCaptureMouse);
-        !cap) {
-        return std::unexpected(cap.error());
-    }
+    const EditorFrameActions& actions) {
     if (actions.modeChanged) {
-        const auto nextMode = actions.pureViewportMode
-                                  ? ar::runtime::SceneOutputMode::Direct
-                                  : ar::runtime::SceneOutputMode::EditorViewport;
+        const auto nextMode = actions.pureViewportMode ? runtime::SceneOutputMode::Direct
+                                                       : runtime::SceneOutputMode::EditorViewport;
         if (auto ok = session.setSceneOutputMode(nextMode); !ok) {
             shell.setStatus(false, ok.error().message);
         }
     }
-
     if (actions.requestedExposureEV) {
         if (auto ok = session.setExposureEV(*actions.requestedExposureEV); !ok) {
             shell.setStatus(false, ok.error().message);
@@ -168,46 +157,9 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
             shell.setStatus(false, ok.error().message);
         }
     }
-    if (actions.requestedLight) {
-        const std::uint64_t activeGen = session.sceneOutline().sceneGeneration;
-        const std::uint64_t revBefore = session.sceneContentRevision();
-        if (auto ok = session.setDirectionalLight(*actions.requestedLight); !ok) {
-            shell.setStatus(false, ok.error().message);
-            shell.commands().recordExternalEditFailure(activeGen, ok.error().message);
-        } else if (session.hasActiveStaticScene() && session.sceneContentRevision() != revBefore) {
-            shell.markSceneDirty();
-        }
-    }
     if (actions.requestedViewMode) {
         if (auto ok = session.setDebugView(*actions.requestedViewMode); !ok) {
             shell.setStatus(false, ok.error().message);
-        }
-    }
-    if (actions.requestReloadShaders) {
-        const DevShaderBuildResult buildRes = tryBuildDevShaders();
-        if (buildRes.attempted && !buildRes.succeeded) {
-            ar::core::Event errEv{};
-            errEv.level = ar::core::LogLevel::Error;
-            errEv.module = "editor.shaders";
-            errEv.eventId = "shader.build.failed";
-            errEv.message = buildRes.errorSummary;
-            static_cast<void>(session.emitDiagnostic(errEv));
-            shell.setStatus(false, "Shader compile failed: " + buildRes.errorSummary);
-        } else if (auto res = session.reloadChangedShaders(); !res) {
-            shell.setStatus(false, res.error().message);
-        } else if (!res->errors.empty()) {
-            shell.setStatus(
-                false,
-                "Shader reload failed (" + std::to_string(res->errors.size()) +
-                    "): " + res->errors.front());
-        } else if (res->reloadedCount == 0u) {
-            shell.setStatus(
-                true, "Shaders up to date (" + std::to_string(res->checkedCount) + " checked)");
-        } else {
-            shell.setStatus(
-                true,
-                "Reloaded " + std::to_string(res->reloadedCount) + " shader(s), " +
-                    std::to_string(res->rebuiltPipelines) + " PSO(s): " + res->reloadedIds.front());
         }
     }
     if (actions.requestedSkySettings) {
@@ -222,44 +174,85 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
             shell.setStatus(true, "Baking environment...");
         }
     }
+}
+
+void applyDeveloperActions(
+    runtime::RuntimeSession& session, EditorShell& shell, const EditorFrameActions& actions) {
+    if (!actions.requestReloadShaders) {
+        return;
+    }
+    const DevShaderBuildResult buildRes = tryBuildDevShaders();
+    if (buildRes.attempted && !buildRes.succeeded) {
+        core::Event errEv{};
+        errEv.level = core::LogLevel::Error;
+        errEv.module = "editor.shaders";
+        errEv.eventId = "shader.build.failed";
+        errEv.message = buildRes.errorSummary;
+        static_cast<void>(session.emitDiagnostic(errEv));
+        shell.setStatus(false, "Shader compile failed: " + buildRes.errorSummary);
+    } else if (auto res = session.reloadChangedShaders(); !res) {
+        shell.setStatus(false, res.error().message);
+    } else if (!res->errors.empty()) {
+        shell.setStatus(
+            false,
+            "Shader reload failed (" + std::to_string(res->errors.size()) +
+                "): " + res->errors.front());
+    } else if (res->reloadedCount == 0u) {
+        shell.setStatus(
+            true, "Shaders up to date (" + std::to_string(res->checkedCount) + " checked)");
+    } else {
+        shell.setStatus(
+            true,
+            "Reloaded " + std::to_string(res->reloadedCount) + " shader(s), " +
+                std::to_string(res->rebuiltPipelines) + " PSO(s): " + res->reloadedIds.front());
+    }
+}
+
+FrameEditReceipt applySceneActions(
+    runtime::RuntimeSession& session, EditorShell& shell, const EditorFrameActions& actions) {
+    if (actions.requestedLight) {
+        const std::uint64_t activeGen = session.sceneOutline().sceneGeneration;
+        const std::uint64_t revBefore = session.sceneContentRevision();
+        if (auto ok = session.setDirectionalLight(*actions.requestedLight); !ok) {
+            shell.setStatus(false, ok.error().message);
+            shell.commands().recordExternalEditFailure(activeGen, ok.error().message);
+        } else if (session.hasActiveStaticScene() && session.sceneContentRevision() != revBefore) {
+            shell.markSceneDirty();
+        }
+    }
     if (actions.requestedPickRay) {
         const auto pickedId = session.pickNodeByRay(
             actions.requestedPickRay->origin, actions.requestedPickRay->direction);
         if (pickedId) {
-            shell.setSelection(
-                ar::app::EditorSelection{session.sceneOutline().sceneGeneration, *pickedId});
+            shell.setSelection(EditorSelection{session.sceneOutline().sceneGeneration, *pickedId});
         } else {
-            shell.setSelection(ar::app::EditorSelection{});
+            shell.setSelection(EditorSelection{});
         }
     }
-    ar::app::enqueueSceneNodeActions(
-        shell.commands(), session.sceneOutline().sceneGeneration, actions);
+    enqueueSceneNodeActions(shell.commands(), session.sceneOutline().sceneGeneration, actions);
     const bool wantsSave = actions.requestSaveScene || actions.requestSaveAndExit;
     // One mutation point after all panels consumed their immutable frame snapshots.
     // When saving with an active preview and no pending async import, resolve preview commit
     // inside this single flush so the receipt captures the final commit state in one pass.
-    const ar::app::FrameEditReceipt editReceipt = shell.flushCommands(
-        cmdBackend, {.commitActivePreview = wantsSave && !shell.commands().hasPendingCommands()});
+    return shell.flushCommands(
+        session.sceneEdits(),
+        {.commitActivePreview = wantsSave && !shell.commands().hasPendingCommands()});
+}
 
-    if (actions.requestedFocusNode) {
-        const auto focused = ar::app::focusSceneNode(
-            cmdBackend,
-            session.activeCamera(),
-            camera,
-            ar::app::FocusNodeRequest{.targetNodeId = *actions.requestedFocusNode},
-            [&](const ar::render::StaticCamera& nextCam) { return session.setCamera(nextCam); });
-        if (!focused) {
-            shell.setStatus(false, focused.error().message);
-        } else {
-            shell.setStatus(true, "Focused #" + std::to_string(focused->nodeId));
-        }
-    }
+EditorActionOutcome applyDocumentActions(
+    runtime::RuntimeSession& session,
+    EditorShell& shell,
+    const DocumentService& document,
+    const FrameEditReceipt& editReceipt,
+    const EditorFrameActions& actions,
+    const std::filesystem::path& assetRoot) {
+    const auto& sceneFile = document.path();
     if (actions.requestImportAssetsDir && !sceneFile.empty()) {
         // Import into the configured root, which need not be adjacent to the scene.
-        const auto picked = ar::app::pickAssetFilesNative();
+        const auto picked = pickAssetFilesNative();
         if (!picked.empty()) {
             const auto imported =
-                ar::app::importAssetFiles(picked, assetRoot, *actions.requestImportAssetsDir);
+                importAssetFiles(picked, assetRoot, *actions.requestImportAssetsDir);
             if (imported.anyImported()) {
                 shell.refreshContentBrowser(imported.importedRelativePaths.front());
             } else {
@@ -267,27 +260,25 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
             }
             const auto outcome = imported.outcome();
             const std::string summary = imported.summaryMessage();
-            if (outcome != ar::app::AssetImportOutcome::Succeeded) {
-                ar::core::Event ev{};
-                ev.level = (outcome == ar::app::AssetImportOutcome::Partial)
-                               ? ar::core::LogLevel::Warning
-                               : ar::core::LogLevel::Error;
+            if (outcome != AssetImportOutcome::Succeeded) {
+                core::Event ev{};
+                ev.level = (outcome == AssetImportOutcome::Partial) ? core::LogLevel::Warning
+                                                                    : core::LogLevel::Error;
                 ev.module = "editor.assets";
-                ev.eventId = (outcome == ar::app::AssetImportOutcome::Partial)
-                                 ? "asset.import.partial"
-                                 : "asset.import.failed";
+                ev.eventId = (outcome == AssetImportOutcome::Partial) ? "asset.import.partial"
+                                                                      : "asset.import.failed";
                 ev.message = summary;
                 if (!imported.errors.empty()) {
                     ev.message += " (" + imported.errors.front() + ")";
                 }
                 static_cast<void>(session.emitDiagnostic(ev));
             }
-            shell.setStatus(outcome == ar::app::AssetImportOutcome::Succeeded, summary);
+            shell.setStatus(outcome == AssetImportOutcome::Succeeded, summary);
         }
     }
-    if (wantsSave) {
+    if (actions.requestSaveScene || actions.requestSaveAndExit) {
         auto selection = shell.selection();
-        CommandEnv env{cmdBackend, selection, {}};
+        CommandEnv env{session.sceneEdits(), selection, {}};
         auto saved = document.save(
             shell.commands(), env, editReceipt, [&](const std::filesystem::path& path) {
                 return session.saveStaticScene(path);
@@ -298,13 +289,43 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
         } else {
             shell.setStatus(true, "Saved scene: " + pathToUtf8(sceneFile.filename()));
             if (actions.requestSaveAndExit) {
-                return true;
+                return EditorActionOutcome::ExitRequested;
             }
         }
     }
-    if (actions.requestResetCamera && initialSceneCamera) {
-        const auto reset = ar::app::applyCameraTransaction(
-            camera, *initialSceneCamera, [&](const ar::render::StaticCamera& nextCam) {
+    return EditorActionOutcome::Continue;
+}
+
+void applyFocusAction(
+    runtime::RuntimeSession& session,
+    EditorShell& shell,
+    render::FreeCameraController& camera,
+    const EditorFrameActions& actions) {
+    if (!actions.requestedFocusNode) {
+        return;
+    }
+    const auto focused = focusSceneNode(
+        session.sceneEdits(),
+        session.activeCamera(),
+        camera,
+        FocusNodeRequest{.targetNodeId = *actions.requestedFocusNode},
+        [&](const render::StaticCamera& nextCam) { return session.setCamera(nextCam); });
+    if (!focused) {
+        shell.setStatus(false, focused.error().message);
+    } else {
+        shell.setStatus(true, "Focused #" + std::to_string(focused->nodeId));
+    }
+}
+
+void applyViewportAndPresetActions(
+    runtime::RuntimeSession& session,
+    EditorShell& shell,
+    render::FreeCameraController& camera,
+    const EditorFrameActions& actions,
+    const EditorActionEnvironment& environment) {
+    if (actions.requestResetCamera && environment.initialSceneCamera) {
+        const auto reset = applyCameraTransaction(
+            camera, *environment.initialSceneCamera, [&](const render::StaticCamera& nextCam) {
                 return session.setCamera(nextCam);
             });
         if (!reset) {
@@ -316,11 +337,11 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
     if (actions.requestSavePreset) {
         std::error_code dirErr;
         std::filesystem::create_directories(actions.requestSavePreset->parent_path(), dirErr);
-        auto captured = session.captureObservationSettings("interactive", sceneRef);
+        auto captured = session.captureObservationSettings("interactive", environment.sceneRef);
         if (!captured) {
             shell.setStatus(false, captured.error().message);
         } else if (auto saved =
-                       ar::runtime::saveObservationSettings(*actions.requestSavePreset, *captured);
+                       runtime::saveObservationSettings(*actions.requestSavePreset, *captured);
                    !saved) {
             shell.setStatus(false, saved.error().message);
         } else {
@@ -331,13 +352,14 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
         std::filesystem::path loadTarget = *actions.requestLoadPreset;
         std::error_code probeErr;
         if (!std::filesystem::is_regular_file(loadTarget, probeErr)) {
-            const std::filesystem::path bundled = bundledPresets / loadTarget.filename();
+            const std::filesystem::path bundled =
+                environment.bundledPresets / loadTarget.filename();
             probeErr.clear();
             if (std::filesystem::is_regular_file(bundled, probeErr)) {
                 loadTarget = bundled;
             }
         }
-        auto loaded = ar::runtime::loadObservationSettings(loadTarget, sceneRef);
+        auto loaded = runtime::loadObservationSettings(loadTarget, environment.sceneRef);
         if (!loaded) {
             shell.setStatus(false, loaded.error().message);
         } else {
@@ -356,6 +378,41 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
             }
         }
     }
-
-    return false;
 }
+
+} // namespace
+
+std::expected<EditorActionOutcome, core::Error>
+processEditorActions(EditorActionContext context, const EditorFrameActions& actions) {
+    if (actions.requestExit) {
+        return EditorActionOutcome::ExitRequested;
+    }
+    if (auto cap =
+            context.runtime.setUiCapture(actions.wantCaptureKeyboard, actions.wantCaptureMouse);
+        !cap) {
+        return std::unexpected(cap.error());
+    }
+
+    applyRenderSettingsActions(context.runtime, context.shell, context.settings, actions);
+    applyDeveloperActions(context.runtime, context.shell, actions);
+    const FrameEditReceipt editReceipt = applySceneActions(context.runtime, context.shell, actions);
+
+    applyFocusAction(context.runtime, context.shell, context.camera, actions);
+
+    const EditorActionOutcome docOutcome = applyDocumentActions(
+        context.runtime,
+        context.shell,
+        context.document,
+        editReceipt,
+        actions,
+        context.environment.assetRoot);
+    if (docOutcome == EditorActionOutcome::ExitRequested) {
+        return EditorActionOutcome::ExitRequested;
+    }
+
+    applyViewportAndPresetActions(
+        context.runtime, context.shell, context.camera, actions, context.environment);
+    return EditorActionOutcome::Continue;
+}
+
+} // namespace ar::app

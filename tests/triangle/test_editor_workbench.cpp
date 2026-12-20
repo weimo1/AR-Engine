@@ -8,7 +8,7 @@
 #include "editor/core/commands/SceneNodeCommands.h"
 #include "editor/EditorPreferences.h"
 #include "editor/EditorShell.h"
-#include "editor/app/EditorApp.h"
+#include "editor/app/EditorActions.h"
 #include "editor/app/EditorWorkspace.h"
 #include <imgui.h>
 #include "editor/EditorTypes.h"
@@ -1316,23 +1316,17 @@ TEST_CASE(
             ar::render::DirectionalLight badLight = dirtyLight;
             badLight.direction = {0.F, 0.F, 0.F}; // Invalid zero direction vector.
 
+            const ar::app::EditorActionEnvironment actionEnv{assetRoot, {}, "showroom", initialCam};
+            const ar::app::EditorActionContext actionCtx{
+                session, shell, doc, renderCfgStore, *freeCam, actionEnv};
+
             // Same-frame failed light edit + Save -> blocked, file untouched, dirty preserved.
             ar::app::EditorFrameActions badSaveActions{};
             badSaveActions.requestedLight = badLight;
             badSaveActions.requestSaveScene = true;
-            const auto badSaveRes = ar::app::EditorApp::processActions(
-                session,
-                shell,
-                renderCfgStore,
-                *freeCam,
-                badSaveActions,
-                doc,
-                assetRoot,
-                {},
-                "showroom",
-                initialCam);
+            const auto badSaveRes = ar::app::processEditorActions(actionCtx, badSaveActions);
             REQUIRE(badSaveRes.has_value());
-            CHECK_FALSE(*badSaveRes);
+            CHECK(*badSaveRes == ar::app::EditorActionOutcome::Continue);
             CHECK(shell.isSceneDirty());
             CHECK(readBytes(saveTarget) == initialBytes);
 
@@ -1341,19 +1335,10 @@ TEST_CASE(
             ar::app::EditorFrameActions badSaveExitActions{};
             badSaveExitActions.requestedLight = badLight;
             badSaveExitActions.requestSaveAndExit = true;
-            const auto badSaveExitRes = ar::app::EditorApp::processActions(
-                session,
-                shell,
-                renderCfgStore,
-                *freeCam,
-                badSaveExitActions,
-                doc,
-                assetRoot,
-                {},
-                "showroom",
-                initialCam);
+            const auto badSaveExitRes =
+                ar::app::processEditorActions(actionCtx, badSaveExitActions);
             REQUIRE(badSaveExitRes.has_value());
-            CHECK_FALSE(*badSaveExitRes);
+            CHECK(*badSaveExitRes == ar::app::EditorActionOutcome::Continue);
             CHECK(shell.isSceneDirty());
             CHECK(readBytes(saveTarget) == initialBytes);
 
@@ -1363,19 +1348,10 @@ TEST_CASE(
             ar::app::EditorFrameActions goodSaveExitActions{};
             goodSaveExitActions.requestedLight = goodLight;
             goodSaveExitActions.requestSaveAndExit = true;
-            const auto goodSaveExitRes = ar::app::EditorApp::processActions(
-                session,
-                shell,
-                renderCfgStore,
-                *freeCam,
-                goodSaveExitActions,
-                doc,
-                assetRoot,
-                {},
-                "showroom",
-                initialCam);
+            const auto goodSaveExitRes =
+                ar::app::processEditorActions(actionCtx, goodSaveExitActions);
             REQUIRE(goodSaveExitRes.has_value());
-            CHECK(*goodSaveExitRes);
+            CHECK(*goodSaveExitRes == ar::app::EditorActionOutcome::ExitRequested);
             CHECK_FALSE(shell.isSceneDirty());
             const std::string savedBytes = readBytes(saveTarget);
             CHECK(savedBytes != initialBytes);
