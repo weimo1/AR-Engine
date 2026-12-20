@@ -6,7 +6,7 @@
 
 E1b、分层架构重构 P0/P1、T119–T122 与全引擎架构重构 **T123–T128（含联合复核补修）** 均已完成并通过最终 DSH 统一独立评审 **PASS**（双配置 clean-first 14/14 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项，input_hash `bccd3a5746272818a70885c802b09484b34704cf0128a4c536a5c2a1edd646b1`）。T105 已核验，T106 人工验收保留原状态。
 
-当前已完成 [A1–A8 全引擎封装与接口重构](docs/架构重塑/分层改进/13-全引擎封装与接口设计.md)（范围 `7d268df..e9b1e64`，双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项、零警告零错误，input_hash `d457cf1629570db21dbe2eaa4f870f59c1d1c7a170dac41456f3430f8dc71a35`）。接下来恢复渲染算法开发路线，从 **T131 GTAO 综合画质与性能验收** 开始。T106 单独等待人工验收。
+当前已完成 [A1–A8 全引擎封装与接口重构](docs/架构重塑/分层改进/13-全引擎封装与接口设计.md)（范围 `7d268df..e9b1e64`，双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项、零警告零错误，input_hash `d457cf1629570db21dbe2eaa4f870f59c1d1c7a170dac41456f3430f8dc71a35`）以及 [S1–S10 效果开发接口与 Shader 系统重构](docs/架构重塑/效果开发接口技术方案.md)（双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项、零警告零错误，input_hash `fc4f69eef58d342eb166899b8df4778be370cf55c8a0f2ec62aaff5a966c853c`）。下一项按 [N1–N7 应用层与基础系统接口方案](docs/架构重塑/引擎应用层与基础系统接口技术方案.md) 推进，再从 **T131 GTAO 综合画质与性能验收** 恢复渲染主线。N5 的量化工作随 T134 执行。T106 单独等待人工验收。
 
 ## 任务队列
 
@@ -117,16 +117,37 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 - [x] C1–C2 将 PreparedView、RenderFrame 拆成同名头与实现。作用域持有提交与取消权，手动接口仅用于独立图。双配置增量测试各 7/7，覆盖混用拒绝、帧槽回收、双视图、GTAO 和公开头。
 - C3–C5 候选随实际效果推进。修改阴影、光照或透明阶段时收窄黑板权限。新增效果时按实际重复提取纹理、缓冲和 mip 辅助函数，并验证从配置到 GPU 输出的开发流程。
 
-### 效果开发系统与 Shader 组织
+### 效果开发系统与 Shader 组织（S1–S4 工程基线）
 
-按 [Pass 开发接口 §11](docs/架构重塑/RHI封装与Pass开发接口.md#11-效果开发系统与-shader-组织) 推进。Bloom 单源三变体与全屏滤波链为首个样例，GTAO 已复用管线组准备与基础检查。
+以下为已完成的工程实现。保留变体展开、热重载预检、图资源版本、类型化绑定和原有回归。下轮不重复立项。最终门禁与评审按实际回执登记。
 
-范围覆盖全部 Shader 与全部 Pass。以清单和源码目录交叉核对，按效果逐项迁移，覆盖产品、共享代码、计算及测试专用入口。保留负向夹具的预期失败语义。Bloom 是样例，不能代替全量验收。
+- [x] S1 Shader 变体组与统一展开：`scripts/compile_shader.py` 新增声明式 `variant_groups` 展开真源与 `--list-entries`（`cmake/ArShaders.cmake` 与 `scripts/validation/project_integrity.py` 共享同一展开逻辑，并纳入产品目录下未登记 `.glsl` 检查）；`shaders/shaders.json` 将 `gbuffer`、`shadow`、`transparent`、`overlay`、`bloom`、`gtao` 与 2 组测试变体共 8 组收口为单源多阶段/多变体 `.glsl`（保持 58 项总条目 / 25 项产品逻辑 ID 与 ABI 零破坏），统一 `arTexSize2D` 并清理重复 include；`RuntimeRenderer::reloadChangedShaders` 增加变更集磁盘/元信息预检保旧；`check_shader_pipeline.py` 与 `test_project_integrity.py` 补齐变体组展开、宏冲突、重复 ID、增量选择重编与失败回滚回归；RelWithDebInfo `ar_engine_shaders` + `ar_engine_lib` 零警告、`shader-build-pipeline` 与 `workflow.py ci` 全过（待 S1–S4 双配置全量门禁与统一 DSH）。
+- [x] S2 具名输入契约与全屏操作收口：新增 `passes/common/RenderContext.h`（`Texture`/`TextureMip`/`Buffer` 只读视图、`TextureTarget`/`MipChain`/`BufferTarget` 唯一可写游标、一次性写入意图、编译期成员指针 `PushBindings`/`RasterBindingScope` 先预检后登记、`FullscreenProgram<Args>` 与 `buildEffect`）及 `PassSamplerSlot` 事务采样器；全部 10 个全屏 Pass（`BloomPass`、`MipChainPass`、`FxaaPass`、`GtaoDepthPass`、`GtaoPass`、`SkyboxPass`、`DeferredLightingPass`、`ShaderLabPass`、`DisplayPass`、`OitCompositePass`）全部迁移至线性 `render(RenderContext&, ...)`，补充 `RenderContext` 契约单测（重叠、混合不兼容、一次性意图、首错短路）。
+- [x] S3 计算与几何按真实调用链复用系统校验与录制：新增 `passes/common/ComputePipeline.h`，迁移 `GpuCullPass` 至 `ComputeProgram<CullComputeArgs>` + `createBuffer<T>` + `ctx.clear` + `ctx.compute`（保留 `CullCounts` 偏移 4 契约与零实例/零容量语义），`FrameTelemetry` 读回切至 `addCheckedTransferPass`；提取 `GeometryDrawPlan.h` `PackedStaticVertex` 共享顶点布局，全部 5 个几何 Pass（`GBufferPass`、`ShadowPass`、`TransparentForwardPass`、`OitAccumulationPass`、`OverlayPass`）统一复用共享顶点布局、混合常量、`PassSamplerSlot` 与显式目标清值/保留语义（`clearReverseZ`、`clearStandardDepth`、`blendInto`）。
+- [x] S4 清退旧实现、命名与文档回填：清退全部 0 消费者过渡/旧抽象（删除 `EffectPass.{h,cpp}`、`FullscreenFilter.h`、`FullscreenInputs.h`、`SurfaceReads.h` 并同步 `CMakeLists.txt`），回填 [效果开发接口技术方案](docs/架构重塑/效果开发接口技术方案.md) 真实源码入口与验证范围并同步模块/架构文档；双配置 clean-first 全量门禁 `python scripts/build_checks.py` **16/16** 命令通过（Debug/RelWithDebInfo 各 166/166、每配置 65 GPU、零警告零错误，`input_hash` `88da46278f769390163398ba9ff52c24e6b2068d69e5973b09c643186e76b302`，待统一 DSH 评审）。
 
-- [ ] S1 Shader 变体组与统一展开，先以 Bloom 验证编译、热重载和打包，再迁移全部 Shader。
-- [ ] S2 具名输入契约与全屏操作收口，迁移 FXAA / GTAO 并补失败用例。按方案 §11.5–11.6 核对每个 Pass 的纹理来源、写入语义与结果发布，区分同帧版本、Mip 和跨帧历史。
-- [ ] S3 计算与几何按真实调用链复用系统校验与录制。
-- [ ] S4 产品回归与可读性验收，沿 Editor → Runtime → Render → Shader 核对字段命名、单位、权限与寿命，统一评审。
+### 全部 Pass 与 Shader 作者接口（S5–S10）
+
+执行[效果开发接口技术方案 §7–§8](docs/架构重塑/效果开发接口技术方案.md#85-分批执行与退出条件)。按实际调用链分批交付，每批同步修改 C++、Shader、共享参数及回归。先用 GTAO 验证作者能直接读懂参数与资源，再逐组迁移。保持算法、画面和 GPU 接口行为。
+
+- [x] S5 核对当前工作区、现有 OpenSpec、Pass 与展开后的全部 Shader。记录源码、阶段、变体、参数、Buffer、消费者及验证入口。定义新建、覆盖、叠加和显式绑定语义，补错误绑定与资源版本反例。（已完成：`RenderResources.h`、`RenderContext.{h,cpp}` 落地 `FullscreenDraw<Push>`/`ComputeDispatch<Push>` 显式成员绑定、单遍预检登记、必填/重复/系统字段冲突检测与 `SurfaceInput` 代次缓存；OpenSpec 已派生；`test_render_scene_passes.cpp` 新增 5 组纯 CPU 边界反例；本机 RelWithDebInfo `render-gbuffer-input-validation` 实测通过）
+- [x] S6 GTAO 完整样例。深度链、求值、双边滤波逐节点列出常量、读写纹理和 Buffer。拆分 GTAO 参数头，Shader 顶部直达输入定义。实测禁用、开启、Mip 变体及非法输入，按 §8.5 走查。（已完成：`shaders/shared/params/GtaoParams.h` 独立拆分、3 个 GTAO Shader 顶部直达输入、`GtaoPass.{h,cpp}` & `GtaoDepthPass.{h,cpp}` 零 Traits/零壳转换收敛至唯一 `GtaoInput`；本机 RelWithDebInfo `render-gtao-parity` 双后端实测通过且用户已确认接口体验）
+- [x] S7 其余全屏效果。Bloom、MipChain、FXAA、天空、延迟光照、ShaderLab、Display、OIT 合成。验证逐级读写、叠加、按需裁剪与颜色空间。（工程已完成：全部 8 个全屏 Pass 迁至 `FullscreenProgram<Push>` + `ctx.fullscreen(program)` 显式成员绑定，彻底删除全部 8 个 `StepArgs`/`FullscreenProgramTraits`，对应 8 个全屏 Shader 补齐顶部 IO 契约与直接 include；58/58 Shader 编译反射与静态质量检查通过；待 S10 双配置全量门禁统一实测）
+- [x] S8 计算与传输。GPU Cull、清零、截图与遥测读回。验证越界、空输入、计数偏移和提交前后失败。用实际计算入口检验共用接口。（工程已完成：`GpuCullPass` 迁至 `ComputeProgram<gpu::RenderCullPushParams>` + `ctx.compute(m_cull)` 显式读写绑定，删除 `CullComputeArgs`/`ComputeProgramTraits`，保留零实例跳过 dispatch、零容量与 `CullCounts` +4B 偏移契约；`render_scene_cull.comp` 与 `GeometryParams.h` 补齐顶部/字段契约；`FrameCapture` 升级 `addCheckedTransferPass` 统一受检出口与失败回收；待 S10 双配置全量门禁统一实测）
+- [x] S9 几何与输出。GBuffer、Shadow、排序透明、OIT 累积、Overlay。覆盖 Direct/Indirect、深度、遮罩、混合、绕序和逐绘制裁剪。（工程已完成：核对全部 5 个几何/输出 Pass，补齐 `gbuffer.glsl`、`shadow.glsl`、`transparent.glsl`、`overlay.glsl` 顶部阶段/输入/输出/Buffer 契约与直接 `MaterialGpu.h`/`FrameGpu.h`/`LightGpu.h` include，补全 `AtmosphereParams.h` 与 `LightingParams.h` 逐字段来源/单位注释；58/58 Shader 编译反射全过；待 S10 双配置全量门禁统一实测）
+- [x] S10 全量核对产品、共享和测试 Shader、构建依赖、热重载、安装包及所有 Pass 消费者。清退冗余入口，汇总覆盖矩阵与验证缺口。长脚本由用户运行，收到结果后再登记。（工程实现、代码复核与最终双配置 clean-first 全量门禁均已通过：落地单一 `ShaderPushContract<Push>`、极简 `stage(shader, format)`、8 种类语义校验与非类型化 `bindBuffer` 字节保护；完成 `BindingTrace` 弱引用寿命安全、延迟录制字符串 owned/帧线性内存保活、Compute 写入禁止弱化契约下限与 `BufferWriteIntent&&` 按值移动拥有、`SurfaceInput` 私有 `ValidationSeal`、稳定 Shader 字段名与 `debugAlias` 分离、保守退役如实记为 `ConservativelyRetired`、全 16 个产品 Pass 覆盖按需 `BindingTrace`、同名 Pass 按变体名/出现序号消歧（含同帧混合 `SHADOW_OPAQUE`+`SHADOW_MASK` 回归）以及关闭追踪成本边界校准；最终双配置 clean-first 全量门禁 `python scripts/build_checks.py` **16/16** 命令通过（Debug/RelWithDebInfo 各 166/166、每配置 65 GPU、零警告零错误，`input_hash` `fc4f69eef58d342eb166899b8df4778be370cf55c8a0f2ec62aaff5a966c853c`），`workflow.py ci` 与 `check_cpp_quality.py --worktree` 全过；按用户指令分批提交成果并转入 N1–N7）
+
+### 引擎应用层与基础系统接口（N1–N7）
+
+S10 交接后按[技术方案与验收表](docs/架构重塑/引擎应用层与基础系统接口技术方案.md#8-执行顺序与验收)推进。N1–N4 优先，N5 的量化随 T134，N6–N7 以真实反例决定改动。资产与组件扩展独立立项，见待办池。
+
+- [ ] N1 编辑动作与保存。先验证聚焦拒绝、异步命令单次推进和保存失败。
+- [ ] N2 输入、启动配置与 Runtime 门面。明确事件消费和快照寿命。
+- [ ] N3 资产请求与加载。按完成情况补齐四个名额，核对取消与阻塞入口。
+- [ ] N4 场景发布。收敛完整替换与增量编辑的确认边界、失败保旧和错误来源。
+- [ ] N5 RenderWorld 编辑成本。随 T134 测量，按证据决定存储改造。
+- [ ] N6 帧提交、呈现恢复和 RHI 退役。用提交前后故障验证交接。
+- [ ] N7 Core 与跨模块契约。核对任务、内存、配置和错误归属，清退已迁移旧入口。
 
 ### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
 
@@ -167,6 +188,12 @@ T107 提交范围核对：未纳入既有展示场景/HDR、环境烘焙上限�
 
 
 ## 待办池
+
+**资产与组件扩展**沿用现有 C++23 工程，按[资产与组件系统技术方案](docs/架构重塑/资产与组件系统技术方案.md)分别立项，不作为 GTAO 或 CSM 的前置条件。
+
+- [ ] 编辑器 Render Debugger（独立后续任务）。基于既有 `BindingTraceSession` CPU 值语义快照与 `RenderGraph` 编译期信息，在编辑器提供交互式 Pass / Binding / 资源查看与过滤面板；不作为 S10 或 E1c/E4b 前置条件。
+- [ ] 组件系统。显式登记组件、Inspector 编辑、增删撤销、场景迁移和保存重开，以新增独立组件验收。
+- [ ] 资产系统。项目 GUID 与索引、依赖追踪、移动重连、独立材质与纹理版本、重导入和缩略图预算，以新增资产类型验收。
 
 以下按实际消费者需要处理，不与当前队列并行铺开：
 

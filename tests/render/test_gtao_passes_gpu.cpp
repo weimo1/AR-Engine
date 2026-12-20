@@ -12,10 +12,16 @@
 #include <type_traits>
 #include <vector>
 
+#include "InstanceGpu.h"
 #include "LightGpu.h"
+#include "MaterialGpu.h"
 #include "render/presentation/PresentationSpec.h"
+#include "passes/geometry/GBufferPass.h"
+#include "passes/geometry/GeometryDrawPlan.h"
 #include "passes/lighting/DeferredLightingPass.h"
 #include "passes/lighting/GtaoPass.h"
+#include "passes/lighting/ShadowPass.h"
+#include "passes/postprocess/FxaaPass.h"
 #include "core/Memory.h"
 #include "core/Uuid.h"
 #include "render/graph/PassContext.h"
@@ -365,30 +371,48 @@ TEST_CASE(
                 invalid.cameraFrameBuffer = bb.directionalLightBuffer;
                 auto shortFrame = gtaoPass.addToGraph(
                     graph,
-                    {invalid.gbuffer.depth,
-                     invalid.gbuffer.normal,
-                     invalid.cameraFrameBuffer,
-                     invalid.samplers.bindingEpoch},
-                    pp.gtao);
+                    render::GtaoInput{
+                        .surface = render::SurfaceInput::fromHandles(
+                            invalid.gbuffer.depth,
+                            invalid.gbuffer.normal,
+                            invalid.cameraFrameBuffer),
+                        .settings = pp.gtao,
+                        .bindingEpoch = invalid.samplers.bindingEpoch});
                 REQUIRE_FALSE(shortFrame.has_value());
                 CHECK(shortFrame.error().category == core::ErrorCategory::InvalidArguments);
                 auto wrongFormat = bb;
                 wrongFormat.gbuffer.normal = bb.gbuffer.baseColor;
                 auto badNormal = gtaoPass.addToGraph(
                     graph,
-                    {wrongFormat.gbuffer.depth,
-                     wrongFormat.gbuffer.normal,
-                     wrongFormat.cameraFrameBuffer,
-                     wrongFormat.samplers.bindingEpoch},
-                    pp.gtao);
+                    render::GtaoInput{
+                        .surface = render::SurfaceInput::fromHandles(
+                            wrongFormat.gbuffer.depth,
+                            wrongFormat.gbuffer.normal,
+                            wrongFormat.cameraFrameBuffer),
+                        .settings = pp.gtao,
+                        .bindingEpoch = wrongFormat.samplers.bindingEpoch});
                 REQUIRE_FALSE(badNormal.has_value());
                 CHECK(badNormal.error().category == core::ErrorCategory::InvalidArguments);
+                auto wrongExtentNormal =
+                    graph.createTexture("WrongExtentNormal", makeColor2D(width / 2u, height / 2u));
+                auto badExtent = gtaoPass.addToGraph(
+                    graph,
+                    render::GtaoInput{
+                        .surface = render::SurfaceInput::fromHandles(
+                            bb.gbuffer.depth, wrongExtentNormal, bb.cameraFrameBuffer),
+                        .settings = pp.gtao,
+                        .bindingEpoch = bb.samplers.bindingEpoch});
+                REQUIRE_FALSE(badExtent.has_value());
+                CHECK(badExtent.error().category == core::ErrorCategory::InvalidArguments);
                 CHECK_FALSE(graph.hasSetupError());
             }
             auto aoTex = gtaoPass.addToGraph(
                 graph,
-                {bb.gbuffer.depth, bb.gbuffer.normal, bb.cameraFrameBuffer, bb.samplers.bindingEpoch},
-                pp.gtao);
+                render::GtaoInput{
+                    .surface = render::SurfaceInput::fromHandles(
+                        bb.gbuffer.depth, bb.gbuffer.normal, bb.cameraFrameBuffer),
+                    .settings = pp.gtao,
+                    .bindingEpoch = bb.samplers.bindingEpoch});
             REQUIRE(aoTex.has_value());
             CHECK_FALSE(bb.post.screenSpaceAo.valid());
             bb.post.screenSpaceAo = *aoTex;
@@ -966,8 +990,11 @@ TEST_CASE(
             pp.gtao.debugVisualize = debugVisualize;
             auto aoTex = gtaoPass.addToGraph(
                 graph,
-                {bb.gbuffer.depth, bb.gbuffer.normal, bb.cameraFrameBuffer, bb.samplers.bindingEpoch},
-                pp.gtao);
+                render::GtaoInput{
+                    .surface = render::SurfaceInput::fromHandles(
+                        bb.gbuffer.depth, bb.gbuffer.normal, bb.cameraFrameBuffer),
+                    .settings = pp.gtao,
+                    .bindingEpoch = bb.samplers.bindingEpoch});
             REQUIRE(aoTex.has_value());
             CHECK_FALSE(bb.post.screenSpaceAo.valid());
             bb.post.screenSpaceAo = *aoTex;
@@ -1223,6 +1250,7 @@ TEST_CASE(
                         0, 0, 0, rhi::ImageAspect::Depth, 0, 0, 1, {0, 0, 0}, {w, h, 1}};
                     c.copyBufferToImage(d.buffer, d.image, std::span{&r, 1u});
                 });
+            CHECK_FALSE(pass.addToGraph(graph, input, view, 0.0F, 0.5F).has_value());
             auto result = pass.addToGraph(graph, input, view, 4.0F / 3.0F, 0.5F);
             REQUIRE(result);
             REQUIRE(result->levels == (w == 17 ? 5u : h == 7 ? 3u : w == 2 ? 2u : 1u));
@@ -1257,7 +1285,7 @@ TEST_CASE(
                 "ReadDepthMips",
                 [&](render::TransferPassBuilder& b, Copy& d) {
                     d.image = b.readTexture(
-                        result->texture,
+                        result->viewDepth.rg(),
                         render::RgSubresourceRange::mipRange(0, result->levels, 0, 1));
                     d.buffer = b.writeBuffer(dst).token;
                 },
@@ -1284,6 +1312,964 @@ TEST_CASE(
         REQUIRE(device.buffers().destroy(*upload));
         REQUIRE(device.buffers().destroy(*readback));
         cmd->reset();
+        harness.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "BindingTrace captures GTAO depthSlot back to GBuffer.Depth across Heap 1.4 and Set 1.3 "
+    "without changing disabled steady-state behavior",
+    "[render-gtao-parity]") {
+    constexpr std::uint32_t kWidth = 32u;
+    constexpr std::uint32_t kHeight = 32u;
+    constexpr std::size_t kPixels = std::size_t{kWidth} * std::size_t{kHeight};
+
+    struct CapturedSemantics {
+        std::string resourceName{};
+        std::string usage{};
+        rhi::Format format = rhi::Format::Undefined;
+        rhi::Extent2D extent{};
+        rhi::BindlessKind kind = rhi::BindlessKind::SampledImage;
+        std::string shaderId{};
+        std::string variantLabel{};
+        std::vector<std::uint8_t> aoPixels{};
+    };
+    std::optional<CapturedSemantics> heapBaseline{};
+
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "gtao-trace-heap" : "gtao-trace-set",
+            backend);
+        auto& device = *harness.device;
+        render::PassPrepareContext baseCtx(device);
+        REQUIRE(baseCtx.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers shared;
+        REQUIRE(shared.prepare(baseCtx).has_value());
+        render::PassPrepareContext sharedCtx = baseCtx.withSharedSamplers(shared.slots());
+
+        render::GtaoPass gtaoPass;
+        REQUIRE(gtaoPass.prepare(sharedCtx).has_value());
+
+        core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto command = device.createCommandContext();
+        REQUIRE(command);
+
+        const float nearPlane = 0.1F;
+        const float farPlane = 100.0F;
+        const glm::mat4 view{1.0F};
+        const glm::mat4 proj =
+            ar::core::perspectiveReverseZ(1.04719755F, 1.0F, nearPlane, farPlane);
+        gpu::FrameGpu frameGpu{};
+        frameGpu.view = view;
+        frameGpu.proj = proj;
+        frameGpu.viewProj = proj * view;
+        frameGpu.invViewProj = glm::inverse(frameGpu.viewProj);
+        frameGpu.viewportAndInvExtent = {
+            static_cast<float>(kWidth),
+            static_cast<float>(kHeight),
+            1.0F / static_cast<float>(kWidth),
+            1.0F / static_cast<float>(kHeight)};
+        frameGpu.nearFarAndFlags = {nearPlane, farPlane, 1.0F, 0.0F};
+
+        const auto depthVal = [&]() {
+            const glm::vec4 c = proj * glm::vec4(0.0F, 0.0F, -2.0F, 1.0F);
+            return c.z / c.w;
+        }();
+        std::vector<float> depthData(kPixels, depthVal);
+        std::vector<std::uint16_t> normalHalf(kPixels * 4u, 0u);
+        for (std::size_t i = 0u; i < kPixels; ++i) {
+            normalHalf[i * 4u + 2u] = 0x3C00u; // +1.0 in IEEE 754 FP16
+            normalHalf[i * 4u + 3u] = 0x3C00u;
+        }
+
+        auto makeBuf = [&](std::size_t bytes, rhi::BufferUsage usage, rhi::MemoryDomain dom) {
+            auto b = device.buffers().create({bytes, usage, dom});
+            REQUIRE(b.has_value());
+            return *b;
+        };
+        const auto frameBuf = makeBuf(
+            sizeof(gpu::FrameGpu),
+            rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::UniformBuffer |
+                rhi::BufferUsage::TransferDst,
+            rhi::MemoryDomain::CpuToGpu);
+        const auto depthUp = makeBuf(
+            depthData.size() * sizeof(float),
+            rhi::BufferUsage::TransferSrc,
+            rhi::MemoryDomain::CpuToGpu);
+        const auto normUp = makeBuf(
+            normalHalf.size() * sizeof(std::uint16_t),
+            rhi::BufferUsage::TransferSrc,
+            rhi::MemoryDomain::CpuToGpu);
+        const auto aoRb =
+            makeBuf(kPixels, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu);
+        REQUIRE(device.buffers()
+                    .write(frameBuf, 0u, std::as_bytes(std::span{&frameGpu, 1u}))
+                    .has_value());
+        REQUIRE(
+            device.buffers().write(depthUp, 0u, std::as_bytes(std::span{depthData})).has_value());
+        REQUIRE(
+            device.buffers().write(normUp, 0u, std::as_bytes(std::span{normalHalf})).has_value());
+
+        auto buildGtaoGraph = [&](render::RgTexture& outDepthHandle,
+                                  render::RgTexture& outNormalHandle,
+                                  render::RgBuffer& outFrameHandle) {
+            arena.reset();
+            graph.reset(arena);
+            outFrameHandle = graph.importBuffer(
+                "FrameCamera",
+                device.buffers(),
+                frameBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto depthSrc = graph.importBuffer(
+                "DepthUpload",
+                device.buffers(),
+                depthUp,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto normSrc = graph.importBuffer(
+                "NormalUpload",
+                device.buffers(),
+                normUp,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto aoDst = graph.importBuffer(
+                "AoReadback",
+                device.buffers(),
+                aoRb,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+            render::RgTextureDesc dDesc{};
+            dDesc.width = kWidth;
+            dDesc.height = kHeight;
+            dDesc.format = rhi::Format::D32Sfloat;
+            outDepthHandle = graph.createTexture("GBuffer.Depth", dDesc);
+
+            render::RgTextureDesc nDesc{};
+            nDesc.width = kWidth;
+            nDesc.height = kHeight;
+            nDesc.format = rhi::Format::Rgba16Float;
+            outNormalHandle = graph.createTexture("GBuffer.Normal", nDesc);
+
+            struct UploadData {
+                render::RgTransferBuffer dBuf, nBuf;
+                render::RgTransferTexture dTex, nTex;
+            };
+            graph.addTransferPass<UploadData>(
+                "UploadGBuffer",
+                [&](render::TransferPassBuilder& b, UploadData& d) {
+                    d.dBuf = b.readBuffer(depthSrc);
+                    d.nBuf = b.readBuffer(normSrc);
+                    auto dw = b.writeTexture(
+                        outDepthHandle, render::RgSubresourceRange::all(rhi::ImageAspect::Depth));
+                    auto nw = b.writeTexture(outNormalHandle);
+                    d.dTex = dw.token;
+                    d.nTex = nw.token;
+                    outDepthHandle = dw.texture;
+                    outNormalHandle = nw.texture;
+                },
+                [](render::TransferContext& c, const UploadData& d) {
+                    const rhi::BufferImageCopyRegion dr{
+                        0, 0, 0, rhi::ImageAspect::Depth, 0, 0, 1, {0, 0, 0}, {kWidth, kHeight, 1}};
+                    const rhi::BufferImageCopyRegion nr{
+                        0, 0, 0, rhi::ImageAspect::Color, 0, 0, 1, {0, 0, 0}, {kWidth, kHeight, 1}};
+                    c.copyBufferToImage(d.dBuf, d.dTex, std::span{&dr, 1u});
+                    c.copyBufferToImage(d.nBuf, d.nTex, std::span{&nr, 1u});
+                });
+
+            render::GtaoInput gtaoIn{};
+            gtaoIn.surface =
+                render::SurfaceInput::fromHandles(outDepthHandle, outNormalHandle, outFrameHandle);
+            gtaoIn.settings.enabled = true;
+            gtaoIn.settings.depthMips = true;
+            gtaoIn.bindingEpoch = shared.slots().bindingEpoch;
+            auto aoTex = gtaoPass.addToGraph(graph, gtaoIn);
+            REQUIRE(aoTex.has_value());
+
+            struct ReadbackData {
+                render::RgTransferTexture src;
+                render::RgTransferBuffer dst;
+            };
+            graph.addTransferPass<ReadbackData>(
+                "ReadbackAo",
+                [&](render::TransferPassBuilder& b, ReadbackData& d) {
+                    d.src = b.readTexture(*aoTex);
+                    d.dst = b.writeBuffer(aoDst).token;
+                },
+                [](render::TransferContext& c, const ReadbackData& d) {
+                    const rhi::BufferImageCopyRegion r{
+                        0, 0, 0, rhi::ImageAspect::Color, 0, 0, 1, {0, 0, 0}, {kWidth, kHeight, 1}};
+                    c.copyImageToBuffer(d.src, d.dst, std::span{&r, 1u});
+                });
+
+            REQUIRE(graph.compile().has_value());
+        };
+
+        // 1. Disabled trace: zero snapshots captured and baseline AO output recorded.
+        render::BindingTraceSession trace{};
+        graph.setBindingTrace(&trace);
+        std::vector<std::uint8_t> aoDisabled(kPixels, 0u);
+        {
+            render::RgTexture dTex{}, nTex{};
+            render::RgBuffer fBuf{};
+            REQUIRE(device.beginFrame());
+            buildGtaoGraph(dTex, nTex, fBuf);
+            trace.setNextFrameContext(5u, 0u);
+            auto sp = graph.executeAndSubmit(device, **command, cache);
+            REQUIRE(sp.has_value());
+            device.endFrame(*sp);
+            REQUIRE(device.queues().wait(*sp).has_value());
+            CHECK_FALSE(trace.latestSnapshot().has_value());
+            REQUIRE(device.buffers().invalidate(aoRb).has_value());
+            REQUIRE(device.buffers()
+                        .read(aoRb, 0u, std::as_writable_bytes(std::span{aoDisabled}))
+                        .has_value());
+            graph.clear();
+        }
+
+        // 2. Enabled trace filtered to frame 7 / slot 1 / passes containing "Gtao":
+        //    frame 6 must NOT capture.
+        trace.setFilter(
+            render::BindingTraceFilter{
+                .enabled = true,
+                .frameIndex = 7u,
+                .frameSlot = 1u,
+                .passNameFilter = "Gtao",
+            });
+        {
+            render::RgTexture dTex{}, nTex{};
+            render::RgBuffer fBuf{};
+            REQUIRE(device.beginFrame());
+            buildGtaoGraph(dTex, nTex, fBuf);
+            trace.setNextFrameContext(6u, 1u);
+            auto sp = graph.executeAndSubmit(device, **command, cache);
+            REQUIRE(sp.has_value());
+            device.endFrame(*sp);
+            REQUIRE(device.queues().wait(*sp).has_value());
+            CHECK_FALSE(trace.latestSnapshot().has_value());
+            graph.clear();
+        }
+
+        // 3. Matching frame 7 / slot 1: capture & reverse-lookup GtaoMain.depthSlot ->
+        // GBuffer.Depth.
+        std::vector<std::uint8_t> aoTraced(kPixels, 0u);
+        {
+            render::RgTexture dTex{}, nTex{};
+            render::RgBuffer fBuf{};
+            REQUIRE(device.beginFrame());
+            buildGtaoGraph(dTex, nTex, fBuf);
+            trace.setNextFrameContext(7u, 1u);
+            auto sp = graph.executeAndSubmit(device, **command, cache);
+            REQUIRE(sp.has_value());
+            device.endFrame(*sp);
+            REQUIRE(device.queues().wait(*sp).has_value());
+
+            REQUIRE(device.buffers().invalidate(aoRb).has_value());
+            REQUIRE(device.buffers()
+                        .read(aoRb, 0u, std::as_writable_bytes(std::span{aoTraced}))
+                        .has_value());
+            CHECK(aoTraced == aoDisabled);
+
+            REQUIRE(trace.latestSnapshot().has_value());
+            const auto& snap = *trace.latestSnapshot();
+            CHECK(snap.frameIndex == 7u);
+            CHECK(snap.frameSlot == 1u);
+            CHECK(snap.commitState == render::BindingTraceCommitState::Submitted);
+            CHECK(snap.submitPoint.value == sp->value);
+            CHECK(snap.backend == device.binding().backend());
+
+            const auto* gtaoMain = snap.findPass("GtaoMain");
+            REQUIRE(gtaoMain != nullptr);
+            CHECK(gtaoMain->shaderId == "render_gtao_mips.frag");
+            CHECK(gtaoMain->variantLabel == "AR_GTAO_DEPTH_MIPS");
+            CHECK(gtaoMain->commitState == render::BindingTraceCommitState::Submitted);
+            REQUIRE(gtaoMain->pushConstantBytes.size() == sizeof(gpu::RenderGtaoPushParams));
+            CHECK(gtaoMain->pushSummary.find("out=32x32") != std::string::npos);
+
+            gpu::RenderGtaoPushParams capturedPush{};
+            std::memcpy(&capturedPush, gtaoMain->pushConstantBytes.data(), sizeof(capturedPush));
+
+            const auto* depthEntry = snap.findBinding("GtaoMain", "depthSlot");
+            REQUIRE(depthEntry != nullptr);
+            CHECK(depthEntry->resourceUsage == "Depth2D");
+            CHECK(depthEntry->rgResourceName == "GBuffer.Depth");
+            CHECK(depthEntry->rgResourceId == dTex.id);
+            CHECK(depthEntry->rgVersion == dTex.version);
+            CHECK(depthEntry->isTexture);
+            CHECK(depthEntry->textureFormat == rhi::Format::D32Sfloat);
+            CHECK(depthEntry->textureExtent.width == kWidth);
+            CHECK(depthEntry->textureExtent.height == kHeight);
+            CHECK(depthEntry->subresourceRange.baseMipLevel == 0u);
+            CHECK(depthEntry->subresourceRange.levelCount == 1u);
+            CHECK(depthEntry->physicalResourceRaw != 0u);
+            CHECK(depthEntry->physicalViewRaw != 0u);
+            CHECK(depthEntry->bindlessKind == rhi::BindlessKind::SampledImage);
+            CHECK(depthEntry->cpuHandleGeneration != 0u);
+            CHECK(depthEntry->shaderIndex == capturedPush.depthSlot);
+
+            const auto* normalEntry = snap.findBinding("GtaoMain", "normalSlot");
+            REQUIRE(normalEntry != nullptr);
+            CHECK(normalEntry->resourceUsage == "Color2D");
+            CHECK(normalEntry->rgResourceName == "GBuffer.Normal");
+            CHECK(normalEntry->textureFormat == rhi::Format::Rgba16Float);
+            CHECK(normalEntry->shaderIndex == capturedPush.normalSlot);
+
+            const auto* frameEntry = snap.findBinding("GtaoMain", "frameSlot");
+            REQUIRE(frameEntry != nullptr);
+            CHECK(frameEntry->resourceUsage == "ReadBuffer");
+            CHECK(frameEntry->rgResourceName == "FrameCamera");
+            CHECK(frameEntry->isBuffer);
+            CHECK(frameEntry->bindlessKind == rhi::BindlessKind::StorageBuffer);
+            CHECK(frameEntry->bufferSize >= sizeof(gpu::FrameGpu));
+            CHECK(frameEntry->shaderIndex == capturedPush.frameSlot);
+
+            const auto* mipEntry = snap.findBinding("GtaoMain", "mipDepthSlot");
+            REQUIRE(mipEntry != nullptr);
+            CHECK(mipEntry->rgResourceName == "Gtao.ViewDepth");
+            CHECK(mipEntry->textureFormat == rhi::Format::R32Float);
+            CHECK(mipEntry->textureMipLevels >= 2u);
+            CHECK(mipEntry->shaderIndex == capturedPush.mipDepthSlot);
+
+            CHECK(snap.findPass("GtaoBlur") != nullptr);
+            CHECK(snap.findPass("GtaoDepth.0") != nullptr);
+
+            const std::string report = snap.formatReport();
+            CHECK(report.find("GtaoMain") != std::string::npos);
+            CHECK(report.find("depthSlot") != std::string::npos);
+            CHECK(report.find("GBuffer.Depth") != std::string::npos);
+            CHECK(report.find("Submitted") != std::string::npos);
+
+            if (!heapBaseline.has_value()) {
+                heapBaseline = CapturedSemantics{
+                    .resourceName = depthEntry->rgResourceName,
+                    .usage = depthEntry->resourceUsage,
+                    .format = depthEntry->textureFormat,
+                    .extent = depthEntry->textureExtent,
+                    .kind = depthEntry->bindlessKind,
+                    .shaderId = gtaoMain->shaderId,
+                    .variantLabel = gtaoMain->variantLabel,
+                    .aoPixels = aoTraced,
+                };
+            } else {
+                // Heap 1.4 vs Set 1.3: resource semantics & pixels match; numeric shaderIndex is
+                // backend-specific and intentionally NOT required to be identical.
+                CHECK(depthEntry->rgResourceName == heapBaseline->resourceName);
+                CHECK(depthEntry->resourceUsage == heapBaseline->usage);
+                CHECK(depthEntry->textureFormat == heapBaseline->format);
+                CHECK(depthEntry->textureExtent == heapBaseline->extent);
+                CHECK(depthEntry->bindlessKind == heapBaseline->kind);
+                CHECK(gtaoMain->shaderId == heapBaseline->shaderId);
+                CHECK(gtaoMain->variantLabel == heapBaseline->variantLabel);
+                REQUIRE(aoTraced.size() == heapBaseline->aoPixels.size());
+                int maxDiff = 0;
+                for (std::size_t i = 0u; i < aoTraced.size(); ++i) {
+                    maxDiff =
+                        (std::max)(maxDiff,
+                                   std::abs(int(aoTraced[i]) - int(heapBaseline->aoPixels[i])));
+                }
+                CHECK(maxDiff <= 1);
+            }
+            graph.clear();
+        }
+
+        // 4. Aborted receipt transitions the captured frame snapshot to Aborted.
+        trace.setFilter(
+            render::BindingTraceFilter{
+                .enabled = true,
+                .frameIndex = 8u,
+                .frameSlot = 0u,
+                .passNameFilter = "GtaoMain",
+            });
+        {
+            render::RgTexture dTex{}, nTex{};
+            render::RgBuffer fBuf{};
+            REQUIRE(device.beginFrame());
+            buildGtaoGraph(dTex, nTex, fBuf);
+            trace.setNextFrameContext(8u, 0u);
+            REQUIRE((*command)->begin().has_value());
+            auto receipt = graph.execute(device, **command, cache);
+            REQUIRE(receipt.has_value());
+            REQUIRE(trace.latestSnapshot().has_value());
+            CHECK(trace.latestSnapshot()->commitState == render::BindingTraceCommitState::Recorded);
+            receipt->abort(device);
+            (*command)->discard();
+            device.endFrame(rhi::SyncPoint{});
+            CHECK(trace.latestSnapshot()->frameIndex == 8u);
+            CHECK(trace.latestSnapshot()->commitState == render::BindingTraceCommitState::Aborted);
+            graph.clear();
+        }
+
+        // 5. Conservative receipt retirement (destroyed without explicit commit/abort when
+        //    lastSubmitted is valid) MUST report ConservativelyRetired, NEVER Submitted.
+        trace.setFilter(
+            render::BindingTraceFilter{
+                .enabled = true,
+                .frameIndex = 9u,
+                .frameSlot = 0u,
+                .passNameFilter = "GtaoMain",
+            });
+        {
+            render::RgTexture dTex{}, nTex{};
+            render::RgBuffer fBuf{};
+            REQUIRE(device.beginFrame());
+            buildGtaoGraph(dTex, nTex, fBuf);
+            trace.setNextFrameContext(9u, 0u);
+            REQUIRE((*command)->begin().has_value());
+            {
+                auto unclosedReceipt = graph.execute(device, **command, cache);
+                REQUIRE(unclosedReceipt.has_value());
+                REQUIRE(trace.latestSnapshot().has_value());
+                CHECK(
+                    trace.latestSnapshot()->commitState ==
+                    render::BindingTraceCommitState::Recorded);
+                // Intentionally leave scope without commit() or abort() -> conservative retirement.
+            }
+            (*command)->discard();
+            device.endFrame(rhi::SyncPoint{});
+            REQUIRE(trace.latestSnapshot().has_value());
+            CHECK(trace.latestSnapshot()->frameIndex == 9u);
+            CHECK(
+                trace.latestSnapshot()->commitState ==
+                render::BindingTraceCommitState::ConservativelyRetired);
+            CHECK(
+                trace.latestSnapshot()->formatReport().find("ConservativelyRetired") !=
+                std::string::npos);
+            graph.clear();
+        }
+
+        // 6. BindingTraceSession lifetime safety: destroying the session after execute() and
+        //    before commit(), abort(), move, destruction, or switching to a new session never
+        //    dereferences dangling state and never interferes with GPU submission/retirement.
+        {
+            // 6a. Destroy session before explicit submit + commit().
+            auto ephemeral = std::make_unique<render::BindingTraceSession>();
+            ephemeral->setFilter({.enabled = true, .frameIndex = 10u, .passNameFilter = "Gtao"});
+            ephemeral->setNextFrameContext(10u, 0u);
+            graph.setBindingTrace(ephemeral.get());
+            {
+                render::RgTexture dTex{}, nTex{};
+                render::RgBuffer fBuf{};
+                REQUIRE(device.beginFrame());
+                buildGtaoGraph(dTex, nTex, fBuf);
+                REQUIRE((*command)->begin().has_value());
+                auto receipt = graph.execute(device, **command, cache);
+                REQUIRE(receipt.has_value());
+                ephemeral.reset(); // Destroy trace session while receipt is still live!
+                CHECK_FALSE(graph.hasBindingTrace());
+                auto sp = (*command)->submit();
+                REQUIRE(sp.has_value());
+                receipt->commit(device, *sp);
+                device.endFrame(*sp);
+                REQUIRE(device.queues().wait(*sp).has_value());
+                graph.clear();
+            }
+
+            // 6b. Destroy session before abort().
+            ephemeral = std::make_unique<render::BindingTraceSession>();
+            ephemeral->setFilter({.enabled = true, .frameIndex = 11u, .passNameFilter = "Gtao"});
+            ephemeral->setNextFrameContext(11u, 0u);
+            graph.setBindingTrace(ephemeral.get());
+            {
+                render::RgTexture dTex{}, nTex{};
+                render::RgBuffer fBuf{};
+                REQUIRE(device.beginFrame());
+                buildGtaoGraph(dTex, nTex, fBuf);
+                REQUIRE((*command)->begin().has_value());
+                auto receipt = graph.execute(device, **command, cache);
+                REQUIRE(receipt.has_value());
+                ephemeral.reset();
+                receipt->abort(device);
+                (*command)->discard();
+                device.endFrame(rhi::SyncPoint{});
+                graph.clear();
+            }
+
+            // 6c. Destroy session, move-construct & move-assign receipt, then destroy
+            // conservatively.
+            ephemeral = std::make_unique<render::BindingTraceSession>();
+            ephemeral->setFilter({.enabled = true, .frameIndex = 12u, .passNameFilter = "Gtao"});
+            ephemeral->setNextFrameContext(12u, 0u);
+            graph.setBindingTrace(ephemeral.get());
+            {
+                render::RgTexture dTex{}, nTex{};
+                render::RgBuffer fBuf{};
+                REQUIRE(device.beginFrame());
+                buildGtaoGraph(dTex, nTex, fBuf);
+                REQUIRE((*command)->begin().has_value());
+                auto receiptA = graph.execute(device, **command, cache);
+                REQUIRE(receiptA.has_value());
+                ephemeral.reset();
+                render::RgExecutionReceipt movedCtor{std::move(*receiptA)};
+                render::RgExecutionReceipt movedAssign{};
+                movedAssign = std::move(movedCtor);
+                // Let movedAssign destruct conservatively with dead session.
+            }
+            (*command)->discard();
+            device.endFrame(rhi::SyncPoint{});
+            graph.clear();
+
+            // 6d. Switching RenderGraph to a new session while an older receipt is live keeps both
+            //     sessions completely isolated.
+            render::BindingTraceSession oldSession{};
+            render::BindingTraceSession newSession{};
+            oldSession.setFilter({.enabled = true, .frameIndex = 13u, .passNameFilter = "Gtao"});
+            oldSession.setNextFrameContext(13u, 0u);
+            newSession.setFilter({.enabled = true, .frameIndex = 14u, .passNameFilter = "Gtao"});
+            newSession.setNextFrameContext(14u, 0u);
+            graph.setBindingTrace(&oldSession);
+            {
+                render::RgTexture dTex{}, nTex{};
+                render::RgBuffer fBuf{};
+                REQUIRE(device.beginFrame());
+                buildGtaoGraph(dTex, nTex, fBuf);
+                REQUIRE((*command)->begin().has_value());
+                auto oldReceipt = graph.execute(device, **command, cache);
+                REQUIRE(oldReceipt.has_value());
+                graph.setBindingTrace(&newSession);
+                oldReceipt->abort(device);
+                (*command)->discard();
+                device.endFrame(rhi::SyncPoint{});
+                REQUIRE(oldSession.latestSnapshot().has_value());
+                CHECK(
+                    oldSession.latestSnapshot()->commitState ==
+                    render::BindingTraceCommitState::Aborted);
+                CHECK_FALSE(newSession.latestSnapshot().has_value());
+                graph.clear();
+            }
+        }
+
+        // 7. Dynamic temporary strings (label/shaderId/variantLabel/debugAlias) survive deferred
+        //    recording & BindingTrace capture, while BindingTraceEntry::fieldName preserves the
+        //    stable Shader push member name (never overwritten by debugAlias).
+        {
+            render::FullscreenProgram<gpu::RenderFxaaPushParams> dynFxaa{};
+            {
+                std::string dynShader = "render_fxaa.frag";
+                std::string dynLabel = "DynFxaaProg";
+                std::string dynVariant = "DYN_FXAA_VAR";
+                auto prepared = render::prepareFullscreenStages(
+                    sharedCtx,
+                    {dynFxaa.stage(
+                        dynShader,
+                        rhi::Format::Rgba8Unorm,
+                        {.label = dynLabel, .variantLabel = dynVariant})});
+                REQUIRE(prepared.has_value());
+                dynShader.assign(dynShader.size(), 'X');
+                dynLabel.assign(dynLabel.size(), 'Y');
+                dynVariant.assign(dynVariant.size(), 'Z');
+            }
+
+            render::BindingTraceSession dynTrace{};
+            dynTrace.setFilter({.enabled = true, .frameIndex = 15u});
+            dynTrace.setNextFrameContext(15u, 0u);
+            graph.setBindingTrace(&dynTrace);
+
+            REQUIRE(device.beginFrame());
+            arena.reset();
+            graph.reset(arena);
+            {
+                render::RenderContext ctx(graph, "DynTraceEffect");
+                auto src =
+                    ctx.createTexture({"LdrInput", rhi::Format::Rgba8Unorm, {kWidth, kHeight}});
+                auto dst =
+                    ctx.createTexture({"LdrOutput", rhi::Format::Rgba8Unorm, {kWidth, kHeight}});
+                // Ensure src is initialized via clear-like transfer or fullscreen overwrite
+                struct SeedData {
+                    render::RgTransferBuffer s;
+                    render::RgTransferTexture d;
+                };
+                const auto seedBuf = graph.importBuffer(
+                    "SeedBuf",
+                    device.buffers(),
+                    depthUp,
+                    {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+                render::RgTexture seededSrc = src.current().rg();
+                graph.addTransferPass<SeedData>(
+                    "SeedLdr",
+                    [&](render::TransferPassBuilder& b, SeedData& d) {
+                        d.s = b.readBuffer(seedBuf);
+                        auto w = b.writeTexture(seededSrc);
+                        d.d = w.token;
+                        seededSrc = w.texture;
+                    },
+                    [](render::TransferContext& c, const SeedData& d) {
+                        const rhi::BufferImageCopyRegion r{
+                            0,
+                            0,
+                            0,
+                            rhi::ImageAspect::Color,
+                            0,
+                            0,
+                            1,
+                            {0, 0, 0},
+                            {kWidth, kHeight, 1}};
+                        c.copyBufferToImage(d.s, d.d, std::span{&r, 1u});
+                    });
+
+                auto draw = ctx.fullscreen(dynFxaa);
+                {
+                    std::string tmpPass = "DynamicFxaaPass";
+                    std::string tmpAlias = "ldrSourceAlias";
+                    draw.label(tmpPass);
+                    draw.bindTexture(
+                        &gpu::RenderFxaaPushParams::sourceSlot,
+                        ctx.texture(seededSrc),
+                        std::nullopt,
+                        tmpAlias);
+                    draw.bindSampler(
+                        &gpu::RenderFxaaPushParams::samplerSlot, shared.slots().linearClamp);
+                    tmpPass.assign(tmpPass.size(), '#');
+                    tmpAlias.assign(tmpAlias.size(), '$');
+                }
+                draw.drawTo(dst.overwrite());
+                REQUIRE_FALSE(ctx.failed());
+
+                // Also reset dynFxaa BEFORE execute() to prove deferred recording does not borrow
+                // strings from FullscreenProgram.
+                dynFxaa.reset();
+
+                const auto dstRg = dst.current().rg();
+                graph.addTransferPass<SeedData>(
+                    "PinDynOut",
+                    [&](render::TransferPassBuilder& b, SeedData& d) {
+                        b.markSideEffect();
+                        d.d = b.readTexture(dstRg);
+                    },
+                    [](render::TransferContext&, const SeedData&) {});
+                REQUIRE(graph.compile().has_value());
+            }
+
+            auto sp = graph.executeAndSubmit(device, **command, cache);
+            REQUIRE(sp.has_value());
+            device.endFrame(*sp);
+            REQUIRE(device.queues().wait(*sp).has_value());
+
+            REQUIRE(dynTrace.latestSnapshot().has_value());
+            const auto& dSnap = *dynTrace.latestSnapshot();
+            const auto* fxaaPass = dSnap.findPass("DynamicFxaaPass");
+            REQUIRE(fxaaPass != nullptr);
+            CHECK(fxaaPass->shaderId == "render_fxaa.frag");
+            CHECK(fxaaPass->variantLabel == "DYN_FXAA_VAR");
+            // Stable Shader field name ("sourceSlot") is preserved even when debugAlias is set!
+            const auto* srcEntry = fxaaPass->findBinding("sourceSlot");
+            REQUIRE(srcEntry != nullptr);
+            CHECK(srcEntry->fieldName == "sourceSlot");
+            CHECK(srcEntry->debugAlias == "ldrSourceAlias");
+            CHECK(srcEntry->rgResourceName == "LdrInput");
+            const std::string dynReport = dSnap.formatReport();
+            CHECK(dynReport.find(".sourceSlot (alias=\"ldrSourceAlias\")") != std::string::npos);
+            graph.clear();
+        }
+
+        // 8. Geometry pass BindingTrace coverage: real GBufferPass captures instancesSlot,
+        //    materialsSlot, frameSlot, and samplerSlot with stable Shader field names.
+        {
+            render::GBufferPass gbufferPass;
+            REQUIRE(gbufferPass.prepare(sharedCtx).has_value());
+
+            std::array<render::PackedStaticVertex, 3> verts{};
+            verts[0].position = {-0.5F, -0.5F, -2.0F};
+            verts[1].position = {0.5F, -0.5F, -2.0F};
+            verts[2].position = {0.0F, 0.5F, -2.0F};
+            for (auto& v : verts) {
+                v.normal = {0.0F, 0.0F, 1.0F};
+            }
+            std::array<std::uint32_t, 3> indices{0u, 1u, 2u};
+            gpu::InstanceGpu inst{};
+            inst.modelMatrix = glm::mat4{1.0F};
+            inst.materialIndex = 0u;
+            inst.indexCount = 3u;
+            gpu::MaterialGpu mat{};
+            mat.baseColorFactor = {1.0F, 1.0F, 1.0F, 1.0F};
+            const render::SceneDrawCommand drawCmd{3u, 1u, 0u, 0, 0u};
+
+            const auto vb = makeBuf(
+                sizeof(verts),
+                rhi::BufferUsage::VertexBuffer | rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto ib = makeBuf(
+                sizeof(indices),
+                rhi::BufferUsage::IndexBuffer | rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto instBuf = makeBuf(
+                sizeof(inst),
+                rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto matBuf = makeBuf(
+                sizeof(mat),
+                rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::CpuToGpu);
+            REQUIRE(device.buffers().write(vb, 0u, std::as_bytes(std::span{verts})).has_value());
+            REQUIRE(device.buffers().write(ib, 0u, std::as_bytes(std::span{indices})).has_value());
+            REQUIRE(device.buffers()
+                        .write(instBuf, 0u, std::as_bytes(std::span{&inst, 1u}))
+                        .has_value());
+            REQUIRE(
+                device.buffers().write(matBuf, 0u, std::as_bytes(std::span{&mat, 1u})).has_value());
+
+            render::BindingTraceSession geomTrace{};
+            geomTrace.setFilter({.enabled = true, .frameIndex = 16u});
+            geomTrace.setNextFrameContext(16u, 0u);
+            graph.setBindingTrace(&geomTrace);
+
+            REQUIRE(device.beginFrame());
+            arena.reset();
+            graph.reset(arena);
+            render::SceneGeometryInputs geomIn{};
+            geomIn.vertices = graph.importBuffer(
+                "GeomVB",
+                device.buffers(),
+                vb,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            geomIn.indices = graph.importBuffer(
+                "GeomIB",
+                device.buffers(),
+                ib,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            geomIn.instances = graph.importBuffer(
+                "SceneInstances",
+                device.buffers(),
+                instBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            geomIn.materials = graph.importBuffer(
+                "SceneMaterials",
+                device.buffers(),
+                matBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            geomIn.frame = graph.importBuffer(
+                "FrameCamera",
+                device.buffers(),
+                frameBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            geomIn.materialTextures =
+                graph.importBindlessGroup("MaterialTextures", device.images(), {});
+            geomIn.vertexCount = 3u;
+            geomIn.indexCount = 3u;
+            geomIn.instanceCount = 1u;
+            geomIn.materialCount = 1u;
+            geomIn.directDraws = std::span{&drawCmd, 1u};
+
+            auto gbOut = gbufferPass.addToGraph(graph, geomIn, {kWidth, kHeight});
+            REQUIRE(gbOut.has_value());
+            render::GtaoInput gtaoFromGb{};
+            gtaoFromGb.surface =
+                render::SurfaceInput::fromHandles(gbOut->depth, gbOut->normal, geomIn.frame);
+            gtaoFromGb.settings.enabled = true;
+            gtaoFromGb.settings.depthMips = false;
+            gtaoFromGb.bindingEpoch = shared.slots().bindingEpoch;
+            auto aoFromGb = gtaoPass.addToGraph(graph, gtaoFromGb);
+            REQUIRE(aoFromGb.has_value());
+
+            struct PinData {
+                render::RgTransferTexture t;
+            };
+            graph.addTransferPass<PinData>(
+                "PinGtao",
+                [&](render::TransferPassBuilder& b, PinData& d) {
+                    b.markSideEffect();
+                    d.t = b.readTexture(*aoFromGb);
+                },
+                [](render::TransferContext&, const PinData&) {});
+            REQUIRE(graph.compile().has_value());
+
+            auto sp = graph.executeAndSubmit(device, **command, cache);
+            REQUIRE(sp.has_value());
+            device.endFrame(*sp);
+            REQUIRE(device.queues().wait(*sp).has_value());
+
+            REQUIRE(geomTrace.latestSnapshot().has_value());
+            const auto& gSnap = *geomTrace.latestSnapshot();
+            const auto* gbSnap = gSnap.findPass("GBuffer");
+            REQUIRE(gbSnap != nullptr);
+            CHECK(gbSnap->shaderId == "render_scene_gbuffer.frag");
+            CHECK(gbSnap->variantLabel == "GBUFFER");
+            const auto* instEntry = gbSnap->findBinding("instancesSlot");
+            const auto* matEntry = gbSnap->findBinding("materialsSlot");
+            const auto* frameEntry = gbSnap->findBinding("frameSlot");
+            const auto* sampEntry = gbSnap->findBinding("samplerSlot");
+            REQUIRE(instEntry != nullptr);
+            REQUIRE(matEntry != nullptr);
+            REQUIRE(frameEntry != nullptr);
+            REQUIRE(sampEntry != nullptr);
+            CHECK(instEntry->rgResourceName == "SceneInstances");
+            CHECK(matEntry->rgResourceName == "SceneMaterials");
+            CHECK(frameEntry->rgResourceName == "FrameCamera");
+            CHECK(sampEntry->bindlessKind == rhi::BindlessKind::Sampler);
+
+            // Real GBufferPass -> GtaoPass reverse lookup: depthSlot -> "GBuffer.Depth"!
+            const auto* gtaoDepthEntry = gSnap.findBinding("GtaoMain", "depthSlot");
+            REQUIRE(gtaoDepthEntry != nullptr);
+            CHECK(gtaoDepthEntry->rgResourceName == "GBuffer.Depth");
+
+            graph.clear();
+
+            // 9. Mixed ShadowPass (same-frame SHADOW_OPAQUE + SHADOW_MASK): verify same-name pass
+            //    disambiguation by variantLabel and 0-based occurrence index on both backends.
+            render::ShadowPass shadowPass;
+            REQUIRE(shadowPass.prepare(sharedCtx).has_value());
+
+            const auto maskInstBuf = makeBuf(
+                sizeof(inst),
+                rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto maskMatBuf = makeBuf(
+                sizeof(mat),
+                rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::CpuToGpu);
+            REQUIRE(device.buffers()
+                        .write(maskInstBuf, 0u, std::as_bytes(std::span{&inst, 1u}))
+                        .has_value());
+            REQUIRE(device.buffers()
+                        .write(maskMatBuf, 0u, std::as_bytes(std::span{&mat, 1u}))
+                        .has_value());
+
+            render::BindingTraceSession shadowTrace{};
+            shadowTrace.setFilter({.enabled = true, .frameIndex = 17u, .passNameFilter = "Shadow"});
+            shadowTrace.setNextFrameContext(17u, 0u);
+            graph.setBindingTrace(&shadowTrace);
+
+            REQUIRE(device.beginFrame());
+            arena.reset();
+            graph.reset(arena);
+            const auto shadowVb = graph.importBuffer(
+                "ShadowVB",
+                device.buffers(),
+                vb,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto shadowIb = graph.importBuffer(
+                "ShadowIB",
+                device.buffers(),
+                ib,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto opaqueInstRg = graph.importBuffer(
+                "OpaqueShadowInstances",
+                device.buffers(),
+                instBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto maskInstRg = graph.importBuffer(
+                "MaskShadowInstances",
+                device.buffers(),
+                maskInstBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto maskMatRg = graph.importBuffer(
+                "MaskShadowMaterials",
+                device.buffers(),
+                maskMatBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto shadowMatGroup =
+                graph.importBindlessGroup("ShadowMatTextures", device.images(), {});
+
+            render::SceneGeometryInputs opaqueCasters{};
+            opaqueCasters.vertices = shadowVb;
+            opaqueCasters.indices = shadowIb;
+            opaqueCasters.instances = opaqueInstRg;
+            opaqueCasters.vertexCount = 3u;
+            opaqueCasters.indexCount = 3u;
+            opaqueCasters.instanceCount = 1u;
+            opaqueCasters.directDraws = std::span{&drawCmd, 1u};
+
+            render::SceneGeometryInputs maskCasters{};
+            maskCasters.vertices = shadowVb;
+            maskCasters.indices = shadowIb;
+            maskCasters.instances = maskInstRg;
+            maskCasters.materials = maskMatRg;
+            maskCasters.materialTextures = shadowMatGroup;
+            maskCasters.vertexCount = 3u;
+            maskCasters.indexCount = 3u;
+            maskCasters.instanceCount = 1u;
+            maskCasters.materialCount = 1u;
+            maskCasters.directDraws = std::span{&drawCmd, 1u};
+
+            render::DirectionalShadowView shadowView{};
+            shadowView.resolution = render::kMinShadowResolution;
+            shadowView.lightViewProj = {
+                1.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                1.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                1.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                1.0F};
+
+            auto shadowDepth = shadowPass.addToGraph(graph, opaqueCasters, shadowView, maskCasters);
+            REQUIRE(shadowDepth.has_value());
+            graph.addTransferPass<PinData>(
+                "PinShadow",
+                [&](render::TransferPassBuilder& b, PinData& d) {
+                    b.markSideEffect();
+                    d.t = b.readTexture(
+                        *shadowDepth, render::RgSubresourceRange::all(rhi::ImageAspect::Depth));
+                },
+                [](render::TransferContext&, const PinData&) {});
+            REQUIRE(graph.compile().has_value());
+
+            auto shadowSp = graph.executeAndSubmit(device, **command, cache);
+            REQUIRE(shadowSp.has_value());
+            device.endFrame(*shadowSp);
+            REQUIRE(device.queues().wait(*shadowSp).has_value());
+
+            REQUIRE(shadowTrace.latestSnapshot().has_value());
+            const auto& sSnap = *shadowTrace.latestSnapshot();
+            CHECK(sSnap.countPasses("Shadow") == 2u);
+            const auto* opaquePass = sSnap.findPassByVariant("Shadow", "SHADOW_OPAQUE");
+            const auto* maskPass = sSnap.findPassByVariant("Shadow", "SHADOW_MASK");
+            REQUIRE(opaquePass != nullptr);
+            REQUIRE(maskPass != nullptr);
+            CHECK(sSnap.findPassAt("Shadow", 0u) == opaquePass);
+            CHECK(sSnap.findPassAt("Shadow", 1u) == maskPass);
+            CHECK(sSnap.findPassAt("Shadow", 2u) == nullptr);
+            CHECK(sSnap.findPassByVariant("Shadow", "UNKNOWN") == nullptr);
+
+            const auto* opaqueInstEntry =
+                sSnap.findBindingByVariant("Shadow", "SHADOW_OPAQUE", "instancesSlot");
+            REQUIRE(opaqueInstEntry != nullptr);
+            CHECK(opaqueInstEntry->rgResourceName == "OpaqueShadowInstances");
+            CHECK(
+                sSnap.findBindingByVariant("Shadow", "SHADOW_OPAQUE", "materialsSlot") == nullptr);
+
+            const auto* maskInstEntry =
+                sSnap.findBindingByVariant("Shadow", "SHADOW_MASK", "instancesSlot");
+            const auto* maskMatEntry =
+                sSnap.findBindingByVariant("Shadow", "SHADOW_MASK", "materialsSlot");
+            const auto* maskMatByIdx = sSnap.findBindingAt("Shadow", 1u, "materialsSlot");
+            const auto* maskSampEntry =
+                sSnap.findBindingByVariant("Shadow", "SHADOW_MASK", "samplerSlot");
+            REQUIRE(maskInstEntry != nullptr);
+            REQUIRE(maskMatEntry != nullptr);
+            REQUIRE(maskMatByIdx != nullptr);
+            REQUIRE(maskSampEntry != nullptr);
+            CHECK(maskInstEntry->rgResourceName == "MaskShadowInstances");
+            CHECK(maskMatEntry->rgResourceName == "MaskShadowMaterials");
+            CHECK(maskMatByIdx == maskMatEntry);
+            CHECK(maskSampEntry->bindlessKind == rhi::BindlessKind::Sampler);
+
+            graph.clear();
+            shadowPass.release(device.binding());
+            gbufferPass.release(device.binding());
+            for (auto b : {vb, ib, instBuf, matBuf, maskInstBuf, maskMatBuf}) {
+                REQUIRE(device.buffers().destroy(b).has_value());
+            }
+        }
+
+        graph.setBindingTrace(nullptr);
+        cache.clear(device.binding());
+        gtaoPass.release();
+        shared.release(device.binding());
+        for (auto b : {frameBuf, depthUp, normUp, aoRb}) {
+            REQUIRE(device.buffers().destroy(b).has_value());
+        }
+        command->reset();
         harness.closeAndVerifyClean();
     }
 }
