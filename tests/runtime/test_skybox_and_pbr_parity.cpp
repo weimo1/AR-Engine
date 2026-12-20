@@ -1223,9 +1223,11 @@ TEST_CASE("Empty frame backend is rejected before publication", "[sample-skybox-
         scenes,
         assets,
         [] { throw std::runtime_error("publication reached without a backend"); },
-        nullptr,
-        nullptr,
-        false);
+        runtime::PresentFrameRequest{
+            .screenshot = nullptr,
+            .overlay = nullptr,
+            .pollPolicy = runtime::EventPollPolicy::AlreadyPolled,
+        });
     REQUIRE_FALSE(result);
     CHECK(result.error().category == core::ErrorCategory::InvalidState);
     CHECK(result.error().message.find("backend") != std::string::npos);

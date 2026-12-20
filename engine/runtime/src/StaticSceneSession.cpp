@@ -264,6 +264,29 @@ std::expected<render::LocalLight, StaticSceneError> extractWorldLocalLight(
 
 } // namespace
 
+namespace {
+
+template <typename RestoreFn> class ScopedSceneRollback {
+public:
+    explicit ScopedSceneRollback(RestoreFn restore) noexcept : m_restore(std::move(restore)) {}
+    ScopedSceneRollback(const ScopedSceneRollback&) = delete;
+    ScopedSceneRollback& operator=(const ScopedSceneRollback&) = delete;
+    void dismiss() noexcept {
+        m_active = false;
+    }
+    ~ScopedSceneRollback() noexcept {
+        if (m_active) {
+            m_restore();
+        }
+    }
+
+private:
+    RestoreFn m_restore;
+    bool m_active = true;
+};
+
+} // namespace
+
 struct StaticSceneSession::State {
     static std::expected<SceneNodeDetails, StaticSceneError> publishMesh(
         StaticSceneSession& session,
@@ -525,25 +548,46 @@ struct StaticSceneSession::State {
         result.input = std::move(candidate);
         return result;
     }
-    std::expected<bool, StaticSceneError>
-    accept(Extraction&& extracted, const PrepareRender& callback) {
-        if (!active->scene.canAcknowledgeChanges(extracted.changes)) {
+    std::expected<void, StaticSceneError> confirmPublication(
+        scene::StaticScene& targetScene,
+        const scene::SceneChangeBatch& batch,
+        const render::StaticRenderInput& input,
+        const render::StaticSceneDelta* delta,
+        const PrepareRender& callback,
+        const std::filesystem::path& source,
+        bool runPrepare) {
+        if (publishing) {
+            return std::unexpected(busyError());
+        }
+        if (!targetScene.canAcknowledgeChanges(batch)) {
             return std::unexpected(
                 StaticSceneError{
-                    StaticSceneStage::Validate,
-                    active->source,
-                    "foreign or stale scene change batch"});
+                    StaticSceneStage::Validate, source, "foreign or stale scene change batch"});
         }
-        const bool changed = extracted.examined != 0;
-        if (changed) {
-            if (auto prepared = callPrepare(*extracted.input, callback, &extracted.delta);
-                !prepared) {
+        if (runPrepare) {
+            if (auto prepared = callPrepare(input, callback, delta); !prepared) {
                 return std::unexpected(prepared.error());
             }
         }
         // Pre-validated above and re-entrant mutation is blocked while publishing.
-        if (auto ack = active->scene.acknowledgeChanges(extracted.changes); !ack) {
+        if (auto ack = targetScene.acknowledgeChanges(batch); !ack) {
             return std::unexpected(sceneError(ack.error()));
+        }
+        return {};
+    }
+    std::expected<bool, StaticSceneError>
+    accept(Extraction&& extracted, const PrepareRender& callback) {
+        const bool changed = extracted.examined != 0;
+        if (auto confirmed = confirmPublication(
+                active->scene,
+                extracted.changes,
+                *extracted.input,
+                &extracted.delta,
+                callback,
+                active->source,
+                changed);
+            !confirmed) {
+            return std::unexpected(std::move(confirmed.error()));
         }
         active->input = std::move(extracted.input);
         extractionNodeCount = extracted.examined;
@@ -746,16 +790,10 @@ std::expected<void, StaticSceneError> StaticSceneSession::commitPrepared(
     if (!initialChanges) {
         return std::unexpected(sceneError(initialChanges.error()));
     }
-    if (!ready->scene.canAcknowledgeChanges(*initialChanges)) {
-        return std::unexpected(
-            StaticSceneError{
-                StaticSceneStage::Validate, source, "foreign or stale scene change batch"});
-    }
-    if (auto accepted = m_state->callPrepare(*ready->input, prepareRender); !accepted) {
-        return accepted;
-    }
-    if (auto ack = ready->scene.acknowledgeChanges(*initialChanges); !ack) {
-        return std::unexpected(sceneError(ack.error()));
+    if (auto confirmed = m_state->confirmPublication(
+            ready->scene, *initialChanges, *ready->input, nullptr, prepareRender, source, true);
+        !confirmed) {
+        return std::unexpected(std::move(confirmed.error()));
     }
     if (m_state->loader) {
         m_state->loader->cancelAllMeshPrefetches();
@@ -987,16 +1025,20 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeTransform(
     if (auto updated = m_state->active->scene.setLocalTransform(id, localTransform); !updated) {
         return std::unexpected(sceneError(std::move(updated.error())));
     }
+    ScopedSceneRollback rollback([this, id, prev = previous->localTransform]() noexcept {
+        if (m_state->active) {
+            static_cast<void>(m_state->active->scene.setLocalTransform(id, prev));
+        }
+    });
     auto extracted = m_state->extractChanges();
     if (!extracted) {
-        static_cast<void>(m_state->active->scene.setLocalTransform(id, previous->localTransform));
         return std::unexpected(extracted.error());
     }
     auto accepted = m_state->accept(std::move(*extracted), prepareRender);
     if (!accepted) {
-        static_cast<void>(m_state->active->scene.setLocalTransform(id, previous->localTransform));
         return std::unexpected(accepted.error());
     }
+    rollback.dismiss();
     if (!*accepted) {
         return {};
     }
@@ -1027,30 +1069,31 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeParent(
     if (auto updated = m_state->active->scene.setParent(id, newParentId, mode); !updated) {
         return std::unexpected(sceneError(std::move(updated.error())));
     }
+    ScopedSceneRollback rollback([this,
+                                  id,
+                                  prevParent = previous->parentId,
+                                  prevLocal = previous->localTransform]() noexcept {
+        if (m_state->active) {
+            static_cast<void>(
+                m_state->active->scene.setParent(id, prevParent, scene::ReparentMode::KeepLocal));
+            static_cast<void>(m_state->active->scene.setLocalTransform(id, prevLocal));
+        }
+    });
     if (localTransform) {
         if (auto updated = m_state->active->scene.setLocalTransform(id, *localTransform);
             !updated) {
-            static_cast<void>(m_state->active->scene.setParent(
-                id, previous->parentId, scene::ReparentMode::KeepLocal));
-            static_cast<void>(
-                m_state->active->scene.setLocalTransform(id, previous->localTransform));
             return std::unexpected(sceneError(std::move(updated.error())));
         }
     }
     auto extracted = m_state->extractChanges();
     if (!extracted) {
-        static_cast<void>(m_state->active->scene.setParent(
-            id, previous->parentId, scene::ReparentMode::KeepLocal));
-        static_cast<void>(m_state->active->scene.setLocalTransform(id, previous->localTransform));
         return std::unexpected(extracted.error());
     }
     auto accepted = m_state->accept(std::move(*extracted), prepareRender);
     if (!accepted) {
-        static_cast<void>(m_state->active->scene.setParent(
-            id, previous->parentId, scene::ReparentMode::KeepLocal));
-        static_cast<void>(m_state->active->scene.setLocalTransform(id, previous->localTransform));
         return std::unexpected(accepted.error());
     }
+    rollback.dismiss();
     if (!*accepted) {
         return {};
     }
@@ -1082,18 +1125,23 @@ std::expected<void, StaticSceneError> StaticSceneSession::setNodeVisibility(
         !updated) {
         return std::unexpected(sceneError(std::move(updated.error())));
     }
+    ScopedSceneRollback rollback([this,
+                                  id,
+                                  prevVis = previous->mesh->visible,
+                                  prevShadow = previous->mesh->castShadows]() noexcept {
+        if (m_state->active) {
+            static_cast<void>(m_state->active->scene.setMeshVisibility(id, prevVis, prevShadow));
+        }
+    });
     auto extracted = m_state->extractChanges();
     if (!extracted) {
-        static_cast<void>(m_state->active->scene.setMeshVisibility(
-            id, previous->mesh->visible, previous->mesh->castShadows));
         return std::unexpected(extracted.error());
     }
     auto accepted = m_state->accept(std::move(*extracted), prepareRender);
     if (!accepted) {
-        static_cast<void>(m_state->active->scene.setMeshVisibility(
-            id, previous->mesh->visible, previous->mesh->castShadows));
         return std::unexpected(accepted.error());
     }
+    rollback.dismiss();
     if (!*accepted) {
         return {};
     }

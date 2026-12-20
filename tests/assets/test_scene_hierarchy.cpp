@@ -3,6 +3,7 @@
 #include "support/render/StaticSceneRenderer.h"
 #include "render/scene/StaticSceneVisibility.h"
 #include "SceneAssetLoader.h"
+#include "SceneCoordinator.h"
 #include "runtime/StaticSceneSession.h"
 #include "scene/StaticScene.h"
 #include "assets/StaticAssetCache.h"
@@ -1300,5 +1301,165 @@ TEST_CASE(
         CHECK_FALSE(loader->pending());
         CHECK_FALSE(loader->hasPendingMeshPrefetches());
         CHECK(raw->activeCount == 0u);
+    }
+}
+
+TEST_CASE(
+    "N4 scene publication preserves scene A on rejection, leaves zero dirty residue after "
+    "rollback, retries once, and preserves error category/origin",
+    "[scene-hierarchy-and-migration][scene-static-roundtrip]") {
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const fs::path showroomScene = showroomDir / "scene.json";
+    const fs::path showroomAssets = showroomDir / "assets";
+
+    SECTION(
+        "rejected incremental edits leave zero lingering dirty nodes and retry publishes once") {
+        ar::runtime::StaticSceneSession session(showroomAssets, true);
+        REQUIRE(session.open(showroomScene).has_value());
+        const auto genBefore = session.sceneGeneration();
+        const auto revBefore = session.revision();
+        const auto contentRevBefore = session.contentRevision();
+        const auto node3Before = session.findSceneNode(3u);
+        const auto node4Before = session.findSceneNode(4u);
+        REQUIRE(node3Before.has_value());
+        REQUIRE(node4Before.has_value());
+
+        auto rejectPrepare = [](const ar::runtime::ScenePrepareView&)
+            -> std::expected<void, ar::runtime::StaticSceneError> {
+            return std::unexpected(
+                ar::runtime::StaticSceneError{
+                    ar::runtime::StaticSceneStage::Asset, {}, "injected gpu prepare failure"});
+        };
+
+        // 1. Reject transform edit on node 3.
+        ar::scene::Transform moved = {
+            {node3Before->position[0] + 5.F, node3Before->position[1], node3Before->position[2]},
+            node3Before->rotation,
+            node3Before->scale};
+        CHECK_FALSE(session.setNodeTransform(3u, moved, rejectPrepare).has_value());
+        CHECK(session.sceneGeneration() == genBefore);
+        CHECK(session.revision() == revBefore);
+        CHECK(session.contentRevision() == contentRevBefore);
+        CHECK(session.findSceneNode(3u)->position == node3Before->position);
+
+        // 2. Reject visibility edit on node 3.
+        CHECK_FALSE(session.setNodeVisibility(3u, false, false, rejectPrepare).has_value());
+        CHECK(session.revision() == revBefore);
+        CHECK(session.findSceneNode(3u)->visible == node3Before->visible);
+
+        // 3. Reject reparent edit on node 3 -> authoritative scene restored, dirty batch retained
+        // for retry per §4.2 contract.
+        CHECK_FALSE(
+            session.setNodeParent(3u, 4u, ar::scene::ReparentMode::KeepLocal, rejectPrepare, moved)
+                .has_value());
+        CHECK(session.revision() == revBefore);
+        CHECK(session.findSceneNode(3u)->parentId == node3Before->parentId);
+        CHECK(session.findSceneNode(3u)->position == node3Before->position);
+        REQUIRE(session.scene()->prepareChanges().has_value());
+        CHECK_FALSE(session.scene()->prepareChanges()->entries().empty());
+
+        // 4. Retrying the previously rejected edit on node 3 publishes exactly once and clears the
+        // change batch.
+        int prepareCalls = 0;
+        REQUIRE(session
+                    .setNodeTransform(
+                        3u,
+                        moved,
+                        [&](const ar::runtime::ScenePrepareView& view)
+                            -> std::expected<void, ar::runtime::StaticSceneError> {
+                            ++prepareCalls;
+                            REQUIRE(view.delta != nullptr);
+                            CHECK(view.delta->upserts.size() == 1u);
+                            CHECK(view.delta->upserts[0].objectId == 3u);
+                            return {};
+                        })
+                    .has_value());
+        CHECK(prepareCalls == 1);
+        CHECK(session.findSceneNode(3u)->position == moved.position);
+        CHECK(session.revision() == revBefore + 1u);
+        REQUIRE(session.scene()->prepareChanges().has_value());
+        CHECK(session.scene()->prepareChanges()->entries().empty());
+    }
+
+    SECTION(
+        "SceneCoordinator preserves scene A and original render ErrorCategory/origin on "
+        "rejected open and edit") {
+        auto jobs = ar::core::JobSystem::create(ar::core::JobSystemConfig{0u, 32u, "n4-test"});
+        REQUIRE(jobs.has_value());
+        ar::runtime::detail::SceneCoordinator coordinator;
+        coordinator.initialize(showroomAssets, true, jobs->get());
+
+        auto okPrepare =
+            [](const ar::render::StaticRenderInput& input,
+               const ar::render::StaticSceneDelta*,
+               bool,
+               bool) -> std::expected<ar::runtime::detail::ScenePublication, ar::core::Error> {
+            ar::runtime::detail::ScenePublication pub{};
+            pub.camera = input.camera;
+            pub.instanceCount = static_cast<std::uint32_t>(input.draws.size());
+            return pub;
+        };
+
+        REQUIRE(coordinator.requestOpen(showroomScene, false).has_value());
+        auto opened = coordinator.pollOpen(okPrepare);
+        REQUIRE(opened.has_value());
+        REQUIRE(*opened);
+        const auto genA = coordinator.generation();
+        const auto contentRevA = coordinator.contentRevision();
+        const auto camA = coordinator.published().camera;
+        const auto countA = coordinator.published().instanceCount;
+
+        // Candidate B rejected with an explicit Vulkan OutOfMemory error -> preserve scene A and
+        // original error category/stage/origin intact.
+        auto oomPrepare =
+            [](const ar::render::StaticRenderInput&,
+               const ar::render::StaticSceneDelta*,
+               bool,
+               bool) -> std::expected<ar::runtime::detail::ScenePublication, ar::core::Error> {
+            return std::unexpected(
+                ar::core::Error{
+                    ar::core::ErrorCategory::InitializationFailed,
+                    ar::core::ErrorStage::Capability,
+                    "injected device OOM",
+                    ar::core::ErrorOrigin{"vulkan", -2}});
+        };
+
+        REQUIRE(coordinator.requestOpen(showroomScene, false).has_value());
+        auto rejectedOpen = coordinator.pollOpen(oomPrepare);
+        REQUIRE_FALSE(rejectedOpen.has_value());
+        CHECK(rejectedOpen.error().category == ar::core::ErrorCategory::InitializationFailed);
+        CHECK(rejectedOpen.error().stage == ar::core::ErrorStage::Capability);
+        REQUIRE(rejectedOpen.error().origin.has_value());
+        CHECK(rejectedOpen.error().origin->domain == "vulkan");
+        CHECK(rejectedOpen.error().origin->code == -2);
+
+        // Scene A remains completely intact.
+        CHECK(coordinator.generation() == genA);
+        CHECK(coordinator.contentRevision() == contentRevA);
+        CHECK(coordinator.published().camera == camA);
+        CHECK(coordinator.published().instanceCount == countA);
+
+        // Incremental edit rejection also preserves original error category/origin.
+        ar::runtime::TransformEditRequest req{};
+        req.sceneGeneration = genA;
+        req.objectId = 3u;
+        req.position = {9.F, 0.F, 0.F};
+        req.rotation = {0.F, 0.F, 0.F, 1.F};
+        req.scale = {1.F, 1.F, 1.F};
+        auto rejectedEdit = coordinator.updateTransform(req, oomPrepare);
+        REQUIRE_FALSE(rejectedEdit.has_value());
+        CHECK(rejectedEdit.error().category == ar::core::ErrorCategory::InitializationFailed);
+        REQUIRE(rejectedEdit.error().origin.has_value());
+        CHECK(rejectedEdit.error().origin->code == -2);
+        CHECK(coordinator.generation() == genA);
+        CHECK(coordinator.contentRevision() == contentRevA);
+
+        // Clean retry publishes once.
+        auto retried = coordinator.updateTransform(req, okPrepare);
+        REQUIRE(retried.has_value());
+        CHECK(retried->position == req.position);
+        CHECK(coordinator.contentRevision() == contentRevA + 1u);
+
+        coordinator.closeAssetRequests();
     }
 }

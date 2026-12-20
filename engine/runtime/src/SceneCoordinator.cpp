@@ -299,11 +299,7 @@ SceneCoordinator::renameNode(std::uint64_t id, std::string name) {
     }
     auto result = m_session->renameNode(id, std::move(name));
     if (!result) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                result.error().message});
+        return std::unexpected(sceneError(result.error()));
     }
     return *result;
 }
@@ -435,11 +431,7 @@ std::expected<void, core::Error> SceneCoordinator::save(const std::filesystem::p
     }
     auto result = m_session->save(path);
     if (!result) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::OutputFailed,
-                core::ErrorStage::Output,
-                result.error().message});
+        return std::unexpected(sceneError(result.error()));
     }
     return {};
 }
