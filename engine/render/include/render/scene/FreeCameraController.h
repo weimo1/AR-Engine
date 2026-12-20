@@ -38,6 +38,10 @@ class FreeCameraController {
 public:
     [[nodiscard]] static std::expected<FreeCameraController, core::Error>
     create(const StaticCamera& initial, const FreeCameraSettings& settings = {});
+    [[nodiscard]] static std::expected<StaticCamera, core::Error> focusOnPoint(
+        const StaticCamera& baseCamera,
+        const std::array<float, 3>& targetWorldPosition,
+        float distanceMeters);
 
     std::expected<void, core::Error> reset(const StaticCamera& camera);
     StaticCamera update(const FreeCameraInput& input, float deltaSeconds) noexcept;

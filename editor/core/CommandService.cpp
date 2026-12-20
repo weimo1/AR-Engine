@@ -83,6 +83,7 @@ void CommandService::onSceneGenerationChanged(std::uint64_t generation) noexcept
     }
     const std::uint64_t previous = m_sceneGeneration;
     m_sceneGeneration = generation;
+    ++m_editRevision;
     if (previous != 0u) {
         clear();
     }
@@ -91,6 +92,7 @@ void CommandService::onSceneGenerationChanged(std::uint64_t generation) noexcept
 void CommandService::enqueue(std::unique_ptr<IEditorCommand> command) {
     if (command != nullptr) {
         m_pendingQueue.push_back(std::move(command));
+        ++m_editRevision;
     }
 }
 
@@ -106,17 +108,20 @@ void CommandService::updatePreview(PreviewTransaction transaction) {
         preview.buildCommitCommand = std::move(transaction.buildCommitCommand);
         preview.hasPendingApply = true;
         preview.modified = true;
+        ++m_editRevision;
     } else {
         transaction.hasPendingApply = true;
         transaction.modified = true;
         // Keep the previous owner until flush can apply/commit it before the new target.
         m_previews.push_back(std::move(transaction));
+        ++m_editRevision;
     }
 }
 
 void CommandService::requestCommitPreview() noexcept {
     if (!m_previews.empty()) {
         m_previews.back().commitRequested = true;
+        ++m_editRevision;
     }
 }
 
@@ -124,15 +129,16 @@ void CommandService::requestCancelPreview() noexcept {
     if (!m_previews.empty()) {
         m_previews.back().cancelRequested = true;
         m_previews.back().commitRequested = false;
+        ++m_editRevision;
     }
 }
 
-CommandFlushResult CommandService::flush(CommandEnv& env) {
-    CommandFlushResult result{};
-    const std::uint64_t activeGen = env.queries.activeSceneGeneration();
-    onSceneGenerationChanged(activeGen);
-
-    // 1. Finish older preview owners before applying a different control's transaction.
+bool CommandService::resolvePreviews(
+    CommandEnv& env, std::uint64_t activeGen, bool commitActivePreview, FrameEditReceipt& result) {
+    if (commitActivePreview && !m_previews.empty() && !m_previews.back().cancelRequested) {
+        m_previews.back().commitRequested = true;
+    }
+    // Finish older preview owners before applying a different control's transaction.
     while (!m_previews.empty()) {
         auto& preview = m_previews.front();
         if (preview.sceneGeneration != activeGen) {
@@ -145,7 +151,7 @@ CommandFlushResult CommandService::flush(CommandEnv& env) {
                     result.anyFailed = true;
                     result.statusOk = false;
                     result.statusMessage = ok.error().message;
-                    return result;
+                    return false;
                 }
             }
             m_previews.pop_front();
@@ -157,7 +163,7 @@ CommandFlushResult CommandService::flush(CommandEnv& env) {
                 result.anyFailed = true;
                 result.statusOk = false;
                 result.statusMessage = ok.error().message;
-                return result;
+                return false;
             }
             preview.hasPendingApply = false;
             preview.applied = true;
@@ -169,7 +175,7 @@ CommandFlushResult CommandService::flush(CommandEnv& env) {
                     result.anyFailed = true;
                     result.statusOk = false;
                     result.statusMessage = "Preview commit did not produce an undo command";
-                    return result; // Keep the applied transaction and recovery callback.
+                    return false; // Keep the applied transaction and recovery callback.
                 }
                 pushCommitted(std::move(cmd));
                 ++result.executedCount;
@@ -179,9 +185,13 @@ CommandFlushResult CommandService::flush(CommandEnv& env) {
         }
         break;
     }
+    return true;
+}
 
-    // 2. Execute queued single-step commands serially.
-    // Keep FIFO order across frames. No later command or undo can overtake a pending import.
+bool CommandService::advanceQueuedCommandsOnce(
+    CommandEnv& env, std::uint64_t activeGen, FrameEditReceipt& result) {
+    // Keep FIFO order across frames. No later command or undo can overtake a pending import,
+    // and each pending async command is polled at most once per frame flush.
     auto remaining = m_pendingQueue.size();
     while (remaining > 0u) {
         --remaining;
@@ -204,7 +214,7 @@ CommandFlushResult CommandService::flush(CommandEnv& env) {
             if (!result.anyFailed) {
                 result.statusMessage = "Loading " + std::string(cmd->label());
             }
-            return result;
+            return false;
         }
         auto finished = std::move(cmd);
         m_pendingQueue.pop_front();
@@ -223,6 +233,34 @@ CommandFlushResult CommandService::flush(CommandEnv& env) {
         ++result.executedCount;
         result.statusOk = true;
         result.statusMessage = labelCopy;
+    }
+    return true;
+}
+
+void CommandService::finalizeReceipt(std::uint64_t activeGen, FrameEditReceipt& result) noexcept {
+    ++m_editRevision;
+    result.sceneGeneration = activeGen;
+    result.editRevision = m_editRevision;
+    result.hasPendingCommands = hasPendingCommands();
+    result.hasActivePreview = hasActivePreview();
+    result.isDirty = isDirty();
+}
+
+FrameEditReceipt CommandService::flush(CommandEnv& env, CommandFlushOptions options) {
+    FrameEditReceipt result{};
+    const std::uint64_t activeGen = env.queries.activeSceneGeneration();
+    onSceneGenerationChanged(activeGen);
+
+    // 1. Resolve active preview transitions (cancel / apply / commit).
+    if (!resolvePreviews(env, activeGen, options.commitActivePreview, result)) {
+        finalizeReceipt(activeGen, result);
+        return result;
+    }
+
+    // 2. Advance queued commands at most once (suspending on first Pending async command).
+    if (!advanceQueuedCommandsOnce(env, activeGen, result)) {
+        finalizeReceipt(activeGen, result);
+        return result;
     }
 
     // 3. Execute pending Undo requests.
@@ -289,6 +327,16 @@ CommandFlushResult CommandService::flush(CommandEnv& env) {
         result.statusMessage = "Redo applied";
     }
 
+    finalizeReceipt(activeGen, result);
+    return result;
+}
+
+FrameEditReceipt CommandService::commitPreviewsOnly(CommandEnv& env) {
+    FrameEditReceipt result{};
+    const std::uint64_t activeGen = env.queries.activeSceneGeneration();
+    onSceneGenerationChanged(activeGen);
+    static_cast<void>(resolvePreviews(env, activeGen, true, result));
+    finalizeReceipt(activeGen, result);
     return result;
 }
 
@@ -299,6 +347,7 @@ std::expected<void, core::Error> CommandService::cancelPendingEdits(CommandEnv& 
     m_pendingQueue.clear();
     m_pendingUndoCount = 0;
     m_pendingRedoCount = 0;
+    ++m_editRevision;
     const auto generation = env.queries.activeSceneGeneration();
     while (!m_previews.empty()) {
         auto& preview = m_previews.front();
@@ -331,6 +380,7 @@ void CommandService::onSaveResult(bool succeeded) noexcept {
         m_savedCursor = m_cursor;
         m_dirty = false;
         m_externalDirty = false;
+        ++m_editRevision;
     }
 }
 
@@ -344,6 +394,7 @@ void CommandService::clear() noexcept {
     m_pendingUndoCount = 0u;
     m_pendingRedoCount = 0u;
     m_previews.clear();
+    ++m_editRevision;
 }
 
 void CommandService::pushCommitted(std::unique_ptr<IEditorCommand> command) {

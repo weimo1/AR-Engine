@@ -38,7 +38,7 @@ public:
 
     [[nodiscard]] CommandService& commands() noexcept;
     [[nodiscard]] const CommandService& commands() const noexcept;
-    CommandFlushResult flushCommands(ICommandBackend& backend);
+    FrameEditReceipt flushCommands(ICommandBackend& backend, CommandFlushOptions options = {});
 
     void notifySceneSaved(bool succeeded, std::string message = {});
     void markSceneDirty() noexcept;

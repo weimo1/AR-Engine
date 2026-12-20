@@ -624,6 +624,7 @@ add_executable(ar_app_tests
     "${PROJECT_SOURCE_DIR}/editor/EditorTypes.cpp"
     "${PROJECT_SOURCE_DIR}/editor/EditorPreferences.cpp"
     "${PROJECT_SOURCE_DIR}/editor/core/CommandService.cpp"
+    "${PROJECT_SOURCE_DIR}/editor/core/ViewportNavigation.cpp"
     "${PROJECT_SOURCE_DIR}/editor/core/commands/MaterialCommands.cpp"
     "${PROJECT_SOURCE_DIR}/editor/core/commands/TransformCommands.cpp"
     "${PROJECT_SOURCE_DIR}/editor/core/commands/SceneNodeCommands.cpp"

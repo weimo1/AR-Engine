@@ -40,7 +40,36 @@ struct CommandEnv {
     // Filled by subtree-restore commands so CommandService can remap cached material IDs
     // in sibling commands on the same undo stack.
     MaterialRemaps remappedMaterialIds;
+
+    struct MaterialView {
+        const ISceneQueries& queries;
+        IMaterialEdits& materials;
+    };
+    struct NodeView {
+        const ISceneQueries& queries;
+        INodeEdits& nodes;
+    };
+    struct HierarchyView {
+        const ISceneQueries& queries;
+        IHierarchyEdits& hierarchy;
+        EditorSelection& selection;
+        MaterialRemaps& remappedMaterialIds;
+    };
+
+    [[nodiscard]] MaterialView materialView() noexcept {
+        return MaterialView{queries, materials};
+    }
+    [[nodiscard]] NodeView nodeView() noexcept {
+        return NodeView{queries, nodes};
+    }
+    [[nodiscard]] HierarchyView hierarchyView() noexcept {
+        return HierarchyView{queries, hierarchy, selection, remappedMaterialIds};
+    }
 };
+
+using MaterialCommandView = CommandEnv::MaterialView;
+using NodeCommandView = CommandEnv::NodeView;
+using HierarchyCommandView = CommandEnv::HierarchyView;
 
 enum class CommandProgress { Pending, Committed };
 
@@ -65,6 +94,69 @@ public:
 
     virtual void onMaterialIdsRemapped(
         std::span<const std::pair<std::uint64_t, std::uint32_t>> /*remapped*/) noexcept {}
+};
+
+// Least-privilege leaf bases: CommandService dispatches through CommandEnv while concrete
+// commands only receive the capability view matching their mutation domain.
+class IMaterialCommand : public IEditorCommand {
+public:
+    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) final {
+        return executeMaterial(env.materialView());
+    }
+    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) final {
+        return undoMaterial(env.materialView());
+    }
+
+protected:
+    [[nodiscard]] virtual std::expected<void, core::Error>
+    executeMaterial(MaterialCommandView view) = 0;
+    [[nodiscard]] virtual std::expected<void, core::Error>
+    undoMaterial(MaterialCommandView view) = 0;
+};
+
+class INodeCommand : public IEditorCommand {
+public:
+    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) final {
+        return executeNode(env.nodeView());
+    }
+    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) final {
+        return undoNode(env.nodeView());
+    }
+
+protected:
+    [[nodiscard]] virtual std::expected<void, core::Error> executeNode(NodeCommandView view) = 0;
+    [[nodiscard]] virtual std::expected<void, core::Error> undoNode(NodeCommandView view) = 0;
+};
+
+class IHierarchyCommand : public IEditorCommand {
+public:
+    std::expected<CommandProgress, core::Error> advance(CommandEnv& env) final {
+        return advanceHierarchy(env.hierarchyView());
+    }
+    void cancelPending(CommandEnv& env) final {
+        cancelPendingHierarchy(env.hierarchyView());
+    }
+    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) final {
+        return executeHierarchy(env.hierarchyView());
+    }
+    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) final {
+        return undoHierarchy(env.hierarchyView());
+    }
+
+protected:
+    virtual std::expected<CommandProgress, core::Error>
+    advanceHierarchy(HierarchyCommandView view) {
+        auto executed = executeHierarchy(view);
+        if (!executed) {
+            return std::unexpected(std::move(executed.error()));
+        }
+        return CommandProgress::Committed;
+    }
+    virtual void cancelPendingHierarchy(HierarchyCommandView) {}
+    [[nodiscard]] virtual std::expected<void, core::Error>
+    executeHierarchy(HierarchyCommandView view) = 0;
+    [[nodiscard]] virtual std::expected<void, core::Error>
+    undoHierarchy(HierarchyCommandView view) = 0;
 };
 
 // Executes a sequence of child commands atomically: if any child fails during execute(),
@@ -108,12 +200,23 @@ struct PreviewTransaction {
     bool cancelRequested = false;
 };
 
-struct CommandFlushResult {
+struct CommandFlushOptions {
+    bool commitActivePreview = false;
+};
+
+struct FrameEditReceipt {
+    std::uint64_t sceneGeneration = 0u;
+    std::uint64_t editRevision = 0u;
     std::size_t executedCount = 0u;
     bool anyFailed = false;
+    bool hasPendingCommands = false;
+    bool hasActivePreview = false;
+    bool isDirty = false;
     std::string statusMessage;
     bool statusOk = true;
 };
+
+using CommandFlushResult = FrameEditReceipt;
 
 // Layer-2 pure CPU unified command queue, continuous preview coalescer, and undo/redo stack.
 // Zero ImGui dependency; safe to unit test without any window or GPU device.
@@ -132,9 +235,11 @@ public:
     void enqueue(std::unique_ptr<IEditorCommand> command);
     void requestUndo() noexcept {
         m_pendingUndoCount += 1u;
+        ++m_editRevision;
     }
     void requestRedo() noexcept {
         m_pendingRedoCount += 1u;
+        ++m_editRevision;
     }
 
     // Continuous preview transaction API (slider / gizmo drag).
@@ -145,10 +250,20 @@ public:
         return !m_previews.empty();
     }
 
-    // Executes queued preview updates, commands, and undo/redo requests serially at frame end.
-    [[nodiscard]] CommandFlushResult flush(CommandEnv& env);
+    // Executes one frame edit pass: resolve preview decisions, advance queued async/sync commands
+    // at most once, apply pending undo/redo, and stamp a FrameEditReceipt.
+    [[nodiscard]] FrameEditReceipt flush(CommandEnv& env, CommandFlushOptions options = {});
+    // Commits active previews before saving without advancing m_pendingQueue or undo/redo.
+    [[nodiscard]] FrameEditReceipt commitPreviewsOnly(CommandEnv& env);
     // Shutdown only: discard queued edits/undo, roll back applied previews without executing them.
     [[nodiscard]] std::expected<void, core::Error> cancelPendingEdits(CommandEnv& env);
+
+    [[nodiscard]] std::uint64_t sceneGeneration() const noexcept {
+        return m_sceneGeneration;
+    }
+    [[nodiscard]] std::uint64_t editRevision() const noexcept {
+        return m_editRevision;
+    }
 
     [[nodiscard]] bool canUndo() const noexcept {
         return m_cursor > 0u;
@@ -181,12 +296,21 @@ public:
     }
     void markDirty() noexcept {
         m_externalDirty = true;
+        ++m_editRevision;
     }
     void onSaveResult(bool succeeded) noexcept;
 
     void clear() noexcept;
 
 private:
+    bool resolvePreviews(
+        CommandEnv& env,
+        std::uint64_t activeGen,
+        bool commitActivePreview,
+        FrameEditReceipt& result);
+    bool
+    advanceQueuedCommandsOnce(CommandEnv& env, std::uint64_t activeGen, FrameEditReceipt& result);
+    void finalizeReceipt(std::uint64_t activeGen, FrameEditReceipt& result) noexcept;
     void pushCommitted(std::unique_ptr<IEditorCommand> command);
     void updateDirtyFlag() noexcept;
     void propagateMaterialRemap(
@@ -194,6 +318,7 @@ private:
 
     std::size_t m_maxDepth = kDefaultMaxUndoDepth;
     std::uint64_t m_sceneGeneration = 0u;
+    std::uint64_t m_editRevision = 0u;
     std::vector<std::unique_ptr<IEditorCommand>> m_stack;
     std::size_t m_cursor = 0u;
     std::optional<std::size_t> m_savedCursor = 0u;

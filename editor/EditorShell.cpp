@@ -443,9 +443,9 @@ const CommandService& EditorShell::commands() const noexcept {
     return m_impl->commands;
 }
 
-CommandFlushResult EditorShell::flushCommands(ICommandBackend& backend) {
+FrameEditReceipt EditorShell::flushCommands(ICommandBackend& backend, CommandFlushOptions options) {
     CommandEnv env{backend, m_impl->selection, {}};
-    auto result = m_impl->commands.flush(env);
+    auto result = m_impl->commands.flush(env, options);
     if (!result.statusMessage.empty()) {
         setStatus(result.statusOk, result.statusMessage);
     }

@@ -7,7 +7,7 @@
 
 namespace ar::app {
 
-class TransformEditCmd final : public IEditorCommand {
+class TransformEditCmd final : public INodeCommand {
 public:
     TransformEditCmd(
         std::uint64_t sceneGeneration,
@@ -23,12 +23,11 @@ public:
         return m_sceneGeneration;
     }
 
-    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) override;
-    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) override;
-
 private:
-    [[nodiscard]] std::expected<void, core::Error> applyTransform(
-        const ISceneQueries& queries, INodeEdits& edits, const scene::Transform& transform);
+    [[nodiscard]] std::expected<void, core::Error> executeNode(NodeCommandView view) override;
+    [[nodiscard]] std::expected<void, core::Error> undoNode(NodeCommandView view) override;
+    [[nodiscard]] std::expected<void, core::Error>
+    applyTransform(NodeCommandView view, const scene::Transform& transform);
 
     std::uint64_t m_sceneGeneration = 0u;
     std::uint64_t m_objectId = 0u;

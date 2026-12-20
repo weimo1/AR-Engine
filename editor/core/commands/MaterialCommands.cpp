@@ -18,11 +18,10 @@ MaterialEditCmd::MaterialEditCmd(
       m_wasInstanceOverride(wasInstanceOverride) {}
 
 std::expected<void, core::Error> MaterialEditCmd::applyParams(
-    const ISceneQueries& queries,
-    IMaterialEdits& edits,
+    MaterialCommandView view,
     const runtime::MaterialParameters& params,
     runtime::MaterialEditScope scope) {
-    const auto current = queries.findNodeMaterial(m_objectId);
+    const auto current = view.queries.findNodeMaterial(m_objectId);
     if (!current) {
         return std::unexpected(
             core::Error{
@@ -37,7 +36,7 @@ std::expected<void, core::Error> MaterialEditCmd::applyParams(
     req.expectedMaterialId = current->materialId;
     req.scope = scope;
     req.parameters = params;
-    auto edited = edits.updateNodeMaterial(req);
+    auto edited = view.materials.updateNodeMaterial(req);
     if (!edited) {
         return std::unexpected(edited.error());
     }
@@ -45,18 +44,16 @@ std::expected<void, core::Error> MaterialEditCmd::applyParams(
     return {};
 }
 
-std::expected<void, core::Error> MaterialEditCmd::execute(CommandEnv& env) {
-    return applyParams(env.queries, env.materials, m_after, m_scope);
+std::expected<void, core::Error> MaterialEditCmd::executeMaterial(MaterialCommandView view) {
+    return applyParams(view, m_after, m_scope);
 }
 
-std::expected<void, core::Error> MaterialEditCmd::undo(CommandEnv& env) {
+std::expected<void, core::Error> MaterialEditCmd::undoMaterial(MaterialCommandView view) {
     if (m_scope == runtime::MaterialEditScope::RestoreShared) {
-        return applyParams(
-            env.queries, env.materials, m_before, runtime::MaterialEditScope::InstanceOverride);
+        return applyParams(view, m_before, runtime::MaterialEditScope::InstanceOverride);
     }
     return applyParams(
-        env.queries,
-        env.materials,
+        view,
         m_before,
         m_scope == runtime::MaterialEditScope::InstanceOverride && !m_wasInstanceOverride
             ? runtime::MaterialEditScope::RestoreShared
@@ -80,10 +77,10 @@ PreviewTransaction makeMaterialPreview(
     std::string label) {
     const auto apply =
         [initial](
-            CommandEnv& env,
+            MaterialCommandView view,
             runtime::MaterialEditScope useScope,
             const runtime::MaterialParameters& parameters) -> std::expected<void, core::Error> {
-        const auto current = env.queries.findNodeMaterial(initial.objectId);
+        const auto current = view.queries.findNodeMaterial(initial.objectId);
         if (!current) {
             return std::unexpected(
                 core::Error{
@@ -98,7 +95,7 @@ PreviewTransaction makeMaterialPreview(
         request.expectedMaterialId = current->materialId;
         request.scope = useScope;
         request.parameters = parameters;
-        auto changed = env.materials.updateNodeMaterial(request);
+        auto changed = view.materials.updateNodeMaterial(request);
         if (!changed) {
             return std::unexpected(changed.error());
         }
@@ -107,13 +104,15 @@ PreviewTransaction makeMaterialPreview(
     PreviewTransaction tx{};
     tx.key = std::move(key);
     tx.sceneGeneration = initial.sceneGeneration;
-    tx.applyLatest = [apply, scope, latest](CommandEnv& env) { return apply(env, scope, latest); };
+    tx.applyLatest = [apply, scope, latest](CommandEnv& env) {
+        return apply(env.materialView(), scope, latest);
+    };
     tx.revertToInitial = [apply, scope, initial](CommandEnv& env) {
         const auto restore =
             scope == runtime::MaterialEditScope::InstanceOverride && !initial.isInstanceOverride
                 ? runtime::MaterialEditScope::RestoreShared
                 : scope;
-        return apply(env, restore, initial.parameters);
+        return apply(env.materialView(), restore, initial.parameters);
     };
     tx.buildCommitCommand = [initial, scope, latest, label = std::move(label)] {
         return std::make_unique<MaterialEditCmd>(

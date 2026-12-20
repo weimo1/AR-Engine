@@ -236,4 +236,31 @@ TEST_CASE(
         REQUIRE(valid.has_value());
         CHECK_FALSE(valid->reset(badCam).has_value());
     }
+
+    SECTION("focusOnPoint computes framing along camera forward and rejects invalid inputs") {
+        // Identity orientation looks along -Z, so focusing (2, 3, -5) at 3.2m places camera at
+        // (2, 3, -1.8).
+        const auto focused =
+            ar::render::FreeCameraController::focusOnPoint(base, {2.F, 3.F, -5.F}, 3.2F);
+        REQUIRE(focused.has_value());
+        CHECK(focused->position[0] == Catch::Approx(2.F).margin(1e-5F));
+        CHECK(focused->position[1] == Catch::Approx(3.F).margin(1e-5F));
+        CHECK(focused->position[2] == Catch::Approx(-1.8F).margin(1e-5F));
+        CHECK(focused->orientation == base.orientation);
+
+        CHECK_FALSE(
+            ar::render::FreeCameraController::focusOnPoint(base, {0.F, 0.F, 0.F}, 0.F).has_value());
+        CHECK_FALSE(
+            ar::render::FreeCameraController::focusOnPoint(base, {0.F, 0.F, 0.F}, -1.F)
+                .has_value());
+        CHECK_FALSE(
+            ar::render::FreeCameraController::focusOnPoint(
+                base, {std::numeric_limits<float>::quiet_NaN(), 0.F, 0.F}, 3.2F)
+                .has_value());
+        ar::render::StaticCamera zeroQuat = base;
+        zeroQuat.orientation = {0.F, 0.F, 0.F, 0.F};
+        CHECK_FALSE(
+            ar::render::FreeCameraController::focusOnPoint(zeroQuat, {0.F, 0.F, 0.F}, 3.2F)
+                .has_value());
+    }
 }

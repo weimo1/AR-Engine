@@ -7,7 +7,7 @@
 
 namespace ar::app {
 
-class MaterialEditCmd final : public IEditorCommand {
+class MaterialEditCmd final : public IMaterialCommand {
 public:
     MaterialEditCmd(
         std::uint64_t sceneGeneration,
@@ -26,15 +26,15 @@ public:
         return m_sceneGeneration;
     }
 
-    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) override;
-    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) override;
     void onMaterialIdsRemapped(
         std::span<const std::pair<std::uint64_t, std::uint32_t>> remapped) noexcept override;
 
 private:
+    [[nodiscard]] std::expected<void, core::Error>
+    executeMaterial(MaterialCommandView view) override;
+    [[nodiscard]] std::expected<void, core::Error> undoMaterial(MaterialCommandView view) override;
     [[nodiscard]] std::expected<void, core::Error> applyParams(
-        const ISceneQueries& queries,
-        IMaterialEdits& edits,
+        MaterialCommandView view,
         const runtime::MaterialParameters& params,
         runtime::MaterialEditScope scope);
 

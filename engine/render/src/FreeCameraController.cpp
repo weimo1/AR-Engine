@@ -117,6 +117,41 @@ FreeCameraController::create(const StaticCamera& initial, const FreeCameraSettin
     return FreeCameraController(initial, settings, angles->yaw, angles->pitch);
 }
 
+std::expected<StaticCamera, core::Error> FreeCameraController::focusOnPoint(
+    const StaticCamera& baseCamera,
+    const std::array<float, 3>& targetWorldPosition,
+    float distanceMeters) {
+    if (!allFinite(targetWorldPosition)) {
+        return std::unexpected(invalidArg("focus target world position must be finite"));
+    }
+    if (!std::isfinite(distanceMeters) || !(distanceMeters > 0.F)) {
+        return std::unexpected(invalidArg("focus distance must be finite and positive"));
+    }
+    constexpr float kMaxPitch = 1.55334303F;
+    if (const auto valid = extractYawPitch(baseCamera, kMaxPitch); !valid) {
+        return std::unexpected(valid.error());
+    }
+    const auto& [x, y, z, w] = baseCamera.orientation;
+    const double lengthSquared = static_cast<double>(x) * x + static_cast<double>(y) * y +
+                                 static_cast<double>(z) * z + static_cast<double>(w) * w;
+    const double invLength = 1.0 / std::sqrt(lengthSquared);
+    const glm::quat normalized(
+        static_cast<float>(w * invLength),
+        static_cast<float>(x * invLength),
+        static_cast<float>(y * invLength),
+        static_cast<float>(z * invLength));
+    const glm::vec3 forward = normalized * glm::vec3(0.F, 0.F, -1.F);
+    StaticCamera candidate = baseCamera;
+    candidate.position = {
+        targetWorldPosition[0] - forward.x * distanceMeters,
+        targetWorldPosition[1] - forward.y * distanceMeters,
+        targetWorldPosition[2] - forward.z * distanceMeters};
+    if (!allFinite(candidate.position)) {
+        return std::unexpected(invalidArg("computed focus camera position is not finite"));
+    }
+    return candidate;
+}
+
 std::expected<void, core::Error> FreeCameraController::reset(const StaticCamera& camera) {
     const auto angles = extractYawPitch(camera, m_settings.maxPitchRadians);
     if (!angles) {

@@ -3,10 +3,12 @@
 #include "editor/core/CommandService.h"
 #include "editor/core/DocumentService.h"
 #include "editor/core/EditorFrameTypes.h"
+#include "editor/core/ViewportNavigation.h"
 #include "editor/core/commands/MaterialCommands.h"
 #include "editor/core/commands/SceneNodeCommands.h"
 #include "editor/core/commands/TransformCommands.h"
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -29,6 +31,23 @@ static_assert(
 static_assert(
     CanEditMaterial<IMaterialEdits> && !CanEditMaterial<IHierarchyEdits> &&
     !CanEditMaterial<INodeEdits> && !CanEditMaterial<ISceneQueries>);
+
+template <class View>
+concept HasMaterialAccess = requires(View& v) { v.materials; };
+template <class View>
+concept HasNodeAccess = requires(View& v) { v.nodes; };
+template <class View>
+concept HasHierarchyAccess = requires(View& v) { v.hierarchy; };
+
+static_assert(
+    HasMaterialAccess<MaterialCommandView> && !HasNodeAccess<MaterialCommandView> &&
+    !HasHierarchyAccess<MaterialCommandView>);
+static_assert(
+    HasNodeAccess<NodeCommandView> && !HasMaterialAccess<NodeCommandView> &&
+    !HasHierarchyAccess<NodeCommandView>);
+static_assert(
+    HasHierarchyAccess<HierarchyCommandView> && !HasMaterialAccess<HierarchyCommandView> &&
+    !HasNodeAccess<HierarchyCommandView>);
 
 class InMemoryCommandBackend final : public ICommandBackend {
 public:
@@ -618,13 +637,17 @@ TEST_CASE(
         return {};
     };
     commands.markDirty();
-    CHECK_FALSE(document.save(commands, env, writer, true));
+    ar::app::FrameEditReceipt failedReceipt = commands.flush(env);
+    failedReceipt.anyFailed = true;
+    CHECK_FALSE(document.save(commands, env, failedReceipt, writer));
     CHECK(writes == 0);
     CHECK(commands.isDirty());
-    CHECK(document.save(commands, env, writer));
+    const ar::app::FrameEditReceipt cleanReceipt = commands.flush(env);
+    CHECK(document.save(commands, env, cleanReceipt, writer));
     CHECK(writes == 1);
     CHECK_FALSE(commands.isDirty());
     commands.markDirty();
+    const ar::app::FrameEditReceipt dirtyReceipt = commands.flush(env);
     const auto failing = [](const std::filesystem::path&) -> std::expected<void, ar::core::Error> {
         return std::unexpected(
             ar::core::Error{
@@ -632,8 +655,12 @@ TEST_CASE(
                 ar::core::ErrorStage::Output,
                 "disk failure"});
     };
-    CHECK_FALSE(document.save(commands, env, failing));
+    CHECK_FALSE(document.save(commands, env, dirtyReceipt, failing));
     CHECK(commands.isDirty());
+    // Retry save after disk failure succeeds and clears dirty state.
+    CHECK(document.save(commands, env, dirtyReceipt, writer));
+    CHECK(writes == 2);
+    CHECK_FALSE(commands.isDirty());
 }
 
 TEST_CASE(
@@ -763,14 +790,18 @@ TEST_CASE(
     preview.buildCommitCommand = []() -> std::unique_ptr<ar::app::IEditorCommand> { return {}; };
     commands.updatePreview(std::move(preview));
     commands.requestCommitPreview();
-    CHECK(commands.flush(env).anyFailed);
+    const auto failedCommitReceipt = commands.flush(env);
+    CHECK(failedCommitReceipt.anyFailed);
     CHECK(commands.hasActivePreview());
     CHECK(commands.isDirty());
     CHECK(commands.undoCount() == 0);
     int writes = 0;
     ar::app::DocumentService document("scene.json");
-    CHECK_FALSE(
-        document.save(commands, env, [&](const auto&) -> std::expected<void, ar::core::Error> {
+    CHECK_FALSE(document.save(
+        commands,
+        env,
+        failedCommitReceipt,
+        [&](const auto&) -> std::expected<void, ar::core::Error> {
             ++writes;
             return {};
         }));
@@ -981,5 +1012,380 @@ TEST_CASE(
         CHECK(log[0] == "exec:A");
         CHECK(log[1] == "exec:B");
         CHECK(log[2] == "undo:A");
+    }
+}
+
+TEST_CASE(
+    "N1 focusSceneNode and applyCameraTransaction preserve live camera on rejection without "
+    "polluting history",
+    "[editor-material-transactions][editor][navigation]") {
+    InMemoryCommandBackend backend{};
+    ar::runtime::SceneNodeDetails target{};
+    target.sceneGeneration = 1u;
+    target.id = 42u;
+    target.name = "HeroStatue";
+    target.worldMatrix = {
+        1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 4.F, 2.F, -6.F, 1.F};
+    backend.nodes[42u] = target;
+
+    ar::render::StaticCamera initialCam{};
+    initialCam.position = {0.F, 1.5F, 5.F};
+    initialCam.orientation = {0.F, 0.F, 0.F, 1.F};
+    initialCam.verticalFovRadians = 0.7853982F;
+    initialCam.nearPlane = 0.1F;
+    initialCam.farPlane = 100.F;
+    auto liveCamera = ar::render::FreeCameraController::create(initialCam);
+    REQUIRE(liveCamera.has_value());
+
+    ar::app::CommandService commands{};
+    ar::app::EditorSelection selection{1u, 42u};
+    ar::app::CommandEnv env{backend, selection, {}};
+
+    SECTION(
+        "backend camera rejection returns error, keeps live camera, and allows unrelated edits") {
+        bool backendCalled = false;
+        const auto rejected = ar::app::focusSceneNode(
+            backend,
+            initialCam,
+            *liveCamera,
+            ar::app::FocusNodeRequest{.targetNodeId = 42u, .distanceMeters = 3.2F},
+            [&](const ar::render::StaticCamera&) -> std::expected<void, ar::core::Error> {
+                backendCalled = true;
+                return std::unexpected(
+                    ar::core::Error{
+                        ar::core::ErrorCategory::InvalidState,
+                        ar::core::ErrorStage::Validation,
+                        "camera update rejected by runtime"});
+            });
+        CHECK(backendCalled);
+        REQUIRE_FALSE(rejected.has_value());
+        CHECK(rejected.error().category == ar::core::ErrorCategory::InvalidState);
+        // Live camera must remain completely unchanged on rejection.
+        CHECK(liveCamera->camera().position == initialCam.position);
+        CHECK(liveCamera->camera().orientation == initialCam.orientation);
+        CHECK(commands.undoCount() == 0u);
+        CHECK_FALSE(commands.isDirty());
+
+        // Unrelated edit in the same frame continues cleanly.
+        commands.enqueue(std::make_unique<RenameNodeCmd>(1u, 42u, "HeroStatue", "RenamedStatue"));
+        const auto receipt = commands.flush(env);
+        CHECK_FALSE(receipt.anyFailed);
+        CHECK(backend.nodes[42u].name == "RenamedStatue");
+        CHECK(commands.undoCount() == 1u);
+    }
+
+    SECTION("missing node and non-finite worldMatrix fail before invoking backend") {
+        int backendCalls = 0;
+        const auto missing = ar::app::focusSceneNode(
+            backend,
+            initialCam,
+            *liveCamera,
+            ar::app::FocusNodeRequest{.targetNodeId = 999u, .distanceMeters = 3.2F},
+            [&](const ar::render::StaticCamera&) -> std::expected<void, ar::core::Error> {
+                ++backendCalls;
+                return {};
+            });
+        CHECK_FALSE(missing.has_value());
+        CHECK(backendCalls == 0);
+        CHECK(liveCamera->camera().position == initialCam.position);
+
+        backend.nodes[42u].worldMatrix[12] = std::numeric_limits<float>::quiet_NaN();
+        const auto badMatrix = ar::app::focusSceneNode(
+            backend,
+            initialCam,
+            *liveCamera,
+            ar::app::FocusNodeRequest{.targetNodeId = 42u, .distanceMeters = 3.2F},
+            [&](const ar::render::StaticCamera&) -> std::expected<void, ar::core::Error> {
+                ++backendCalls;
+                return {};
+            });
+        CHECK_FALSE(badMatrix.has_value());
+        CHECK(backendCalls == 0);
+        CHECK(liveCamera->camera().position == initialCam.position);
+    }
+
+    SECTION("accepted focus updates live camera and backend without touching command history") {
+        std::optional<ar::render::StaticCamera> appliedCam;
+        const auto ok = ar::app::focusSceneNode(
+            backend,
+            initialCam,
+            *liveCamera,
+            ar::app::FocusNodeRequest{.targetNodeId = 42u, .distanceMeters = 3.2F},
+            [&](const ar::render::StaticCamera& cam) -> std::expected<void, ar::core::Error> {
+                appliedCam = cam;
+                return {};
+            });
+        REQUIRE(ok.has_value());
+        REQUIRE(appliedCam.has_value());
+        CHECK(ok->nodeId == 42u);
+        CHECK(liveCamera->camera().position == appliedCam->position);
+        CHECK(appliedCam->position[0] == 4.F);
+        CHECK(appliedCam->position[1] == 2.F);
+        CHECK(appliedCam->position[2] == -2.8F);
+        CHECK(commands.undoCount() == 0u);
+        CHECK_FALSE(commands.isDirty());
+
+        // Reset camera rejection preserves focused camera.
+        const auto focusedPos = liveCamera->camera().position;
+        const auto resetRejected = ar::app::applyCameraTransaction(
+            *liveCamera,
+            initialCam,
+            [](const ar::render::StaticCamera&) -> std::expected<void, ar::core::Error> {
+                return std::unexpected(
+                    ar::core::Error{
+                        ar::core::ErrorCategory::InvalidState,
+                        ar::core::ErrorStage::Validation,
+                        "reset rejected"});
+            });
+        CHECK_FALSE(resetRejected.has_value());
+        CHECK(liveCamera->camera().position == focusedPos);
+    }
+}
+
+TEST_CASE(
+    "N1 FrameEditReceipt enforces single async advance per frame, active-preview save, stale "
+    "receipt rejection, and undo back to save point",
+    "[editor-material-transactions][command-service]") {
+    InMemoryCommandBackend backend{};
+    ar::runtime::SceneNodeDetails node{};
+    node.id = 10u;
+    node.sceneGeneration = 1u;
+    node.name = "Cube";
+    backend.nodes[10u] = node;
+
+    ar::app::EditorSelection selection{1u, 10u};
+    ar::app::CommandEnv env{backend, selection, {}};
+    ar::app::CommandService commands{};
+    ar::app::DocumentService document("scene.json");
+
+    int writeCount = 0;
+    const auto writer = [&](const std::filesystem::path&) -> std::expected<void, ar::core::Error> {
+        ++writeCount;
+        return {};
+    };
+
+    SECTION(
+        "pending async command advances exactly once per frame even with repeated save presses") {
+        struct CountingPendingCmd final : ar::app::IHierarchyCommand {
+            int remainingPending = 2;
+            int advanceCalls = 0;
+            bool cancelled = false;
+            std::string_view label() const noexcept override {
+                return "Async Import";
+            }
+            std::uint64_t sceneGeneration() const noexcept override {
+                return 1u;
+            }
+            std::expected<ar::app::CommandProgress, ar::core::Error>
+            advanceHierarchy(ar::app::HierarchyCommandView) override {
+                ++advanceCalls;
+                if (remainingPending > 0) {
+                    --remainingPending;
+                    return ar::app::CommandProgress::Pending;
+                }
+                return ar::app::CommandProgress::Committed;
+            }
+            void cancelPendingHierarchy(ar::app::HierarchyCommandView) override {
+                cancelled = true;
+            }
+            std::expected<void, ar::core::Error>
+            executeHierarchy(ar::app::HierarchyCommandView) override {
+                return {};
+            }
+            std::expected<void, ar::core::Error>
+            undoHierarchy(ar::app::HierarchyCommandView) override {
+                return {};
+            }
+        };
+
+        auto cmd = std::make_unique<CountingPendingCmd>();
+        auto* raw = cmd.get();
+        commands.enqueue(std::move(cmd));
+
+        // Frame 1: advances once -> Pending; pressing Save must NOT advance a second time.
+        const auto r1 = commands.flush(env);
+        CHECK(raw->advanceCalls == 1);
+        CHECK(r1.hasPendingCommands);
+        CHECK(r1.isDirty);
+        CHECK_FALSE(document.save(commands, env, r1, writer).has_value());
+        CHECK_FALSE(document.save(commands, env, r1, writer).has_value());
+        CHECK(raw->advanceCalls == 1);
+        CHECK(writeCount == 0);
+
+        // Frame 2: advances once more -> still Pending; Save still rejected without re-advancing.
+        const auto r2 = commands.flush(env);
+        CHECK(raw->advanceCalls == 2);
+        CHECK(r2.hasPendingCommands);
+        CHECK_FALSE(document.save(commands, env, r2, writer).has_value());
+        CHECK(raw->advanceCalls == 2);
+        CHECK(writeCount == 0);
+
+        // Frame 3: completes on third advance -> Save succeeds.
+        const auto r3 = commands.flush(env);
+        CHECK(raw->advanceCalls == 3);
+        CHECK_FALSE(r3.hasPendingCommands);
+        CHECK(commands.undoCount() == 1u);
+        REQUIRE(document.save(commands, env, r3, writer).has_value());
+        CHECK(writeCount == 1);
+        CHECK_FALSE(commands.isDirty());
+    }
+
+    SECTION(
+        "saving while dragging commits active preview once and undo to save point clears dirty") {
+        const ar::scene::Transform initial{{0.F, 0.F, 0.F}, {0.F, 0.F, 0.F, 1.F}, {1.F, 1.F, 1.F}};
+        const ar::scene::Transform dragged{{2.5F, 0.F, 0.F}, {0.F, 0.F, 0.F, 1.F}, {1.F, 1.F, 1.F}};
+        ar::app::PreviewTransaction tx{};
+        tx.key = "gizmo_10";
+        tx.sceneGeneration = 1u;
+        tx.applyLatest = [dragged](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+            auto r = e.nodes.updateNodeTransform(
+                {1u, 10u, dragged.position, dragged.rotation, dragged.scale});
+            if (!r) {
+                return std::unexpected(r.error());
+            }
+            return {};
+        };
+        tx.revertToInitial =
+            [initial](ar::app::CommandEnv& e) -> std::expected<void, ar::core::Error> {
+            auto r = e.nodes.updateNodeTransform(
+                {1u, 10u, initial.position, initial.rotation, initial.scale});
+            if (!r) {
+                return std::unexpected(r.error());
+            }
+            return {};
+        };
+        tx.buildCommitCommand = [initial, dragged] {
+            return std::make_unique<TransformEditCmd>(1u, 10u, initial, dragged);
+        };
+
+        commands.updatePreview(std::move(tx));
+        const auto draggingReceipt = commands.flush(env);
+        REQUIRE(draggingReceipt.hasActivePreview);
+        CHECK(backend.nodes[10u].position[0] == 2.5F);
+        CHECK(commands.undoCount() == 0u);
+
+        // Pressing Save while still dragging commits preview via commitPreviewsOnly and writes.
+        REQUIRE(document.save(commands, env, draggingReceipt, writer).has_value());
+        CHECK(writeCount == 1);
+        CHECK_FALSE(commands.hasActivePreview());
+        CHECK(commands.undoCount() == 1u);
+        CHECK_FALSE(commands.isDirty());
+
+        // Subsequent edit makes document dirty; undoing back to save cursor restores clean state.
+        commands.enqueue(std::make_unique<RenameNodeCmd>(1u, 10u, "Cube", "CubeMoved"));
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(commands.isDirty());
+        commands.requestUndo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.nodes[10u].name == "Cube");
+        CHECK_FALSE(commands.isDirty());
+    }
+
+    SECTION("stale receipt and mismatched scene generation are rejected before writing") {
+        const auto fresh = commands.flush(env);
+        // Enqueue a new edit after obtaining fresh -> receipt revision is now stale.
+        commands.enqueue(std::make_unique<RenameNodeCmd>(1u, 10u, "Cube", "StaleCheck"));
+        CHECK_FALSE(document.save(commands, env, fresh, writer).has_value());
+        CHECK(writeCount == 0);
+
+        // Flush executes the edit; now switch scene generation -> old generation receipt rejected.
+        const auto gen1Receipt = commands.flush(env);
+        REQUIRE(gen1Receipt.sceneGeneration == 1u);
+        backend.generation = 2u;
+        CHECK_FALSE(document.save(commands, env, gen1Receipt, writer).has_value());
+        CHECK(writeCount == 0);
+
+        // Switching scene clears old-generation queued edits cleanly without mutating gen 2.
+        commands.enqueue(std::make_unique<RenameNodeCmd>(1u, 10u, "StaleCheck", "ClearedOnSwitch"));
+        const auto switchReceipt = commands.flush(env);
+        CHECK(switchReceipt.sceneGeneration == 2u);
+        CHECK_FALSE(switchReceipt.anyFailed);
+        CHECK(commands.undoCount() == 0u);
+        CHECK(backend.nodes[10u].name == "StaleCheck");
+
+        // Once gen 2 is active, a late command carrying stale gen 1 is explicitly rejected.
+        commands.enqueue(std::make_unique<RenameNodeCmd>(1u, 10u, "StaleCheck", "LateEdit"));
+        const auto lateReceipt = commands.flush(env);
+        CHECK(lateReceipt.sceneGeneration == 2u);
+        CHECK(lateReceipt.anyFailed);
+        CHECK(commands.undoCount() == 0u);
+        CHECK(backend.nodes[10u].name == "StaleCheck");
+    }
+
+    SECTION("subtree delete undo restores selection and remaps sibling material command IDs") {
+        ar::runtime::MaterialSnapshot mat{};
+        mat.sceneGeneration = 1u;
+        mat.objectId = 10u;
+        mat.materialId = 1u;
+        backend.materials[10u] = mat;
+
+        // First edit material (materialId 1 -> 2), then delete subtree via HierarchyCommandView.
+        auto editedParams = mat.parameters;
+        editedParams.roughnessFactor = 0.35F;
+        commands.enqueue(
+            std::make_unique<MaterialEditCmd>(
+                1u,
+                10u,
+                1u,
+                ar::runtime::MaterialEditScope::InstanceOverride,
+                mat.parameters,
+                editedParams,
+                "Edit Material",
+                false));
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(backend.materials[10u].materialId == 2u);
+
+        struct RemappingSubtreeDeleteCmd final : ar::app::IHierarchyCommand {
+            std::uint64_t nodeId = 10u;
+            ar::runtime::SceneSubtreeSnapshot snap{};
+            std::string_view label() const noexcept override {
+                return "Delete Subtree";
+            }
+            std::uint64_t sceneGeneration() const noexcept override {
+                return 1u;
+            }
+            std::expected<void, ar::core::Error>
+            executeHierarchy(ar::app::HierarchyCommandView view) override {
+                snap.sceneGeneration = 1u;
+                snap.rootId = nodeId;
+                ar::scene::SceneNode sn{};
+                sn.id = nodeId;
+                sn.name = "Cube";
+                snap.nodes.push_back(sn);
+                if (auto rm = view.hierarchy.removeNode(nodeId); !rm) {
+                    return rm;
+                }
+                view.selection = {};
+                return {};
+            }
+            std::expected<void, ar::core::Error>
+            undoHierarchy(ar::app::HierarchyCommandView view) override {
+                auto restored = view.hierarchy.restoreSubtreeSnapshot(snap);
+                if (!restored) {
+                    return std::unexpected(restored.error());
+                }
+                view.remappedMaterialIds.emplace_back(nodeId, 77u);
+                view.selection = {restored->sceneGeneration, restored->id};
+                return {};
+            }
+        };
+
+        commands.enqueue(std::make_unique<RemappingSubtreeDeleteCmd>());
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK_FALSE(selection.valid());
+        CHECK_FALSE(backend.nodes.contains(10u));
+
+        // Undo delete: restores node, restores selection, and remaps sibling MaterialEditCmd ID.
+        backend.materials[10u].materialId = 77u;
+        commands.requestUndo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK(selection.valid());
+        CHECK(selection.objectId == 10u);
+        REQUIRE(backend.nodes.contains(10u));
+
+        // Undo material edit after remap still succeeds cleanly against remapped material.
+        commands.requestUndo();
+        REQUIRE_FALSE(commands.flush(env).anyFailed);
+        CHECK_FALSE(backend.materials[10u].isInstanceOverride);
     }
 }

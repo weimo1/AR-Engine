@@ -178,6 +178,7 @@ add_executable(ar_engine
     EditorTypes.cpp
     EditorPreferences.cpp
     core/CommandService.cpp
+    core/ViewportNavigation.cpp
     core/commands/MaterialCommands.cpp
     core/commands/TransformCommands.cpp
     core/commands/SceneNodeCommands.cpp

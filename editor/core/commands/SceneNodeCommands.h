@@ -13,7 +13,7 @@ struct EditorFrameActions;
 void enqueueSceneNodeActions(
     CommandService& commands, std::uint64_t generation, const EditorFrameActions& actions);
 
-class VisibilityEditCmd final : public IEditorCommand {
+class VisibilityEditCmd final : public INodeCommand {
 public:
     VisibilityEditCmd(
         std::uint64_t sceneGeneration,
@@ -30,10 +30,10 @@ public:
         return m_sceneGeneration;
     }
 
-    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) override;
-    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) override;
-
 private:
+    [[nodiscard]] std::expected<void, core::Error> executeNode(NodeCommandView view) override;
+    [[nodiscard]] std::expected<void, core::Error> undoNode(NodeCommandView view) override;
+
     std::uint64_t m_sceneGeneration = 0u;
     std::uint64_t m_objectId = 0u;
     bool m_beforeVisible = true;
@@ -42,7 +42,7 @@ private:
     bool m_afterCastShadows = true;
 };
 
-class RenameNodeCmd final : public IEditorCommand {
+class RenameNodeCmd final : public INodeCommand {
 public:
     RenameNodeCmd(
         std::uint64_t sceneGeneration,
@@ -57,17 +57,17 @@ public:
         return m_sceneGeneration;
     }
 
-    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) override;
-    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) override;
-
 private:
+    [[nodiscard]] std::expected<void, core::Error> executeNode(NodeCommandView view) override;
+    [[nodiscard]] std::expected<void, core::Error> undoNode(NodeCommandView view) override;
+
     std::uint64_t m_sceneGeneration = 0u;
     std::uint64_t m_objectId = 0u;
     std::string m_beforeName;
     std::string m_afterName;
 };
 
-class ReparentNodeCmd final : public IEditorCommand {
+class ReparentNodeCmd final : public IHierarchyCommand {
 public:
     ReparentNodeCmd(
         std::uint64_t sceneGeneration,
@@ -84,10 +84,12 @@ public:
         return m_sceneGeneration;
     }
 
-    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) override;
-    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) override;
-
 private:
+    [[nodiscard]] std::expected<void, core::Error>
+    executeHierarchy(HierarchyCommandView view) override;
+    [[nodiscard]] std::expected<void, core::Error>
+    undoHierarchy(HierarchyCommandView view) override;
+
     std::uint64_t m_sceneGeneration = 0u;
     std::uint64_t m_objectId = 0u;
     std::uint64_t m_beforeParentId = scene::kNoParent;
@@ -96,7 +98,7 @@ private:
     scene::Transform m_afterLocal{};
 };
 
-class LightEditCmd final : public IEditorCommand {
+class LightEditCmd final : public INodeCommand {
 public:
     LightEditCmd(
         std::uint64_t sceneGeneration,
@@ -112,12 +114,11 @@ public:
         return m_sceneGeneration;
     }
 
-    [[nodiscard]] std::expected<void, core::Error> execute(CommandEnv& env) override;
-    [[nodiscard]] std::expected<void, core::Error> undo(CommandEnv& env) override;
-
 private:
+    [[nodiscard]] std::expected<void, core::Error> executeNode(NodeCommandView view) override;
+    [[nodiscard]] std::expected<void, core::Error> undoNode(NodeCommandView view) override;
     [[nodiscard]] std::expected<void, core::Error>
-    applyLight(CommandEnv& env, const std::optional<scene::LocalLight>& value);
+    applyLight(NodeCommandView view, const std::optional<scene::LocalLight>& value);
 
     std::uint64_t m_sceneGeneration = 0u;
     std::uint64_t m_objectId = 0u;

@@ -2450,7 +2450,8 @@ TEST_CASE(
         ar::app::enqueueSceneNodeActions(history, gen, actions);
         CHECK(session.sceneOutline().nodes.size() == countBefore);
         const auto historyBefore = history.undoCount();
-        flush();
+        const auto pendingReceipt = history.flush(env);
+        REQUIRE(pendingReceipt.hasPendingCommands);
         REQUIRE(history.hasPendingCommands());
         CHECK(history.isDirty());
         CHECK(history.undoCount() == historyBefore);
@@ -2458,7 +2459,7 @@ TEST_CASE(
         bool wrotePending = false;
         const ar::app::DocumentService pendingDocument("pending.json");
         CHECK_FALSE(pendingDocument.save(
-            history, env, [&](const auto&) -> std::expected<void, ar::core::Error> {
+            history, env, pendingReceipt, [&](const auto&) -> std::expected<void, ar::core::Error> {
                 wrotePending = true;
                 return {};
             }));

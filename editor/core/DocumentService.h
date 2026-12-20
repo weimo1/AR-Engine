@@ -11,22 +11,36 @@ public:
         return m_path;
     }
     using Save = std::function<std::expected<void, core::Error>(const std::filesystem::path&)>;
+    // Judges save eligibility solely from a current-revision FrameEditReceipt.
+    // May commit active previews via commitPreviewsOnly(), but never advances pending async edits.
     std::expected<void, core::Error> save(
         CommandService& commands,
         CommandEnv& env,
-        const Save& writer,
-        bool earlierCommandFailed = false) const {
+        const FrameEditReceipt& receipt,
+        const Save& writer) const {
         if (m_path.empty() || !writer) {
             return reject("No scene save destination");
         }
-        // EditorActions already flushed this frame. Never advance a pending import twice.
-        if (commands.hasPendingCommands()) {
+        const std::uint64_t activeGen = env.queries.activeSceneGeneration();
+        if (receipt.sceneGeneration == 0u || receipt.sceneGeneration != activeGen ||
+            receipt.sceneGeneration != commands.sceneGeneration()) {
+            return reject("Save blocked: edit receipt is from a different scene generation");
+        }
+        if (receipt.editRevision != commands.editRevision()) {
+            return reject("Save blocked: edit receipt is stale; flush current frame edits first");
+        }
+        if (receipt.anyFailed) {
+            return reject("Save blocked: edit transaction failed; retry or cancel it");
+        }
+        // Pending async commands were already advanced once during this frame's flush.
+        if (receipt.hasPendingCommands || commands.hasPendingCommands()) {
             return reject("An edit is still pending. Save again when it finishes.");
         }
-        commands.requestCommitPreview();
-        const auto result = commands.flush(env);
-        if (earlierCommandFailed || result.anyFailed || commands.hasActivePreview()) {
-            return reject("Save blocked: edit transaction failed; retry or cancel it");
+        if (receipt.hasActivePreview || commands.hasActivePreview()) {
+            const FrameEditReceipt committed = commands.commitPreviewsOnly(env);
+            if (committed.anyFailed || committed.hasActivePreview || commands.hasActivePreview()) {
+                return reject("Save blocked: edit transaction failed; retry or cancel it");
+            }
         }
         auto written = writer(m_path);
         commands.onSaveResult(written.has_value());

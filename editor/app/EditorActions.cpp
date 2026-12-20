@@ -2,6 +2,7 @@
 #include "editor/app/EditorApp.h"
 #include "editor/EditorShell.h"
 #include "editor/AssetFileImport.h"
+#include "editor/core/ViewportNavigation.h"
 #include "editor/core/commands/SceneNodeCommands.h"
 #include "runtime/ObservationSettings.h"
 #include "runtime/RuntimeSession.h"
@@ -231,25 +232,24 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
     }
     ar::app::enqueueSceneNodeActions(
         shell.commands(), session.sceneOutline().sceneGeneration, actions);
+    const bool wantsSave = actions.requestSaveScene || actions.requestSaveAndExit;
     // One mutation point after all panels consumed their immutable frame snapshots.
-    const bool commandFailureThisFrame = shell.flushCommands(cmdBackend).anyFailed;
+    // When saving with an active preview and no pending async import, resolve preview commit
+    // inside this single flush so the receipt captures the final commit state in one pass.
+    const ar::app::FrameEditReceipt editReceipt = shell.flushCommands(
+        cmdBackend, {.commitActivePreview = wantsSave && !shell.commands().hasPendingCommands()});
 
     if (actions.requestedFocusNode) {
-        if (const auto targetNode = session.findSceneNode(*actions.requestedFocusNode)) {
-            ar::render::StaticCamera cam = session.activeCamera().value_or(camera.camera());
-            const auto& q = cam.orientation; // (x, y, z, w)
-            // Rotate local -Z forward vector by quaternion q.
-            const float fx = -2.F * (q[0] * q[2] + q[3] * q[1]);
-            const float fy = -2.F * (q[1] * q[2] - q[3] * q[0]);
-            const float fz = -(1.F - 2.F * (q[0] * q[0] + q[1] * q[1]));
-            constexpr float kFocusDistance = 3.2F;
-            cam.position = {
-                targetNode->worldMatrix[12] - fx * kFocusDistance,
-                targetNode->worldMatrix[13] - fy * kFocusDistance,
-                targetNode->worldMatrix[14] - fz * kFocusDistance};
-            static_cast<void>(camera.reset(cam));
-            static_cast<void>(session.setCamera(cam));
-            shell.setStatus(true, "Focused #" + std::to_string(targetNode->id));
+        const auto focused = ar::app::focusSceneNode(
+            cmdBackend,
+            session.activeCamera(),
+            camera,
+            ar::app::FocusNodeRequest{.targetNodeId = *actions.requestedFocusNode},
+            [&](const ar::render::StaticCamera& nextCam) { return session.setCamera(nextCam); });
+        if (!focused) {
+            shell.setStatus(false, focused.error().message);
+        } else {
+            shell.setStatus(true, "Focused #" + std::to_string(focused->nodeId));
         }
     }
     if (actions.requestImportAssetsDir && !sceneFile.empty()) {
@@ -283,29 +283,30 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
             shell.setStatus(outcome == ar::app::AssetImportOutcome::Succeeded, summary);
         }
     }
-    if (actions.requestSaveScene || actions.requestSaveAndExit) {
+    if (wantsSave) {
         auto selection = shell.selection();
         CommandEnv env{cmdBackend, selection, {}};
         auto saved = document.save(
-            shell.commands(),
-            env,
-            [&](const std::filesystem::path& path) { return session.saveStaticScene(path); },
-            commandFailureThisFrame);
+            shell.commands(), env, editReceipt, [&](const std::filesystem::path& path) {
+                return session.saveStaticScene(path);
+            });
         shell.setSelection(selection);
         if (!saved) {
-            shell.notifySceneSaved(false, saved.error().message);
+            shell.setStatus(false, saved.error().message);
         } else {
-            shell.notifySceneSaved(true, "Saved scene: " + pathToUtf8(sceneFile.filename()));
+            shell.setStatus(true, "Saved scene: " + pathToUtf8(sceneFile.filename()));
             if (actions.requestSaveAndExit) {
                 return true;
             }
         }
     }
     if (actions.requestResetCamera && initialSceneCamera) {
-        if (auto reset = camera.reset(*initialSceneCamera); !reset) {
+        const auto reset = ar::app::applyCameraTransaction(
+            camera, *initialSceneCamera, [&](const ar::render::StaticCamera& nextCam) {
+                return session.setCamera(nextCam);
+            });
+        if (!reset) {
             shell.setStatus(false, reset.error().message);
-        } else if (auto ok = session.setCamera(camera.camera()); !ok) {
-            shell.setStatus(false, ok.error().message);
         } else {
             shell.setStatus(true, "Camera reset");
         }
@@ -345,8 +346,11 @@ std::expected<bool, ar::core::Error> ar::app::EditorApp::processActions(
                 if (session.hasActiveStaticScene() && session.sceneContentRevision() != revBefore) {
                     shell.markSceneDirty();
                 }
-                static_cast<void>(camera.reset(loaded->camera));
-                shell.setStatus(true, "Loaded: " + pathToUtf8(loadTarget.filename()));
+                if (auto camReset = camera.reset(loaded->camera); !camReset) {
+                    shell.setStatus(false, camReset.error().message);
+                } else {
+                    shell.setStatus(true, "Loaded: " + pathToUtf8(loadTarget.filename()));
+                }
             }
         }
     }
