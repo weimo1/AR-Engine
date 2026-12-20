@@ -2,6 +2,7 @@
 #include "render/scene/StaticSceneDrawData.h"
 #include "support/render/StaticSceneRenderer.h"
 #include "render/scene/StaticSceneVisibility.h"
+#include "SceneAssetLoader.h"
 #include "runtime/StaticSceneSession.h"
 #include "scene/StaticScene.h"
 #include "assets/StaticAssetCache.h"
@@ -16,7 +17,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <numbers>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1032,4 +1036,269 @@ TEST_CASE(
         session.pollSpawnMeshNode(*staleId, "StaleAfterSwitch", ar::scene::Transform{});
     CHECK_FALSE(afterSwitch.has_value());
     CHECK(session.sceneOutline().nodes.size() <= countBeforeSwitch);
+}
+
+TEST_CASE(
+    "N3 SceneAssetLoader 4-slot sliding window backfills while first asset is blocked, handles "
+    "cache hits, rejects 5th cleanly, and isolates live prefetches",
+    "[scene-hierarchy-and-migration][assets-static-gltf]") {
+    using namespace ar::assets;
+    using namespace ar::runtime::detail;
+
+    auto makeDummyVersion = [](const fs::path& ref) {
+        auto mesh = std::make_shared<MeshAsset>();
+        mesh->id = AssetId{ref, AssetKind::Mesh};
+        mesh->vertices = {
+            StaticVertex{{0.F, 0.F, 0.F}, {0.F, 0.F}},
+            StaticVertex{{1.F, 0.F, 0.F}, {1.F, 0.F}},
+            StaticVertex{{0.F, 1.F, 0.F}, {0.F, 1.F}},
+        };
+        mesh->indices = {0u, 1u, 2u};
+        mesh->normals = {{0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}};
+        mesh->tangents = {{1.F, 0.F, 0.F, 1.F}, {1.F, 0.F, 0.F, 1.F}, {1.F, 0.F, 0.F, 1.F}};
+        auto material = std::make_shared<MaterialAsset>();
+        material->id = AssetId{ref, AssetKind::Material};
+        auto bundle = std::make_shared<MeshAssetBundle>();
+        bundle->mesh = mesh;
+        bundle->material = material;
+        auto ver = std::make_shared<MeshAssetVersion>();
+        ver->number = 1u;
+        ver->assets = bundle;
+        return ver;
+    };
+
+    class ControlledMeshClient final : public IMeshRequestClient {
+    public:
+        struct Entry {
+            fs::path ref;
+            AssetSubscriber subscriber{};
+            AssetRequestState state = AssetRequestState::Pending;
+            std::shared_ptr<const MeshAssetVersion> version;
+            bool released = false;
+        };
+
+        std::map<std::uint32_t, Entry> entries;
+        std::vector<fs::path> requestedOrder;
+        std::set<fs::path> readyOnPump;
+        std::set<fs::path> rejectRequest;
+        std::set<fs::path> failOnPump;
+        std::size_t activeCount = 0u;
+        std::size_t peakInFlight = 0u;
+        std::uint32_t nextIndex = 1u;
+
+        std::expected<AssetRequestHandle, AssetError> requestMesh(
+            const fs::path& reference, AssetSubscriber subscriber, AssetLoadPolicy) override {
+            if (rejectRequest.contains(reference)) {
+                return std::unexpected(
+                    AssetError{AssetStage::Resolve, reference, "injected 5th asset rejection"});
+            }
+            const std::uint32_t idx = nextIndex++;
+            const AssetRequestHandle h = AssetRequestHandle::make(idx, 1u);
+            entries.emplace(
+                idx, Entry{reference, subscriber, AssetRequestState::Pending, {}, false});
+            requestedOrder.push_back(reference);
+            ++activeCount;
+            peakInFlight = std::max(peakInFlight, activeCount);
+            return h;
+        }
+
+        std::size_t pump(AssetPublicationContext context) override {
+            std::size_t terminal = 0u;
+            for (auto& [idx, entry] : entries) {
+                (void)idx;
+                if (entry.released || entry.state != AssetRequestState::Pending) {
+                    continue;
+                }
+                if (entry.subscriber.generation != 0u &&
+                    entry.subscriber.generation != context.generation) {
+                    entry.state = AssetRequestState::Stale;
+                    ++terminal;
+                    continue;
+                }
+                if (failOnPump.contains(entry.ref)) {
+                    entry.state = AssetRequestState::Failed;
+                    ++terminal;
+                } else if (readyOnPump.contains(entry.ref)) {
+                    entry.state = AssetRequestState::CpuReady;
+                    entry.version = makeDummyVersion(entry.ref);
+                    ++terminal;
+                }
+            }
+            return terminal;
+        }
+
+        std::optional<AssetRequestSnapshot> snapshot(AssetRequestHandle handle) const override {
+            const auto it = entries.find(handle.index());
+            if (it == entries.end() || it->second.released) {
+                return std::nullopt;
+            }
+            AssetRequestSnapshot snap{};
+            snap.state = it->second.state;
+            snap.reference = it->second.ref;
+            snap.subscriber = it->second.subscriber;
+            snap.meshVersion = it->second.version;
+            if (snap.state == AssetRequestState::Failed) {
+                snap.error = AssetError{AssetStage::Read, it->second.ref, "injected decode fail"};
+            }
+            return snap;
+        }
+
+        bool release(AssetRequestHandle handle) override {
+            const auto it = entries.find(handle.index());
+            if (it == entries.end() || it->second.released) {
+                return false;
+            }
+            it->second.released = true;
+            --activeCount;
+            return true;
+        }
+
+        std::function<std::shared_ptr<const MeshAssetVersion>(const fs::path&)> makeDummyVersion;
+    };
+
+    const fs::path tempDir =
+        testOutputRoot() /
+        ("n3-sliding-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(tempDir);
+    struct DirCleanup {
+        fs::path p;
+        ~DirCleanup() {
+            std::error_code ec;
+            fs::remove_all(p, ec);
+        }
+    } cleanup{tempDir};
+
+    auto writeFiveAssetScene = [&](const fs::path& path, const std::array<std::string, 5>& assets) {
+        std::ofstream out(path, std::ios::binary);
+        out << "{\n"
+               "  \"version\": 2,\n"
+               "  \"camera\": {\n"
+               "    \"position\": [0, 1, 5],\n"
+               "    \"orientation\": [0, 0, 0, 1],\n"
+               "    \"fov_y\": 0.7853982,\n"
+               "    \"near\": 0.1,\n"
+               "    \"far\": 100.0\n"
+               "  },\n"
+               "  \"objects\": [\n";
+        for (std::size_t i = 0; i < assets.size(); ++i) {
+            out << "    {\"id\": " << (i + 1u) << ", \"name\": \"N" << (i + 1u)
+                << "\", \"asset\": \"" << assets[i]
+                << "\", \"position\": [0, 0, 0], \"rotation\": [0, 0, 0, 1], \"scale\": [1, 1, 1]}"
+                << (i + 1u < assets.size() ? "," : "") << "\n";
+        }
+        out << "  ]\n}\n";
+        REQUIRE(out.good());
+    };
+
+    const fs::path scene5 = tempDir / "five_assets.json";
+    writeFiveAssetScene(scene5, {"a1.gltf", "a2.gltf", "a3.gltf", "a4.gltf", "a5.gltf"});
+
+    SECTION("5 assets: #1 paused while #2-#4 finish -> #5 backfills immediately with peak <= 4") {
+        auto client = std::make_unique<ControlledMeshClient>();
+        client->makeDummyVersion = makeDummyVersion;
+        auto* raw = client.get();
+        auto loader = SceneAssetLoader::createWithClient(std::move(client));
+
+        REQUIRE(loader->begin(scene5).has_value());
+        CHECK(raw->requestedOrder.size() == 4u);
+        CHECK(raw->activeCount == 4u);
+        CHECK(raw->peakInFlight == 4u);
+
+        // Hold a1.gltf Pending; allow a2, a3, a4 to complete.
+        raw->readyOnPump.insert({"a2.gltf", "a3.gltf", "a4.gltf"});
+        auto step1 = loader->takeReady();
+        REQUIRE(step1.has_value());
+        CHECK_FALSE(step1->has_value()); // Still waiting on a1 and a5.
+        // a5.gltf MUST already have been scheduled while a1.gltf is still Pending!
+        REQUIRE(raw->requestedOrder.size() == 5u);
+        CHECK(raw->requestedOrder[4] == fs::path("a5.gltf"));
+        CHECK(raw->activeCount == 2u); // Only a1 and a5 in flight.
+        CHECK(raw->peakInFlight <= 4u);
+
+        // Now complete a1 and a5 -> scene becomes ready with all 5 assets.
+        raw->readyOnPump.insert({"a1.gltf", "a5.gltf"});
+        auto step2 = loader->takeReady();
+        REQUIRE(step2.has_value());
+        REQUIRE(step2->has_value());
+        CHECK((*step2)->meshes.size() == 5u);
+        CHECK(raw->activeCount == 0u);
+        CHECK(raw->peakInFlight <= 4u);
+    }
+
+    SECTION("cache hit on 5th asset harvests in same takeReady while #1 remains Pending") {
+        auto client = std::make_unique<ControlledMeshClient>();
+        client->makeDummyVersion = makeDummyVersion;
+        auto* raw = client.get();
+        auto loader = SceneAssetLoader::createWithClient(std::move(client));
+
+        REQUIRE(loader->begin(scene5).has_value());
+        // a2, a3, a4 complete AND a5 is already cached (ready immediately upon first pump).
+        raw->readyOnPump.insert({"a2.gltf", "a3.gltf", "a4.gltf", "a5.gltf"});
+        auto step1 = loader->takeReady();
+        REQUIRE(step1.has_value());
+        CHECK_FALSE(step1->has_value()); // Only a1 remains Pending.
+        CHECK(raw->requestedOrder.size() == 5u);
+        CHECK(raw->activeCount == 1u); // a5 was already harvested and released in the same call!
+        CHECK(raw->peakInFlight <= 4u);
+    }
+
+    SECTION("5th asset rejection cancels paused #1 cleanly without leaving a half candidate") {
+        auto client = std::make_unique<ControlledMeshClient>();
+        client->makeDummyVersion = makeDummyVersion;
+        auto* raw = client.get();
+        auto loader = SceneAssetLoader::createWithClient(std::move(client));
+
+        REQUIRE(loader->begin(scene5).has_value());
+        raw->readyOnPump.insert({"a2.gltf", "a3.gltf", "a4.gltf"});
+        raw->rejectRequest.insert("a5.gltf");
+
+        auto failed = loader->takeReady();
+        REQUIRE_FALSE(failed.has_value());
+        CHECK_FALSE(loader->pending());
+        CHECK(raw->activeCount == 0u);
+    }
+
+    SECTION(
+        "candidate open does not cancel live scene mesh prefetches and mid-flight cancel "
+        "releases all handles") {
+        auto client = std::make_unique<ControlledMeshClient>();
+        client->makeDummyVersion = makeDummyVersion;
+        auto* raw = client.get();
+        auto loader = SceneAssetLoader::createWithClient(std::move(client));
+
+        // Start a live-scene mesh prefetch (scene generation 1).
+        auto prefetchId = loader->beginMeshPrefetch("live_prop.gltf", 1u);
+        REQUIRE(prefetchId.has_value());
+        CHECK(loader->hasPendingMeshPrefetches());
+        CHECK(raw->activeCount == 1u);
+
+        // Starting a candidate scene open must NOT cancel the live scene's prefetch.
+        REQUIRE(loader->begin(scene5).has_value());
+        CHECK(loader->hasPendingMeshPrefetches());
+        CHECK(raw->activeCount == 5u); // 1 live prefetch + 4 scene candidate slots.
+
+        // Even if the candidate scene fails, the live scene's prefetch remains active and ready.
+        raw->failOnPump.insert("a2.gltf");
+        auto candidateFail = loader->takeReady();
+        CHECK_FALSE(candidateFail.has_value());
+        CHECK_FALSE(loader->pending());
+        CHECK(loader->hasPendingMeshPrefetches());
+        CHECK(raw->activeCount == 1u);
+
+        raw->readyOnPump.insert("live_prop.gltf");
+        const auto polled = loader->pollMeshPrefetch(*prefetchId, 1u);
+        CHECK(polled.state == SceneAssetLoader::MeshPrefetchState::Ready);
+        CHECK(raw->activeCount == 0u);
+
+        // Mid-flight cancel releases all remaining candidate + prefetch handles.
+        REQUIRE(loader->begin(scene5).has_value());
+        auto p2 = loader->beginMeshPrefetch("prop2.gltf", 1u);
+        REQUIRE(p2.has_value());
+        CHECK(raw->activeCount == 5u);
+        loader->cancel();
+        CHECK_FALSE(loader->pending());
+        CHECK_FALSE(loader->hasPendingMeshPrefetches());
+        CHECK(raw->activeCount == 0u);
+    }
 }

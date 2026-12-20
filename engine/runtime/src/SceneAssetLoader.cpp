@@ -76,9 +76,34 @@ std::shared_ptr<const assets::StaticMesh> legacyMesh(const assets::MeshAssetBund
     }
     return result;
 }
+
+class AssetRequestsClient final : public IMeshRequestClient {
+public:
+    explicit AssetRequestsClient(std::unique_ptr<assets::AssetRequests> requests)
+        : m_requests(std::move(requests)) {}
+    std::expected<assets::AssetRequestHandle, assets::AssetError> requestMesh(
+        const std::filesystem::path& reference,
+        assets::AssetSubscriber subscriber,
+        assets::AssetLoadPolicy policy) override {
+        return m_requests->requestMesh(reference, subscriber, policy);
+    }
+    std::size_t pump(assets::AssetPublicationContext context) override {
+        return m_requests->pump(context);
+    }
+    std::optional<assets::AssetRequestSnapshot>
+    snapshot(assets::AssetRequestHandle handle) const override {
+        return m_requests->snapshot(handle);
+    }
+    bool release(assets::AssetRequestHandle handle) override {
+        return m_requests->release(handle);
+    }
+
+private:
+    std::unique_ptr<assets::AssetRequests> m_requests;
+};
 } // namespace
 
-SceneAssetLoader::SceneAssetLoader(std::unique_ptr<assets::AssetRequests> requests)
+SceneAssetLoader::SceneAssetLoader(std::unique_ptr<IMeshRequestClient> requests)
     : m_requests(std::move(requests)) {}
 SceneAssetLoader::~SceneAssetLoader() {
     cancel();
@@ -96,7 +121,11 @@ SceneAssetLoader::create(std::filesystem::path root, bool opaque, core::JobSyste
             StaticSceneError{
                 StaticSceneStage::Asset, requests.error().source, requests.error().message});
     }
-    return std::unique_ptr<SceneAssetLoader>(new SceneAssetLoader(std::move(*requests)));
+    return createWithClient(std::make_unique<AssetRequestsClient>(std::move(*requests)));
+}
+std::unique_ptr<SceneAssetLoader>
+SceneAssetLoader::createWithClient(std::unique_ptr<IMeshRequestClient> client) {
+    return std::unique_ptr<SceneAssetLoader>(new SceneAssetLoader(std::move(client)));
 }
 void SceneAssetLoader::release(Pending& candidate) {
     for (auto& [key, resource] : candidate.resources) {
@@ -107,22 +136,26 @@ void SceneAssetLoader::release(Pending& candidate) {
         }
     }
 }
-void SceneAssetLoader::cancel() {
+void SceneAssetLoader::cancelPendingOpen() {
     if (m_pending) {
         release(*m_pending);
         m_pending.reset();
     }
+}
+void SceneAssetLoader::cancel() {
+    cancelPendingOpen();
     cancelAllMeshPrefetches();
 }
-std::expected<void, StaticSceneError> SceneAssetLoader::schedule(Pending& candidate) {
-    std::size_t inFlight = 0;
+std::expected<std::size_t, StaticSceneError> SceneAssetLoader::schedule(Pending& candidate) {
+    std::size_t inFlight = 0u;
     for (const auto& [key, resource] : candidate.resources) {
         (void)key;
-        inFlight += resource.handle.has_value();
+        inFlight += resource.handle.has_value() ? 1u : 0u;
     }
+    std::size_t newlyScheduled = 0u;
     for (auto& [key, resource] : candidate.resources) {
         (void)key;
-        if (inFlight >= 4) {
+        if (inFlight >= kMaxInFlightSceneAssets) {
             break;
         }
         if (resource.handle || resource.version) {
@@ -139,8 +172,9 @@ std::expected<void, StaticSceneError> SceneAssetLoader::schedule(Pending& candid
         }
         resource.handle = *request;
         ++inFlight;
+        ++newlyScheduled;
     }
-    return {};
+    return newlyScheduled;
 }
 std::expected<std::uint64_t, StaticSceneError>
 SceneAssetLoader::begin(const std::filesystem::path& source) {
@@ -169,8 +203,10 @@ SceneAssetLoader::begin(const std::filesystem::path& source) {
         release(*candidate);
         throw;
     }
-    // New subscribers exist before removing the old ones, so shared jobs keep their new waiter.
-    cancel();
+    // New subscribers exist before removing the previous pending open candidate so shared jobs
+    // keep their new waiter. Active mesh prefetches of the still-live scene remain untouched until
+    // the new scene actually publishes.
+    cancelPendingOpen();
     m_pending = std::move(candidate);
     return m_nextAttempt++;
 }
@@ -181,15 +217,22 @@ std::expected<std::optional<PreparedSceneAssets>, StaticSceneError> SceneAssetLo
     for (;;) {
         auto& pending = *m_pending;
         m_requests->pump({pending.attempt, {}});
-        bool waiting = false;
         for (auto& [key, resource] : pending.resources) {
             (void)key;
             if (!resource.handle) {
                 continue;
             }
             auto snapshot = m_requests->snapshot(*resource.handle);
+            if (!snapshot) {
+                auto error = StaticSceneError{
+                    StaticSceneStage::Asset,
+                    resource.reference,
+                    "object " + std::to_string(resource.firstNode) +
+                        ": asset request snapshot unavailable"};
+                cancelPendingOpen();
+                return std::unexpected(std::move(error));
+            }
             if (snapshot->state == assets::AssetRequestState::Pending) {
-                waiting = true;
                 continue;
             }
             if (snapshot->state != assets::AssetRequestState::CpuReady || !snapshot->meshVersion) {
@@ -199,15 +242,20 @@ std::expected<std::optional<PreparedSceneAssets>, StaticSceneError> SceneAssetLo
                     "object " + std::to_string(resource.firstNode) + ": " +
                         (snapshot->error ? snapshot->error->message
                                          : "asset request cancelled or stale")};
-                cancel();
+                cancelPendingOpen();
                 return std::unexpected(std::move(error));
             }
             resource.version = std::move(snapshot->meshVersion);
             m_requests->release(*resource.handle);
             resource.handle.reset();
         }
-        if (waiting) {
-            return std::nullopt;
+        // Sliding window: always refill freed slots up to kMaxInFlightSceneAssets even when an
+        // earlier slow asset is still Pending.
+        auto newlyScheduled = schedule(pending);
+        if (!newlyScheduled) {
+            auto error = newlyScheduled.error();
+            cancelPendingOpen();
+            return std::unexpected(std::move(error));
         }
         const bool ready = std::ranges::all_of(
             pending.resources, [](const auto& entry) { return bool(entry.second.version); });
@@ -237,10 +285,11 @@ std::expected<std::optional<PreparedSceneAssets>, StaticSceneError> SceneAssetLo
             m_pending.reset();
             return std::optional<PreparedSceneAssets>{std::move(result)};
         }
-        if (auto queued = schedule(pending); !queued) {
-            auto error = queued.error();
-            cancel();
-            return std::unexpected(std::move(error));
+        // Return immediately when no new slots were queued (avoids busy-spinning on UI thread).
+        // When new slots were just queued, allow another pass so synchronous/cached completions
+        // are harvested immediately in the same call.
+        if (*newlyScheduled == 0u) {
+            return std::nullopt;
         }
     }
 }
@@ -264,7 +313,7 @@ SceneAssetLoader::loadSingleMesh(const std::filesystem::path& reference) {
                 StaticSceneStage::Asset, handle.error().source, handle.error().message});
     }
     struct Guard {
-        assets::AssetRequests& requests;
+        IMeshRequestClient& requests;
         assets::AssetRequestHandle h;
         bool active = true;
         ~Guard() {

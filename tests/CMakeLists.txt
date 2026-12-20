@@ -578,7 +578,10 @@ add_executable(ar_assets_tests
     support/render/StaticSceneRenderer.cpp
 )
 target_link_libraries(ar_assets_tests PRIVATE ar_engine_lib Catch2::Catch2WithMain)
-target_include_directories(ar_assets_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(ar_assets_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/engine/runtime/src"
+)
 add_dependencies(ar_assets_tests ar_engine_content)
 target_compile_definitions(ar_assets_tests PRIVATE
     AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
