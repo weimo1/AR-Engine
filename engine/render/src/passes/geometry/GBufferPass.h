@@ -6,8 +6,8 @@
 
 #include "core/Error.h"
 #include "passes/common/FrameBlackboard.h"
-#include "render/graph/PassContext.h"
-#include "render/graph/RenderGraph.h"
+#include "passes/common/FullscreenPass.h"
+#include "passes/common/RenderContext.h"
 #include "render/frame/RenderPipelineTypes.h"
 #include "rhi/Binding.h"
 #include "rhi/Handles.h"
@@ -27,14 +27,15 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error>
     prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedSamplerSlot = std::nullopt);
+    [[nodiscard]] GBufferOutputs
+    render(RenderContext& ctx, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const;
     [[nodiscard]] std::expected<GBufferOutputs, core::Error>
     addToGraph(RenderGraph& graph, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const;
     void release(rhi::BindingSystem& binding) noexcept;
 
 private:
     rhi::PipelineHandle m_pipeline{};
-    rhi::BindlessHandle m_sampler{};
-    std::uint32_t m_samplerSlot = 0u;
+    PassSamplerSlot m_sampler{};
     std::uint32_t m_maxIndirectDraws = 0u;
     bool m_supportsIndirect = false;
 };

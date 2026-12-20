@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <span>
+#include <string>
 #include "MaterialGpu.h"
 #include "params/LightingParams.h"
 #include "passes/common/CheckedGraphPass.h"
@@ -17,16 +19,14 @@ namespace ar::render {
 
 std::expected<void, core::Error>
 ShadowPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sharedSamplerSlot) {
-    if (!sharedSamplerSlot.has_value() && context.sharedSamplers() != nullptr &&
-        context.sharedSamplers()->valid()) {
-        sharedSamplerSlot = context.sharedSamplers()->materialRepeat;
-    }
-    if (sharedSamplerSlot.has_value() && *sharedSamplerSlot == 0u) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "ShadowPass shared sampler slot must be non-zero"});
+    auto stagedSampler = m_sampler.stage(
+        context,
+        "ShadowPass",
+        rhi::SamplerPreset::LinearAnisoRepeat,
+        &SharedSamplerSlots::materialRepeat,
+        sharedSamplerSlot);
+    if (!stagedSampler) {
+        return std::unexpected(std::move(stagedSampler.error()));
     }
 
     auto depthVertex = context.shaders().getOrLoad("render_scene_shadow.vert");
@@ -44,10 +44,7 @@ ShadowPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sh
 
     rhi::GraphicsPipelineDesc depthDesc{};
     depthDesc.vertexShader = *depthVertex;
-    depthDesc.vertexInput.bindings = {
-        {0u, sizeof(PackedStaticVertex), rhi::VertexInputRate::PerVertex}};
-    depthDesc.vertexInput.attributes = {
-        {0u, 0u, rhi::Format::Rgb32Float, offsetof(PackedStaticVertex, position)}};
+    depthDesc.vertexInput = packedPositionVertexInput();
     depthDesc.colorFormatCount = 0u;
     depthDesc.depthFormat = rhi::Format::D32Sfloat;
     depthDesc.raster.cullMode = rhi::CullMode::None;
@@ -64,31 +61,14 @@ ShadowPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sh
     rhi::GraphicsPipelineDesc maskDesc = depthDesc;
     maskDesc.vertexShader = *maskVertex;
     maskDesc.fragmentShader = *maskFragment;
-    maskDesc.vertexInput.attributes = {
-        {0u, 0u, rhi::Format::Rgb32Float, offsetof(PackedStaticVertex, position)},
-        {1u, 0u, rhi::Format::Rg32Float, offsetof(PackedStaticVertex, uv)}};
+    maskDesc.vertexInput = packedPositionUvVertexInput();
     maskDesc.debugName = "SceneShadowAlphaMask";
     auto maskPipeline = context.pipelines().getOrCreateGraphicsPipeline(maskDesc);
     if (!maskPipeline) {
         return std::unexpected(maskPipeline.error());
     }
 
-    if (sharedSamplerSlot.has_value()) {
-        if (m_sampler.valid()) {
-            context.binding().unregister(m_sampler);
-            m_sampler = {};
-        }
-        m_samplerSlot = *sharedSamplerSlot;
-    } else if (!m_sampler.valid()) {
-        const auto sampler = context.samplers().preset(rhi::SamplerPreset::LinearAnisoRepeat);
-        auto registered = context.binding().registerSampler(sampler);
-        if (!registered) {
-            return std::unexpected(registered.error());
-        }
-        m_sampler = registered->handle;
-        m_samplerSlot = registered->shaderIndex;
-    }
-
+    stagedSampler->commit();
     m_pipeline = *depthPipeline;
     m_alphaMaskPipeline = *maskPipeline;
     m_maxIndirectDraws = context.caps().maxDrawIndirectCount;
@@ -99,70 +79,69 @@ ShadowPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sh
 }
 
 void ShadowPass::release(rhi::BindingSystem& binding) noexcept {
-    if (m_sampler.valid()) {
-        binding.unregister(m_sampler);
-        m_sampler = {};
-    }
-    m_samplerSlot = 0u;
+    m_sampler.release(binding);
     m_pipeline = {};
     m_alphaMaskPipeline = {};
     m_maxIndirectDraws = 0u;
     m_supportsIndirect = false;
 }
 
-std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
-    RenderGraph& graph,
+Texture ShadowPass::render(
+    RenderContext& ctx,
     const SceneGeometryInputs& casters,
     const DirectionalShadowView& light,
     std::optional<SceneGeometryInputs> maskCasters) const {
-    if (!m_pipeline.valid() || !m_alphaMaskPipeline.valid() || m_samplerSlot == 0u) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "ShadowPass requires successful prepare"});
+    if (ctx.failed()) {
+        return {};
     }
     if (light.resolution < kMinShadowResolution || light.resolution > kMaxShadowResolution ||
         !std::ranges::all_of(
             light.lightViewProj, [](float value) { return std::isfinite(value); })) {
-        return std::unexpected(
+        ctx.fail(
             core::Error{
                 core::ErrorCategory::InvalidArguments,
                 core::ErrorStage::Validation,
                 "ShadowPass light or geometry extent is invalid"});
+        return {};
     }
 
     const IndirectDrawCaps indirectCaps{m_supportsIndirect, m_maxIndirectDraws};
     const bool hasOpaqueDraws = casters.instanceCount != 0u;
     auto opaquePlan = buildGeometryDrawPlan(
-        graph, "ShadowPass", casters, indirectCaps, GeometryDrawOptions{.requireMaterials = false});
+        ctx.graph(),
+        "ShadowPass",
+        casters,
+        indirectCaps,
+        GeometryDrawOptions{.requireMaterials = false});
     if (!opaquePlan) {
-        return std::unexpected(std::move(opaquePlan.error()));
+        ctx.fail(std::move(opaquePlan.error()));
+        return {};
     }
 
     const bool hasMaskCasters = maskCasters.has_value() && maskCasters->instanceCount != 0u;
     std::optional<GeometryDrawPlan> maskPlan;
     if (maskCasters.has_value()) {
         auto builtMaskPlan = buildGeometryDrawPlan(
-            graph,
+            ctx.graph(),
             "ShadowPass.mask",
             *maskCasters,
             indirectCaps,
             GeometryDrawOptions{.requireMaterials = hasMaskCasters});
         if (!builtMaskPlan) {
-            return std::unexpected(std::move(builtMaskPlan.error()));
+            ctx.fail(std::move(builtMaskPlan.error()));
+            return {};
         }
         maskPlan = *builtMaskPlan;
     }
 
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
+    auto shadowTarget = ctx.createTexture(
+        {"ShadowDepth", rhi::Format::D32Sfloat, {light.resolution, light.resolution}});
+    if (ctx.failed()) {
+        return {};
     }
-    RgTextureDesc desc{};
-    desc.width = light.resolution;
-    desc.height = light.resolution;
-    desc.format = rhi::Format::D32Sfloat;
-    const auto target = graph.createTexture("ShadowDepth", desc);
+    // Standard-Z shadow depth clears to 1.0F (distinct from main-view Reverse-Z clear 0.0F).
+    const auto depthIntent = shadowTarget.clearStandardDepth();
+
     struct Data {
         RgVertexBuffer vertices{};
         RgIndexBuffer indices{};
@@ -178,10 +157,10 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
     RgTexture output{};
     const auto depthPipeline = m_pipeline;
     const auto maskPipeline = m_alphaMaskPipeline;
-    const auto samplerSlot = m_samplerSlot;
+    const auto samplerSlot = m_sampler.slot();
     const auto lightViewProj = light.lightViewProj;
     const auto passResult = addCheckedRasterPass<Data>(
-        graph,
+        ctx.graph(),
         "Shadow",
         [&](RasterPassBuilder& builder, Data& data) {
             if (hasOpaqueDraws) {
@@ -204,10 +183,10 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 data.maskDraws = declareGeometryDrawPlan(builder, *maskPlan);
             }
             output = builder.writeDepth(
-                target,
+                depthIntent.currentRg(),
                 rhi::LoadOp::Clear,
                 rhi::StoreOp::Store,
-                rhi::ClearDepthStencilValue{1.F, 0});
+                rhi::ClearDepthStencilValue{depthIntent.clearDepthValue(), 0u});
         },
         [depthPipeline, maskPipeline, samplerSlot, lightViewProj, hasOpaqueDraws, hasMaskCasters](
             RasterContext& context, const Data& data) {
@@ -222,6 +201,18 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 push.instancesSlot = context.bufferSlot(data.instances);
                 push.materialsSlot = 0u;
                 push.samplerSlot = 0u;
+                if (context.isBindingTraceActive()) [[unlikely]] {
+                    BindingTracePassSnapshot snap{};
+                    snap.passName = std::string(context.passLabel());
+                    snap.shaderId = "render_scene_shadow.vert";
+                    snap.variantLabel = "SHADOW_OPAQUE";
+                    snap.backend = context.bindingBackend();
+                    const auto bytes = std::as_bytes(std::span{&push, 1u});
+                    snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
+                    snap.bindings.push_back(context.inspectBufferBinding(
+                        data.instances, "instancesSlot", "ReadBuffer"));
+                    context.emitBindingTracePass(std::move(snap));
+                }
                 context.bindPipeline(depthPipeline);
                 context.bindVertexBuffer(0u, data.vertices);
                 context.bindIndexBuffer(data.indices);
@@ -237,6 +228,23 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
                 push.instancesSlot = context.bufferSlot(data.maskInstances);
                 push.materialsSlot = context.bufferSlot(data.maskMaterials);
                 push.samplerSlot = samplerSlot;
+                if (context.isBindingTraceActive()) [[unlikely]] {
+                    BindingTracePassSnapshot snap{};
+                    snap.passName = std::string(context.passLabel());
+                    snap.shaderId = "render_scene_shadow_mask.frag";
+                    snap.variantLabel = "SHADOW_MASK";
+                    snap.backend = context.bindingBackend();
+                    const auto bytes = std::as_bytes(std::span{&push, 1u});
+                    snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
+                    snap.bindings.reserve(3u);
+                    snap.bindings.push_back(context.inspectBufferBinding(
+                        data.maskInstances, "instancesSlot", "ReadBuffer"));
+                    snap.bindings.push_back(context.inspectBufferBinding(
+                        data.maskMaterials, "materialsSlot", "ReadBuffer"));
+                    snap.bindings.push_back(
+                        context.inspectSamplerBinding(samplerSlot, "samplerSlot", "Sampler"));
+                    context.emitBindingTracePass(std::move(snap));
+                }
                 context.bindPipeline(maskPipeline);
                 context.bindVertexBuffer(0u, data.maskVertices);
                 context.bindIndexBuffer(data.maskIndices);
@@ -245,9 +253,32 @@ std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
             }
         });
     if (!passResult) {
-        return std::unexpected(passResult.error());
+        ctx.fail(passResult.error());
+        return {};
     }
-    return output;
+    depthIntent.commitVersion(output);
+    return shadowTarget.current();
+}
+
+std::expected<RgTexture, core::Error> ShadowPass::addToGraph(
+    RenderGraph& graph,
+    const SceneGeometryInputs& casters,
+    const DirectionalShadowView& light,
+    std::optional<SceneGeometryInputs> maskCasters) const {
+    if (!m_pipeline.valid() || !m_alphaMaskPipeline.valid() || !m_sampler.valid()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "ShadowPass requires successful prepare"});
+    }
+    auto out = buildEffect<Texture>(graph, "ShadowPass", {}, [&](RenderContext& ctx) {
+        return render(ctx, casters, light, maskCasters);
+    });
+    if (!out) {
+        return std::unexpected(std::move(out.error()));
+    }
+    return out->rg();
 }
 
 } // namespace ar::render

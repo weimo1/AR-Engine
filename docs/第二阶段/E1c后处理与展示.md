@@ -19,7 +19,7 @@
 | BloomUp.1 | BLOOM_UPSAMPLE | Mip 2 | Mip 1 | 3×3 帐篷滤波，叠加到已有亮度 |
 | BloomUp.0 | BLOOM_UPSAMPLE | Mip 1 | Mip 0 | 得到最终光晕 |
 
-**参数从哪来？** [参数头](../../shaders/shared/params/PostProcessParams.h) 中的 RenderBloomPushParams 是一次绘制的 32 字节数据。BloomPass 填写阈值、软过渡和滤波半径。LinearFilterPyramid 借用共享线性采样器，由 FilterChain 填写采样器索引。[FullscreenFilter](../../engine/render/src/passes/common/FullscreenFilter.h) 先声明要读写的层，再在录制时把源层解析为 sourceSlot，从目标获取 dstWidth 和 dstHeight，最后调用 pushConstants 和 draw。Shader 通过 bloom.threshold 等字段读取。上采样的 Add 同时开启加法混合与 Load，因此旧内容被保留。[Display](../../shaders/output/render_display.frag) 在线性 HDR 中把 Mip 0 乘以 intensity 后加回场景。
+**参数从哪来？** [参数头](../../shaders/shared/params/PostProcessParams.h) 中的 RenderBloomPushParams 是一次绘制的 32 字节数据。BloomPass 填写阈值、软过渡和滤波半径，借用共享线性采样器，通过 [RenderContext](../../engine/render/src/passes/common/RenderContext.h) 与 `FullscreenProgram<BloomStepArgs>` 线性声明每一层读写：先预检与声明要读写的层，再在录制时由编译期成员指针把源层解析为 sourceSlot，从目标获取 dstWidth 和 dstHeight，最后调用 pushConstants 和 draw。Shader 通过 bloom.threshold 等字段读取。上采样的 `addToMip` 对应 `FullscreenWriteMode::PreserveAdd`（加法混合与 Load），因此旧内容被保留。[Display](../../shaders/output/render_display.frag) 在线性 HDR 中把 Mip 0 乘以 intensity 后加回场景。
 
 **如何自己试？** 在开发版中打开 Bloom，固定曝光，先调高阈值，观察哪些亮点最先失去光晕。再把 Mips 设为 1，此时只有首行执行。改动 upsampleTent 后按 F5，此时应看不到这段改动的影响。把 Mips 改为 3，再观察变化。实验后恢复代码并再次按 F5。
 

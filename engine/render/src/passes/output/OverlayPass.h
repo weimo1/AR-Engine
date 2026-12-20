@@ -5,9 +5,8 @@
 #include <optional>
 
 #include "core/Error.h"
-#include "render/graph/PassContext.h"
-#include "render/graph/RenderGraph.h"
-#include "render/graph/RenderGraphTypes.h"
+#include "passes/common/FullscreenPass.h"
+#include "passes/common/RenderContext.h"
 #include "render/frame/RenderPipelineTypes.h"
 #include "rhi/Binding.h"
 #include "rhi/Handles.h"
@@ -41,14 +40,13 @@ public:
     void release(rhi::BindingSystem& binding) noexcept;
 
     [[nodiscard]] bool isPrepared() const noexcept {
-        return m_pipeline.valid() && m_linearSamplerSlot != 0u;
+        return m_pipeline.valid() && m_sampler.valid();
     }
 
 private:
     rhi::Format m_preparedFormat = rhi::Format::Undefined;
     rhi::PipelineHandle m_pipeline{};
-    rhi::BindlessHandle m_linearSamplerBinding{};
-    std::uint32_t m_linearSamplerSlot = 0u;
+    PassSamplerSlot m_sampler{};
 };
 
 } // namespace ar::render

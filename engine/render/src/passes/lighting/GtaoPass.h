@@ -1,29 +1,69 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <expected>
+#include <string>
+#include <string_view>
 
-#include "passes/lighting/GtaoDepthPass.h"
+#include "FrameGpu.h"
 #include "core/Error.h"
+#include "params/GtaoParams.h"
+#include "passes/common/RenderContext.h"
+#include "passes/lighting/GtaoDepthPass.h"
+#include "render/View.h"
 #include "render/graph/RenderGraphTypes.h"
-#include "rhi/Handles.h"
 
 namespace ar::render {
-class PassPrepareContext;
-class RenderGraph;
-struct GtaoSettings;
-struct GtaoInputs {
-    RgTexture depth{};
-    RgTexture normal{};
-    RgBuffer camera{};
-    std::uint64_t bindingEpoch = 0;
+
+template <> struct ShaderPushContract<gpu::RenderGtaoPushParams> {
+    using P = gpu::RenderGtaoPushParams;
+    static constexpr std::string_view kDefaultLabel = "GtaoMain";
+    static constexpr std::array<float, 4> kDefaultDebugColor{0.35F, 0.75F, 0.55F, 1.0F};
+    static constexpr std::array<ShaderSlotSpec<P>, 4> kSlots = {{
+        depthSlot(&P::depthSlot, "depthSlot"),
+        colorSlot(&P::normalSlot, "normalSlot", rhi::Format::Rgba16Float),
+        bufferSlot<gpu::FrameGpu>(&P::frameSlot, "frameSlot"),
+        optionalColorSlot(&P::mipDepthSlot, "mipDepthSlot", rhi::Format::R32Float, true),
+    }};
+
+    static std::string summarizePush(const P& push) {
+        return "out=" + std::to_string(push.outputWidth) + "x" + std::to_string(push.outputHeight) +
+               " radius=" + std::to_string(push.radiusMeters) +
+               " strength=" + std::to_string(push.strength) +
+               " slices=" + std::to_string(push.sliceCount) +
+               " steps=" + std::to_string(push.stepsPerSide) +
+               " maxMip=" + std::to_string(push.maxDepthMip);
+    }
 };
 
-// Optional view-depth pyramid precedes the two AO stages.
-// Autonomous 2-stage Ground Truth Ambient Occlusion pass (E1c):
-//   Stage 1 (GtaoMain): spatial horizon-based GTAO in view space (R8Unorm, render_gtao.frag).
-//   Stage 2 (GtaoBlur): 5x5 depth/normal-aware bilateral filter (R8Unorm, render_gtao_blur.frag).
-// Returns the filtered AO texture (zero passes and zero transient textures when off).
+template <> struct ShaderPushContract<gpu::RenderGtaoBlurPushParams> {
+    using P = gpu::RenderGtaoBlurPushParams;
+    static constexpr std::string_view kDefaultLabel = "GtaoBlur";
+    static constexpr std::array<float, 4> kDefaultDebugColor{0.45F, 0.85F, 0.65F, 1.0F};
+    static constexpr std::array<ShaderSlotSpec<P>, 4> kSlots = {{
+        colorSlot(&P::rawAoSlot, "rawAoSlot", rhi::Format::R8Unorm),
+        depthSlot(&P::depthSlot, "depthSlot"),
+        colorSlot(&P::normalSlot, "normalSlot", rhi::Format::Rgba16Float),
+        bufferSlot<gpu::FrameGpu>(&P::frameSlot, "frameSlot"),
+    }};
+
+    static std::string summarizePush(const P& push) {
+        return "out=" + std::to_string(push.outputWidth) + "x" + std::to_string(push.outputHeight);
+    }
+};
+
+struct GtaoInput {
+    SurfaceInput surface{};
+    GtaoSettings settings{};
+    std::uint64_t bindingEpoch = 0u;
+};
+
+// Autonomous Ground Truth Ambient Occlusion pass (E1c):
+//   Optional prepass : GtaoDepthPass (R32Float view-distance mip pyramid)
+//   Stage 1 (GtaoMain): spatial horizon-based GTAO in view space (R8Unorm, render_gtao[_mips].frag)
+//   Stage 2 (GtaoBlur): 5x5 depth/normal-aware bilateral filter (R8Unorm, render_gtao_blur.frag)
+// Returns the filtered AO texture (zero passes and zero transient textures when disabled).
 class GtaoPass {
 public:
     GtaoPass() = default;
@@ -34,20 +74,23 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
 
+    [[nodiscard]] Texture render(RenderContext& ctx, const GtaoInput& in) const;
+
     [[nodiscard]] std::expected<RgTexture, core::Error>
-    addToGraph(RenderGraph& graph, const GtaoInputs& inputs, const GtaoSettings& settings) const;
+    addToGraph(RenderGraph& graph, const GtaoInput& input) const;
 
     void release() noexcept;
 
     [[nodiscard]] bool isPrepared() const noexcept {
-        return m_mipPipeline.valid() && m_mainPipeline.valid() && m_blurPipeline.valid();
+        return m_depth.isPrepared() && m_evaluate.valid() && m_evaluateMips.valid() &&
+               m_bilateral.valid();
     }
 
 private:
-    GtaoDepthPass m_depth;
-    rhi::PipelineHandle m_mipPipeline{};
-    rhi::PipelineHandle m_mainPipeline{};
-    rhi::PipelineHandle m_blurPipeline{};
+    GtaoDepthPass m_depth{};
+    FullscreenProgram<gpu::RenderGtaoPushParams> m_evaluate{};
+    FullscreenProgram<gpu::RenderGtaoPushParams> m_evaluateMips{};
+    FullscreenProgram<gpu::RenderGtaoBlurPushParams> m_bilateral{};
     std::uint64_t m_bindingEpoch = 0u;
 };
 

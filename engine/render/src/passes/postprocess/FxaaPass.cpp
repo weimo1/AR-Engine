@@ -2,10 +2,28 @@
 
 #include <utility>
 
-#include "params/PostProcessParams.h"
-#include "rhi/Sampler.h"
-
 namespace ar::render {
+
+Texture FxaaPass::render(
+    RenderContext& ctx,
+    Texture ldrSource,
+    TextureTarget& outputTarget,
+    FxaaSettings settings,
+    std::uint32_t samplerSlotOverride) const {
+    using FxaaPush = gpu::RenderFxaaPushParams;
+    auto draw = ctx.fullscreen(m_fxaa);
+    FxaaPush params{};
+    params.contrastThreshold = settings.contrastThreshold;
+    params.relativeThreshold = settings.relativeThreshold;
+    params.subpixelQuality = settings.subpixelQuality;
+
+    draw.bindTexture(&FxaaPush::sourceSlot, ldrSource, std::nullopt, "ldrSource");
+    draw.bindSampler(
+        &FxaaPush::samplerSlot, samplerSlotOverride != 0u ? samplerSlotOverride : m_sampler.slot());
+    draw.pushConstants(params);
+    draw.drawTo(outputTarget.overwrite());
+    return outputTarget.current();
+}
 
 std::expected<void, core::Error> FxaaPass::prepare(
     PassPrepareContext& ctx,
@@ -18,85 +36,30 @@ std::expected<void, core::Error> FxaaPass::prepare(
                 core::ErrorStage::Validation,
                 "FxaaPass::prepare requires a valid output color format"});
     }
-    if (sharedLinearSamplerSlot.has_value() && *sharedLinearSamplerSlot == 0u) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "FxaaPass shared sampler slot must be non-zero"});
+
+    auto stagedSampler = m_sampler.stage(
+        ctx,
+        "FxaaPass",
+        rhi::SamplerPreset::LinearClamp,
+        &SharedSamplerSlots::linearClamp,
+        sharedLinearSamplerSlot);
+    if (!stagedSampler) {
+        return std::unexpected(std::move(stagedSampler.error()));
     }
 
-    // Build candidate sampler state first so mid-prepare failure preserves the prior valid state.
-    const bool useExplicit = sharedLinearSamplerSlot.has_value();
-    const bool useContextShared =
-        !useExplicit && ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid();
-
-    rhi::BindlessHandle newlyRegisteredOwned{};
-    std::uint32_t candidateOverride = 0u;
-    bool keepExistingOwned = false;
-
-    if (useExplicit) {
-        candidateOverride = *sharedLinearSamplerSlot;
-    } else if (useContextShared) {
-        candidateOverride = 0u;
-    } else if (m_ownedSampler.valid()) {
-        keepExistingOwned = true;
-        candidateOverride = m_samplerSlotOverride;
-    } else {
-        auto reg =
-            ctx.binding().registerSampler(ctx.samplers().preset(rhi::SamplerPreset::LinearClamp));
-        if (!reg) {
-            return std::unexpected(std::move(reg.error()));
+    FullscreenProgram<gpu::RenderFxaaPushParams> candidate = m_fxaa;
+    if (!m_fxaa.valid() || m_format != outputFormat) {
+        auto ok = prepareFullscreenStages(ctx, {candidate.stage("render_fxaa.frag", outputFormat)});
+        if (!ok) {
+            return std::unexpected(std::move(ok.error()));
         }
-        newlyRegisteredOwned = reg->handle;
-        candidateOverride = reg->shaderIndex;
     }
 
-    auto basePrepared = FullscreenEffectPass::prepare(ctx, outputFormat);
-    if (!basePrepared) {
-        if (newlyRegisteredOwned.valid()) {
-            ctx.binding().unregister(newlyRegisteredOwned);
-        }
-        return std::unexpected(std::move(basePrepared.error()));
-    }
-
-    // Commit: unregister superseded owned sampler only after base prepare succeeds.
-    if (!keepExistingOwned && m_ownedSampler.valid()) {
-        if (ctx.binding().resolve(m_ownedSampler).has_value()) {
-            ctx.binding().unregister(m_ownedSampler);
-        }
-        m_ownedSampler = {};
-    }
-    if (newlyRegisteredOwned.valid()) {
-        m_ownedSampler = newlyRegisteredOwned;
-    }
-    m_samplerSlotOverride = candidateOverride;
+    stagedSampler->commit();
+    m_fxaa = candidate;
     m_format = outputFormat;
     return {};
 }
-
-namespace {
-
-struct FxaaPassData {
-    TextureInput ldrSource{};
-    std::uint32_t samplerSlot = 0u;
-    FxaaSettings settings{};
-};
-
-void recordFxaa(FullscreenPassExec& ctx, const FxaaPassData& data) {
-    const rhi::Extent2D ext = ctx.extent();
-    gpu::RenderFxaaPushParams push{};
-    push.sourceSlot = ctx.id(data.ldrSource);
-    push.samplerSlot = data.samplerSlot != 0u ? data.samplerSlot : ctx.linearSampler();
-    push.outputWidth = ext.width;
-    push.outputHeight = ext.height;
-    push.contrastThreshold = data.settings.contrastThreshold;
-    push.relativeThreshold = data.settings.relativeThreshold;
-    push.subpixelQuality = data.settings.subpixelQuality;
-    ctx.drawFullscreen(push);
-}
-
-} // namespace
 
 std::expected<RgTexture, core::Error> FxaaPass::addToGraph(
     RenderGraph& graph,
@@ -104,18 +67,18 @@ std::expected<RgTexture, core::Error> FxaaPass::addToGraph(
     RgTexture outputTarget,
     FxaaSettings settings,
     const SharedSamplerSlots& frameSamplers) const {
-    if (preparedSamplers().bindingEpoch != 0u &&
-        frameSamplers.bindingEpoch != preparedSamplers().bindingEpoch) {
+    if (!isPrepared()) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
-                "FxaaPass rejected stale or zero SharedSamplerSlots bindingEpoch"});
+                "FxaaPass requires prepare before addToGraph"});
+    }
+    if (auto epochOk = m_sampler.validateEpoch("FxaaPass", frameSamplers); !epochOk) {
+        return std::unexpected(std::move(epochOk.error()));
     }
     const std::uint32_t resolvedSampler =
-        m_samplerSlotOverride != 0u
-            ? m_samplerSlotOverride
-            : (frameSamplers.valid() ? frameSamplers.linearClamp : preparedSamplers().linearClamp);
+        m_sampler.resolve(frameSamplers, &SharedSamplerSlots::linearClamp);
     if (resolvedSampler == 0u) {
         return std::unexpected(
             core::Error{
@@ -123,41 +86,36 @@ std::expected<RgTexture, core::Error> FxaaPass::addToGraph(
                 core::ErrorStage::Validation,
                 "FxaaPass requires a valid linear sampler slot"});
     }
-
-    RgTexture candidateOut = outputTarget;
-    auto passId = addPass<FxaaPassData>(
-        graph,
-        frameSamplers,
-        [&](FullscreenPassSetup& s, FxaaPassData& data) {
-            data.ldrSource = s.read(ldrSource);
-            data.samplerSlot = resolvedSampler;
-            data.settings = settings;
-            s.writeColor(candidateOut);
-        },
-        recordFxaa);
-    if (!passId) {
-        return std::unexpected(std::move(passId.error()));
+    // Preserve RenderGraph setup-error recording for unreset graphs and invalid handles.
+    if (!graph.identity().valid() || !ldrSource.valid() || !outputTarget.valid()) {
+        struct InvalidPass {};
+        auto probe = addCheckedRasterPass<InvalidPass>(
+            graph,
+            "FxaaPass",
+            [&](RasterPassBuilder& b, InvalidPass&) {
+                static_cast<void>(b.readTexture(ldrSource));
+                static_cast<void>(
+                    b.writeColor(0u, outputTarget, rhi::LoadOp::DontCare, rhi::StoreOp::Store));
+            },
+            [](RasterContext&, const InvalidPass&) {});
+        if (!probe) {
+            return std::unexpected(std::move(probe.error()));
+        }
     }
-    if (!candidateOut.valid()) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "FxaaPass failed to produce a valid output texture version"});
+    auto out = buildEffect<Texture>(graph, "FxaaPass", frameSamplers, [&](RenderContext& ctx) {
+        auto target = ctx.borrowTarget(outputTarget);
+        return render(ctx, ctx.texture(ldrSource), target, settings, resolvedSampler);
+    });
+    if (!out) {
+        return std::unexpected(std::move(out.error()));
     }
-    return candidateOut;
+    return out->rg();
 }
 
 void FxaaPass::release(rhi::BindingSystem& binding) noexcept {
-    if (m_ownedSampler.valid()) {
-        if (binding.resolve(m_ownedSampler).has_value()) {
-            binding.unregister(m_ownedSampler);
-        }
-        m_ownedSampler = {};
-    }
-    m_samplerSlotOverride = 0u;
+    m_sampler.release(binding);
     m_format = rhi::Format::Undefined;
-    FullscreenEffectPass::release();
+    m_fxaa.reset();
 }
 
 } // namespace ar::render

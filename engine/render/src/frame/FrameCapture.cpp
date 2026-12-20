@@ -1,5 +1,7 @@
 #include "render/frame/FrameCapture.h"
 
+#include "passes/common/CheckedGraphPass.h"
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -154,7 +156,8 @@ FrameCapture::addToGraph(rhi::Device& device, RenderGraph& graph, const CaptureR
     };
 
     const auto pixelsShared = ticket.probePixels;
-    const std::uint16_t passId = graph.addTransferPass<CaptureData>(
+    const auto passResult = addCheckedTransferPass<CaptureData>(
+        graph,
         "FrameCaptureReadback",
         [&](TransferPassBuilder& b, CaptureData& d) {
             b.markSideEffect();
@@ -239,7 +242,7 @@ FrameCapture::addToGraph(rhi::Device& device, RenderGraph& graph, const CaptureR
             }
         });
 
-    if (passId == kInvalidRgResourceId) {
+    if (!passResult) {
         static_cast<void>(device.buffers().destroy(ticket.readbackBuffer));
         ticket = {};
         return std::unexpected(makeCaptureError(

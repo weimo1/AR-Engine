@@ -207,4 +207,50 @@ gpu::RenderTransparentPushParams resolveTransparent(
     return push;
 }
 
+void emitTransparentBindingTrace(
+    RasterContext& ctx,
+    const TransparentBindings& bindings,
+    const TransparentSamplers& samplers,
+    const gpu::RenderTransparentPushParams& push,
+    std::string_view shaderId,
+    std::string_view variantLabel) {
+    BindingTracePassSnapshot snap{};
+    snap.passName = std::string(ctx.passLabel());
+    snap.shaderId = std::string(shaderId);
+    snap.variantLabel = std::string(variantLabel);
+    snap.backend = ctx.bindingBackend();
+    const auto bytes = std::as_bytes(std::span{&push, 1u});
+    snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
+    snap.pushSummary = "flags=0x" + std::to_string(push.flags) +
+                       " localLights=" + std::to_string(push.localLightCount);
+    snap.bindings.reserve(12u);
+    snap.bindings.push_back(
+        ctx.inspectBufferBinding(bindings.instances, "instancesSlot", "ReadBuffer"));
+    snap.bindings.push_back(
+        ctx.inspectBufferBinding(bindings.materials, "materialsSlot", "ReadBuffer"));
+    snap.bindings.push_back(ctx.inspectBufferBinding(bindings.frame, "frameSlot", "ReadBuffer"));
+    snap.bindings.push_back(ctx.inspectBufferBinding(bindings.light, "lightSlot", "ReadBuffer"));
+    if (bindings.constants.localLightCount > 0u && bindings.localLights.has_value()) {
+        snap.bindings.push_back(
+            ctx.inspectBufferBinding(*bindings.localLights, "localLightsSlot", "ReadBuffer"));
+    }
+    if (bindings.constants.hasShadow && bindings.shadow.has_value()) {
+        snap.bindings.push_back(
+            ctx.inspectSampledBinding(*bindings.shadow, "shadowSlot", "Depth2D"));
+    }
+    if (bindings.constants.hasEnvironment && bindings.ibl.has_value()) {
+        snap.bindings.push_back(
+            ctx.inspectSampledBinding(bindings.ibl->irradiance, "irradianceSlot", "ColorCube"));
+        snap.bindings.push_back(
+            ctx.inspectSampledBinding(bindings.ibl->specular, "specularSlot", "ColorCube"));
+        snap.bindings.push_back(
+            ctx.inspectSampledBinding(bindings.ibl->brdf, "brdfSlot", "Color2D"));
+    }
+    snap.bindings.push_back(
+        ctx.inspectSamplerBinding(samplers.material, "materialSampler", "Sampler"));
+    snap.bindings.push_back(ctx.inspectSamplerBinding(samplers.linear, "linearSampler", "Sampler"));
+    snap.bindings.push_back(ctx.inspectSamplerBinding(samplers.shadow, "shadowSampler", "Sampler"));
+    ctx.emitBindingTracePass(std::move(snap));
+}
+
 } // namespace ar::render

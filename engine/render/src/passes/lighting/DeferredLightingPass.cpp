@@ -1,18 +1,122 @@
 #include "passes/lighting/DeferredLightingPass.h"
-#include "passes/lighting/SurfaceReads.h"
-#include "passes/common/FrameBlackboard.h"
-#include "render/graph/RenderGraph.h"
-#include "render/graph/PassContext.h"
-#include "passes/common/CheckedGraphPass.h"
-#include "passes/common/EffectPass.h"
-#include "passes/common/FullscreenPipeline.h"
-#include "passes/common/PassInputContracts.h"
-#include <algorithm>
+
 #include <string>
+#include <utility>
+
 #include "FrameGpu.h"
 #include "LightGpu.h"
-#include "params/LightingParams.h"
+#include "passes/common/FrameBlackboard.h"
+
 namespace ar::render {
+
+Texture DeferredLightingPass::render(
+    RenderContext& ctx, const DeferredLightingInputs& inputs, rhi::Extent2D extent) const {
+    if (auto ok = requireNonEmptyExtent("DeferredLightingPass", "extent", extent); !ok) {
+        ctx.fail(std::move(ok.error()));
+        return {};
+    }
+    if (auto ok = requireNonNegativeFinite(
+            "DeferredLightingPass", "receiverDepthBias", inputs.receiverDepthBias);
+        !ok) {
+        ctx.fail(std::move(ok.error()));
+        return {};
+    }
+    if (auto ok = requireNonNegativeFinite(
+            "DeferredLightingPass", "pcfRadiusTexels", inputs.pcfRadiusTexels);
+        !ok) {
+        ctx.fail(std::move(ok.error()));
+        return {};
+    }
+    if (inputs.localLightCount > gpu::kMaxLocalLights) {
+        ctx.fail(makeContractError(
+            "DeferredLightingPass",
+            "localLightCount",
+            "<= " + std::to_string(gpu::kMaxLocalLights),
+            std::to_string(inputs.localLightCount)));
+        return {};
+    }
+    if (inputs.environment) {
+        if (auto ok = requireFinite(
+                "DeferredLightingPass",
+                "environment.rotationRadians",
+                inputs.environment->rotationRadians);
+            !ok) {
+            ctx.fail(std::move(ok.error()));
+            return {};
+        }
+    }
+
+    using LightPush = gpu::RenderLightingPushParams;
+    auto hdr = ctx.createTexture({"LightingHDR", rhi::Format::Rgba16Float, extent});
+    auto draw = ctx.fullscreen(m_lighting);
+    LightPush params{};
+    params.localLightCount = inputs.localLightCount;
+    params.depthBias = inputs.receiverDepthBias;
+    params.pcfRadius = inputs.pcfRadiusTexels;
+
+    // Required GBuffer surface + frame/directional light buffers.
+    draw.bindDepth(
+        &LightPush::depthSlot, ctx.texture(inputs.gbuffer.depth), extent, "gbuffer.depth");
+    draw.bindTexture(
+        &LightPush::normalSlot, ctx.texture(inputs.gbuffer.normal), extent, "gbuffer.normal");
+    draw.bindTexture(
+        &LightPush::baseSlot, ctx.texture(inputs.gbuffer.baseColor), extent, "gbuffer.baseColor");
+    draw.bindTexture(
+        &LightPush::materialSlot, ctx.texture(inputs.gbuffer.material), extent, "gbuffer.material");
+    draw.bindTexture(
+        &LightPush::emissiveSlot,
+        ctx.texture(inputs.gbuffer.emissiveAo),
+        extent,
+        "gbuffer.emissiveAo");
+    draw.bindBuffer(&LightPush::frameSlot, ctx.buffer(inputs.frame), 1u, "frame");
+    draw.bindBuffer(&LightPush::lightSlot, ctx.buffer(inputs.light), 1u, "light");
+    draw.bindSampler(&LightPush::linearSampler, m_samplerSlots[0]);
+    draw.bindSampler(&LightPush::shadowSampler, m_samplerSlots[1]);
+
+    // Optional features: declare graph dependencies only when enabled so dead-pass culling prunes
+    // unused producers.
+    if (inputs.localLightCount > 0u) {
+        draw.bindBuffer(
+            &LightPush::localLightsSlot,
+            ctx.buffer(inputs.localLights),
+            inputs.localLightCount,
+            "localLights");
+    }
+    if (inputs.shadow) {
+        draw.bindDepth(&LightPush::shadowSlot, ctx.texture(*inputs.shadow), std::nullopt, "shadow");
+        params.flags |= 1u;
+    }
+    if (inputs.environment) {
+        draw.bindCube(
+            &LightPush::irradianceSlot,
+            ctx.texture(inputs.environment->irradiance),
+            "environment.irradiance");
+        draw.bindCube(
+            &LightPush::specularSlot,
+            ctx.texture(inputs.environment->specular),
+            "environment.specular");
+        draw.bindTexture(
+            &LightPush::brdfSlot,
+            ctx.texture(inputs.environment->brdf),
+            std::nullopt,
+            "environment.brdf");
+        params.flags |= 2u;
+        params.environmentRotation = inputs.environment->rotationRadians;
+    }
+    if (inputs.screenSpaceAo) {
+        draw.bindTexture(
+            &LightPush::gtaoSlot, ctx.texture(*inputs.screenSpaceAo), extent, "screenSpaceAo");
+        params.flags |= 4u;
+        if (inputs.debugVisualizeGtao) {
+            params.flags |= 8u;
+        }
+    }
+
+    draw.pushConstants(params);
+    draw.drawTo(hdr.clear(rhi::ClearColorValue{{0.0F, 0.0F, 0.0F, 1.0F}}));
+    return hdr.current();
+}
+
 std::expected<void, core::Error> DeferredLightingPass::prepare(
     PassPrepareContext& ctx, std::optional<std::array<std::uint32_t, 2>> sharedSamplerSlots) {
     if (!sharedSamplerSlots.has_value() && ctx.sharedSamplers() != nullptr &&
@@ -28,12 +132,11 @@ std::expected<void, core::Error> DeferredLightingPass::prepare(
                 core::ErrorStage::Validation,
                 "DeferredLightingPass shared sampler slots must be non-zero"});
     }
-    auto pipeline = prepareFullscreenPipeline(
-        ctx,
-        FullscreenPipelineDesc{
-            "render_deferred.frag", rhi::Format::Rgba16Float, {}, "DeferredLighting"});
-    if (!pipeline) {
-        return std::unexpected(pipeline.error());
+    FullscreenProgram<gpu::RenderLightingPushParams> nextLighting{};
+    auto ok = prepareFullscreenStages(
+        ctx, {nextLighting.stage("render_deferred.frag", rhi::Format::Rgba16Float)});
+    if (!ok) {
+        return ok;
     }
     if (sharedSamplerSlots.has_value()) {
         for (auto& handle : m_samplers) {
@@ -90,9 +193,10 @@ std::expected<void, core::Error> DeferredLightingPass::prepare(
         m_samplerSlots = slots;
         guard.committed = true;
     }
-    m_pipeline = *pipeline;
+    m_lighting = nextLighting;
     return {};
 }
+
 void DeferredLightingPass::release(rhi::BindingSystem& binding) noexcept {
     for (auto handle : m_samplers) {
         if (handle.valid()) {
@@ -101,158 +205,25 @@ void DeferredLightingPass::release(rhi::BindingSystem& binding) noexcept {
     }
     m_samplers = {};
     m_samplerSlots = {};
-    m_pipeline = {};
+    m_lighting.reset();
 }
-namespace {
-
-[[nodiscard]] std::expected<void, core::Error> validateDeferredLightingInputs(
-    const RenderGraph& graph, const DeferredLightingInputs& inputs, rhi::Extent2D extent) {
-    PassInputValidator check(graph, "DeferredLightingPass");
-    check.nonEmptyExtent("extent", extent)
-        .bufferElements<gpu::FrameGpu>("frame", inputs.frame)
-        .bufferElements<gpu::LightGpu>("light", inputs.light)
-        .nonNegativeFinite("receiverDepthBias", inputs.receiverDepthBias)
-        .nonNegativeFinite("pcfRadiusTexels", inputs.pcfRadiusTexels)
-        .image2D("gbuffer.baseColor", inputs.gbuffer.baseColor, rhi::Format::Rgba8Unorm, extent)
-        .image2D("gbuffer.normal", inputs.gbuffer.normal, rhi::Format::Rgba16Float, extent)
-        .image2D("gbuffer.material", inputs.gbuffer.material, rhi::Format::Rg8Unorm, extent)
-        .image2D("gbuffer.emissiveAo", inputs.gbuffer.emissiveAo, rhi::Format::Rgba16Float, extent)
-        .image2D("gbuffer.depth", inputs.gbuffer.depth, rhi::Format::D32Sfloat, extent);
-    if (check.ok() && inputs.localLightCount > gpu::kMaxLocalLights) {
-        return std::unexpected(makeContractError(
-            "DeferredLightingPass",
-            "localLightCount",
-            "<= " + std::to_string(gpu::kMaxLocalLights),
-            std::to_string(inputs.localLightCount)));
-    }
-    if (inputs.localLightCount > 0u) {
-        check.bufferElements<gpu::LocalLightGpu>(
-            "localLights", inputs.localLights, inputs.localLightCount);
-    }
-    if (inputs.shadow) {
-        check.image2D("shadow", *inputs.shadow, rhi::Format::D32Sfloat, std::nullopt, false);
-    }
-    if (inputs.environment) {
-        check.finite("environment.rotationRadians", inputs.environment->rotationRadians)
-            .colorCube("environment.irradiance", inputs.environment->irradiance)
-            .colorCube("environment.specular", inputs.environment->specular)
-            .color2D("environment.brdf", inputs.environment->brdf, std::nullopt, false);
-    }
-    if (inputs.screenSpaceAo) {
-        check.color2D("screenSpaceAo", *inputs.screenSpaceAo, extent, false);
-    }
-    return std::move(check).finish();
-}
-
-} // namespace
 
 std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     RenderGraph& graph, const DeferredLightingInputs& inputs, rhi::Extent2D extent) const {
-    if (!m_pipeline.valid()) {
+    if (!m_lighting.valid()) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "DeferredLightingPass requires successful prepare"});
     }
-    if (auto valid = validateDeferredLightingInputs(graph, inputs, extent); !valid) {
-        return std::unexpected(std::move(valid.error()));
+    auto out = buildEffect<Texture>(graph, "DeferredLightingPass", {}, [&](RenderContext& ctx) {
+        return render(ctx, inputs, extent);
+    });
+    if (!out) {
+        return std::unexpected(std::move(out.error()));
     }
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
-    }
-    RgTextureDesc desc{};
-    desc.format = rhi::Format::Rgba16Float;
-    desc.width = extent.width;
-    desc.height = extent.height;
-    auto target = graph.createTexture("LightingHDR", desc);
-    RgTexture output{};
-    struct PassData {
-        detail::SurfaceReads surface{};
-        TextureInput baseColor{};
-        TextureInput metallicRoughness{};
-        TextureInput emissiveAo{};
-        BufferInput light{};
-        BufferInput localLights{};
-        TextureInput shadowDepth{};
-        TextureInput irradiance{};
-        TextureInput specular{};
-        TextureInput brdfLut{};
-        TextureInput screenSpaceAo{};
-    };
-    const auto pipeline = m_pipeline;
-    const auto samplers = m_samplerSlots;
-    const auto passResult = addCheckedRasterPass<PassData>(
-        graph,
-        "DeferredLighting",
-        [&](RasterPassBuilder& b, PassData& d) {
-            d.surface = detail::SurfaceReads::declare(
-                b, inputs.gbuffer.depth, inputs.gbuffer.normal, inputs.frame);
-            d.baseColor = b.readTexture(inputs.gbuffer.baseColor);
-            d.metallicRoughness = b.readTexture(inputs.gbuffer.material);
-            d.emissiveAo = b.readTexture(inputs.gbuffer.emissiveAo);
-            d.light = b.readBuffer(inputs.light, rhi::ShaderStage::Fragment);
-            if (inputs.localLightCount > 0u) {
-                d.localLights = b.readBuffer(inputs.localLights, rhi::ShaderStage::Fragment);
-            }
-            if (inputs.shadow) {
-                d.shadowDepth = b.readTexture(*inputs.shadow, rhi::ImageAspect::Depth);
-            }
-            if (inputs.environment) {
-                d.irradiance = b.readTexture(inputs.environment->irradiance);
-                d.specular = b.readTexture(inputs.environment->specular);
-                d.brdfLut = b.readTexture(inputs.environment->brdf);
-            }
-            if (inputs.screenSpaceAo) {
-                d.screenSpaceAo = b.readTexture(*inputs.screenSpaceAo);
-            }
-            output = b.writeColor(
-                0,
-                target,
-                rhi::LoadOp::Clear,
-                rhi::StoreOp::Store,
-                rhi::ClearColorValue{{0, 0, 0, 1}});
-        },
-        [pipeline, samplers, inputs](RasterContext& context, const PassData& d) {
-            gpu::RenderLightingPushParams push{};
-            d.surface.bind(context, push);
-            push.baseSlot = context.sampledSlot(d.baseColor);
-            push.materialSlot = context.sampledSlot(d.metallicRoughness);
-            push.emissiveSlot = context.sampledSlot(d.emissiveAo);
-            push.lightSlot = context.bufferSlot(d.light);
-            push.localLightCount = inputs.localLightCount;
-            push.localLightsSlot =
-                inputs.localLightCount > 0u ? context.bufferSlot(d.localLights) : 0u;
-            push.linearSampler = samplers[0];
-            push.shadowSampler = samplers[1];
-            push.depthBias = inputs.receiverDepthBias;
-            push.pcfRadius = inputs.pcfRadiusTexels;
-            if (inputs.shadow) {
-                push.flags |= 1u;
-                push.shadowSlot = context.sampledSlot(d.shadowDepth);
-            }
-            if (inputs.environment) {
-                push.flags |= 2u;
-                push.irradianceSlot = context.sampledSlot(d.irradiance);
-                push.specularSlot = context.sampledSlot(d.specular);
-                push.brdfSlot = context.sampledSlot(d.brdfLut);
-                push.environmentRotation = inputs.environment->rotationRadians;
-            }
-            if (inputs.screenSpaceAo) {
-                push.flags |= 4u;
-                push.gtaoSlot = context.sampledSlot(d.screenSpaceAo);
-                if (inputs.debugVisualizeGtao) {
-                    push.flags |= 8u;
-                }
-            }
-            context.bindPipeline(pipeline);
-            context.pushConstants(push);
-            context.draw(3);
-        });
-    if (!passResult) {
-        return std::unexpected(passResult.error());
-    }
-    return output;
+    return out->rg();
 }
 
 std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
@@ -285,4 +256,5 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     }
     return hdr;
 }
+
 } // namespace ar::render

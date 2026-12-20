@@ -8,8 +8,11 @@
 
 #include "params/TransparencyParams.h"
 #include "passes/common/CheckedGraphPass.h"
+#include "passes/common/FullscreenPass.h"
+#include "passes/common/FullscreenPipeline.h"
 #include "passes/common/PassInputContracts.h"
 #include "passes/common/RasterViewport.h"
+#include "passes/geometry/GeometryDrawPlan.h"
 #include "passes/transparency/TransparentBindings.h"
 #include "render/scene/StaticSceneDrawData.h"
 
@@ -82,30 +85,16 @@ std::expected<void, core::Error> OitAccumulationPass::prepare(
     rhi::GraphicsPipelineDesc baseDesc{};
     baseDesc.vertexShader = *vertex;
     baseDesc.fragmentShader = *fragment;
-    baseDesc.vertexInput.bindings = {
-        {0u, sizeof(PackedStaticVertex), rhi::VertexInputRate::PerVertex}};
-    baseDesc.vertexInput.attributes = {
-        {0u, 0u, rhi::Format::Rgb32Float, 0u},
-        {1u, 0u, rhi::Format::Rg32Float, 12u},
-        {2u, 0u, rhi::Format::Rgb32Float, 20u},
-        {3u, 0u, rhi::Format::Rgba32Float, 32u}};
+    baseDesc.vertexInput = packedStaticVertexInput();
     // Attachment 0 (Accum RGBA16F, 8 B/px) + Attachment 1 (Revealage R16F, 2 B/px) = 10 B/px
     // (44% lower memory/bandwidth than RGBA32F+R16F and broadly supports hardware blending).
-    // Paired with the 512.0 per-fragment headroom budget in render_scene_oit_accum.frag, RGBA16F
+    // Paired with the 512.0 per-fragment headroom budget in transparent.glsl, RGBA16F
     // accumulates up to 127 overlapping peak-HDR layers safely below 65504.
     baseDesc.colorFormatCount = 2u;
     baseDesc.colorFormats[0] = rhi::Format::Rgba16Float;
     baseDesc.colorFormats[1] = rhi::Format::R16Float;
     // Attachment 0 (Accum RGBA16F): additive accumulation ONE / ONE.
-    baseDesc.colorBlends[0] = rhi::BlendState{
-        true,
-        rhi::BlendFactor::One,
-        rhi::BlendFactor::One,
-        rhi::BlendOp::Add,
-        rhi::BlendFactor::One,
-        rhi::BlendFactor::One,
-        rhi::BlendOp::Add,
-        0xFu};
+    baseDesc.colorBlends[0] = kAdditiveBlend;
     // Attachment 1 (Revealage R16F): multiplicative product ZERO / ONE_MINUS_SRC_COLOR.
     baseDesc.colorBlends[1] = rhi::BlendState{
         true,
@@ -294,6 +283,10 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
         },
         [pipelines, samplers](RasterContext& ctx, const PassData& d) {
             const auto push = resolveTransparent(ctx, d.bindings, samplers);
+            if (ctx.isBindingTraceActive()) [[unlikely]] {
+                emitTransparentBindingTrace(
+                    ctx, d.bindings, samplers, push, "render_scene_oit_accum.frag", "OIT_ACCUM");
+            }
 
             setFlippedYViewport(ctx);
             ctx.bindVertexBuffer(0u, d.bindings.vertices);
@@ -354,52 +347,66 @@ std::expected<OitAccumOutputs, core::Error> OitAccumulationPass::addToGraph(
     return out;
 }
 
+Texture OitCompositePass::render(
+    RenderContext& ctx, TextureTarget& hdrTarget, Texture accum, Texture revealage) const {
+    using CompPush = gpu::RenderOitCompositePushParams;
+    const rhi::Extent2D extent = hdrTarget.extent();
+    auto draw = ctx.fullscreen(m_composite);
+    draw.bindTexture(&CompPush::accumSlot, accum, extent);
+    draw.bindTexture(&CompPush::revealageSlot, revealage, extent);
+    draw.drawTo(hdrTarget.blendInto());
+    return hdrTarget.current();
+}
+
+std::expected<void, core::Error> OitCompositePass::prepare(PassPrepareContext& ctx) {
+    if (!m_composite.valid()) {
+        FullscreenProgram<gpu::RenderOitCompositePushParams> next{};
+        auto ok = prepareFullscreenStages(
+            ctx, {next.stage("render_oit_composite.frag", rhi::Format::Rgba16Float)});
+        if (!ok) {
+            return ok;
+        }
+        m_composite = next;
+    }
+    const auto* shared = ctx.sharedSamplers();
+    m_bindingEpoch = (shared != nullptr && shared->valid()) ? shared->bindingEpoch : 0u;
+    return {};
+}
+
 std::expected<RgTexture, core::Error> OitCompositePass::addToGraph(
     RenderGraph& graph,
     RgTexture hdr,
     RgTexture accum,
     RgTexture revealage,
     const SharedSamplerSlots& frameSamplers) const {
-    constexpr std::string_view kPass = "OitCompositePass";
-    const auto hdrDesc = requireImage2D(graph, kPass, "hdr", hdr, rhi::Format::Rgba16Float);
+    if (!m_composite.valid()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "OitCompositePass requires prepare before addToGraph"});
+    }
+    if (m_bindingEpoch != 0u && frameSamplers.bindingEpoch != 0u &&
+        frameSamplers.bindingEpoch != m_bindingEpoch) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "OitCompositePass rejected stale SharedSamplerSlots bindingEpoch"});
+    }
+    auto hdrDesc = requireImage2D(graph, "OitCompositePass", "hdr", hdr, rhi::Format::Rgba16Float);
     if (!hdrDesc) {
-        return std::unexpected(hdrDesc.error());
+        return std::unexpected(std::move(hdrDesc.error()));
     }
-    const rhi::Extent2D extent{hdrDesc->width, hdrDesc->height};
-    if (const auto ok =
-            requireImage2D(graph, kPass, "accum", accum, rhi::Format::Rgba16Float, extent);
-        !ok) {
-        return std::unexpected(ok.error());
-    }
-    if (const auto ok =
-            requireImage2D(graph, kPass, "revealage", revealage, rhi::Format::R16Float, extent);
-        !ok) {
-        return std::unexpected(ok.error());
-    }
-
-    struct PassData {
-        TextureInput accum;
-        TextureInput revealage;
-    };
-    RgTexture output = hdr;
-    auto passId = addPass<PassData>(
-        graph,
-        frameSamplers,
-        [&](FullscreenPassSetup& s, PassData& d) {
-            d.accum = s.read(accum);
-            d.revealage = s.read(revealage);
-            s.writeColor(output, rhi::LoadOp::Load);
-        },
-        [](FullscreenPassExec& e, const PassData& d) {
-            gpu::RenderOitCompositePushParams push{};
-            push.accumSlot = e.id(d.accum);
-            push.revealageSlot = e.id(d.revealage);
-            e.drawFullscreen(push);
+    auto out =
+        buildEffect<Texture>(graph, "OitCompositePass", frameSamplers, [&](RenderContext& ctx) {
+            auto hdrTarget = ctx.borrowTarget(hdr);
+            return render(ctx, hdrTarget, ctx.texture(accum), ctx.texture(revealage));
         });
-    if (!passId) {
-        return std::unexpected(std::move(passId.error()));
+    if (!out) {
+        return std::unexpected(std::move(out.error()));
     }
-    return output;
+    return out->rg();
 }
 
 std::expected<RgTexture, core::Error>

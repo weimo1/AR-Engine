@@ -2,40 +2,48 @@
 
 #include <utility>
 
-#include "params/PostProcessParams.h"
-
 namespace ar::render {
 
-namespace {
+Texture ShaderLabPass::render(
+    RenderContext& ctx,
+    Texture hdrSource,
+    TextureTarget& outputTarget,
+    const ShaderLabParams& params,
+    std::uint32_t samplerSlot) const {
+    using LabPush = gpu::RenderShaderLabPushParams;
+    auto draw = ctx.fullscreen(m_lab);
+    LabPush push{};
+    push.p0 = params.values[0];
+    push.p1 = params.values[1];
+    push.p2 = params.values[2];
+    push.p3 = params.values[3];
+    push.p4 = params.values[4];
+    push.p5 = params.values[5];
+    push.p6 = params.values[6];
+    push.p7 = params.values[7];
 
-struct ShaderLabPassData {
-    TextureInput hdrSource{};
-    std::uint32_t samplerSlot = 0u;
-    ShaderLabParams params{};
-};
-
-void recordShaderLab(FullscreenPassExec& ctx, const ShaderLabPassData& data) {
-    const rhi::Extent2D ext = ctx.extent();
-    gpu::RenderShaderLabPushParams push{};
-    push.sourceSlot = ctx.id(data.hdrSource);
-    push.samplerSlot = data.samplerSlot != 0u ? data.samplerSlot : ctx.linearSampler();
-    push.outputWidth = ext.width;
-    push.outputHeight = ext.height;
-    push.p0 = data.params.values[0];
-    push.p1 = data.params.values[1];
-    push.p2 = data.params.values[2];
-    push.p3 = data.params.values[3];
-    push.p4 = data.params.values[4];
-    push.p5 = data.params.values[5];
-    push.p6 = data.params.values[6];
-    push.p7 = data.params.values[7];
-    ctx.drawFullscreen(push);
+    draw.bindTexture(&LabPush::sourceSlot, hdrSource, std::nullopt, "hdrSource");
+    draw.bindSampler(&LabPush::samplerSlot, samplerSlot);
+    draw.pushConstants(push);
+    draw.drawTo(outputTarget.overwrite());
+    return outputTarget.current();
 }
 
-} // namespace
-
 std::expected<void, core::Error> ShaderLabPass::prepare(PassPrepareContext& ctx) {
-    return FullscreenEffectPass::prepare(ctx, rhi::Format::Rgba16Float);
+    const SharedSamplerSlots candidateSamplers =
+        (ctx.sharedSamplers() != nullptr && ctx.sharedSamplers()->valid()) ? *ctx.sharedSamplers()
+                                                                           : SharedSamplerSlots{};
+    if (!m_lab.valid()) {
+        FullscreenProgram<gpu::RenderShaderLabPushParams> next{};
+        auto ok = prepareFullscreenStages(
+            ctx, {next.stage("render_shader_lab.frag", rhi::Format::Rgba16Float)});
+        if (!ok) {
+            return ok;
+        }
+        m_lab = next;
+    }
+    m_samplers = candidateSamplers;
+    return {};
 }
 
 std::expected<RgTexture, core::Error> ShaderLabPass::addToGraph(
@@ -44,8 +52,22 @@ std::expected<RgTexture, core::Error> ShaderLabPass::addToGraph(
     RgTexture outputTarget,
     const ShaderLabParams& params,
     const SharedSamplerSlots& frameSamplers) const {
+    if (!m_lab.valid()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "ShaderLabPass requires prepare before addToGraph"});
+    }
+    if (m_samplers.bindingEpoch != 0u && frameSamplers.bindingEpoch != m_samplers.bindingEpoch) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "ShaderLabPass rejected stale or zero SharedSamplerSlots bindingEpoch"});
+    }
     const std::uint32_t resolvedSampler =
-        frameSamplers.valid() ? frameSamplers.linearClamp : preparedSamplers().linearClamp;
+        frameSamplers.valid() ? frameSamplers.linearClamp : m_samplers.linearClamp;
     if (resolvedSampler == 0u) {
         return std::unexpected(
             core::Error{
@@ -54,28 +76,14 @@ std::expected<RgTexture, core::Error> ShaderLabPass::addToGraph(
                 "ShaderLabPass requires a valid shared linear sampler slot"});
     }
 
-    RgTexture candidateOut = outputTarget;
-    auto passId = addPass<ShaderLabPassData>(
-        graph,
-        frameSamplers,
-        [&](FullscreenPassSetup& s, ShaderLabPassData& data) {
-            data.hdrSource = s.read(hdrSource);
-            data.samplerSlot = resolvedSampler;
-            data.params = params;
-            s.writeColor(candidateOut);
-        },
-        recordShaderLab);
-    if (!passId) {
-        return std::unexpected(std::move(passId.error()));
+    auto out = buildEffect<Texture>(graph, "ShaderLabPass", frameSamplers, [&](RenderContext& ctx) {
+        auto target = ctx.borrowTarget(outputTarget);
+        return render(ctx, ctx.texture(hdrSource), target, params, resolvedSampler);
+    });
+    if (!out) {
+        return std::unexpected(std::move(out.error()));
     }
-    if (!candidateOut.valid()) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "ShaderLabPass failed to produce a valid HDR output texture version"});
-    }
-    return candidateOut;
+    return out->rg();
 }
 
 std::expected<RgTexture, core::Error> ShaderLabPass::addToGraph(
@@ -86,32 +94,46 @@ std::expected<RgTexture, core::Error> ShaderLabPass::addToGraph(
     if (!params.enabled) {
         return hdrSource;
     }
-    if (preparedSamplers().bindingEpoch != 0u &&
-        frameSamplers.bindingEpoch != preparedSamplers().bindingEpoch) {
+    if (!m_lab.valid()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "ShaderLabPass requires prepare before addToGraph"});
+    }
+    if (m_samplers.bindingEpoch != 0u && frameSamplers.bindingEpoch != m_samplers.bindingEpoch) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "ShaderLabPass rejected stale or zero SharedSamplerSlots bindingEpoch"});
     }
-    const auto srcDesc = graph.textureDesc(hdrSource);
-    if (!srcDesc || srcDesc->width == 0u || srcDesc->height == 0u) {
+    const std::uint32_t resolvedSampler =
+        frameSamplers.valid() ? frameSamplers.linearClamp : m_samplers.linearClamp;
+    if (resolvedSampler == 0u) {
         return std::unexpected(
             core::Error{
-                core::ErrorCategory::InvalidArguments,
+                core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
-                "ShaderLabPass requires a valid HDR source texture"});
+                "ShaderLabPass requires a valid shared linear sampler slot"});
     }
-    RgTextureDesc outDesc{};
-    outDesc.type = rhi::ImageType::Image2D;
-    outDesc.format = rhi::Format::Rgba16Float;
-    outDesc.width = srcDesc->width;
-    outDesc.height = srcDesc->height;
-    outDesc.mipLevels = 1u;
-    outDesc.arrayLayers = 1u;
-    outDesc.samples = rhi::SampleCount::Count1;
-    const RgTexture labOut = graph.createTexture("PostProcess.ShaderLabHdr", outDesc);
-    return addToGraph(graph, hdrSource, labOut, params, frameSamplers);
+    auto srcDesc =
+        requireImage2D(graph, "ShaderLabPass", "hdrSource", hdrSource, rhi::Format::Rgba16Float);
+    if (!srcDesc) {
+        return std::unexpected(std::move(srcDesc.error()));
+    }
+
+    auto out = buildEffect<Texture>(graph, "ShaderLabPass", frameSamplers, [&](RenderContext& ctx) {
+        auto labOut = ctx.createTexture(
+            {"PostProcess.ShaderLabHdr",
+             rhi::Format::Rgba16Float,
+             rhi::Extent2D{srcDesc->width, srcDesc->height}});
+        return render(ctx, Texture{hdrSource, *srcDesc}, labOut, params, resolvedSampler);
+    });
+    if (!out) {
+        return std::unexpected(std::move(out.error()));
+    }
+    return out->rg();
 }
 
 } // namespace ar::render

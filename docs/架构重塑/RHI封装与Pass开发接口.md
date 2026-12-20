@@ -238,6 +238,8 @@ auto resolved = taa.addToGraph(graph, view, {
 
 ## 11. 效果开发系统与 Shader 组织
 
+**实施入口**　[S1–S4 效果开发接口技术方案](效果开发接口技术方案.md) 定义目标写法、系统边界和逐组验收。下文 FilterChain 为现有过渡实现。
+
 本节是 §8–10 的实施入口。第一批样例是 [BloomPass](../../engine/render/src/passes/postprocess/BloomPass.cpp) 和 [bloom.glsl](../../shaders/postprocess/bloom.glsl)。阅读顺序为效果步骤、Shader 数学、系统实现。后续改造以能独立写出下一个效果为验收目标。
 
 ### 11.1 作者与系统的边界
@@ -257,10 +259,9 @@ auto resolved = taa.addToGraph(graph, view, {
 
 ### 11.2 已有实现与扩展限制
 
-- [FullscreenPipeline](../../engine/render/src/passes/common/FullscreenPipeline.h) 统一准备多条管线。候选句柄全部成功后才一起写回，资源仍属于设备缓存。Bloom 与 [GTAO](../../engine/render/src/passes/lighting/GtaoPass.cpp) 已复用。带额外资源的效果仍须负责候选资源整体提交。
-- [FullscreenInputs](../../engine/render/src/passes/common/FullscreenInputs.h) 检查共享采样器代次、设置、准备状态和 Graph 首错。资源检查复用 [PassInputContracts](../../engine/render/src/passes/common/PassInputContracts.h)。保留已有关闭语义，GTAO 禁用时直接返回，Bloom 禁用时仍拒绝非法设置或失效代次。
-- [FullscreenFilter](../../engine/render/src/passes/common/FullscreenFilter.h) 提供单颜色源、线性夹取、半分辨率起始的多级滤波。每次 overwriteMip 或 addToMip 写回最新资源版本，Add 同时选择加法混合和 Load。构图回调同步结束，录制只持有管线句柄、参数副本与图令牌。首错后后续写入不登记，调用方丢弃失败图。局部失败不承诺撤销已登记的节点。
-- Bloom 只给出阈值、软过渡、半径和层间关系。系统填写采样器、源视图槽与目标尺寸。强度在 Display 应用一次。具体数值见 [三层示例](../第二阶段/E1c后处理与展示.md)。GTAO 需要深度、法线和相机，保留独立的 SurfaceReads。不要为了接口一致把多输入、只读深度、MRT 或计算操作塞入单源滤波。
+- [FullscreenPipeline](../../engine/render/src/passes/common/FullscreenPipeline.h) 与 [ComputePipeline](../../engine/render/src/passes/common/ComputePipeline.h) 统一准备多条全屏/计算管线。候选句柄全部成功后才一起写回，资源仍属于设备缓存。
+- [RenderResources](../../engine/render/src/passes/common/RenderResources.h)、[RenderContext](../../engine/render/src/passes/common/RenderContext.h) 与 [FullscreenPass](../../engine/render/src/passes/common/FullscreenPass.h) 已取代早期过渡的 `FullscreenFilter`/`FullscreenInputs`/`EffectPass`/`FullscreenProgramTraits`/`RasterBindingScope`，提供只读资源视图、唯一可写游标、一次性写入意图、显式局部成员指针绑定（`FullscreenDraw<Push>` / `ComputeDispatch<Push>`）与事务采样器准备（详见 [效果开发接口技术方案](效果开发接口技术方案.md)）。
+- Bloom 只给出阈值、软过渡、半径和层间关系，系统填写源视图槽、采样器与目标尺寸，强度在 Display 应用一次（具体数值见 [三层示例](../第二阶段/E1c后处理与展示.md)）。GTAO 与延迟光照通过 `SurfaceInput` 与 `ctx.fullscreen(program)` 的 `bindDepth`/`bindTexture`/`bindBuffer` 显式关联共享 Push 字段。不要为了接口一致把多输入、只读深度、MRT 或计算操作塞入单源滤波。
 - 管线准备不能持有某帧的纹理、槽位代次以外的帧状态或借用回调。每帧申请逻辑输出，持久历史由视图所有，按提交成功切换。相机切换、分辨率变化和历史无效时由效果明确指定初始化策略。
 
 ### 11.3 Shader 按效果组织

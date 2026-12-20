@@ -9,11 +9,9 @@
 
 #include "params/TransparencyParams.h"
 #include "core/Error.h"
-#include "render/graph/PassContext.h"
-#include "render/graph/RenderGraph.h"
-#include "render/graph/PassContext.h"
-#include "render/graph/RenderGraph.h"
 #include "render/frame/RenderPipelineTypes.h"
+#include "render/graph/PassContext.h"
+#include "render/graph/RenderGraph.h"
 
 namespace ar::render {
 
@@ -74,5 +72,13 @@ declareTransparent(RasterPassBuilder& builder, const TransparentSource& source);
 
 [[nodiscard]] gpu::RenderTransparentPushParams resolveTransparent(
     RasterContext& ctx, const TransparentBindings& bindings, const TransparentSamplers& samplers);
+
+void emitTransparentBindingTrace(
+    RasterContext& ctx,
+    const TransparentBindings& bindings,
+    const TransparentSamplers& samplers,
+    const gpu::RenderTransparentPushParams& push,
+    std::string_view shaderId,
+    std::string_view variantLabel);
 
 } // namespace ar::render

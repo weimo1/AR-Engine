@@ -1,4 +1,5 @@
 #include "render/frame/FrameTelemetry.h"
+#include "passes/common/CheckedGraphPass.h"
 
 #include <algorithm>
 #include <array>
@@ -192,7 +193,8 @@ std::expected<bool, core::Error> FrameTelemetry::addIndirectCountsReadback(
         RgTransferBuffer src{};
         RgTransferBuffer dst{};
     };
-    const std::uint16_t passId = graph.addTransferPass<AsyncCountsData>(
+    const auto passResult = addCheckedTransferPass<AsyncCountsData>(
+        graph,
         "IndirectCountsReadback",
         [&](TransferPassBuilder& b, AsyncCountsData& d) {
             b.markSideEffect();
@@ -203,7 +205,7 @@ std::expected<bool, core::Error> FrameTelemetry::addIndirectCountsReadback(
             const rhi::BufferCopyRegion region{0u, 0u, 8u};
             ctx.copyBuffer(d.src, d.dst, std::span{&region, 1u});
         });
-    if (passId == kInvalidRgResourceId) {
+    if (!passResult) {
         return std::unexpected(makeTelemetryError(
             core::ErrorCategory::InvalidState,
             core::ErrorStage::Output,

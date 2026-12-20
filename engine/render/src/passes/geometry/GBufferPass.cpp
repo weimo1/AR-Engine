@@ -1,31 +1,64 @@
 #include "passes/geometry/GBufferPass.h"
-#include "InstanceGpu.h"
 
 #include <array>
+#include <span>
+#include <string>
+#include <utility>
+
 #include "FrameGpu.h"
+#include "InstanceGpu.h"
 #include "MaterialGpu.h"
 #include "params/GeometryParams.h"
 #include "passes/common/CheckedGraphPass.h"
 #include "passes/common/PassInputContracts.h"
 #include "passes/common/RasterViewport.h"
 #include "passes/geometry/GeometryDrawPlan.h"
-#include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {
 
+namespace {
+
+struct GBufferTargets {
+    TextureTarget baseColor{};
+    TextureTarget normal{};
+    TextureTarget material{};
+    TextureTarget emissiveAo{};
+    TextureTarget depth{};
+
+    [[nodiscard]] GBufferOutputs current() const noexcept {
+        return GBufferOutputs{
+            baseColor.current().rg(),
+            normal.current().rg(),
+            material.current().rg(),
+            emissiveAo.current().rg(),
+            depth.current().rg()};
+    }
+};
+
+[[nodiscard]] GBufferTargets createGBuffer(RenderContext& ctx, rhi::Extent2D extent) {
+    return GBufferTargets{
+        .baseColor = ctx.createTexture({"GBuffer.BaseColor", rhi::Format::Rgba8Unorm, extent}),
+        .normal = ctx.createTexture({"GBuffer.Normal", rhi::Format::Rgba16Float, extent}),
+        .material = ctx.createTexture({"GBuffer.Material", rhi::Format::Rg8Unorm, extent}),
+        .emissiveAo = ctx.createTexture({"GBuffer.EmissiveAo", rhi::Format::Rgba16Float, extent}),
+        .depth = ctx.createTexture({"GBuffer.Depth", rhi::Format::D32Sfloat, extent}),
+    };
+}
+
+} // namespace
+
 std::expected<void, core::Error>
 GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedSamplerSlot) {
-    if (!sharedSamplerSlot.has_value() && ctx.sharedSamplers() != nullptr &&
-        ctx.sharedSamplers()->valid()) {
-        sharedSamplerSlot = ctx.sharedSamplers()->materialRepeat;
+    auto stagedSampler = m_sampler.stage(
+        ctx,
+        "GBufferPass",
+        rhi::SamplerPreset::LinearAnisoRepeat,
+        &SharedSamplerSlots::materialRepeat,
+        sharedSamplerSlot);
+    if (!stagedSampler) {
+        return std::unexpected(std::move(stagedSampler.error()));
     }
-    if (sharedSamplerSlot.has_value() && *sharedSamplerSlot == 0u) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "GBufferPass shared sampler slot must be non-zero"});
-    }
+
     auto vertex = ctx.shaders().getOrLoad("render_scene_gbuffer.vert");
     if (!vertex) {
         return std::unexpected(vertex.error());
@@ -34,15 +67,11 @@ GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> share
     if (!fragment) {
         return std::unexpected(fragment.error());
     }
+
     rhi::GraphicsPipelineDesc desc{};
     desc.vertexShader = *vertex;
     desc.fragmentShader = *fragment;
-    desc.vertexInput.bindings = {{0u, sizeof(PackedStaticVertex), rhi::VertexInputRate::PerVertex}};
-    desc.vertexInput.attributes = {
-        {0u, 0u, rhi::Format::Rgb32Float, 0u},
-        {1u, 0u, rhi::Format::Rg32Float, 12u},
-        {2u, 0u, rhi::Format::Rgb32Float, 20u},
-        {3u, 0u, rhi::Format::Rgba32Float, 32u}};
+    desc.vertexInput = packedStaticVertexInput();
     desc.colorFormatCount = 4u;
     desc.colorFormats[0] = rhi::Format::Rgba8Unorm;
     desc.colorFormats[1] = rhi::Format::Rgba16Float;
@@ -56,21 +85,8 @@ GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> share
     if (!pipeline) {
         return std::unexpected(pipeline.error());
     }
-    if (sharedSamplerSlot.has_value()) {
-        if (m_sampler.valid()) {
-            ctx.binding().unregister(m_sampler);
-            m_sampler = {};
-        }
-        m_samplerSlot = *sharedSamplerSlot;
-    } else if (!m_sampler.valid()) {
-        const auto sampler = ctx.samplers().preset(rhi::SamplerPreset::LinearAnisoRepeat);
-        auto registered = ctx.binding().registerSampler(sampler);
-        if (!registered) {
-            return std::unexpected(registered.error());
-        }
-        m_sampler = registered->handle;
-        m_samplerSlot = registered->shaderIndex;
-    }
+
+    stagedSampler->commit();
     m_pipeline = *pipeline;
     m_maxIndirectDraws = ctx.caps().maxDrawIndirectCount;
     m_supportsIndirect = ctx.caps().supportsMultiDrawIndirect &&
@@ -79,48 +95,44 @@ GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> share
     return {};
 }
 
-std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
-    RenderGraph& graph, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const {
-    if (!m_pipeline.valid()) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidState,
-                core::ErrorStage::Validation,
-                "GBufferPass requires successful prepare"});
+GBufferOutputs GBufferPass::render(
+    RenderContext& ctx, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const {
+    if (ctx.failed()) {
+        return {};
     }
     constexpr std::string_view kPass = "GBufferPass";
     if (const auto ok = requireNonEmptyExtent(kPass, "extent", extent); !ok) {
-        return std::unexpected(ok.error());
+        ctx.fail(ok.error());
+        return {};
     }
-    if (const auto ok = requireBufferElements<gpu::FrameGpu>(graph, kPass, "frame", inputs.frame);
+    if (const auto ok =
+            requireBufferElements<gpu::FrameGpu>(ctx.graph(), kPass, "frame", inputs.frame);
         !ok) {
-        return std::unexpected(ok.error());
+        ctx.fail(ok.error());
+        return {};
     }
     auto drawPlan = buildGeometryDrawPlan(
-        graph,
+        ctx.graph(),
         kPass,
         inputs,
         IndirectDrawCaps{m_supportsIndirect, m_maxIndirectDraws},
         GeometryDrawOptions{.requireMaterials = true});
     if (!drawPlan) {
-        return std::unexpected(std::move(drawPlan.error()));
+        ctx.fail(std::move(drawPlan.error()));
+        return {};
     }
-    if (graph.hasSetupError()) {
-        return std::unexpected(*graph.setupError());
+
+    auto targets = createGBuffer(ctx, extent);
+    if (ctx.failed()) {
+        return {};
     }
-    const auto texture = [&](const char* name, rhi::Format format) {
-        RgTextureDesc desc{};
-        desc.width = extent.width;
-        desc.height = extent.height;
-        desc.format = format;
-        return graph.createTexture(name, desc);
-    };
-    GBufferOutputs targets{
-        texture("BaseColor", rhi::Format::Rgba8Unorm),
-        texture("Normal", rhi::Format::Rgba16Float),
-        texture("Material", rhi::Format::Rg8Unorm),
-        texture("EmissiveAo", rhi::Format::Rgba16Float),
-        texture("Depth", rhi::Format::D32Sfloat)};
+
+    const auto baseIntent = targets.baseColor.clear({{0.F, 0.F, 0.F, 0.F}});
+    const auto normalIntent = targets.normal.clear({{0.F, 0.F, 0.F, 0.F}});
+    const auto materialIntent = targets.material.clear({{0.F, 0.F, 0.F, 0.F}});
+    const auto emissiveIntent = targets.emissiveAo.clear({{0.F, 0.F, 0.F, 1.F}});
+    const auto depthIntent = targets.depth.clearReverseZ();
+
     struct Data {
         RgVertexBuffer vertices;
         RgIndexBuffer indices;
@@ -129,9 +141,9 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
     };
     GBufferOutputs written{};
     const auto pipeline = m_pipeline;
-    const auto samplerSlot = m_samplerSlot;
+    const auto samplerSlot = m_sampler.slot();
     const auto passResult = addCheckedRasterPass<Data>(
-        graph,
+        ctx.graph(),
         "GBuffer",
         [&](RasterPassBuilder& builder, Data& data) {
             data.vertices = builder.useVertexBuffer(inputs.vertices);
@@ -143,57 +155,95 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
             data.draws = declareGeometryDrawPlan(builder, *drawPlan);
             written.baseColor = builder.writeColor(
                 0u,
-                targets.baseColor,
-                rhi::LoadOp::Clear,
+                baseIntent.currentRg(),
+                baseIntent.loadOp(),
                 rhi::StoreOp::Store,
-                rhi::ClearColorValue{{0.F, 0.F, 0.F, 0.F}});
+                baseIntent.clearColor());
             written.normal = builder.writeColor(
                 1u,
-                targets.normal,
-                rhi::LoadOp::Clear,
+                normalIntent.currentRg(),
+                normalIntent.loadOp(),
                 rhi::StoreOp::Store,
-                rhi::ClearColorValue{{0.F, 0.F, 0.F, 0.F}});
+                normalIntent.clearColor());
             written.material = builder.writeColor(
                 2u,
-                targets.material,
-                rhi::LoadOp::Clear,
+                materialIntent.currentRg(),
+                materialIntent.loadOp(),
                 rhi::StoreOp::Store,
-                rhi::ClearColorValue{{0.F, 0.F, 0.F, 0.F}});
+                materialIntent.clearColor());
             written.emissiveAo = builder.writeColor(
                 3u,
-                targets.emissiveAo,
+                emissiveIntent.currentRg(),
+                emissiveIntent.loadOp(),
+                rhi::StoreOp::Store,
+                emissiveIntent.clearColor());
+            written.depth = builder.writeDepth(
+                depthIntent.currentRg(),
                 rhi::LoadOp::Clear,
                 rhi::StoreOp::Store,
-                rhi::ClearColorValue{{0.F, 0.F, 0.F, 1.F}});
-            written.depth = builder.writeDepth(targets.depth);
+                rhi::ClearDepthStencilValue{depthIntent.clearDepthValue(), 0u});
         },
-        [pipeline, samplerSlot](RasterContext& ctx, const Data& data) {
+        [pipeline, samplerSlot](RasterContext& rc, const Data& data) {
             gpu::RenderGeometryPushParams push{};
-            push.instancesSlot = ctx.bufferSlot(data.instances);
-            push.materialsSlot = ctx.bufferSlot(data.materials);
-            push.frameSlot = ctx.bufferSlot(data.frame);
+            push.instancesSlot = rc.bufferSlot(data.instances);
+            push.materialsSlot = rc.bufferSlot(data.materials);
+            push.frameSlot = rc.bufferSlot(data.frame);
             push.samplerSlot = samplerSlot;
+            if (rc.isBindingTraceActive()) [[unlikely]] {
+                BindingTracePassSnapshot snap{};
+                snap.passName = std::string(rc.passLabel());
+                snap.shaderId = "render_scene_gbuffer.frag";
+                snap.variantLabel = "GBUFFER";
+                snap.backend = rc.bindingBackend();
+                const auto bytes = std::as_bytes(std::span{&push, 1u});
+                snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
+                snap.bindings.reserve(4u);
+                snap.bindings.push_back(
+                    rc.inspectBufferBinding(data.instances, "instancesSlot", "ReadBuffer"));
+                snap.bindings.push_back(
+                    rc.inspectBufferBinding(data.materials, "materialsSlot", "ReadBuffer"));
+                snap.bindings.push_back(
+                    rc.inspectBufferBinding(data.frame, "frameSlot", "ReadBuffer"));
+                snap.bindings.push_back(
+                    rc.inspectSamplerBinding(samplerSlot, "samplerSlot", "Sampler"));
+                rc.emitBindingTracePass(std::move(snap));
+            }
             // FrameGpu uses the existing unflipped GBuffer projection. Preserve the project's
             // negative-height viewport convention at this raster boundary.
-            setFlippedYViewport(ctx);
-            ctx.bindPipeline(pipeline);
-            ctx.bindVertexBuffer(0u, data.vertices);
-            ctx.bindIndexBuffer(data.indices);
-            ctx.pushConstants(push);
-            recordGeometryDrawPlan(ctx, data.draws);
+            setFlippedYViewport(rc);
+            rc.bindPipeline(pipeline);
+            rc.bindVertexBuffer(0u, data.vertices);
+            rc.bindIndexBuffer(data.indices);
+            rc.pushConstants(push);
+            recordGeometryDrawPlan(rc, data.draws);
         });
     if (!passResult) {
-        return std::unexpected(passResult.error());
+        ctx.fail(passResult.error());
+        return {};
     }
-    return written;
+    baseIntent.commitVersion(written.baseColor);
+    normalIntent.commitVersion(written.normal);
+    materialIntent.commitVersion(written.material);
+    emissiveIntent.commitVersion(written.emissiveAo);
+    depthIntent.commitVersion(written.depth);
+    return targets.current();
+}
+
+std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
+    RenderGraph& graph, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const {
+    if (!m_pipeline.valid() || !m_sampler.valid()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "GBufferPass requires successful prepare"});
+    }
+    return buildEffect<GBufferOutputs>(
+        graph, "GBufferPass", {}, [&](RenderContext& ctx) { return render(ctx, inputs, extent); });
 }
 
 void GBufferPass::release(rhi::BindingSystem& binding) noexcept {
-    if (m_sampler.valid()) {
-        binding.unregister(m_sampler);
-    }
-    m_sampler = {};
-    m_samplerSlot = 0u;
+    m_sampler.release(binding);
     m_pipeline = {};
 }
 

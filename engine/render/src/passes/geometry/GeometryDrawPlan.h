@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <string_view>
@@ -10,8 +11,60 @@
 #include "render/graph/RenderGraph.h"
 #include "render/graph/RenderGraphTypes.h"
 #include "render/scene/StaticSceneDrawData.h"
+#include "rhi/Pipeline.h"
 
 namespace ar::render {
+
+// Shared PackedStaticVertex vertex-input layouts (eliminates repeated byte-offset tables across
+// GBuffer, Shadow, TransparentForward, and OitAccumulation).
+[[nodiscard]] inline rhi::VertexInputLayout packedStaticVertexInput() {
+    rhi::VertexInputLayout input{};
+    input.bindings = {{0u, sizeof(PackedStaticVertex), rhi::VertexInputRate::PerVertex}};
+    input.attributes = {
+        {0u,
+         0u,
+         rhi::Format::Rgb32Float,
+         static_cast<std::uint32_t>(offsetof(PackedStaticVertex, position))},
+        {1u,
+         0u,
+         rhi::Format::Rg32Float,
+         static_cast<std::uint32_t>(offsetof(PackedStaticVertex, uv))},
+        {2u,
+         0u,
+         rhi::Format::Rgb32Float,
+         static_cast<std::uint32_t>(offsetof(PackedStaticVertex, normal))},
+        {3u,
+         0u,
+         rhi::Format::Rgba32Float,
+         static_cast<std::uint32_t>(offsetof(PackedStaticVertex, tangent))}};
+    return input;
+}
+
+[[nodiscard]] inline rhi::VertexInputLayout packedPositionVertexInput() {
+    rhi::VertexInputLayout input{};
+    input.bindings = {{0u, sizeof(PackedStaticVertex), rhi::VertexInputRate::PerVertex}};
+    input.attributes = {
+        {0u,
+         0u,
+         rhi::Format::Rgb32Float,
+         static_cast<std::uint32_t>(offsetof(PackedStaticVertex, position))}};
+    return input;
+}
+
+[[nodiscard]] inline rhi::VertexInputLayout packedPositionUvVertexInput() {
+    rhi::VertexInputLayout input{};
+    input.bindings = {{0u, sizeof(PackedStaticVertex), rhi::VertexInputRate::PerVertex}};
+    input.attributes = {
+        {0u,
+         0u,
+         rhi::Format::Rgb32Float,
+         static_cast<std::uint32_t>(offsetof(PackedStaticVertex, position))},
+        {1u,
+         0u,
+         rhi::Format::Rg32Float,
+         static_cast<std::uint32_t>(offsetof(PackedStaticVertex, uv))}};
+    return input;
+}
 
 inline constexpr std::uint64_t kIndirectCommandStrideBytes = sizeof(SceneDrawCommand);
 inline constexpr std::uint64_t kIndirectCountBufferBytes = 8u;

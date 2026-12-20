@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <span>
+#include <string>
 #include <utility>
 
 #include "params/OutputParams.h"
@@ -25,104 +27,75 @@ std::expected<void, core::Error> OverlayPass::prepare(
                 core::ErrorStage::Validation,
                 "OverlayPass::prepare requires a valid output color format"});
     }
-    if (!sharedLinearSamplerSlot.has_value() && ctx.sharedSamplers() != nullptr &&
-        ctx.sharedSamplers()->valid()) {
-        sharedLinearSamplerSlot = ctx.sharedSamplers()->linearClamp;
-    }
-    if (sharedLinearSamplerSlot.has_value() && *sharedLinearSamplerSlot == 0u) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "OverlayPass shared sampler slot must be non-zero"});
+
+    auto stagedSampler = m_sampler.stage(
+        ctx,
+        "OverlayPass",
+        rhi::SamplerPreset::LinearClamp,
+        &SharedSamplerSlots::linearClamp,
+        sharedLinearSamplerSlot);
+    if (!stagedSampler) {
+        return std::unexpected(std::move(stagedSampler.error()));
     }
 
-    bool acquiredOwnedSampler = false;
-    if (sharedLinearSamplerSlot.has_value()) {
-        if (m_linearSamplerBinding.valid()) {
-            ctx.binding().unregister(m_linearSamplerBinding);
-            m_linearSamplerBinding = {};
+    rhi::PipelineHandle candidatePipeline = m_pipeline;
+    if (!m_pipeline.valid() || m_preparedFormat != outputFormat) {
+        auto vert = ctx.shaders().getOrLoad(core::NameId::fromLiteral("render_overlay.vert"));
+        if (!vert) {
+            return std::unexpected(std::move(vert.error()));
         }
-        m_linearSamplerSlot = *sharedLinearSamplerSlot;
-    } else if (!m_linearSamplerBinding.valid()) {
-        const rhi::SamplerHandle linearSampler =
-            ctx.samplers().preset(rhi::SamplerPreset::LinearClamp);
-        if (!linearSampler.valid()) {
-            return std::unexpected(
-                core::Error{
-                    core::ErrorCategory::InitializationFailed,
-                    core::ErrorStage::Capability,
-                    "OverlayPass::prepare failed to acquire LinearClamp sampler preset"});
+        auto frag = ctx.shaders().getOrLoad(core::NameId::fromLiteral("render_overlay.frag"));
+        if (!frag) {
+            return std::unexpected(std::move(frag.error()));
         }
-        auto reg = ctx.binding().registerSampler(linearSampler);
-        if (!reg) {
-            return std::unexpected(std::move(reg.error()));
-        }
-        m_linearSamplerBinding = reg->handle;
-        m_linearSamplerSlot = reg->shaderIndex;
-        acquiredOwnedSampler = true;
-    }
 
-    const auto rollbackOwnedSampler = [&]() noexcept {
-        if (acquiredOwnedSampler && m_linearSamplerBinding.valid()) {
-            ctx.binding().unregister(m_linearSamplerBinding);
-            m_linearSamplerBinding = {};
-            m_linearSamplerSlot = 0u;
-        }
-    };
-
-    if (m_pipeline.valid() && m_preparedFormat == outputFormat) {
-        return {};
-    }
-
-    auto vert = ctx.shaders().getOrLoad(core::NameId::fromLiteral("render_overlay.vert"));
-    if (!vert) {
-        rollbackOwnedSampler();
-        return std::unexpected(std::move(vert.error()));
-    }
-    auto frag = ctx.shaders().getOrLoad(core::NameId::fromLiteral("render_overlay.frag"));
-    if (!frag) {
-        rollbackOwnedSampler();
-        return std::unexpected(std::move(frag.error()));
-    }
-
-    rhi::GraphicsPipelineDesc desc{};
-    desc.vertexShader = *vert;
-    desc.fragmentShader = *frag;
-    desc.vertexInput.bindings = {rhi::VertexBindingDesc{
-        0u, static_cast<std::uint32_t>(sizeof(OverlayVertex)), rhi::VertexInputRate::PerVertex}};
-    desc.vertexInput.attributes = {
-        rhi::VertexAttributeDesc{
-            0u, 0u, rhi::Format::Rg32Float, static_cast<std::uint32_t>(offsetof(OverlayVertex, x))},
-        rhi::VertexAttributeDesc{
-            1u, 0u, rhi::Format::Rg32Float, static_cast<std::uint32_t>(offsetof(OverlayVertex, u))},
-        rhi::VertexAttributeDesc{
-            2u,
+        rhi::GraphicsPipelineDesc desc{};
+        desc.vertexShader = *vert;
+        desc.fragmentShader = *frag;
+        desc.vertexInput.bindings = {rhi::VertexBindingDesc{
             0u,
-            rhi::Format::Rgba8Unorm,
-            static_cast<std::uint32_t>(offsetof(OverlayVertex, rgba8))}};
-    desc.raster.cullMode = rhi::CullMode::None;
-    desc.depthStencil.depthTestEnable = false;
-    desc.depthStencil.depthWriteEnable = false;
-    desc.colorFormats[0] = outputFormat;
-    desc.colorFormatCount = 1u;
-    desc.colorBlends[0].enable = true;
-    desc.colorBlends[0].srcColor = rhi::BlendFactor::SrcAlpha;
-    desc.colorBlends[0].dstColor = rhi::BlendFactor::OneMinusSrcAlpha;
-    desc.colorBlends[0].colorOp = rhi::BlendOp::Add;
-    desc.colorBlends[0].srcAlpha = rhi::BlendFactor::One;
-    desc.colorBlends[0].dstAlpha = rhi::BlendFactor::OneMinusSrcAlpha;
-    desc.colorBlends[0].alphaOp = rhi::BlendOp::Add;
-    desc.colorBlends[0].colorWriteMask = 0xFu;
-    desc.debugName = "OverlayPassPSO";
+            static_cast<std::uint32_t>(sizeof(OverlayVertex)),
+            rhi::VertexInputRate::PerVertex}};
+        desc.vertexInput.attributes = {
+            rhi::VertexAttributeDesc{
+                0u,
+                0u,
+                rhi::Format::Rg32Float,
+                static_cast<std::uint32_t>(offsetof(OverlayVertex, x))},
+            rhi::VertexAttributeDesc{
+                1u,
+                0u,
+                rhi::Format::Rg32Float,
+                static_cast<std::uint32_t>(offsetof(OverlayVertex, u))},
+            rhi::VertexAttributeDesc{
+                2u,
+                0u,
+                rhi::Format::Rgba8Unorm,
+                static_cast<std::uint32_t>(offsetof(OverlayVertex, rgba8))}};
+        desc.raster.cullMode = rhi::CullMode::None;
+        desc.depthStencil.depthTestEnable = false;
+        desc.depthStencil.depthWriteEnable = false;
+        desc.colorFormats[0] = outputFormat;
+        desc.colorFormatCount = 1u;
+        desc.colorBlends[0].enable = true;
+        desc.colorBlends[0].srcColor = rhi::BlendFactor::SrcAlpha;
+        desc.colorBlends[0].dstColor = rhi::BlendFactor::OneMinusSrcAlpha;
+        desc.colorBlends[0].colorOp = rhi::BlendOp::Add;
+        desc.colorBlends[0].srcAlpha = rhi::BlendFactor::One;
+        desc.colorBlends[0].dstAlpha = rhi::BlendFactor::OneMinusSrcAlpha;
+        desc.colorBlends[0].alphaOp = rhi::BlendOp::Add;
+        desc.colorBlends[0].colorWriteMask = 0xFu;
+        desc.debugName = "OverlayPassPSO";
 
-    auto pso = ctx.pipelines().getOrCreateGraphicsPipeline(desc);
-    if (!pso) {
-        rollbackOwnedSampler();
-        return std::unexpected(std::move(pso.error()));
+        auto pso = ctx.pipelines().getOrCreateGraphicsPipeline(desc);
+        if (!pso) {
+            return std::unexpected(std::move(pso.error()));
+        }
+        candidatePipeline = *pso;
     }
 
-    m_pipeline = *pso;
+    stagedSampler->commit();
+    m_pipeline = candidatePipeline;
     m_preparedFormat = outputFormat;
     return {};
 }
@@ -167,7 +140,7 @@ std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
     const float displayHeight = drawData.displayHeight;
     const std::size_t indexLimit = drawData.indices.size();
     const rhi::PipelineHandle pso = m_pipeline;
-    const std::uint32_t samplerSlot = m_linearSamplerSlot;
+    const std::uint32_t samplerSlot = m_sampler.slot();
 
     RgTexture outTex{};
     const auto passResult = addCheckedRasterPass<PassData>(
@@ -223,6 +196,16 @@ std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
 
             std::uint32_t boundSlot = 0xFFFFFFFFu;
             std::uint32_t boundFlags = 0xFFFFFFFFu;
+            const bool traceActive = ctx.isBindingTraceActive();
+            BindingTracePassSnapshot traceSnap{};
+            if (traceActive) [[unlikely]] {
+                traceSnap.passName = std::string(ctx.passLabel());
+                traceSnap.shaderId = "render_overlay.frag";
+                traceSnap.variantLabel = "OVERLAY";
+                traceSnap.backend = ctx.bindingBackend();
+            }
+            bool traceCapturedPush = false;
+            std::array<bool, kMaxOverlayPassTextures> tracedTexture{};
 
             for (const auto& cmd : ctx.readArray(d.commands)) {
                 if (cmd.indexCount == 0u || cmd.indexOffset > indexLimit ||
@@ -265,6 +248,22 @@ std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
                     ctx.pushConstants(push);
                     boundSlot = texSlot;
                     boundFlags = flags;
+                    if (traceActive) [[unlikely]] {
+                        if (!traceCapturedPush) {
+                            const auto bytes = std::as_bytes(std::span{&push, 1u});
+                            traceSnap.pushConstantBytes.assign(bytes.begin(), bytes.end());
+                            traceSnap.pushSummary =
+                                "flags=0x" + std::to_string(flags) + " display=" +
+                                std::to_string(static_cast<std::uint32_t>(displayWidth)) + "x" +
+                                std::to_string(static_cast<std::uint32_t>(displayHeight));
+                            traceCapturedPush = true;
+                        }
+                        if (!tracedTexture[cmd.textureIndex]) {
+                            traceSnap.bindings.push_back(ctx.inspectSampledBinding(
+                                d.textureTokens[cmd.textureIndex], "textureSlot", "Color2D"));
+                            tracedTexture[cmd.textureIndex] = true;
+                        }
+                    }
                 }
 
                 ctx.setScissor(
@@ -274,6 +273,11 @@ std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
                          static_cast<std::uint32_t>(y1 - y0)}});
                 ctx.drawIndexed(cmd.indexCount, 1u, cmd.indexOffset, cmd.vertexOffset, 0u);
             }
+            if (traceActive && traceCapturedPush) [[unlikely]] {
+                traceSnap.bindings.push_back(
+                    ctx.inspectSamplerBinding(samplerSlot, "samplerSlot", "Sampler"));
+                ctx.emitBindingTracePass(std::move(traceSnap));
+            }
         });
     if (!passResult) {
         return std::unexpected(passResult.error());
@@ -282,13 +286,7 @@ std::expected<RgTexture, core::Error> OverlayPass::addToGraph(
 }
 
 void OverlayPass::release(rhi::BindingSystem& binding) noexcept {
-    if (m_linearSamplerBinding.valid()) {
-        if (binding.resolve(m_linearSamplerBinding).has_value()) {
-            binding.unregister(m_linearSamplerBinding);
-        }
-        m_linearSamplerBinding = {};
-    }
-    m_linearSamplerSlot = 0u;
+    m_sampler.release(binding);
     m_pipeline = {};
     m_preparedFormat = rhi::Format::Undefined;
 }

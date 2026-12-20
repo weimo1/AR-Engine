@@ -6,10 +6,12 @@
 #include <optional>
 
 #include "passes/common/CheckedGraphPass.h"
+#include "passes/common/FullscreenPipeline.h"
 #include "passes/common/PassInputContracts.h"
 #include "passes/common/RasterViewport.h"
+#include "passes/common/RenderContext.h"
+#include "passes/geometry/GeometryDrawPlan.h"
 #include "passes/transparency/TransparentBindings.h"
-#include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {
 
@@ -44,24 +46,10 @@ std::expected<void, core::Error> TransparentForwardPass::prepare(
     rhi::GraphicsPipelineDesc baseDesc{};
     baseDesc.vertexShader = *vertex;
     baseDesc.fragmentShader = *fragment;
-    baseDesc.vertexInput.bindings = {
-        {0u, sizeof(PackedStaticVertex), rhi::VertexInputRate::PerVertex}};
-    baseDesc.vertexInput.attributes = {
-        {0u, 0u, rhi::Format::Rgb32Float, 0u},
-        {1u, 0u, rhi::Format::Rg32Float, 12u},
-        {2u, 0u, rhi::Format::Rgb32Float, 20u},
-        {3u, 0u, rhi::Format::Rgba32Float, 32u}};
+    baseDesc.vertexInput = packedStaticVertexInput();
     baseDesc.colorFormatCount = 1u;
     baseDesc.colorFormats[0] = rhi::Format::Rgba16Float;
-    baseDesc.colorBlends[0] = rhi::BlendState{
-        true,
-        rhi::BlendFactor::One,
-        rhi::BlendFactor::OneMinusSrcAlpha,
-        rhi::BlendOp::Add,
-        rhi::BlendFactor::One,
-        rhi::BlendFactor::OneMinusSrcAlpha,
-        rhi::BlendOp::Add,
-        0xFu};
+    baseDesc.colorBlends[0] = kPremultipliedAlphaBlend;
     baseDesc.depthFormat = rhi::Format::D32Sfloat;
     baseDesc.depthStencil = {true, false, rhi::CompareOp::GreaterOrEqual};
 
@@ -209,45 +197,68 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
         FrameArray<TransparentDraw> draws;
     };
 
-    RgTexture output{};
-    const auto pipelines = m_pipelines;
-    const TransparentSamplers samplers{m_samplerSlots[0], m_samplerSlots[1], m_samplerSlots[2]};
-    const auto passResult = addCheckedRasterPass<PassData>(
-        graph,
-        "TransparentForward",
-        [&](RasterPassBuilder& b, PassData& d) {
-            d.bindings = declareTransparent(b, source);
-            d.draws = *frozenDraws;
-            // Read-only Reverse-Z depth test via StoreOp::None + DepthStencilReadOnly layout.
-            static_cast<void>(b.readDepthAttachment(inputs.depth));
-            output = b.writeColor(0u, inputs.hdr, rhi::LoadOp::Load, rhi::StoreOp::Store);
-        },
-        [pipelines, samplers](RasterContext& ctx, const PassData& d) {
-            const auto push = resolveTransparent(ctx, d.bindings, samplers);
-
-            setFlippedYViewport(ctx);
-            ctx.bindVertexBuffer(0u, d.bindings.vertices);
-            ctx.bindIndexBuffer(d.bindings.indices);
-
-            std::optional<TransparentPipelineKind> activeKind;
-            for (const auto& draw : ctx.readArray(d.draws)) {
-                if (!activeKind || *activeKind != draw.pipeline) {
-                    activeKind = draw.pipeline;
-                    ctx.bindPipeline(pipelines[static_cast<std::size_t>(draw.pipeline)]);
-                    ctx.pushConstants(push);
+    auto hdrOut = buildEffect<Texture>(graph, kPass, {}, [&](RenderContext& ctx) -> Texture {
+        auto hdrTarget = ctx.borrowTarget(inputs.hdr);
+        if (ctx.failed()) {
+            return {};
+        }
+        const auto hdrIntent = hdrTarget.blendInto();
+        RgTexture output{};
+        const auto pipelines = m_pipelines;
+        const TransparentSamplers samplers{m_samplerSlots[0], m_samplerSlots[1], m_samplerSlots[2]};
+        const auto passResult = addCheckedRasterPass<PassData>(
+            ctx.graph(),
+            "TransparentForward",
+            [&](RasterPassBuilder& b, PassData& d) {
+                d.bindings = declareTransparent(b, source);
+                d.draws = *frozenDraws;
+                // Read-only Reverse-Z depth test via StoreOp::None + DepthStencilReadOnly layout.
+                static_cast<void>(b.readDepthAttachment(inputs.depth));
+                output = b.writeColor(
+                    0u, hdrIntent.currentRg(), hdrIntent.loadOp(), rhi::StoreOp::Store);
+            },
+            [pipelines, samplers](RasterContext& rc, const PassData& d) {
+                const auto push = resolveTransparent(rc, d.bindings, samplers);
+                if (rc.isBindingTraceActive()) [[unlikely]] {
+                    emitTransparentBindingTrace(
+                        rc,
+                        d.bindings,
+                        samplers,
+                        push,
+                        "render_scene_transparent.frag",
+                        "TRANSPARENT_FORWARD");
                 }
-                ctx.drawIndexed(
-                    draw.command.indexCount,
-                    draw.command.instanceCount,
-                    draw.command.firstIndex,
-                    draw.command.vertexOffset,
-                    draw.command.firstInstance);
-            }
-        });
-    if (!passResult) {
-        return std::unexpected(passResult.error());
+
+                setFlippedYViewport(rc);
+                rc.bindVertexBuffer(0u, d.bindings.vertices);
+                rc.bindIndexBuffer(d.bindings.indices);
+
+                std::optional<TransparentPipelineKind> activeKind;
+                for (const auto& draw : rc.readArray(d.draws)) {
+                    if (!activeKind || *activeKind != draw.pipeline) {
+                        activeKind = draw.pipeline;
+                        rc.bindPipeline(pipelines[static_cast<std::size_t>(draw.pipeline)]);
+                        rc.pushConstants(push);
+                    }
+                    rc.drawIndexed(
+                        draw.command.indexCount,
+                        draw.command.instanceCount,
+                        draw.command.firstIndex,
+                        draw.command.vertexOffset,
+                        draw.command.firstInstance);
+                }
+            });
+        if (!passResult) {
+            ctx.fail(passResult.error());
+            return {};
+        }
+        hdrIntent.commitVersion(output);
+        return hdrTarget.current();
+    });
+    if (!hdrOut) {
+        return std::unexpected(std::move(hdrOut.error()));
     }
-    return output;
+    return hdrOut->rg();
 }
 
 std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(

@@ -5,15 +5,15 @@
 #include <optional>
 
 #include "core/Error.h"
-#include "render/lighting/DirectionalShadow.h"
-#include "render/graph/RenderGraphTypes.h"
+#include "passes/common/FullscreenPass.h"
+#include "passes/common/RenderContext.h"
 #include "render/frame/RenderPipelineTypes.h"
+#include "render/graph/RenderGraphTypes.h"
+#include "render/lighting/DirectionalShadow.h"
 #include "rhi/Binding.h"
 #include "rhi/Handles.h"
 
 namespace ar::render {
-class PassPrepareContext;
-class RenderGraph;
 
 // Dual-variant directional shadow pass:
 // - Opaque casters execute on the pure depth-only pipeline (position-only, no FS, zero alpha
@@ -30,6 +30,11 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error>
     prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedSamplerSlot = std::nullopt);
+    [[nodiscard]] Texture render(
+        RenderContext& ctx,
+        const SceneGeometryInputs& casters,
+        const DirectionalShadowView& light,
+        std::optional<SceneGeometryInputs> maskCasters = std::nullopt) const;
     [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
         RenderGraph& graph,
         const SceneGeometryInputs& casters,
@@ -40,8 +45,7 @@ public:
 private:
     rhi::PipelineHandle m_pipeline{};
     rhi::PipelineHandle m_alphaMaskPipeline{};
-    rhi::BindlessHandle m_sampler{};
-    std::uint32_t m_samplerSlot = 0u;
+    PassSamplerSlot m_sampler{};
     std::uint32_t m_maxIndirectDraws = 0u;
     bool m_supportsIndirect = false;
 };

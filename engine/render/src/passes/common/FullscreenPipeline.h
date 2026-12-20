@@ -2,6 +2,7 @@
 
 #include <array>
 #include <expected>
+#include <optional>
 #include <string_view>
 
 #include "core/Error.h"
@@ -11,6 +12,27 @@
 #include "rhi/Types.h"
 
 namespace ar::render {
+
+// Common fullscreen blend presets shared by additive filters and premultiplied overlays.
+inline constexpr rhi::BlendState kPremultipliedAlphaBlend{
+    true,
+    rhi::BlendFactor::One,
+    rhi::BlendFactor::OneMinusSrcAlpha,
+    rhi::BlendOp::Add,
+    rhi::BlendFactor::One,
+    rhi::BlendFactor::OneMinusSrcAlpha,
+    rhi::BlendOp::Add,
+    0xFu};
+
+inline constexpr rhi::BlendState kAdditiveBlend{
+    true,
+    rhi::BlendFactor::One,
+    rhi::BlendFactor::One,
+    rhi::BlendOp::Add,
+    rhi::BlendFactor::One,
+    rhi::BlendFactor::One,
+    rhi::BlendOp::Add,
+    0xFu};
 
 // Standard single-target fullscreen triangle PSO specification (loads "fullscreen.vert",
 // CullMode::None, depth test/write disabled).
@@ -28,6 +50,7 @@ prepareFullscreenPipeline(PassPrepareContext& ctx, const FullscreenPipelineDesc&
 struct FullscreenStage {
     rhi::PipelineHandle& output;
     FullscreenPipelineDesc desc;
+    std::optional<core::Error> setupError{};
 };
 
 template <std::size_t N>
@@ -35,6 +58,9 @@ template <std::size_t N>
 prepareFullscreenStages(PassPrepareContext& ctx, const FullscreenStage (&stages)[N]) {
     std::array<rhi::PipelineHandle, N> handles{};
     for (std::size_t i = 0; i < N; ++i) {
+        if (stages[i].setupError.has_value()) {
+            return std::unexpected(*stages[i].setupError);
+        }
         auto handle = prepareFullscreenPipeline(ctx, stages[i].desc);
         if (!handle) {
             return std::unexpected(handle.error());

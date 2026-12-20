@@ -8,8 +8,9 @@
 #include <string_view>
 
 #include "core/Error.h"
-#include "passes/common/EffectPass.h"
+#include "params/TransparencyParams.h"
 #include "passes/common/FrameBlackboard.h"
+#include "passes/common/RenderContext.h"
 #include "render/graph/PassContext.h"
 #include "render/graph/RenderGraph.h"
 #include "render/graph/RenderGraphTypes.h"
@@ -23,6 +24,16 @@
 #include "rhi/Types.h"
 
 namespace ar::render {
+
+template <> struct ShaderPushContract<gpu::RenderOitCompositePushParams> {
+    using P = gpu::RenderOitCompositePushParams;
+    static constexpr std::string_view kDefaultLabel = "OitComposite";
+    static constexpr FullscreenWriteMode kDefaultWriteMode = FullscreenWriteMode::PreserveBlend;
+    static constexpr std::array<ShaderSlotSpec<P>, 2> kSlots = {{
+        colorSlot(&P::accumSlot, "accumSlot", rhi::Format::Rgba16Float, false),
+        colorSlot(&P::revealageSlot, "revealageSlot", rhi::Format::R16Float, false),
+    }};
+};
 
 [[nodiscard]] OitSupport evaluateOitSupport(const rhi::DeviceCaps& caps);
 
@@ -82,33 +93,17 @@ private:
 // Weighted Blended OIT fullscreen composite pass (T111):
 // - Reads transient Accum (RGBA16F) and Revealage (R16F), discards empty pixels, and blends
 //   premultiplied (accum.rgb / max(accum.a, eps)) * (1 - revealage) onto loaded HDR scene color.
-class OitCompositePass : public FullscreenEffectPass {
+class OitCompositePass {
 public:
     OitCompositePass() = default;
-    ~OitCompositePass() override = default;
+    ~OitCompositePass() = default;
     OitCompositePass(const OitCompositePass&) = delete;
     OitCompositePass& operator=(const OitCompositePass&) = delete;
 
-    [[nodiscard]] std::string_view name() const noexcept override {
-        return "OitComposite";
-    }
-    [[nodiscard]] std::string_view fragmentShader() const noexcept override {
-        return "render_oit_composite.frag";
-    }
-    [[nodiscard]] rhi::Format outputFormat() const noexcept override {
-        return rhi::Format::Rgba16Float;
-    }
-    [[nodiscard]] rhi::BlendState blendState() const noexcept override {
-        return rhi::BlendState{
-            true,
-            rhi::BlendFactor::One,
-            rhi::BlendFactor::OneMinusSrcAlpha,
-            rhi::BlendOp::Add,
-            rhi::BlendFactor::One,
-            rhi::BlendFactor::OneMinusSrcAlpha,
-            rhi::BlendOp::Add,
-            0xFu};
-    }
+    [[nodiscard]] std::expected<void, core::Error> prepare(PassPrepareContext& ctx);
+
+    [[nodiscard]] Texture
+    render(RenderContext& ctx, TextureTarget& hdrTarget, Texture accum, Texture revealage) const;
 
     [[nodiscard]] std::expected<RgTexture, core::Error> addToGraph(
         RenderGraph& graph,
@@ -118,6 +113,19 @@ public:
         const SharedSamplerSlots& frameSamplers = {}) const;
     [[nodiscard]] std::expected<RgTexture, core::Error>
     addToGraph(RenderGraph& graph, FrameBlackboard& bb) const;
+
+    void release() noexcept {
+        m_composite.reset();
+        m_bindingEpoch = 0u;
+    }
+
+    [[nodiscard]] bool isPrepared() const noexcept {
+        return m_composite.valid();
+    }
+
+private:
+    FullscreenProgram<gpu::RenderOitCompositePushParams> m_composite{};
+    std::uint64_t m_bindingEpoch = 0u;
 };
 
 } // namespace ar::render

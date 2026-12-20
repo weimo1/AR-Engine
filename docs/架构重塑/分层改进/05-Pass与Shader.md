@@ -1,6 +1,6 @@
 # E · 让效果作者只写算法和资源关系
 
-[总索引](README.md) · P1 · 候选。以 [EffectPass.h](../../../engine/render/src/passes/common/EffectPass.h)、[FrameBlackboard](../../../engine/render/src/passes/common/FrameBlackboard.h) 和 [RenderPipeline](../../../engine/render/src/RenderPipeline.cpp#L371) 为现有入口。保留 GLSL 构建、布局检查、PSO 缓存，不引入新反射框架。
+[总索引](README.md) · P1 · 已收口（最新定稿见 [效果开发接口技术方案](../效果开发接口技术方案.md)）。以 [RenderContext.h](../../../engine/render/src/passes/common/RenderContext.h)、[FrameBlackboard](../../../engine/render/src/passes/common/FrameBlackboard.h) 和 [RenderPipeline](../../../engine/render/src/RenderPipeline.cpp) 为当前入口。保留 GLSL 构建、布局检查、PSO 缓存，不引入新反射框架。
 
 ## 选择哪一个入口
 
@@ -66,7 +66,7 @@ return next;
 
 实际实验优先使用 [ShaderLabPass](../../../engine/render/src/passes/postprocess/ShaderLabPass.cpp#L81) 已有入口。先写恒等变换核对输入，之后才加算法。禁用时返回输入，零新增目标。不能把同一个子资源作为同次普通采样与颜色输出。多级 Bloom 每次只声明读写 mip，检查读取与写回版本，奇数尺寸至少为 1。
 
-计算效果使用 [dispatchForExtent](../../../engine/render/src/passes/common/EffectPass.h#L287) 时传像素尺寸，组数仅换算一次。直接 dispatch 已经收组数。测试 1、7、8、9 与非方形尺寸，Shader 对越界线程做保护。有组内 barrier 时保证相关线程都能到达同步点。
+计算效果使用 [RenderContext::compute](../../../engine/render/src/passes/common/RenderContext.h) 与 `ComputeContext::dispatchThreads` 时传线程尺寸，组数仅换算一次。直接 dispatch 已经收组数。测试 1、7、8、9 与非方形尺寸，Shader 对越界线程做保护。有组内 barrier 时保证相关线程都能到达同步点。
 
 ## 第三步，Shader 绑定的长期接口
 

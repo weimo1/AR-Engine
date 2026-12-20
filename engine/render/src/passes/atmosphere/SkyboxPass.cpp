@@ -1,124 +1,100 @@
 #include "passes/atmosphere/SkyboxPass.h"
-#include "passes/common/CheckedGraphPass.h"
-#include "passes/common/FullscreenPipeline.h"
-#include "passes/common/PassInputContracts.h"
+
+#include <utility>
+
 #include "FrameGpu.h"
-#include "params/AtmosphereParams.h"
+
 namespace ar::render {
+
+Texture SkyboxPass::render(
+    RenderContext& ctx,
+    TextureTarget& hdrTarget,
+    Texture depth,
+    Texture environment,
+    Buffer camera,
+    float intensity,
+    float rotationRadians) const {
+    if (auto ok = requireNonNegativeFinite("SkyboxPass", "intensity", intensity); !ok) {
+        ctx.fail(std::move(ok.error()));
+        return {};
+    }
+    if (auto ok = requireFinite("SkyboxPass", "rotationRadians", rotationRadians); !ok) {
+        ctx.fail(std::move(ok.error()));
+        return {};
+    }
+
+    using SkyPush = gpu::RenderSkyboxPushParams;
+    auto draw = ctx.fullscreen(m_skybox);
+    SkyPush params{};
+    params.intensity = intensity;
+    params.rotationRadians = rotationRadians;
+
+    draw.bindDepth(&SkyPush::depthSlot, depth, hdrTarget.extent());
+    draw.bindCube(&SkyPush::environmentSlot, environment);
+    draw.bindBuffer(&SkyPush::frameSlot, camera);
+    draw.bindSampler(&SkyPush::samplerSlot, m_sampler.slot());
+    draw.pushConstants(params);
+    draw.drawTo(hdrTarget.blendInto());
+    return hdrTarget.current();
+}
+
 std::expected<void, core::Error>
 SkyboxPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sharedSamplerSlot) {
-    if (!sharedSamplerSlot.has_value() && context.sharedSamplers() != nullptr &&
-        context.sharedSamplers()->valid()) {
-        sharedSamplerSlot = context.sharedSamplers()->linearMipClamp;
-    }
-    if (sharedSamplerSlot.has_value() && *sharedSamplerSlot == 0u) {
-        return std::unexpected(
-            core::Error{
-                core::ErrorCategory::InvalidArguments,
-                core::ErrorStage::Validation,
-                "SkyboxPass shared sampler slot must be non-zero"});
-    }
-    const rhi::BlendState premultipliedAlpha{
-        true,
-        rhi::BlendFactor::One,
-        rhi::BlendFactor::OneMinusSrcAlpha,
-        rhi::BlendOp::Add,
-        rhi::BlendFactor::One,
-        rhi::BlendFactor::OneMinusSrcAlpha,
-        rhi::BlendOp::Add};
-    auto pipeline = prepareFullscreenPipeline(
+    auto stagedSampler = m_sampler.stage(
         context,
-        FullscreenPipelineDesc{
-            "render_skybox.frag", rhi::Format::Rgba16Float, premultipliedAlpha, "Skybox"});
-    if (!pipeline) {
-        return std::unexpected(pipeline.error());
+        "SkyboxPass",
+        rhi::SamplerPreset::LinearMipClamp,
+        &SharedSamplerSlots::linearMipClamp,
+        sharedSamplerSlot);
+    if (!stagedSampler) {
+        return std::unexpected(std::move(stagedSampler.error()));
     }
-    if (sharedSamplerSlot.has_value()) {
-        if (m_sampler.valid()) {
-            context.binding().unregister(m_sampler);
-            m_sampler = {};
-        }
-        m_samplerSlot = *sharedSamplerSlot;
-    } else if (!m_sampler.valid()) {
-        auto binding = context.binding().registerSampler(
-            context.samplers().preset(rhi::SamplerPreset::LinearMipClamp));
-        if (!binding) {
-            return std::unexpected(binding.error());
-        }
-        m_sampler = binding->handle;
-        m_samplerSlot = binding->shaderIndex;
+
+    FullscreenProgram<gpu::RenderSkyboxPushParams> next{};
+    auto ok = prepareFullscreenStages(
+        context, {next.stage("render_skybox.frag", rhi::Format::Rgba16Float)});
+    if (!ok) {
+        return ok;
     }
-    m_pipeline = *pipeline;
+
+    stagedSampler->commit();
+    m_skybox = next;
     return {};
 }
+
 void SkyboxPass::release(rhi::BindingSystem& binding) noexcept {
-    if (m_sampler.valid()) {
-        binding.unregister(m_sampler);
-    }
-    m_sampler = {};
-    m_samplerSlot = 0;
-    m_pipeline = {};
+    m_sampler.release(binding);
+    m_skybox.reset();
 }
+
 std::expected<RgTexture, core::Error>
 SkyboxPass::addToGraph(RenderGraph& graph, const SkyboxInputs& inputs) const {
-    if (!m_pipeline.valid()) {
+    if (!m_skybox.valid()) {
         return std::unexpected(
             core::Error{
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "SkyboxPass requires successful prepare"});
     }
-    RgTextureDesc hdrDesc{};
-    PassInputValidator check(graph, "SkyboxPass");
-    check
-        .image2D(
-            "hdr", inputs.hdr, Image2DRequirement{.format = rhi::Format::Rgba16Float}, &hdrDesc)
-        .image2D(
-            "depth",
-            inputs.depth,
-            Image2DRequirement{
-                .format = rhi::Format::D32Sfloat,
-                .extent = rhi::Extent2D{hdrDesc.width, hdrDesc.height}})
-        .colorCube("environment", inputs.environment)
-        .bufferElements<gpu::FrameGpu>("frame", inputs.frame)
-        .nonNegativeFinite("intensity", inputs.intensity)
-        .finite("rotationRadians", inputs.rotationRadians);
-    if (auto valid = std::move(check).finish(); !valid) {
-        return std::unexpected(std::move(valid.error()));
+    auto hdrDesc = requireImage2D(graph, "SkyboxPass", "hdr", inputs.hdr, rhi::Format::Rgba16Float);
+    if (!hdrDesc) {
+        return std::unexpected(std::move(hdrDesc.error()));
     }
-    struct Data {
-        RgSampledTexture depth, environment;
-        RgBufferRead frame;
-    };
-    RgTexture output{};
-    const auto pipeline = m_pipeline;
-    const auto sampler = m_samplerSlot;
-    const auto passResult = addCheckedRasterPass<Data>(
-        graph,
-        "Skybox",
-        [&](RasterPassBuilder& b, Data& d) {
-            d.depth = b.readTexture(inputs.depth, rhi::ImageAspect::Depth);
-            d.environment = b.readTexture(inputs.environment);
-            d.frame = b.readBuffer(inputs.frame, rhi::ShaderStage::Fragment);
-            output = b.writeColor(0, inputs.hdr, rhi::LoadOp::Load, rhi::StoreOp::Store);
-        },
-        [pipeline, sampler, intensity = inputs.intensity, rotation = inputs.rotationRadians](
-            RasterContext& context, const Data& d) {
-            gpu::RenderSkyboxPushParams push{};
-            push.depthSlot = context.sampledSlot(d.depth);
-            push.environmentSlot = context.sampledSlot(d.environment);
-            push.frameSlot = context.bufferSlot(d.frame);
-            push.samplerSlot = sampler;
-            push.intensity = intensity;
-            push.rotationRadians = rotation;
-            context.bindPipeline(pipeline);
-            context.pushConstants(push);
-            context.draw(3);
-        });
-    if (!passResult) {
-        return std::unexpected(passResult.error());
+    auto out = buildEffect<Texture>(graph, "SkyboxPass", {}, [&](RenderContext& ctx) {
+        auto hdrTarget = ctx.borrowTarget(inputs.hdr);
+        return render(
+            ctx,
+            hdrTarget,
+            ctx.texture(inputs.depth),
+            ctx.texture(inputs.environment),
+            ctx.buffer(inputs.frame),
+            inputs.intensity,
+            inputs.rotationRadians);
+    });
+    if (!out) {
+        return std::unexpected(std::move(out.error()));
     }
-    return output;
+    return out->rg();
 }
 
 std::expected<RgTexture, core::Error> SkyboxPass::addToGraph(
@@ -141,4 +117,5 @@ std::expected<RgTexture, core::Error> SkyboxPass::addToGraph(
     }
     return sky;
 }
+
 } // namespace ar::render

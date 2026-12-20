@@ -402,12 +402,11 @@ struct RenderPipeline::Impl::ViewBuilder {
         if (runGtao) {
             auto ao = passes.gtao.addToGraph(
                 graph,
-                GtaoInputs{
-                    .depth = bb.gbuffer.depth,
-                    .normal = bb.gbuffer.normal,
-                    .camera = bb.cameraFrameBuffer,
-                    .bindingEpoch = bb.samplers.bindingEpoch},
-                view.config.postProcess.gtao);
+                GtaoInput{
+                    .surface = SurfaceInput::fromHandles(
+                        bb.gbuffer.depth, bb.gbuffer.normal, bb.cameraFrameBuffer),
+                    .settings = view.config.postProcess.gtao,
+                    .bindingEpoch = bb.samplers.bindingEpoch});
             if (!ao) {
                 return std::unexpected(std::move(ao.error()));
             }
