@@ -1130,7 +1130,8 @@ TEST_CASE(
         render::BloomSettings invalid{};
         invalid.mipCount = 9u;
         CHECK_FALSE(bloom.addToGraph(graph, {{}, epoch2}, invalid));
-        const auto wrongFormat = bloom.addToGraph(graph, {staleBb.post.ldrTonemapped, epoch2}, pp.bloom);
+        const auto wrongFormat =
+            bloom.addToGraph(graph, {staleBb.post.ldrTonemapped, epoch2}, pp.bloom);
         REQUIRE_FALSE(wrongFormat);
         CHECK(wrongFormat.error().category == core::ErrorCategory::InvalidArguments);
         CHECK_FALSE(graph.hasSetupError());
