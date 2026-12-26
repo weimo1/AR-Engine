@@ -29,13 +29,13 @@
 
 | 参考对象 | 采纳的核心设计 | 明确不照抄的部分 |
 | --- | --- | --- |
-| **Flower** | 薄工作台壳 + 独立 `Widget` 面板体系（Viewport / Outliner / Detail / Content / Console 独立拆文件并统一注册开关与停靠）；大视口默认布局；Gizmo 与点选互斥 | 不允许 UI 直接持有 `SceneNode*` 修改底层字段；不引入 RTTR 运行时反射 |
+| **Flower** | 薄工作台壳 + 独立 `Widget` 面板体系（Viewport / Outliner / Detail / Content / Console 独立拆文件并统一注册开关与停靠）；大视口默认布局；Gizmo 与点选互斥 | 不允许 UI 直接持有 `SceneNode*` 修改底层字段 |
 | **Chord** | `App / Hub` → `Dockspace` → `Widget` 分层；组件 Detail 注册表与自定义绘制回调；面板通过窄编辑上下文协作而非巨型结构体传话 | 不让 UI 绑定全局 `Application` 单例或直接接触 `VulkanContext` |
-| **Unity Editor** | 统一 `Undo / Command` 事务管线（连续拖动预览合并 + 单步命令共用唯一历史栈）；多态 `Selection`（节点 / 资产）驱动 Inspector 路由；`PropertyDrawer` 属性描述驱动控件；编辑器 Service 与 UI 视图分离 | 不做脚本域重载、重型反射元数据生成、隐式全局事件总线，也不把编辑器状态反向塞入 `ar_scene` |
+| **Unity Editor** | 统一 `Undo / Command` 事务管线（连续拖动预览合并 + 单步命令共用唯一历史栈）；多态 `Selection`（节点 / 资产）驱动 Inspector 路由；`PropertyDrawer` 属性描述驱动控件；编辑器 Service 与 UI 视图分离 | 不做脚本域重载、隐式全局事件总线，也不把编辑器状态反向塞入 `ar_scene` |
 
 ### 反过度设计红线
 
-- **不引入 RTTR 或宏反射框架**：继续沿用 C++23 显式属性表，编译开销低且暴露边界可审阅。
+- **属性编辑**沿用 C++23 显式属性表，编辑权限与保存语义由领域接口约束。
 - **不引入通用异步 Pub-Sub 事件总线**：主线程固定帧序下，显式 Service 调用 + 代际/版本号比对更易定位状态变化与时序问题。
 - **不做动态插件 DLL 热加载架构**：当前单仓引擎无外部二进制插件生态需求，避免引入 ABI 维护成本。
 

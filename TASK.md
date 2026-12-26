@@ -6,7 +6,7 @@
 
 E1b、分层架构重构 P0/P1、T119–T122 与全引擎架构重构 **T123–T128（含联合复核补修）** 均已完成并通过最终 DSH 统一独立评审 **PASS**（双配置 clean-first 14/14 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项，input_hash `bccd3a5746272818a70885c802b09484b34704cf0128a4c536a5c2a1edd646b1`）。T105 已核验，T106 人工验收保留原状态。
 
-当前已完成 [A1–A8 全引擎封装与接口重构](docs/架构重塑/分层改进/13-全引擎封装与接口设计.md)（范围 `7d268df..e9b1e64`，双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项、零警告零错误，input_hash `d457cf1629570db21dbe2eaa4f870f59c1d1c7a170dac41456f3430f8dc71a35`）以及 [S1–S10 效果开发接口与 Shader 系统重构](docs/架构重塑/效果开发接口技术方案.md)（双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项、零警告零错误，input_hash `fc4f69eef58d342eb166899b8df4778be370cf55c8a0f2ec62aaff5a966c853c`）。下一项按 [N1–N7 应用层与基础系统接口方案](docs/架构重塑/引擎应用层与基础系统接口技术方案.md) 推进，再从 **T131 GTAO 综合画质与性能验收** 恢复渲染主线。N5 的量化工作随 T134 执行。T106 单独等待人工验收。
+当前已完成 [A1–A8 全引擎封装与接口重构](docs/架构重塑/分层改进/13-全引擎封装与接口设计.md)（范围 `7d268df..e9b1e64`，双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项、零警告零错误，input_hash `d457cf1629570db21dbe2eaa4f870f59c1d1c7a170dac41456f3430f8dc71a35`）以及 [S1–S10 效果开发接口与 Shader 系统重构](docs/架构重塑/效果开发接口技术方案.md)（双配置 clean-first 全量门禁 16/16 命令、Debug/RelWithDebInfo 各 166/166、GPU 每配置 65 项、零警告零错误，input_hash `fc4f69eef58d342eb166899b8df4778be370cf55c8a0f2ec62aaff5a966c853c`）。[N1–N7 应用层与基础系统重构](docs/架构重塑/引擎应用层与基础系统接口技术方案.md) 已收口。当前优先 T131.3 GTAO 单次 Compute 深度预过滤。[D1–D2 单帧绑定捕获与查看](docs/架构重塑/分层改进/07-Bindless与Heap调试排查附录.md) 保留为独立工具任务。N5 的量化工作随 T134 执行。T106 单独等待人工验收。
 
 ## 任务队列
 
@@ -156,6 +156,19 @@ S10 交接后按[技术方案与验收表](docs/架构重塑/引擎应用层与�
   - **F1–F4 最终边界收口**（`afa3b72`、`2394e5b`）：① 观察预设与方向光撤销一致性——`applyViewportAndPresetActions` 加载预设前收敛活跃预览，经 `applyObservationSettings` 原子发布后若持久化内容变更，由 `CommandService::recordCommittedCommand` 将 `DirectionalLightEditCmd` 纳入撤销栈（重复加载同值不新增冗余步、失败不污染历史、移除栈外 `markSceneDirty()`）；② 方向光未设置状态恢复——`StaticScene::clearDirectionalLight`、`StaticSceneSession::applyDirectionalLight(std::optional<...>)`、`ISceneQueries::sceneDirectionalLightOverride()` 与 `ISceneLightingEdits::setDirectionalLightOverride(...)` 精确区分未设置（`nullopt`，JSON 省略 `directional_light`）与显式默认值，撤销/取消预览同步回退渲染后端默认光；③ `InputFrameScope` 生命周期——引入单调 `m_activeInputCycle` 代次令牌，明确单帧借用寿命，过期 scope 析构/移动赋值绝不干扰后续输入周期、调用 `present()` 明确返回 `InvalidState`；④ `SceneEditTransaction` 异常安全——所有编辑路径均先于权威修改注册栈上回滚状态、`RestoreShared` 延迟删除孤儿覆写材质以消除回滚堆分配、`~EditTransaction()` 捕获意外异常防 `std::terminate`、`restoreSubtreeSnapshot` 预留回滚向量（其同步 `loadSingleMesh` 预加载记为 T134 性能观察项）。
   - **本轮架构重构收口验证**：`2394e5b` 双配置 clean-first 全量门禁 `python scripts/build_checks.py` **16/16** 命令通过（Debug/RelWithDebInfo 各 166/166、每配置 65 GPU、零警告零错误，`input_hash` `8071d8e0ed0f2f0a352f8e9ef8414ee55ffbb5b1d454776c0a86e86d138b064c`）；用户已确认通过本轮架构阶段（未另行追加独立 DSH 评审），正式结束以架构为主的重构阶段，转入 T131 渲染算法开发。
 
+### Bindless 与 Heap 调试工具（D1–D6）
+
+[技术方案、排查手册与验收](docs/架构重塑/分层改进/07-Bindless与Heap调试排查附录.md)。沿用 T118 已有调试视图和 S 阶段追踪。首批 D1 → D2，随后 D3 服务 T131 学习和验收。D4–D6 按实际故障单独安排，不阻塞 GTAO。
+
+**已有基础**　Set / Heap 共用 Bindless 接口，已有句柄代次、录制保护、延迟退役、BindingTrace 按需捕获、推送字节与资源版本反查、双后端和像素探针。已有 Debug 二进制的 `BindingTrace captures GTAO*` 抽样通过 451 条断言，仅为测试基线，未验证编辑器产品接线。
+
+- [ ] D1 Runtime 单帧绑定捕获。复用 BindingTraceSession，关联录制编号、帧槽与真实提交点。验证取消、呈现重试、空匹配、截断及关闭，禁用时不新增 GPU 工作。
+- [ ] D2 Editor Pass Inspector。显示后端、变体、参数、资源、视图范围与槽位，支持复制报告。用真实 GBuffer → GTAO 和同名 Shadow 变体验收。
+- [ ] D3 Texture Viewer。按需捕获指定版本、Mip 与 Layer，首批支持深度、法线和 AO。验证异步退役、别名复用、切场景与关闭。
+- [ ] D4 Bindless Inspector。按设备、类别、代次与提交查询有界槽位历史，核对 Set 数组和 Heap 布局，验证旧槽复用。
+- [ ] D5 Graph Viewer。展示资源版本、依赖、屏障、裁剪与物理复用，验证仅查看时不改变图。
+- [ ] D6 GPU 访问诊断。对选定像素或实例执行受控着色器插桩，验证动态材质索引、合法错图与越界处理，正式变体不写诊断缓冲。
+
 ### E1c 渲染验收与 E4b 稳定四级 CSM（T131–T138）
 
 按 [开发路线](docs/开发路线.md#3-执行顺序与阶段出口) 恢复渲染算法开发：
@@ -163,12 +176,17 @@ S10 交接后按[技术方案与验收表](docs/架构重塑/引擎应用层与�
 - [ ] T131（E1c）GTAO 综合画质与性能验收：核对已有空间 GTAO 与双边滤波（Reverse-Z 视空间重建、法线空间/地平角积分、半径/衰减/屏幕边界、双边滤波/漏光/光晕/移动闪烁、对直接光/自发光/IBL 影响、Sponza/材质实验室/复杂模型对照、关闭裁剪、GPU 分项计时与设置保存重开）。
   - 首段已接入 [32 / 18 / 16 样本对照](docs/第二阶段/E1c后处理与展示.md)，保留 32 默认档。编辑器与 INI、GPU 折角探针及双后端对照通过，双配置增量各 7/7。多场景运动画质、GPU 分项耗时与阶段评审待完成。
   - [x] T131.3 [单次 Compute 深度预过滤](docs/第二阶段/E1c后处理与展示.md#t1313-单次-compute-生成-gtao-深度链)。保留 D32 直读与默认逐级 Raster，新增 `render_gtao_depth.comp`（8×8 单次 Dispatch 1–5 级归约）、`ComputeDispatch` 深度采样读与单 mip 存储纹理写契约、`GtaoDepthBackend::Compute` 能力查询与无静默回退拒绝、`CommandContext::recordedDispatchCount()` 及编辑器会话切换开关；补齐 CPU 奇数分区/契约单测与双后端 GPU 逐 mip 读回/三档 AO/BindingTrace 回归。双配置 clean-first 全量门禁 `python scripts/build_checks.py` 16/16 命令通过（Debug/RelWithDebInfo 各 166/166、每配置 65 GPU、零警告零错误，`input_hash` `06d22ff8ba05c214fcae0b3bc0e40eaa5bb394696c18e700d027f6904f0fdc60`），`check_cpp_quality.py --worktree` 与 `workflow.py ci` 全过，DSH 独立评审 **PASS**（性能、RenderDoc 抓帧及多场景验收归 T131.4；不支持 Compute 设备的独立硬件负向实测列为非阻断观察项）。
+  - [ ] T131.4 先固定 Sponza 1080p 静止、横移与转角显露路径，对照关 AO、D32、逐级 Raster、单次 Compute，覆盖 32/18/16 采样。再扩到 720p/1440p、材质实验室及三组模型。固定曝光、半径、LOD 与镜头，单独记录 LOD 实验。保存原始 AO、滤波 AO、最终帧和运动片段，检查闪烁、漏光、薄边。Heap 主测，Set 同输入抽查。计时与抓帧分离，保存预热、样本数、设备驱动、分项与整帧 GPU 中位数/P95 和原始数据。
+  - [ ] T131.5 按画质、稳定性、整帧收益和设备支持选择默认路径与档位。差异落在噪声内沿用原默认，记录不支持时的行为与手动对照方法，回归设置保存重开。
   - T131.2 [深度 LOD 对照实验](docs/第二阶段/E1c后处理与展示.md)已接入会话开关，默认保持原路径；双配置构建、反射与双后端 GPU 回归已随 T131.3 全量门禁联测通过，Sponza 移动实测与画质/耗时判定留待 T131.4。
   - T131.1 进行中，新增[单像素推导与滤波前后对照](docs/第二阶段/E1c后处理与展示.md)，构建与 GPU 回归已随 T131.3 门禁联测通过，待 T131.4 Sponza 移动观察收口。
   - 按用户确认的五步拆解推进：**T131.1** 算法复核与学习（GTAO 论文 / Intel XeGTAO / Flower AO / 本引擎 Shader 对照）→ **T131.2** Depth LOD 优化 → **T131.3** Compute Shader 单遍多 Mip 深度预过滤（保留旧路径对照）→ **T131.4** 多场景（Sponza / Buddha / Bunny / Dragon / 材质实验室）与 720p/1080p/1440p 画质与性能验收 → **T131.5** 确定产品默认方案。
 - [ ] T132（E1c）Bloom / FXAA / ACES / Exposure 数值边界与设置持久化验收。
 - [ ] T133（E1c）FeatureTest 图形效果验证场景。
 - [ ] T134（E1c）CPU / GPU / 显存及编辑性能基线测量。
+  - [ ] T134.1 跟踪一次 GTAO 深度写入到采样、AO 合成及资源退役，附一帧依赖图、同步证据与关闭时裁剪结果。
+  - [ ] T134.2 整理 GTAO GPU 对照与 RenderWorld 单节点编辑 CPU 成本，记录快照复制、上传字节、帧时间及一次优化前后对照。
+  - [ ] T134.3 首版作品集交付。提供 60–90 秒演示、同机位对照图、架构图、可复跑命令和测量结论。按[开发路线](docs/开发路线.md)决定是否提前试验 Hi-Z，结论不阻塞 T135。
 - [ ] T135（E4b）稳定四级 CSM：级联分割、纹素对齐与光源视锥体计算。
 - [ ] T136（E4b）稳定四级 CSM：逐级阴影剔除与 4 层 Shadow Depth 生产。
 - [ ] T137（E4b）稳定四级 CSM：级联选择、PCF 与跨级混合接入延迟光照及透明前向。
