@@ -13,6 +13,9 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/frame/FrameTelemetry.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/frame/OverlayResources.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/frame/PreparedView.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/frame/TemporalCamera.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/frame/TemporalViewPreparation.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/frame/ViewHistoryStore.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/frame/ViewPreparation.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/frame/RenderFrame.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/frame/ViewportTargets.cpp"
@@ -50,6 +53,8 @@ set(_ar_render_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/postprocess/BloomPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/postprocess/FxaaPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/postprocess/ShaderLabPass.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/postprocess/TaaPass.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/postprocess/TemporalHistoryExportPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/output/DisplayPass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/passes/output/OverlayPass.cpp"
 )

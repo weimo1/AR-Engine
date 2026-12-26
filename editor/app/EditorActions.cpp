@@ -299,7 +299,9 @@ void applyFocusAction(
         session.activeCamera(),
         camera,
         FocusNodeRequest{.targetNodeId = *actions.requestedFocusNode},
-        [&](const render::StaticCamera& nextCam) { return session.setCamera(nextCam); });
+        [&](const render::StaticCamera& nextCam) {
+            return session.setCamera(nextCam, /*cameraCut=*/true);
+        });
     if (!focused) {
         shell.setStatus(false, focused.error().message);
     } else {
@@ -316,7 +318,7 @@ void applyViewportAndPresetActions(
     if (actions.requestResetCamera && environment.initialSceneCamera) {
         const auto reset = applyCameraTransaction(
             camera, *environment.initialSceneCamera, [&](const render::StaticCamera& nextCam) {
-                return session.setCamera(nextCam);
+                return session.setCamera(nextCam, /*cameraCut=*/true);
             });
         if (!reset) {
             shell.setStatus(false, reset.error().message);

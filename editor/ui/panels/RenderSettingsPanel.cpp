@@ -214,6 +214,7 @@ void RenderSettingsPanel::onDraw(
                 pp.toneMapping.mode = static_cast<render::ToneMapMode>(tmIdx);
                 ppChanged = true;
             }
+            drawKeyControls("r.tonemap.mode");
             ppChanged |= ImGui::Checkbox("GTAO (Screen-Space AO)", &pp.gtao.enabled);
             drawKeyControls("r.gtao.enabled");
             if (pp.gtao.enabled) {
@@ -418,8 +419,136 @@ void RenderSettingsPanel::onDraw(
                 }
                 drawKeyControls("r.bloom.mipCount");
             }
-            ppChanged |= ImGui::Checkbox("FXAA (Edge Antialiasing)", &pp.fxaa.enabled);
-            drawKeyControls("r.fxaa.enabled");
+            constexpr std::array<const char*, render::kAntiAliasingModeCount> kAaModeLabels{
+                "Off", "FXAA (Edge Antialiasing)", "Native TAA (TA-04..08)"};
+            int aaModeIdx = static_cast<int>(pp.resolvedAntiAliasingMode());
+            if (ImGui::Combo(
+                    "Anti-Aliasing",
+                    &aaModeIdx,
+                    kAaModeLabels.data(),
+                    static_cast<int>(kAaModeLabels.size()))) {
+                const auto nextMode = static_cast<render::AntiAliasingMode>(aaModeIdx);
+                pp.aaMode = nextMode;
+                pp.fxaa.enabled = (nextMode == render::AntiAliasingMode::Fxaa);
+                ppChanged = true;
+            }
+            drawKeyControls("r.aa.mode");
+            if (pp.usesTaa() && ImGui::TreeNode("Native TAA Controls (TA-04..08)")) {
+                constexpr std::array<const char*, 5> kClipLabels{
+                    "None (TA-04)",
+                    "RGB Clamp (TA-05)",
+                    "YCoCg Clamp (TA-05)",
+                    "YCoCg AABB Clip (TA-05)",
+                    "Variance Clip (TA-06)"};
+                int clipIdx = static_cast<int>(pp.taa.clipMode);
+                if (ImGui::Combo(
+                        "Neighborhood Clip",
+                        &clipIdx,
+                        kClipLabels.data(),
+                        static_cast<int>(kClipLabels.size()))) {
+                    pp.taa.clipMode = static_cast<render::TaaClipMode>(clipIdx);
+                    ppChanged = true;
+                }
+                if (pp.taa.clipMode == render::TaaClipMode::VarianceClip) {
+                    ppChanged |= ImGui::SliderFloat(
+                        "Variance Gamma", &pp.taa.varianceGamma, 0.25F, 4.0F, "%.2f");
+                }
+                constexpr std::array<const char*, 3> kDilLabels{
+                    "Center (TA-04)", "Cross 5-Tap (TA-07)", "Box 3x3 (TA-07)"};
+                int dilIdx = static_cast<int>(pp.taa.velocityDilation);
+                if (ImGui::Combo(
+                        "Velocity Dilation",
+                        &dilIdx,
+                        kDilLabels.data(),
+                        static_cast<int>(kDilLabels.size()))) {
+                    pp.taa.velocityDilation = static_cast<render::TaaVelocityDilation>(dilIdx);
+                    ppChanged = true;
+                }
+                constexpr std::array<const char*, 2> kHistFilterLabels{
+                    "Bilinear (TA-04)", "Catmull-Rom 5-Tap"};
+                int hfIdx = static_cast<int>(pp.taa.historyFilter);
+                if (ImGui::Combo(
+                        "History Filter",
+                        &hfIdx,
+                        kHistFilterLabels.data(),
+                        static_cast<int>(kHistFilterLabels.size()))) {
+                    pp.taa.historyFilter = static_cast<render::TaaHistoryFilter>(hfIdx);
+                    ppChanged = true;
+                }
+                ppChanged |= ImGui::Checkbox("Adaptive Weight (TA-08)", &pp.taa.adaptiveWeight);
+                ppChanged |=
+                    ImGui::Checkbox("Depth Disocclusion (TA-07)", &pp.taa.depthDisocclusion);
+                ppChanged |=
+                    ImGui::Checkbox("Sky Rotation Reprojection", &pp.taa.skyRotationReprojection);
+                ppChanged |= ImGui::Checkbox("Karis HDR Weighting", &pp.taa.karisWeighting);
+                ppChanged |= ImGui::SliderFloat(
+                    "Base History Weight", &pp.taa.baseHistoryWeight, 0.0F, 0.98F, "%.2f");
+                if (pp.taa.minHistoryWeight > pp.taa.baseHistoryWeight) {
+                    pp.taa.minHistoryWeight = pp.taa.baseHistoryWeight;
+                }
+                ppChanged |= ImGui::SliderFloat(
+                    "Reactive Strength", &pp.taa.reactiveStrength, 0.0F, 1.0F, "%.2f");
+                constexpr std::array<const char*, render::kTaaDebugViewCount> kTaaDbgLabels{
+                    "Off (Resolved)",
+                    "Current Reconstructed",
+                    "Reprojected History",
+                    "History Validity",
+                    "Resolved Color",
+                    "History Difference x4",
+                    "Pre-Clip History",
+                    "Post-Clip History",
+                    "Clip Magnitude",
+                    "Disocclusion Mask",
+                    "Dilated Velocity",
+                    "Depth Difference",
+                    "Reject Reason",
+                    "History Weight",
+                    "Reactive Mask"};
+                int taaDbgIdx = static_cast<int>(pp.taa.debugView);
+                if (ImGui::Combo(
+                        "TAA Debug View",
+                        &taaDbgIdx,
+                        kTaaDbgLabels.data(),
+                        static_cast<int>(kTaaDbgLabels.size()))) {
+                    pp.taa.debugView = static_cast<render::TaaDebugView>(taaDbgIdx);
+                    ppChanged = true;
+                }
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNode("Temporal Foundation (TA-01..03)")) {
+                constexpr std::array<const char*, render::kTemporalDebugViewCount> kMotionVisLabels{
+                    "Off", "Motion Direction", "Motion Magnitude (0..16 px)", "Invalid Motion"};
+                int mVis = static_cast<int>(pp.temporal.debugView);
+                if (ImGui::Combo(
+                        "Motion Debug View",
+                        &mVis,
+                        kMotionVisLabels.data(),
+                        static_cast<int>(kMotionVisLabels.size()))) {
+                    pp.temporal.debugView = static_cast<render::TemporalDebugView>(mVis);
+                    ppChanged = true;
+                }
+                ppChanged |= ImGui::Checkbox(
+                    "Camera Jitter (Halton 2,3 - Debug)", &pp.temporal.jitterEnabled);
+                if (pp.temporal.jitterEnabled) {
+                    ppChanged |= ImGui::Checkbox("Pause Jitter", &pp.temporal.jitterPaused);
+                    int lockedPhase = pp.temporal.fixedJitterPhase.has_value()
+                                          ? static_cast<int>(*pp.temporal.fixedJitterPhase)
+                                          : -1;
+                    if (ImGui::SliderInt(
+                            "Lock Phase (-1 Auto)",
+                            &lockedPhase,
+                            -1,
+                            static_cast<int>(pp.temporal.jitterPeriod) - 1)) {
+                        if (lockedPhase < 0) {
+                            pp.temporal.fixedJitterPhase.reset();
+                        } else {
+                            pp.temporal.fixedJitterPhase = static_cast<std::uint32_t>(lockedPhase);
+                        }
+                        ppChanged = true;
+                    }
+                }
+                ImGui::TreePop();
+            }
             if (ImGui::TreeNode("Shader Lab (Experiment Params)")) {
                 ppChanged |= ImGui::Checkbox("Enable Shader Lab", &pp.shaderLab.enabled);
                 ImGui::SameLine();

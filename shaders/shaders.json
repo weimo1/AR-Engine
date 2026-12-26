@@ -328,6 +328,28 @@
       "product": true
     },
     {
+      "id": "render_temporal_history_depth.frag",
+      "source": "postprocess/render_temporal_history_depth.frag",
+      "stage": "fragment",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [],
+      "product": true
+    },
+    {
+      "id": "render_taa_resolve.comp",
+      "source": "postprocess/render_taa_resolve.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
+    },
+    {
       "id": "render_shader_lab.frag",
       "source": "postprocess/render_shader_lab.frag",
       "stage": "fragment",
@@ -397,6 +419,16 @@
           "id": "render_scene_gbuffer.frag",
           "stage": "fragment",
           "defines": { "GBUFFER_FRAGMENT": 1 }
+        },
+        {
+          "id": "render_scene_gbuffer_motion.vert",
+          "stage": "vertex",
+          "defines": { "GBUFFER_VERTEX": 1, "GBUFFER_MOTION": 1 }
+        },
+        {
+          "id": "render_scene_gbuffer_motion.frag",
+          "stage": "fragment",
+          "defines": { "GBUFFER_FRAGMENT": 1, "GBUFFER_MOTION": 1 }
         }
       ]
     },
@@ -440,6 +472,11 @@
           "id": "render_scene_transparent.frag",
           "stage": "fragment",
           "defines": { "TRANSPARENT_FORWARD_FRAGMENT": 1 }
+        },
+        {
+          "id": "render_scene_transparent_reactive.frag",
+          "stage": "fragment",
+          "defines": { "TRANSPARENT_FORWARD_FRAGMENT": 1, "TRANSPARENT_REACTIVE": 1 }
         },
         {
           "id": "render_scene_oit_accum.frag",

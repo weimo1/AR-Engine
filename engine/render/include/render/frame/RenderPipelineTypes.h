@@ -20,6 +20,9 @@ struct GBufferOutputs {
     RgTexture material{};
     RgTexture emissiveAo{};
     RgTexture depth{};
+    // Optional 5th MRT (RGBA16F: motionU, motionV, expectedPrevViewDepth, validFlag).
+    // Populated only when temporal motion vectors are requested.
+    RgTexture motion{};
 };
 
 // Matches the standard 20-byte indexed-indirect command layout.
@@ -74,6 +77,10 @@ struct SceneGeometryInputs {
     std::uint32_t capacity = 0u;
     // Optional CPU-known draw count for CPU-culled indirect command buffers.
     std::optional<std::uint32_t> indirectDrawCount{};
+    // Optional TA-01 temporal inputs (non-empty enables the 5th RGBA16F motion attachment).
+    RgBuffer temporalView{};
+    RgBuffer prevTransforms{};
+    std::uint32_t prevTransformCount = 0u;
 };
 
 // Complete sampled IBL textures. LightGpu.envParams.z must fit the specular mip range.
@@ -105,11 +112,20 @@ struct RenderPipelineInputs {
     float environmentIntensity = 1.F;
     float environmentRotation = 0.F;
     std::optional<OverlayPassInputs> overlay{};
+    // Optional conservative unjittered FrameGpu buffer for main-view GPU frustum culling (TA-02).
+    RgBuffer cullFrame{};
+    // Optional TA-03 cross-frame physical history read/write targets imported by Renderer.
+    std::optional<RgTexture> historyReadHdr{};
+    std::optional<RgTexture> historyReadDepth{};
+    std::optional<RgTexture> historyWriteHdr{};
+    std::optional<RgTexture> historyWriteDepth{};
+    std::uint32_t historyAge = 0u;
 };
 
 struct RenderPipelineOutputs {
     GBufferOutputs gbuffer{};
     RgTexture shadow{}, hdr{}, color{};
+    RgTexture historyHdr{}, historyDepth{};
     std::optional<GpuCullOutputs> visible{};
     std::optional<GpuCullOutputs> shadowVisible{};
     std::optional<GpuCullOutputs> shadowMaskVisible{};
@@ -118,7 +134,10 @@ struct RenderPipelineOutputs {
     TransparencyMode usedTransparencyMode = TransparencyMode::SortedAlpha;
     bool ranTransparentPass = false;
     bool ranOitPass = false;
+    bool ranTaaPass = false;
     bool gpuCulled = false;
+    bool wroteMotionVectors = false;
+    bool wroteHistoryImages = false;
 };
 
 } // namespace ar::render

@@ -42,6 +42,10 @@ std::expected<void, core::Error> TransparentForwardPass::prepare(
     if (!fragment) {
         return std::unexpected(fragment.error());
     }
+    auto reactiveFragment = ctx.shaders().getOrLoad("render_scene_transparent_reactive.frag");
+    if (!reactiveFragment) {
+        return std::unexpected(reactiveFragment.error());
+    }
 
     rhi::GraphicsPipelineDesc baseDesc{};
     baseDesc.vertexShader = *vertex;
@@ -54,11 +58,22 @@ std::expected<void, core::Error> TransparentForwardPass::prepare(
     baseDesc.depthStencil = {true, false, rhi::CompareOp::GreaterOrEqual};
 
     std::array<rhi::PipelineHandle, 3> createdPipelines{};
-    const std::array<std::tuple<rhi::CullMode, rhi::FrontFace, const char*>, 3> variants{{
-        {rhi::CullMode::Back, rhi::FrontFace::CounterClockwise, "TransparentForwardCcw"},
-        {rhi::CullMode::Back, rhi::FrontFace::Clockwise, "TransparentForwardCw"},
-        {rhi::CullMode::None, rhi::FrontFace::CounterClockwise, "TransparentForwardDoubleSided"},
-    }};
+    std::array<rhi::PipelineHandle, 3> createdReactivePipelines{};
+    const std::array<std::tuple<rhi::CullMode, rhi::FrontFace, const char*, const char*>, 3>
+        variants{{
+            {rhi::CullMode::Back,
+             rhi::FrontFace::CounterClockwise,
+             "TransparentForwardCcw",
+             "TransparentForwardReactiveCcw"},
+            {rhi::CullMode::Back,
+             rhi::FrontFace::Clockwise,
+             "TransparentForwardCw",
+             "TransparentForwardReactiveCw"},
+            {rhi::CullMode::None,
+             rhi::FrontFace::CounterClockwise,
+             "TransparentForwardDoubleSided",
+             "TransparentForwardReactiveDoubleSided"},
+        }};
     for (std::size_t i = 0u; i < variants.size(); ++i) {
         rhi::GraphicsPipelineDesc desc = baseDesc;
         desc.raster.cullMode = std::get<0>(variants[i]);
@@ -69,6 +84,27 @@ std::expected<void, core::Error> TransparentForwardPass::prepare(
             return std::unexpected(pso.error());
         }
         createdPipelines[i] = *pso;
+
+        rhi::GraphicsPipelineDesc reactiveDesc = desc;
+        reactiveDesc.fragmentShader = *reactiveFragment;
+        reactiveDesc.colorFormatCount = 2u;
+        reactiveDesc.colorFormats[1] = rhi::Format::R8Unorm;
+        // Blend: src * 1 + dst * (1 - srcColor) => a + (1 - a) * old (exact coverage union).
+        reactiveDesc.colorBlends[1] = rhi::BlendState{
+            true,
+            rhi::BlendFactor::One,
+            rhi::BlendFactor::OneMinusSrcColor,
+            rhi::BlendOp::Add,
+            rhi::BlendFactor::One,
+            rhi::BlendFactor::OneMinusSrcAlpha,
+            rhi::BlendOp::Add,
+            0x1u};
+        reactiveDesc.debugName = std::get<3>(variants[i]);
+        auto reactivePso = ctx.pipelines().getOrCreateGraphicsPipeline(reactiveDesc);
+        if (!reactivePso) {
+            return std::unexpected(reactivePso.error());
+        }
+        createdReactivePipelines[i] = *reactivePso;
     }
 
     if (sharedSamplerSlots.has_value()) {
@@ -129,6 +165,7 @@ std::expected<void, core::Error> TransparentForwardPass::prepare(
     }
 
     m_pipelines = createdPipelines;
+    m_reactivePipelines = createdReactivePipelines;
     return {};
 }
 
@@ -141,6 +178,7 @@ void TransparentForwardPass::release(rhi::BindingSystem& binding) noexcept {
     m_samplers = {};
     m_samplerSlots = {};
     m_pipelines = {};
+    m_reactivePipelines = {};
 }
 
 std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
@@ -197,14 +235,33 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
         FrameArray<TransparentDraw> draws;
     };
 
+    const bool emitReactive = inputs.outputReactiveMask && m_reactivePipelines[0].valid();
+    RgTexture reactiveOut{};
+
     auto hdrOut = buildEffect<Texture>(graph, kPass, {}, [&](RenderContext& ctx) -> Texture {
         auto hdrTarget = ctx.borrowTarget(inputs.hdr);
         if (ctx.failed()) {
             return {};
         }
         const auto hdrIntent = hdrTarget.blendInto();
+        std::optional<TextureTarget> reactiveTarget;
+        if (emitReactive) {
+            reactiveTarget.emplace(ctx.createTexture({
+                .name = "Transparent.ReactiveMask",
+                .format = rhi::Format::R8Unorm,
+                .extent = extent,
+            }));
+            if (ctx.failed()) {
+                return {};
+            }
+        }
         RgTexture output{};
-        const auto pipelines = m_pipelines;
+        RgTexture reactiveVersion{};
+        const auto pipelines = emitReactive ? m_reactivePipelines : m_pipelines;
+        const char* shaderName = emitReactive ? "render_scene_transparent_reactive.frag"
+                                              : "render_scene_transparent.frag";
+        const char* variantName =
+            emitReactive ? "TRANSPARENT_FORWARD_REACTIVE" : "TRANSPARENT_FORWARD";
         const TransparentSamplers samplers{m_samplerSlots[0], m_samplerSlots[1], m_samplerSlots[2]};
         const auto passResult = addCheckedRasterPass<PassData>(
             ctx.graph(),
@@ -216,17 +273,20 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
                 static_cast<void>(b.readDepthAttachment(inputs.depth));
                 output = b.writeColor(
                     0u, hdrIntent.currentRg(), hdrIntent.loadOp(), rhi::StoreOp::Store);
+                if (reactiveTarget.has_value()) {
+                    reactiveVersion = b.writeColor(
+                        1u,
+                        reactiveTarget->current().rg(),
+                        rhi::LoadOp::Clear,
+                        rhi::StoreOp::Store,
+                        rhi::ClearColorValue{{0.F, 0.F, 0.F, 0.F}});
+                }
             },
-            [pipelines, samplers](RasterContext& rc, const PassData& d) {
+            [pipelines, samplers, shaderName, variantName](RasterContext& rc, const PassData& d) {
                 const auto push = resolveTransparent(rc, d.bindings, samplers);
                 if (rc.isBindingTraceActive()) [[unlikely]] {
                     emitTransparentBindingTrace(
-                        rc,
-                        d.bindings,
-                        samplers,
-                        push,
-                        "render_scene_transparent.frag",
-                        "TRANSPARENT_FORWARD");
+                        rc, d.bindings, samplers, push, shaderName, variantName);
                 }
 
                 setFlippedYViewport(rc);
@@ -253,10 +313,16 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
             return {};
         }
         hdrIntent.commitVersion(output);
+        if (reactiveTarget.has_value()) {
+            reactiveOut = reactiveVersion;
+        }
         return hdrTarget.current();
     });
     if (!hdrOut) {
         return std::unexpected(std::move(hdrOut.error()));
+    }
+    if (inputs.outReactiveMask != nullptr) {
+        *inputs.outReactiveMask = reactiveOut;
     }
     return hdrOut->rg();
 }
@@ -268,7 +334,8 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
     std::span<const TransparentDraw> sortedDraws,
     std::optional<LightingEnvironmentInputs> environment,
     float receiverDepthBias,
-    float pcfRadiusTexels) const {
+    float pcfRadiusTexels,
+    bool outputReactiveMask) const {
     if (sortedDraws.empty()) {
         return bb.post.hdrSceneColor;
     }
@@ -286,6 +353,8 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
     inputs.environment = environment;
     inputs.receiverDepthBias = receiverDepthBias;
     inputs.pcfRadiusTexels = pcfRadiusTexels;
+    inputs.outputReactiveMask = outputReactiveMask;
+    inputs.outReactiveMask = outputReactiveMask ? &bb.transparent.reactiveMask : nullptr;
     auto hdr = addToGraph(graph, inputs);
     if (hdr) {
         bb.post.hdrSceneColor = *hdr;

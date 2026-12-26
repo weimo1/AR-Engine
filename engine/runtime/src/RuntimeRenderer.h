@@ -31,6 +31,8 @@ namespace ar::runtime::detail {
 struct FrameParams {
     std::uint32_t width = 0u;
     std::uint32_t height = 0u;
+    std::uint64_t sceneGeneration = 0u;
+    bool cameraCut = false;
     std::optional<render::StaticCamera> camera{};
     render::DirectionalLightingState lighting{};
     float exposureEV = 0.F;
@@ -90,11 +92,14 @@ public:
     [[nodiscard]] render::OitSupport oitSupport() const noexcept;
     [[nodiscard]] render::GtaoDepthComputeSupport gtaoDepthComputeSupport() const noexcept;
     [[nodiscard]] render::GtaoComputeSupport gtaoComputeSupport() const noexcept;
+    [[nodiscard]] render::MotionVectorSupport motionVectorSupport() const noexcept;
+    [[nodiscard]] render::TaaSupport taaSupport() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error>
     applyStaticSceneDelta(const render::StaticRenderInput&, const render::StaticSceneDelta&);
     [[nodiscard]] render::WorldUploadStats lastWorldUpdateStats() const noexcept;
+    [[nodiscard]] render::ViewHistoryStats mainViewHistoryStats() const noexcept;
 
     rhi::CloseResult close();
 

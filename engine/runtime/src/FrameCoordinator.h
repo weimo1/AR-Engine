@@ -80,6 +80,9 @@ public:
     void acceptOutputMode(render::SceneOutputMode mode) noexcept {
         m_settings.outputMode = mode;
     }
+    void requestCameraCut() noexcept {
+        m_pendingCameraCut = true;
+    }
 
 private:
     std::unique_ptr<platform::Window> m_window;
@@ -87,5 +90,6 @@ private:
     std::optional<core::Error> m_error;
     std::uint64_t m_activeInputCycle = 0u;
     std::uint64_t m_nextInputCycle = 1u;
+    bool m_pendingCameraCut = false;
 };
 } // namespace ar::runtime::detail

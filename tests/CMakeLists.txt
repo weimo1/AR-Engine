@@ -189,6 +189,8 @@ set(AR_REQUIRED_RUNTIME_CASES
     sample-offscreen-viewport-parity
     sample-skybox-and-pbr-parity
     sample-transparency-mode-switch-parity
+    sample-runtime-temporal-history
+    sample-runtime-taa-parity
 )
 
 add_executable(ar_runtime_tests
@@ -228,7 +230,7 @@ endforeach()
 # hosted CI runner) leave them out with `ctest -LE gpu`; keep it in step with gpu_cases in
 # workflow/p0-checks.json.
 set_tests_properties(runtime-system-inspect runtime-system-development PROPERTIES LABELS gpu)
-set_tests_properties(sample-resize sample-camera-view-update sample-static-scene-heap-gbuffer sample-static-scene-heap-gpu-driven sample-directional-shadow-parity sample-free-camera-shadows sample-debug-views-and-overlay sample-four-config-benchmark-parity sample-offscreen-viewport-parity sample-skybox-and-pbr-parity sample-transparency-mode-switch-parity PROPERTIES LABELS gpu TIMEOUT 90
+set_tests_properties(sample-resize sample-camera-view-update sample-static-scene-heap-gbuffer sample-static-scene-heap-gpu-driven sample-directional-shadow-parity sample-free-camera-shadows sample-debug-views-and-overlay sample-four-config-benchmark-parity sample-offscreen-viewport-parity sample-skybox-and-pbr-parity sample-transparency-mode-switch-parity sample-runtime-temporal-history sample-runtime-taa-parity PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_executable(ar_platform_tests platform/test_window.cpp platform/test_window_input.cpp)
@@ -390,6 +392,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_render_frame_capture.cpp
     public_headers/header_render_frame_telemetry.cpp
     public_headers/header_render_view_preparation.cpp
+    public_headers/header_render_temporal_camera.cpp
     public_headers/header_render_frame.cpp
     public_headers/header_render_prepared_view.cpp
     public_headers/header_render_directional_shadow.cpp
@@ -506,6 +509,8 @@ add_executable(ar_render_tests
     render/test_pipeline_passes_gpu.cpp
     render/test_transparency_passes_gpu.cpp
     render/test_gtao_passes_gpu.cpp
+    render/test_temporal_foundation.cpp
+    render/test_taa_resolve.cpp
     render/test_render_display_and_overlay.cpp
     render/test_render_scene_passes.cpp
     render/test_static_scene_draw_data.cpp
@@ -739,6 +744,12 @@ set_tests_properties(render-oit-weighted-blended-parity PROPERTIES LABELS gpu TI
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 add_test(NAME render-gtao-parity COMMAND ar_render_tests "[render-gtao-parity]")
 set_tests_properties(render-gtao-parity PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+add_test(NAME render-temporal-foundation COMMAND ar_render_tests "[render-temporal-foundation]")
+set_tests_properties(render-temporal-foundation PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+add_test(NAME render-taa-resolve COMMAND ar_render_tests "[render-taa-resolve]")
+set_tests_properties(render-taa-resolve PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_test(NAME render-skybox-input-validation COMMAND ar_render_tests "[render-skybox-input-validation]")

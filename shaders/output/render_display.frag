@@ -148,8 +148,17 @@ vec3 applyToneMap(vec3 linearHdr) {
     return filmAces(linearHdr);
 }
 
+vec3 sanitizeLinearHdr(vec3 c, float maxFinite) {
+    bvec3 nanMask = isnan(c);
+    bvec3 infMask = isinf(c);
+    vec3 safe = mix(c, vec3(0.0), nanMask);
+    safe = mix(safe, mix(vec3(0.0), vec3(maxFinite), greaterThan(c, vec3(0.0))), infMask);
+    return clamp(safe, vec3(0.0), vec3(maxFinite));
+}
+
 vec3 encodeOutput(vec3 linearRgb) {
-    vec3 clamped = clamp(linearRgb, 0.0, 1.0);
+    vec3 safe = mix(linearRgb, vec3(0.0), isnan(linearRgb));
+    vec3 clamped = clamp(safe, 0.0, 1.0);
     if (pc.params.encodeSrgb != 0u) {
         return mix(
             1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055,
@@ -164,16 +173,19 @@ void main() {
     displayColor = vec4(0.0, 0.0, 0.0, 1.0);
 
     if (pc.params.viewMode == 0u) {
-        vec3 linearScene = arFetch2D(pc.params.sourceImageSlot, pixel, 0).rgb;
+        vec3 linearScene = sanitizeLinearHdr(arFetch2D(pc.params.sourceImageSlot, pixel, 0).rgb, 65504.0);
         if (pc.params.bloomImageSlot != 0u && pc.params.bloomIntensity > 0.0) {
             vec2 invSize = 1.0 / max(vec2(float(pc.params.outputWidth), float(pc.params.outputHeight)), vec2(1.0));
-            vec3 bloom = max(arSample2D(pc.params.bloomImageSlot, pc.params.samplerSlot, gl_FragCoord.xy * invSize).rgb, vec3(0.0));
+            vec3 bloom = sanitizeLinearHdr(
+                arSample2D(pc.params.bloomImageSlot, pc.params.samplerSlot, gl_FragCoord.xy * invSize).rgb,
+                65504.0);
             linearScene += bloom * pc.params.bloomIntensity;
         }
         if (all(equal(linearScene, vec3(0.0)))) {
             return;
         }
-        vec3 rgb = applyToneMap(linearScene * exp2(pc.params.exposureEV));
+        vec3 exposed = sanitizeLinearHdr(linearScene * exp2(pc.params.exposureEV), 1e6);
+        vec3 rgb = applyToneMap(exposed);
         displayColor.rgb = encodeOutput(rgb);
         return;
     }
@@ -190,6 +202,65 @@ void main() {
         float sd = arSample2D(pc.params.sourceImageSlot, pc.params.samplerSlot, uv).r;
         float vis = sd >= 0.9999 ? 0.04 : clamp(1.0 - sd, 0.0, 1.0);
         displayColor.rgb = encodeOutput(vec3(vis));
+        return;
+    }
+
+    // TA-04..08 encoded TAA diagnostic visualization (viewMode == 11u: direct sRGB-encoded output).
+    if (pc.params.viewMode == 11u) {
+        vec3 vis = sanitizeLinearHdr(arFetch2D(pc.params.sourceImageSlot, pixel, 0).rgb, 1.0);
+        displayColor.rgb = encodeOutput(vis);
+        return;
+    }
+
+    // TA-01 Temporal Motion Vector diagnostics (8 = Direction, 9 = Magnitude, 10 = Invalid).
+    // gMotion.w encoding: 1.0 = Motion+History valid, 0.5 = Motion valid only (off-screen/clip),
+    // 0.0 = Invalid (sky/first-frame/new/disoccluded).
+    if (pc.params.viewMode >= 8u && pc.params.viewMode <= 10u) {
+        vec4 motion = arFetch2D(pc.params.sourceImageSlot, pixel, 0);
+        bool finiteMotion = !isnan(motion.x) && !isnan(motion.y) && !isnan(motion.w) &&
+                            !isinf(motion.x) && !isinf(motion.y);
+        bool motionValid = finiteMotion && motion.w >= 0.25;
+        bool historyValid = finiteMotion && motion.w >= 0.75;
+        if (pc.params.viewMode == 10u) {
+            // Green = motion + history valid; Amber = motion valid but previous UV/Z out of bounds;
+            // Magenta = invalid (sky/first-frame/new/behind-camera).
+            vec3 c = historyValid ? vec3(0.08, 0.65, 0.22)
+                                  : (motionValid ? vec3(0.95, 0.68, 0.08) : vec3(0.95, 0.08, 0.72));
+            displayColor.rgb = encodeOutput(c);
+            return;
+        }
+        if (!motionValid) {
+            vec3 invalidColor = (pc.params.viewMode == 8u) ? vec3(0.28, 0.02, 0.24) : vec3(0.0);
+            displayColor.rgb = encodeOutput(invalidColor);
+            return;
+        }
+        vec2 motionPx =
+            motion.xy * vec2(float(pc.params.outputWidth), float(pc.params.outputHeight));
+        float mag = length(motionPx);
+        if (pc.params.viewMode == 8u) {
+            if (mag < 1e-4) {
+                displayColor.rgb = encodeOutput(vec3(0.04));
+                return;
+            }
+            float hue = fract(atan(motionPx.y, motionPx.x) / 6.28318530718 + 1.0);
+            vec3 rgbHue = clamp(abs(mod(hue * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+            float strength = clamp(mag / 8.0, 0.20, 1.0);
+            displayColor.rgb = encodeOutput(mix(vec3(0.05), rgbHue, strength));
+            return;
+        }
+        // viewMode == 9u: Motion Magnitude heatmap (0..16 px -> dark blue -> cyan -> green -> yellow -> red).
+        float t = clamp(mag / 16.0, 0.0, 1.0);
+        vec3 heat;
+        if (t < 0.25) {
+            heat = mix(vec3(0.0, 0.03, 0.12), vec3(0.0, 0.55, 0.85), t * 4.0);
+        } else if (t < 0.50) {
+            heat = mix(vec3(0.0, 0.55, 0.85), vec3(0.10, 0.85, 0.25), (t - 0.25) * 4.0);
+        } else if (t < 0.75) {
+            heat = mix(vec3(0.10, 0.85, 0.25), vec3(0.95, 0.85, 0.10), (t - 0.50) * 4.0);
+        } else {
+            heat = mix(vec3(0.95, 0.85, 0.10), vec3(0.98, 0.15, 0.08), (t - 0.75) * 4.0);
+        }
+        displayColor.rgb = encodeOutput(heat);
         return;
     }
 
@@ -232,11 +303,12 @@ void main() {
     }
 
     if (pc.params.viewMode == 6u) {
-        vec3 emissive = max(arFetch2D(pc.params.sourceImageSlot, pixel, 0).rgb, vec3(0.0));
+        vec3 emissive = sanitizeLinearHdr(arFetch2D(pc.params.sourceImageSlot, pixel, 0).rgb, 65504.0);
         if (all(equal(emissive, vec3(0.0)))) {
             return;
         }
-        displayColor.rgb = encodeOutput(filmAces(emissive * exp2(pc.params.exposureEV)));
+        vec3 exposed = sanitizeLinearHdr(emissive * exp2(pc.params.exposureEV), 1e6);
+        displayColor.rgb = encodeOutput(filmAces(exposed));
         return;
     }
 

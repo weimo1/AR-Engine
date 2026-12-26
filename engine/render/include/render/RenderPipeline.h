@@ -40,6 +40,8 @@ public:
     [[nodiscard]] const OitSupport& oitSupport() const noexcept;
     [[nodiscard]] const GtaoDepthComputeSupport& gtaoDepthComputeSupport() const noexcept;
     [[nodiscard]] const GtaoComputeSupport& gtaoComputeSupport() const noexcept;
+    [[nodiscard]] const MotionVectorSupport& motionVectorSupport() const noexcept;
+    [[nodiscard]] const TaaSupport& taaSupport() const noexcept;
 
     [[nodiscard]] std::expected<RenderPipelineOutputs, core::Error> addToGraph(
         RenderGraph& graph,

@@ -69,7 +69,7 @@ const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount> kDescriptors 
      0.0F},
     {"r.fxaa.enabled",
      "FXAA",
-     "Enable post-tonemap FXAA edge antialiasing (bool).",
+     "Enable post-tonemap FXAA edge antialiasing (bool, legacy fallback when r.aa.mode is unset).",
      true,
      false,
      false,
@@ -77,6 +77,18 @@ const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount> kDescriptors 
      false,
      0,
      0,
+     0.0F,
+     0.0F},
+    {"r.aa.mode",
+     "AntiAliasing",
+     "Anti-aliasing mode (0 = Off, 1 = FXAA, 2 = Native TAA; overrides legacy r.fxaa.enabled).",
+     false,
+     true,
+     false,
+     false,
+     true,
+     0,
+     2,
      0.0F,
      0.0F},
     {"r.gtao.enabled",
@@ -151,6 +163,18 @@ const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount> kDescriptors 
      2,
      0.0F,
      0.0F},
+    {"r.tonemap.mode",
+     "ToneMapping",
+     "Tone mapping operator (0 = ACES, 1 = AgX, 2 = Reinhard, 3 = Khronos PBR Neutral).",
+     false,
+     true,
+     false,
+     false,
+     true,
+     0,
+     3,
+     0.0F,
+     0.0F},
 }};
 
 } // namespace
@@ -219,6 +243,9 @@ readManagedPostProcessField(const render::PostProcessSettings& pp, std::string_v
     if (key == "r.fxaa.enabled") {
         return pp.fxaa.enabled;
     }
+    if (key == "r.aa.mode") {
+        return static_cast<std::int32_t>(pp.resolvedAntiAliasingMode());
+    }
     if (key == "r.gtao.enabled") {
         return pp.gtao.enabled;
     }
@@ -233,6 +260,9 @@ readManagedPostProcessField(const render::PostProcessSettings& pp, std::string_v
     }
     if (key == "r.gtao.sampling") {
         return static_cast<std::int32_t>(pp.gtao.sampling);
+    }
+    if (key == "r.tonemap.mode") {
+        return static_cast<std::int32_t>(pp.toneMapping.mode);
     }
     return pp.gtao.falloff;
 }
@@ -251,6 +281,10 @@ void writeManagedPostProcessField(
         pp.bloom.mipCount = static_cast<std::uint32_t>(std::get<std::int32_t>(value));
     } else if (key == "r.fxaa.enabled") {
         pp.fxaa.enabled = std::get<bool>(value);
+    } else if (key == "r.aa.mode") {
+        const auto mode = static_cast<render::AntiAliasingMode>(std::get<std::int32_t>(value));
+        pp.aaMode = mode;
+        pp.fxaa.enabled = (mode == render::AntiAliasingMode::Fxaa);
     } else if (key == "r.gtao.enabled") {
         pp.gtao.enabled = std::get<bool>(value);
     } else if (key == "r.gtao.radiusMeters") {
@@ -263,6 +297,8 @@ void writeManagedPostProcessField(
         pp.gtao.depthMips = std::get<bool>(value);
     } else if (key == "r.gtao.sampling") {
         pp.gtao.sampling = static_cast<render::GtaoSampling>(std::get<std::int32_t>(value));
+    } else if (key == "r.tonemap.mode") {
+        pp.toneMapping.mode = static_cast<render::ToneMapMode>(std::get<std::int32_t>(value));
     }
 }
 

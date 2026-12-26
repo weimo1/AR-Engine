@@ -16,6 +16,9 @@ Texture FxaaPass::render(
     params.contrastThreshold = settings.contrastThreshold;
     params.relativeThreshold = settings.relativeThreshold;
     params.subpixelQuality = settings.subpixelQuality;
+    const rhi::Format srcFmt = ldrSource.format();
+    params.inputIsLinear =
+        (srcFmt == rhi::Format::Rgba8Srgb || srcFmt == rhi::Format::Bgra8Srgb) ? 1u : 0u;
 
     draw.bindTexture(&FxaaPush::sourceSlot, ldrSource, std::nullopt, "ldrSource");
     draw.bindSampler(

@@ -602,7 +602,8 @@ std::expected<bool, core::Error> RuntimeSession::pollStaticSceneUpdates() {
     return true;
 }
 
-std::expected<void, core::Error> RuntimeSession::setCamera(const render::StaticCamera& camera) {
+std::expected<void, core::Error>
+RuntimeSession::setCamera(const render::StaticCamera& camera, bool cameraCut) {
     if (m_impl->closed || !m_impl->hasBackend() || !m_impl->scenes.hasSession()) {
         return std::unexpected(makeError(
             core::ErrorCategory::InvalidState,
@@ -619,7 +620,16 @@ std::expected<void, core::Error> RuntimeSession::setCamera(const render::StaticC
         return std::unexpected(valid.error());
     }
     m_impl->scenes.acceptCamera(camera);
+    if (cameraCut) {
+        m_impl->frames.requestCameraCut();
+    }
     return {};
+}
+
+void RuntimeSession::notifyCameraCut() noexcept {
+    if (m_impl != nullptr && !m_impl->closed) {
+        m_impl->frames.requestCameraCut();
+    }
 }
 
 std::optional<render::StaticCamera> RuntimeSession::activeCamera() const noexcept {
@@ -956,6 +966,27 @@ RuntimeSession::setPostProcess(const render::PostProcessSettings& settings) {
                     : support.reason));
         }
     }
+    if (settings.temporal.needsMotionVectors()) {
+        const render::MotionVectorSupport support = m_impl->modern->motionVectorSupport();
+        if (!support.supported) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty()
+                    ? std::string("GBuffer motion vectors are unsupported on this device")
+                    : support.reason));
+        }
+    }
+    if (settings.usesTaa()) {
+        const render::TaaSupport support = m_impl->modern->taaSupport();
+        if (!support.supported) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty() ? std::string("Native TAA is unsupported on this device")
+                                       : support.reason));
+        }
+    }
     m_impl->frames.acceptPostProcess(settings);
     return {};
 }
@@ -983,6 +1014,20 @@ render::GtaoComputeSupport RuntimeSession::gtaoComputeSupport() const noexcept {
         return render::GtaoComputeSupport{false, "no active render session"};
     }
     return m_impl->modern->gtaoComputeSupport();
+}
+
+render::MotionVectorSupport RuntimeSession::motionVectorSupport() const noexcept {
+    if (m_impl->closed || !m_impl->modern) {
+        return render::MotionVectorSupport{false, 0u, "no active render session"};
+    }
+    return m_impl->modern->motionVectorSupport();
+}
+
+render::TaaSupport RuntimeSession::taaSupport() const noexcept {
+    if (m_impl->closed || !m_impl->modern) {
+        return render::TaaSupport{false, "no active render session"};
+    }
+    return m_impl->modern->taaSupport();
 }
 
 std::expected<void, core::Error>
@@ -1137,6 +1182,7 @@ RuntimeSession::applyObservationSettings(const ObservationSettings& settings) {
     }
     m_impl->frames.acceptExposure(settings.exposureEV);
     m_impl->frames.acceptDebugView(settings.viewMode);
+    m_impl->frames.requestCameraCut();
     return {};
 }
 
@@ -1301,6 +1347,11 @@ std::uint32_t RuntimeSession::activeInstanceCount() const noexcept {
 
 render::WorldUploadStats RuntimeSession::lastWorldUpdateStats() const noexcept {
     return m_impl->modern ? m_impl->modern->lastWorldUpdateStats() : render::WorldUploadStats{};
+}
+
+render::ViewHistoryStats RuntimeSession::mainViewHistoryStats() const noexcept {
+    return (m_impl->closed || !m_impl->modern) ? render::ViewHistoryStats{}
+                                               : m_impl->modern->mainViewHistoryStats();
 }
 
 std::uint64_t RuntimeSession::staticSceneUploadCount() const noexcept {

@@ -119,6 +119,8 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
         detail::FrameParams params{};
         params.width = static_cast<std::uint32_t>(size.width);
         params.height = static_cast<std::uint32_t>(size.height);
+        params.sceneGeneration = scenes.generation();
+        params.cameraCut = m_pendingCameraCut;
         params.camera = scenes.published().camera;
         params.lighting = scenes.published().lighting;
         params.exposureEV = m_settings.exposureEV;
@@ -141,6 +143,8 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
         window.waitEvents(kWindowEventWaitSeconds);
         return window.shouldClose() ? FrameStatus::Closed : FrameStatus::Paused;
     }
+    // Consume the one-shot camera cut ONLY after a real frame presentation succeeded.
+    m_pendingCameraCut = false;
     if (screenshot && screenshot->rawProbes) {
         std::optional<render::StaticCamera> camera = scenes.published().camera;
         if (!camera && scenes.hasSession()) {

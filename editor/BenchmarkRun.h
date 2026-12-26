@@ -98,6 +98,9 @@ struct BenchmarkFrameRecord {
     std::optional<double> gpuGtaoMainMs;
     std::optional<double> gpuGtaoBlurMs;
     std::optional<double> gpuGtaoTotalMs;
+    std::optional<double> gpuBloomMs;
+    std::optional<double> gpuTaaMs;
+    std::optional<double> gpuFxaaMs;
     std::optional<double> gpuDisplayMs;
     std::optional<double> gpuTotalMs;
 };

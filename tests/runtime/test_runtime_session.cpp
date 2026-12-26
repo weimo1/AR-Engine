@@ -5042,3 +5042,551 @@ TEST_CASE(
         REQUIRE(closed.resourcesReleased);
     }
 }
+
+TEST_CASE(
+    "RuntimeSession temporal history integration: sceneGeneration separation, dynamic object "
+    "motion without reset, material/light/visibility/spawn edits, failed scene candidate, real "
+    "scene switch reset, post-submit present retry, and disabled-path zero CPU work",
+    "[sample-runtime-temporal-history]") {
+    using namespace ar;
+    using Json = nlohmann::json;
+
+    const auto shader = [](std::string_view name) {
+        const auto path = std::filesystem::path(AR_TEST_SHADER_DIR) / name;
+        std::ifstream input(path, std::ios::binary | std::ios::ate);
+        const auto size = input.tellg();
+        REQUIRE(size >= 20);
+        REQUIRE(size % 4 == 0);
+        std::vector<std::uint32_t> words(static_cast<std::size_t>(size / 4));
+        REQUIRE(input.seekg(0).read(reinterpret_cast<char*>(words.data()), size));
+        return words;
+    };
+
+    const std::filesystem::path runRoot = freshRunDirectory("sample-runtime-temporal-history");
+    const std::filesystem::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const std::filesystem::path scenePath = showroomDir / "scene.json";
+    const std::filesystem::path assetRoot = showroomDir / "assets";
+    REQUIRE(std::filesystem::is_regular_file(scenePath));
+
+    bool supportsHeap = false;
+    {
+        runtime::RuntimeConfig probe;
+        probe.mode = runtime::QueryMode::Inspect;
+        probe.query.loader = rhi::SystemLoader{};
+        probe.query.requestedApi = rhi::makeApiVersion(1, 3);
+        probe.query.device = rhi::ExplicitDeviceIndex{0};
+        probe.diagnostics.outputRoot = runRoot;
+        probe.diagnostics.runId = "probe";
+        auto probed = runtime::RuntimeSession::start(probe);
+        INFO(describeStart(probed));
+        REQUIRE(probed.has_value());
+        const auto& report = (*probed)->report();
+        supportsHeap = report.loaderApi >= rhi::kApiVersion1_4 &&
+                       report.deviceApi >= rhi::kApiVersion1_4 &&
+                       report.descriptorHeap == rhi::DescriptorHeapStatus::Supported;
+        REQUIRE((*probed)->close().resourcesReleased);
+    }
+
+    const auto directionalPacked = ar::render::packEnvironmentLighting(
+        ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
+    const render::EnvironmentUpload env{
+        directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
+    const runtime::TriangleShaders directShaders{
+        shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
+    const runtime::StaticIndirectShaders indirectShaders{
+        {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
+        shader("static_indirect.comp.spv"),
+        UINT32_MAX};
+    const runtime::ShadowMapConfig shadowCfg{
+        shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
+    const runtime::DeferredLighting lighting{
+        shader("fullscreen.vert.spv"),
+        shader("deferred_ibl_shadow.frag.spv"),
+        shader("display_sdr.frag.spv"),
+        0.F,
+        true,
+        shadowCfg};
+    const render::OverlayShaders overlayShaders{
+        shader("overlay.vert.spv"), shader("overlay.frag.spv")};
+
+    const auto makeConfig = [&](bool heapMode, const std::string& runId) {
+        runtime::RuntimeConfig config;
+        config.mode =
+            heapMode ? runtime::QueryMode::RequireProduct : runtime::QueryMode::Development;
+        config.query.loader = rhi::SystemLoader{};
+        config.query.device = rhi::ExplicitDeviceIndex{0};
+        config.query.requestedApi = heapMode ? rhi::kApiVersion1_4 : rhi::makeApiVersion(1, 3);
+        config.query.createGraphicsDevice = true;
+        config.query.enableScreenshot = true;
+        config.query.enableSetBinding = !heapMode;
+        config.query.enableDescriptorHeap = heapMode;
+        config.query.enableGBuffer = true;
+        config.shaderDirectory = std::filesystem::path(AR_TEST_SHADER_DIR);
+        config.staticAssetRoot = assetRoot;
+        config.query.triangleShaders = directShaders;
+        config.query.staticIndirect = indirectShaders;
+        config.query.deferredLighting = lighting;
+        config.query.overlayShaders = overlayShaders;
+        config.window.emplace();
+        config.window->width = 256;
+        config.window->height = 160;
+        config.window->visible = false;
+        config.window->title =
+            "AR temporal history " + runId + " " + std::to_string(GetCurrentProcessId());
+        config.diagnostics.runId = runId;
+        config.diagnostics.outputRoot = runRoot;
+        return config;
+    };
+
+    const auto runSuite = [&](bool heapMode, const std::string& runId) {
+        auto session = runtime::RuntimeSession::start(makeConfig(heapMode, runId));
+        INFO(describeStart(session));
+        REQUIRE(session.has_value());
+        REQUIRE((*session)->openStaticScene(scenePath));
+        REQUIRE((*session)->replaceEnvironment(env, false));
+
+        const auto presentOne = [&]() {
+            auto st = (*session)->presentFrame();
+            INFO((st ? "" : st.error().message));
+            REQUIRE(st.has_value());
+            REQUIRE(*st == runtime::FrameStatus::Presented);
+        };
+        const auto presentCap = [&](render::FrameScreenshot& dst) {
+            auto st = (*session)->presentFrame(&dst);
+            INFO((st ? "" : st.error().message));
+            REQUIRE(st.has_value());
+            REQUIRE(*st == runtime::FrameStatus::Presented);
+        };
+
+        // 1. Default FXAA (temporal disabled): ZERO history entries, ZERO object copies, 0 VRAM.
+        for (int i = 0; i < 3; ++i) {
+            presentOne();
+        }
+        const auto offStats = (*session)->mainViewHistoryStats();
+        CHECK_FALSE(offStats.exists);
+        CHECK(offStats.totalObjectHistoryCopies == 0u);
+        CHECK(offStats.estimatedVramBytes == 0u);
+
+        // 2. Enable temporal motion + history capture + MotionMagnitude diagnostic.
+        render::PostProcessSettings pp = (*session)->activePostProcess();
+        pp.temporal.enabled = true;
+        pp.temporal.jitterEnabled = false;
+        pp.temporal.captureHistory = true;
+        pp.temporal.debugView = render::TemporalDebugView::MotionMagnitude;
+        REQUIRE((*session)->setPostProcess(pp));
+
+        presentOne(); // FirstFrame
+        const auto st1 = (*session)->mainViewHistoryStats();
+        CHECK(st1.exists);
+        CHECK(st1.hasPreviousCamera);
+        CHECK(st1.hasPreviousObjectTransforms);
+        CHECK(st1.hasReadableColorHistory);
+        CHECK(st1.hasReadableDepthHistory);
+        CHECK(st1.historyAge == 1u);
+        CHECK(st1.lastResetReason == render::HistoryResetReason::FirstFrame);
+
+        render::FrameScreenshot staticMagShot;
+        presentCap(staticMagShot); // Frame 2: static -> zero velocity
+        const auto st2 = (*session)->mainViewHistoryStats();
+        CHECK(st2.historyAge == 2u);
+        CHECK(st2.lastResetReason == render::HistoryResetReason::None);
+
+        // Locate a visible renderable mesh node to edit.
+        std::uint64_t targetNodeId = 0u;
+        std::filesystem::path targetMeshAsset{};
+        for (const auto& node : (*session)->sceneOutline().nodes) {
+            const auto details = (*session)->findSceneNode(node.id);
+            if (details.has_value() && details->visible && details->hasMesh &&
+                !details->meshAsset.empty() && (*session)->findNodeMaterial(node.id).has_value()) {
+                targetNodeId = node.id;
+                targetMeshAsset = details->meshAsset;
+                break;
+            }
+        }
+        REQUIRE(targetNodeId != 0u);
+
+        // 3. Move the object via RuntimeSession::updateNodeTransform:
+        //    staticSceneUploadCount() advances, but temporal history MUST NOT reset to
+        //    SceneChanged, and MotionMagnitude screenshot MUST show real non-zero velocity pixels!
+        const std::uint64_t uploadsBeforeMove = (*session)->staticSceneUploadCount();
+        const auto nodeBefore = (*session)->findSceneNode(targetNodeId);
+        REQUIRE(nodeBefore.has_value());
+        runtime::TransformEditRequest moveReq{};
+        moveReq.sceneGeneration = nodeBefore->sceneGeneration;
+        moveReq.objectId = targetNodeId;
+        moveReq.position = nodeBefore->position;
+        moveReq.rotation = nodeBefore->rotation;
+        moveReq.scale = nodeBefore->scale;
+        moveReq.position[0] += 0.35F;
+        REQUIRE((*session)->updateNodeTransform(moveReq).has_value());
+        CHECK((*session)->staticSceneUploadCount() > uploadsBeforeMove);
+
+        render::FrameScreenshot movedMagShot;
+        presentCap(movedMagShot);
+        const auto stAfterMove = (*session)->mainViewHistoryStats();
+        CHECK(stAfterMove.lastResetReason == render::HistoryResetReason::None);
+        CHECK(stAfterMove.historyAge == 3u);
+        CHECK(movedMagShot.rgba != staticMagShot.rgba);
+
+        // 4. Material edit & directional light adjustment MUST NOT reset temporal history.
+        const auto matBefore = (*session)->findNodeMaterial(targetNodeId);
+        REQUIRE(matBefore.has_value());
+        runtime::MaterialEditRequest matReq{};
+        matReq.sceneGeneration = matBefore->sceneGeneration;
+        matReq.objectId = targetNodeId;
+        matReq.scope = runtime::MaterialEditScope::InstanceOverride;
+        matReq.parameters = matBefore->parameters;
+        matReq.parameters.roughnessFactor = 0.25F;
+        REQUIRE((*session)->updateNodeMaterial(matReq).has_value());
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason == render::HistoryResetReason::None);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 4u);
+
+        auto dlOpt = (*session)->activeDirectionalLight();
+        REQUIRE(dlOpt.has_value());
+        render::DirectionalLight dl = *dlOpt;
+        dl.intensity += 0.5F;
+        REQUIRE((*session)->setDirectionalLight(dl).has_value());
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason == render::HistoryResetReason::None);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 5u);
+
+        // 5. Spawn new mesh, hide -> restore visibility, and remove spawned node:
+        //    whole-view temporal history stays continuous (per-object invalidation only).
+        scene::Transform spawnXform{nodeBefore->position, nodeBefore->rotation, nodeBefore->scale};
+        spawnXform.position[0] -= 0.5F;
+        auto spawned = (*session)->spawnMeshNode(targetMeshAsset, "TemporalSpawnTest", spawnXform);
+        REQUIRE(spawned.has_value());
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason == render::HistoryResetReason::None);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 6u);
+
+        REQUIRE((*session)->setNodeVisibility(spawned->id, false, true).has_value());
+        presentOne();
+        REQUIRE((*session)->setNodeVisibility(spawned->id, true, true).has_value());
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason == render::HistoryResetReason::None);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 8u);
+
+        REQUIRE((*session)->removeNode(spawned->id).has_value());
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason == render::HistoryResetReason::None);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 9u);
+
+        // 6. Regression D: Post-submit present OutOfDate returns Paused (Retry), yet GPU submission
+        //    already recorded its real SyncPoint and subsequent frames recover cleanly.
+#ifdef AR_ENABLE_TEST_HOOKS
+        runtime::detail::injectNextPresentFaultForTesting(
+            runtime::detail::PresentFaultInjection::PostSubmitOutOfDate);
+        auto retryStatus = (*session)->presentFrame();
+        REQUIRE(retryStatus.has_value());
+        CHECK(*retryStatus == runtime::FrameStatus::Paused);
+        // The GPU submission itself succeeded before present returned OutOfDate, so history age
+        // advanced with its real SyncPoint tracked.
+        CHECK((*session)->mainViewHistoryStats().historyAge == 10u);
+        presentOne();
+        CHECK((*session)->mainViewHistoryStats().historyAge == 11u);
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason == render::HistoryResetReason::None);
+#endif
+
+        // 7. Failed candidate scene open MUST NOT alter active sceneGeneration or reset history.
+        const std::uint64_t ageBeforeBadOpen = (*session)->mainViewHistoryStats().historyAge;
+        auto badOpen = (*session)->openStaticScene(runRoot / "nonexistent_scene_candidate.json");
+        CHECK_FALSE(badOpen.has_value());
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason == render::HistoryResetReason::None);
+        CHECK((*session)->mainViewHistoryStats().historyAge == ageBeforeBadOpen + 1u);
+
+        // 8. Real scene switch (openStaticScene succeeds) increments true sceneGeneration ->
+        //    next frame MUST reset temporal history with HistoryResetReason::SceneChanged!
+        REQUIRE((*session)->openStaticScene(scenePath).has_value());
+        presentOne();
+        const auto stAfterSwitch = (*session)->mainViewHistoryStats();
+        CHECK(stAfterSwitch.lastResetReason == render::HistoryResetReason::SceneChanged);
+        CHECK(stAfterSwitch.historyAge == 1u);
+
+        const auto closed = (*session)->close();
+        REQUIRE(closed.result == core::ResultKind::Success);
+        REQUIRE(closed.resourcesReleased);
+
+        std::ifstream events(runRoot / runId / "events.jsonl");
+        REQUIRE(events);
+        for (std::string line; std::getline(events, line);) {
+            const auto id = Json::parse(line).at("event_id").get<std::string>();
+            CHECK(id != "rhi.validation.error");
+        }
+    };
+
+    runSuite(false, "temporal-runtime-set");
+    if (supportsHeap) {
+        runSuite(true, "temporal-runtime-heap");
+    }
+}
+
+TEST_CASE(
+    "TA-08 Runtime TAA integration: Camera Cut vs WASD continuity, AA mode mutual exclusion, "
+    "Sorted/OIT transparency with TAA, GPU taaMs timing, and Set/Heap parity",
+    "[sample-runtime-taa-parity]") {
+    const auto runRoot = freshRunDirectory("sample-runtime-taa-parity");
+    const std::filesystem::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const auto scenePath = showroomDir / "scene.json";
+    const auto assetRoot = showroomDir / "assets";
+    const auto shader = [](std::string_view name) {
+        const auto path = std::filesystem::path(AR_TEST_SHADER_DIR) / name;
+        std::ifstream input(path, std::ios::binary | std::ios::ate);
+        const auto size = input.tellg();
+        REQUIRE(size >= 20);
+        REQUIRE(size % 4 == 0);
+        std::vector<std::uint32_t> words(static_cast<std::size_t>(size / 4));
+        REQUIRE(input.seekg(0).read(reinterpret_cast<char*>(words.data()), size));
+        return words;
+    };
+    REQUIRE(std::filesystem::exists(scenePath));
+
+    bool supportsHeap = false;
+    {
+        runtime::RuntimeConfig probe;
+        probe.mode = runtime::QueryMode::Inspect;
+        probe.query.loader = rhi::SystemLoader{};
+        probe.query.device = rhi::ExplicitDeviceIndex{0};
+        probe.diagnostics.runId = "taa-probe";
+        probe.diagnostics.outputRoot = runRoot;
+        auto probed = runtime::RuntimeSession::start(probe);
+        INFO(describeStart(probed));
+        REQUIRE(probed.has_value());
+        const auto& report = (*probed)->report();
+        supportsHeap = report.loaderApi >= rhi::kApiVersion1_4 &&
+                       report.deviceApi >= rhi::kApiVersion1_4 &&
+                       report.descriptorHeap == rhi::DescriptorHeapStatus::Supported;
+        REQUIRE((*probed)->close().resourcesReleased);
+    }
+
+    const auto directionalPacked = ar::render::packEnvironmentLighting(
+        ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Directional));
+    const render::EnvironmentUpload env{
+        directionalPacked.diffuse, directionalPacked.specular, directionalPacked.brdf};
+    const runtime::TriangleShaders directShaders{
+        shader("gbuffer.vert.spv"), shader("gbuffer_bindless.frag.spv")};
+    const runtime::StaticIndirectShaders indirectShaders{
+        {shader("static_indirect.vert.spv"), shader("static_indirect.frag.spv")},
+        shader("static_indirect.comp.spv"),
+        UINT32_MAX};
+    const runtime::ShadowMapConfig shadowCfg{
+        shader("shadow_direct.vert.spv"), shader("shadow_indirect.vert.spv"), 1024u};
+    const runtime::DeferredLighting lighting{
+        shader("fullscreen.vert.spv"),
+        shader("deferred_ibl_shadow.frag.spv"),
+        shader("display_sdr.frag.spv"),
+        0.F,
+        true,
+        shadowCfg};
+    const render::OverlayShaders overlayShaders{
+        shader("overlay.vert.spv"), shader("overlay.frag.spv")};
+
+    const auto makeConfig = [&](bool heapMode, const std::string& runId) {
+        runtime::RuntimeConfig config;
+        config.mode =
+            heapMode ? runtime::QueryMode::RequireProduct : runtime::QueryMode::Development;
+        config.query.loader = rhi::SystemLoader{};
+        config.query.device = rhi::ExplicitDeviceIndex{0};
+        config.query.requestedApi = heapMode ? rhi::kApiVersion1_4 : rhi::makeApiVersion(1, 3);
+        config.query.createGraphicsDevice = true;
+        config.query.enableScreenshot = true;
+        config.query.enableSetBinding = !heapMode;
+        config.query.enableDescriptorHeap = heapMode;
+        config.query.enableGBuffer = true;
+        config.shaderDirectory = std::filesystem::path(AR_TEST_SHADER_DIR);
+        config.staticAssetRoot = assetRoot;
+        config.query.triangleShaders = directShaders;
+        config.query.staticIndirect = indirectShaders;
+        config.query.deferredLighting = lighting;
+        config.query.overlayShaders = overlayShaders;
+        config.window.emplace();
+        config.window->width = 256;
+        config.window->height = 160;
+        config.window->visible = false;
+        config.window->title =
+            "AR runtime TAA " + runId + " " + std::to_string(GetCurrentProcessId());
+        config.diagnostics.runId = runId;
+        config.diagnostics.outputRoot = runRoot;
+        return config;
+    };
+
+    render::FrameScreenshot setSteadyShot{};
+    render::FrameScreenshot heapSteadyShot{};
+
+    const auto runSuite = [&](bool heapMode,
+                              const std::string& runId,
+                              render::FrameScreenshot& outShot) {
+        auto session = runtime::RuntimeSession::start(makeConfig(heapMode, runId));
+        INFO(describeStart(session));
+        REQUIRE(session.has_value());
+        REQUIRE((*session)->openStaticScene(scenePath));
+        REQUIRE((*session)->replaceEnvironment(env, false));
+        REQUIRE((*session)->taaSupport().supported);
+
+        const auto presentOne = [&]() {
+            auto st = (*session)->presentFrame();
+            INFO((st ? "" : st.error().message));
+            REQUIRE(st.has_value());
+            REQUIRE(*st == runtime::FrameStatus::Presented);
+        };
+        const auto presentCap = [&](render::FrameScreenshot& dst) {
+            auto st = (*session)->presentFrame(&dst);
+            INFO((st ? "" : st.error().message));
+            REQUIRE(st.has_value());
+            REQUIRE(*st == runtime::FrameStatus::Presented);
+        };
+
+        // 1. Enable Native TAA (mutually exclusive with FXAA).
+        render::PostProcessSettings pp = (*session)->activePostProcess();
+        pp.aaMode = render::AntiAliasingMode::Taa;
+        pp.fxaa.enabled = false;
+        pp.taa = render::TaaSettings{};
+        REQUIRE((*session)->setPostProcess(pp));
+
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason ==
+            render::HistoryResetReason::FirstFrame);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 1u);
+
+        // 2. Continuous WASD camera movement MUST preserve history (lastResetReason == None).
+        const auto camOpt = (*session)->activeCamera();
+        REQUIRE(camOpt.has_value());
+        render::StaticCamera cam = *camOpt;
+        for (int f = 0; f < 4; ++f) {
+            cam.position[0] += 0.04F;
+            REQUIRE((*session)->setCamera(cam)); // cameraCut defaults to false
+            presentOne();
+            CHECK(
+                (*session)->mainViewHistoryStats().lastResetReason ==
+                render::HistoryResetReason::None);
+        }
+        CHECK((*session)->mainViewHistoryStats().historyAge == 5u);
+
+        // Capture steady-state TAA output and confirm GPU taaMs timing is collected.
+        presentCap(outShot);
+        CHECK(outShot.width == 256u);
+        CHECK(outShot.height == 160u);
+        bool sawTaaTiming = false;
+        for (int f = 0; f < 4; ++f) {
+            presentOne();
+            if ((*session)->latestGpuTimings().taaMs.has_value()) {
+                sawTaaTiming = true;
+            }
+        }
+        if ((*session)->latestGpuTimings().available) {
+            CHECK(sawTaaTiming);
+        }
+
+        // 3. Explicit Camera Cut (Reset/Focus/Teleport) resets history cleanly to CameraCut.
+        REQUIRE((*session)->setCamera(cam, true));
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason ==
+            render::HistoryResetReason::CameraCut);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 1u);
+
+        // notifyCameraCut() also triggers CameraCut on the next presented frame.
+        presentOne();
+        CHECK((*session)->mainViewHistoryStats().historyAge == 2u);
+        (*session)->notifyCameraCut();
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason ==
+            render::HistoryResetReason::CameraCut);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 1u);
+
+        // applyObservationSettings() (Load Preset) automatically triggers CameraCut.
+        presentOne();
+        CHECK((*session)->mainViewHistoryStats().historyAge == 2u);
+        runtime::ObservationSettings obs{};
+        obs.name = "taa-preset";
+        obs.sceneRef = "showroom/scene.json";
+        obs.camera = cam;
+        obs.exposureEV = 0.0F;
+        if (const auto dl = (*session)->activeDirectionalLight(); dl.has_value()) {
+            obs.directionalLight = *dl;
+        }
+        obs.viewMode = render::DebugViewMode::Final;
+        REQUIRE((*session)->applyObservationSettings(obs).has_value());
+        presentOne();
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason ==
+            render::HistoryResetReason::CameraCut);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 1u);
+
+        // 4. Transparency mode switch (Sorted <-> OIT) under TAA runs cleanly.
+        if ((*session)->oitSupport().supported) {
+            REQUIRE((*session)->setTransparencyMode(render::TransparencyMode::WeightedBlendedOIT));
+            presentOne();
+            presentOne();
+            REQUIRE((*session)->setTransparencyMode(render::TransparencyMode::SortedAlpha));
+            presentOne();
+        }
+
+        // 5. Switch TAA -> FXAA -> Off -> TAA verifies mutual exclusion and clean history release.
+        pp.aaMode = render::AntiAliasingMode::Fxaa;
+        pp.fxaa.enabled = true;
+        REQUIRE((*session)->setPostProcess(pp));
+        presentOne();
+        const auto fxaaStats = (*session)->mainViewHistoryStats();
+        CHECK_FALSE(fxaaStats.hasValidHistory);
+        CHECK_FALSE(fxaaStats.hasReadableColorHistory);
+        CHECK(fxaaStats.estimatedVramBytes == 0u);
+        CHECK(fxaaStats.lastResetReason == render::HistoryResetReason::Disabled);
+
+        pp.aaMode = render::AntiAliasingMode::Off;
+        pp.fxaa.enabled = false;
+        REQUIRE((*session)->setPostProcess(pp));
+        presentOne();
+        const auto offStats = (*session)->mainViewHistoryStats();
+        CHECK_FALSE(offStats.hasValidHistory);
+        CHECK_FALSE(offStats.hasReadableColorHistory);
+        CHECK(offStats.estimatedVramBytes == 0u);
+
+        pp.aaMode = render::AntiAliasingMode::Taa;
+        REQUIRE((*session)->setPostProcess(pp));
+        presentOne();
+        const auto reenabledStats = (*session)->mainViewHistoryStats();
+        CHECK(reenabledStats.exists);
+        CHECK(reenabledStats.hasReadableColorHistory);
+        CHECK(reenabledStats.historyAge == 1u);
+        CHECK(reenabledStats.lastResetReason == render::HistoryResetReason::Disabled);
+
+        const auto closed = (*session)->close();
+        REQUIRE(closed.result == core::ResultKind::Success);
+        REQUIRE(closed.resourcesReleased);
+
+        std::ifstream events(runRoot / runId / "events.jsonl");
+        REQUIRE(events);
+        for (std::string line; std::getline(events, line);) {
+            const auto id = Json::parse(line).at("event_id").get<std::string>();
+            CHECK(id != "rhi.validation.error");
+        }
+    };
+
+    runSuite(false, "taa-runtime-set", setSteadyShot);
+    if (supportsHeap) {
+        runSuite(true, "taa-runtime-heap", heapSteadyShot);
+        REQUIRE(setSteadyShot.rgba.size() == heapSteadyShot.rgba.size());
+        int maxDiff = 0;
+        for (std::size_t i = 0u; i < setSteadyShot.rgba.size(); ++i) {
+            maxDiff = std::max(
+                maxDiff,
+                std::abs(
+                    static_cast<int>(setSteadyShot.rgba[i]) -
+                    static_cast<int>(heapSteadyShot.rgba[i])));
+        }
+        INFO("Runtime TAA Heap vs Set max channel diff=" << maxDiff);
+        CHECK(maxDiff <= 2);
+    }
+}

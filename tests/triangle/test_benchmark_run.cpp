@@ -288,6 +288,46 @@ TEST_CASE(
                 paths)
                 .has_value());
 
+        const auto ppSpec = app::loadBenchmarkConfig(
+            writeSpec(
+                "postprocess_t132.json",
+                {{"version", 1},
+                 {"name", "t132-pp"},
+                 {"post_process",
+                  {{"bloom",
+                    {{"enabled", true},
+                     {"threshold", 1.1},
+                     {"intensity", 0.3},
+                     {"knee", 0.4},
+                     {"mip_count", 6}}},
+                   {"fxaa",
+                    {{"enabled", true},
+                     {"contrast_threshold", 0.04},
+                     {"relative_threshold", 0.15},
+                     {"subpixel_quality", 0.6}}},
+                   {"tone_mapping", {{"mode", "agx"}}}}},
+                 {"output_dir", "out-pp"}}),
+            paths);
+        REQUIRE(ppSpec.has_value());
+        CHECK(ppSpec->postProcess.bloom.enabled);
+        CHECK(ppSpec->postProcess.bloom.threshold == Catch::Approx(1.1F));
+        CHECK(ppSpec->postProcess.bloom.intensity == Catch::Approx(0.3F));
+        CHECK(ppSpec->postProcess.bloom.knee == Catch::Approx(0.4F));
+        CHECK(ppSpec->postProcess.bloom.mipCount == 6u);
+        CHECK(ppSpec->postProcess.fxaa.enabled);
+        CHECK(ppSpec->postProcess.fxaa.subpixelQuality == Catch::Approx(0.6F));
+        CHECK(ppSpec->postProcess.toneMapping.mode == render::ToneMapMode::AgX);
+        CHECK_FALSE(
+            app::loadBenchmarkConfig(
+                writeSpec(
+                    "bad_tm.json",
+                    {{"version", 1},
+                     {"name", "bad"},
+                     {"post_process", {{"tone_mapping", {{"mode", "filmic_v9"}}}}},
+                     {"output_dir", "o"}}),
+                paths)
+                .has_value());
+
         render::StaticCamera base{};
         base.position = {9.F, 1.65F, 0.F};
         base.orientation = {0.F, 0.70710678F, 0.F, 0.70710678F}; // Looking down -X, right = -Z.
@@ -418,6 +458,8 @@ TEST_CASE(
                 .gtaoMainMs = 0.42,
                 .gtaoBlurMs = 0.16,
                 .gtaoTotalMs = 0.66,
+                .bloomMs = 0.22,
+                .fxaaMs = 0.14,
             },
             render::GpuFrameTimings{
                 .frameNumber = 10u,
@@ -435,6 +477,9 @@ TEST_CASE(
                 .gtaoMainMs = 0.38,
                 .gtaoBlurMs = 0.14,
                 .gtaoTotalMs = 0.58,
+                .bloomMs = 0.18,
+                .taaMs = 0.24,
+                .fxaaMs = 0.10,
             },
             render::GpuFrameTimings{
                 .frameNumber = 13u,
@@ -511,7 +556,95 @@ TEST_CASE(
         CHECK(
             summary.at("metrics").at("gpu_gtao_total_ms").at("median_ms").get<double>() ==
             Catch::Approx(0.62));
+        CHECK(
+            summary.at("metrics").at("gpu_bloom_ms").at("median_ms").get<double>() ==
+            Catch::Approx(0.20));
+        CHECK(
+            summary.at("metrics").at("gpu_fxaa_ms").at("median_ms").get<double>() ==
+            Catch::Approx(0.12));
+        CHECK(summary.at("metrics").at("gpu_taa_ms").at("sample_count") == 1u);
+        CHECK(
+            summary.at("metrics").at("gpu_taa_ms").at("median_ms").get<double>() ==
+            Catch::Approx(0.24));
         CHECK(summary.at("metrics").at("gpu_cull_ms").at("sample_count") == 0u);
+    }
+
+    SECTION(
+        "loadBenchmarkConfig parses post_process.aa_mode and taa parameters and rejects invalid "
+        "values") {
+        const auto writeSpec = [&](const std::string& filename, const Json& j) {
+            const fs::path p = temp.path / filename;
+            std::ofstream out(p, std::ios::binary);
+            out << j.dump(2);
+            return p;
+        };
+
+        const auto taaSpec = app::loadBenchmarkConfig(
+            writeSpec(
+                "taa_valid.json",
+                {{"version", 1},
+                 {"name", "sponza-1080p-taa"},
+                 {"binding", "descriptor_heap"},
+                 {"post_process",
+                  {{"aa_mode", "taa"},
+                   {"taa",
+                    {{"clip_mode", "variance"},
+                     {"velocity_dilation", "cross5"},
+                     {"history_filter", "catmull_rom"},
+                     {"current_filter", "blackman_harris"},
+                     {"adaptive_weight", true},
+                     {"karis_weighting", true},
+                     {"sky_rotation_reprojection", true},
+                     {"depth_disocclusion", true},
+                     {"base_history_weight", 0.9},
+                     {"min_history_weight", 0.05},
+                     {"variance_gamma", 1.25},
+                     {"depth_abs_tolerance", 0.08},
+                     {"depth_rel_tolerance", 0.03},
+                     {"velocity_rejection_scale", 0.04},
+                     {"reactive_strength", 0.85}}}}},
+                 {"output_dir", "taa_out"}}),
+            paths);
+        REQUIRE(taaSpec.has_value());
+        CHECK(taaSpec->postProcess.aaMode == render::AntiAliasingMode::Taa);
+        CHECK(taaSpec->postProcess.usesTaa());
+        CHECK_FALSE(taaSpec->postProcess.usesFxaa());
+        CHECK(taaSpec->postProcess.taa.clipMode == render::TaaClipMode::VarianceClip);
+        CHECK(taaSpec->postProcess.taa.velocityDilation == render::TaaVelocityDilation::Cross5);
+        CHECK(taaSpec->postProcess.taa.historyFilter == render::TaaHistoryFilter::CatmullRom5Tap);
+        CHECK(taaSpec->postProcess.taa.varianceGamma == Catch::Approx(1.25F));
+        CHECK(taaSpec->postProcess.taa.reactiveStrength == Catch::Approx(0.85F));
+
+        CHECK_FALSE(
+            app::loadBenchmarkConfig(
+                writeSpec(
+                    "bad_aa_mode.json",
+                    {{"version", 1},
+                     {"name", "bad-aa"},
+                     {"post_process", {{"aa_mode", "msaa"}}},
+                     {"output_dir", "o"}}),
+                paths)
+                .has_value());
+        CHECK_FALSE(
+            app::loadBenchmarkConfig(
+                writeSpec(
+                    "bad_taa_clip.json",
+                    {{"version", 1},
+                     {"name", "bad-clip"},
+                     {"post_process", {{"aa_mode", "taa"}, {"taa", {{"clip_mode", "unknown"}}}}},
+                     {"output_dir", "o"}}),
+                paths)
+                .has_value());
+        CHECK_FALSE(
+            app::loadBenchmarkConfig(
+                writeSpec(
+                    "bad_taa_gamma.json",
+                    {{"version", 1},
+                     {"name", "bad-gamma"},
+                     {"post_process", {{"aa_mode", "taa"}, {"taa", {{"variance_gamma", 99.0}}}}},
+                     {"output_dir", "o"}}),
+                paths)
+                .has_value());
     }
 }
 

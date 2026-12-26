@@ -31,10 +31,15 @@ public:
     render(RenderContext& ctx, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const;
     [[nodiscard]] std::expected<GBufferOutputs, core::Error>
     addToGraph(RenderGraph& graph, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const;
+    [[nodiscard]] const MotionVectorSupport& motionVectorSupport() const noexcept {
+        return m_motionSupport;
+    }
     void release(rhi::BindingSystem& binding) noexcept;
 
 private:
     rhi::PipelineHandle m_pipeline{};
+    rhi::PipelineHandle m_motionPipeline{};
+    MotionVectorSupport m_motionSupport{};
     PassSamplerSlot m_sampler{};
     std::uint32_t m_maxIndirectDraws = 0u;
     bool m_supportsIndirect = false;

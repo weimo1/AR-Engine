@@ -135,6 +135,20 @@ std::string_view gtaoThicknessModeName(render::GtaoThicknessMode mode) noexcept 
     return "none";
 }
 
+std::string_view toneMapModeName(render::ToneMapMode mode) noexcept {
+    switch (mode) {
+    case render::ToneMapMode::ACES:
+        return "aces";
+    case render::ToneMapMode::AgX:
+        return "agx";
+    case render::ToneMapMode::Reinhard:
+        return "reinhard";
+    case render::ToneMapMode::Neutral:
+        return "neutral";
+    }
+    return "aces";
+}
+
 std::array<float, 3>
 rotateByQuat(const std::array<float, 4>& q, const std::array<float, 3>& v) noexcept {
     // q = [x, y, z, w]
@@ -627,6 +641,136 @@ loadBenchmarkConfig(const fs::path& specPath, const AppPaths& paths) {
                 g.thicknessHeuristic = gtaoDoc.value("thickness_heuristic", g.thicknessHeuristic);
                 g.maxScreenRadiusPx = gtaoDoc.value("max_screen_radius_px", g.maxScreenRadiusPx);
             }
+            if (ppDoc.contains("bloom")) {
+                const auto& bloomDoc = ppDoc.at("bloom");
+                if (!bloomDoc.is_object()) {
+                    return std::unexpected("benchmark spec 'post_process.bloom' must be an object");
+                }
+                auto& b = cfg.postProcess.bloom;
+                b.enabled = bloomDoc.value("enabled", b.enabled);
+                b.threshold = bloomDoc.value("threshold", b.threshold);
+                b.intensity = bloomDoc.value("intensity", b.intensity);
+                b.knee = bloomDoc.value("knee", b.knee);
+                b.mipCount = bloomDoc.value("mip_count", b.mipCount);
+            }
+            if (ppDoc.contains("fxaa")) {
+                const auto& fxaaDoc = ppDoc.at("fxaa");
+                if (!fxaaDoc.is_object()) {
+                    return std::unexpected("benchmark spec 'post_process.fxaa' must be an object");
+                }
+                auto& f = cfg.postProcess.fxaa;
+                f.enabled = fxaaDoc.value("enabled", f.enabled);
+                f.contrastThreshold = fxaaDoc.value("contrast_threshold", f.contrastThreshold);
+                f.relativeThreshold = fxaaDoc.value("relative_threshold", f.relativeThreshold);
+                f.subpixelQuality = fxaaDoc.value("subpixel_quality", f.subpixelQuality);
+            }
+            if (ppDoc.contains("tone_mapping")) {
+                const auto& tmDoc = ppDoc.at("tone_mapping");
+                if (!tmDoc.is_object()) {
+                    return std::unexpected(
+                        "benchmark spec 'post_process.tone_mapping' must be an object");
+                }
+                if (tmDoc.contains("mode")) {
+                    const std::string modeStr = tmDoc.at("mode").get<std::string>();
+                    if (modeStr == "aces") {
+                        cfg.postProcess.toneMapping.mode = render::ToneMapMode::ACES;
+                    } else if (modeStr == "agx") {
+                        cfg.postProcess.toneMapping.mode = render::ToneMapMode::AgX;
+                    } else if (modeStr == "reinhard") {
+                        cfg.postProcess.toneMapping.mode = render::ToneMapMode::Reinhard;
+                    } else if (modeStr == "neutral") {
+                        cfg.postProcess.toneMapping.mode = render::ToneMapMode::Neutral;
+                    } else {
+                        return std::unexpected(
+                            "benchmark spec 'post_process.tone_mapping.mode' must be "
+                            "'aces'/'agx'/'reinhard'/'neutral'");
+                    }
+                }
+            }
+            if (ppDoc.contains("aa_mode")) {
+                const std::string aaStr = ppDoc.at("aa_mode").get<std::string>();
+                if (aaStr == "off") {
+                    cfg.postProcess.aaMode = render::AntiAliasingMode::Off;
+                    cfg.postProcess.fxaa.enabled = false;
+                } else if (aaStr == "fxaa") {
+                    cfg.postProcess.aaMode = render::AntiAliasingMode::Fxaa;
+                    cfg.postProcess.fxaa.enabled = true;
+                } else if (aaStr == "taa") {
+                    cfg.postProcess.aaMode = render::AntiAliasingMode::Taa;
+                    cfg.postProcess.fxaa.enabled = false;
+                } else {
+                    return std::unexpected(
+                        "benchmark spec 'post_process.aa_mode' must be 'off'/'fxaa'/'taa'");
+                }
+            }
+            if (ppDoc.contains("taa")) {
+                const auto& taaDoc = ppDoc.at("taa");
+                if (!taaDoc.is_object()) {
+                    return std::unexpected("benchmark spec 'post_process.taa' must be an object");
+                }
+                auto& t = cfg.postProcess.taa;
+                if (taaDoc.contains("clip_mode")) {
+                    const std::string s = taaDoc.at("clip_mode").get<std::string>();
+                    if (s == "none") {
+                        t.clipMode = render::TaaClipMode::None;
+                    } else if (s == "rgb_clamp") {
+                        t.clipMode = render::TaaClipMode::RgbClamp;
+                    } else if (s == "ycocg_clamp") {
+                        t.clipMode = render::TaaClipMode::YcocgClamp;
+                    } else if (s == "ycocg_aabb") {
+                        t.clipMode = render::TaaClipMode::YcocgAabbClip;
+                    } else if (s == "variance") {
+                        t.clipMode = render::TaaClipMode::VarianceClip;
+                    } else {
+                        return std::unexpected("invalid 'post_process.taa.clip_mode'");
+                    }
+                }
+                if (taaDoc.contains("velocity_dilation")) {
+                    const std::string s = taaDoc.at("velocity_dilation").get<std::string>();
+                    if (s == "center") {
+                        t.velocityDilation = render::TaaVelocityDilation::Center;
+                    } else if (s == "cross5") {
+                        t.velocityDilation = render::TaaVelocityDilation::Cross5;
+                    } else if (s == "box3x3") {
+                        t.velocityDilation = render::TaaVelocityDilation::Box3x3;
+                    } else {
+                        return std::unexpected("invalid 'post_process.taa.velocity_dilation'");
+                    }
+                }
+                if (taaDoc.contains("history_filter")) {
+                    const std::string s = taaDoc.at("history_filter").get<std::string>();
+                    if (s == "bilinear") {
+                        t.historyFilter = render::TaaHistoryFilter::Bilinear;
+                    } else if (s == "catmull_rom") {
+                        t.historyFilter = render::TaaHistoryFilter::CatmullRom5Tap;
+                    } else {
+                        return std::unexpected("invalid 'post_process.taa.history_filter'");
+                    }
+                }
+                if (taaDoc.contains("current_filter")) {
+                    const std::string s = taaDoc.at("current_filter").get<std::string>();
+                    if (s == "bilinear") {
+                        t.currentFilter = render::TaaCurrentFilter::Bilinear;
+                    } else if (s == "blackman_harris") {
+                        t.currentFilter = render::TaaCurrentFilter::BlackmanHarris3x3;
+                    } else {
+                        return std::unexpected("invalid 'post_process.taa.current_filter'");
+                    }
+                }
+                t.adaptiveWeight = taaDoc.value("adaptive_weight", t.adaptiveWeight);
+                t.karisWeighting = taaDoc.value("karis_weighting", t.karisWeighting);
+                t.skyRotationReprojection =
+                    taaDoc.value("sky_rotation_reprojection", t.skyRotationReprojection);
+                t.depthDisocclusion = taaDoc.value("depth_disocclusion", t.depthDisocclusion);
+                t.baseHistoryWeight = taaDoc.value("base_history_weight", t.baseHistoryWeight);
+                t.minHistoryWeight = taaDoc.value("min_history_weight", t.minHistoryWeight);
+                t.varianceGamma = taaDoc.value("variance_gamma", t.varianceGamma);
+                t.depthAbsTolerance = taaDoc.value("depth_abs_tolerance", t.depthAbsTolerance);
+                t.depthRelTolerance = taaDoc.value("depth_rel_tolerance", t.depthRelTolerance);
+                t.velocityRejectionScale =
+                    taaDoc.value("velocity_rejection_scale", t.velocityRejectionScale);
+                t.reactiveStrength = taaDoc.value("reactive_strength", t.reactiveStrength);
+            }
             if (!render::isValidPostProcessSettings(cfg.postProcess)) {
                 return std::unexpected(
                     "benchmark spec 'post_process' failed parameter range validation");
@@ -876,6 +1020,9 @@ std::vector<BenchmarkFrameRecord> joinBenchmarkSamples(
             rec.gpuGtaoMainMs = gpu.gtaoMainMs;
             rec.gpuGtaoBlurMs = gpu.gtaoBlurMs;
             rec.gpuGtaoTotalMs = gpu.gtaoTotalMs;
+            rec.gpuBloomMs = gpu.bloomMs;
+            rec.gpuTaaMs = gpu.taaMs;
+            rec.gpuFxaaMs = gpu.fxaaMs;
             rec.gpuDisplayMs = gpu.displayMs;
             rec.gpuTotalMs = gpu.totalGpuMs;
             if (cullMode == runtime::StaticCullMode::GpuCompute) {
@@ -900,6 +1047,7 @@ std::expected<void, std::string> writeBenchmarkOutputs(
            "cpu_cull_ms,cpu_record_submit_ms,cpu_total_ms,"
            "gpu_available,gpu_cull_ms,gpu_shadow_ms,gpu_geometry_ms,gpu_lighting_ms,"
            "gpu_gtao_depth_ms,gpu_gtao_main_ms,gpu_gtao_blur_ms,gpu_gtao_total_ms,"
+           "gpu_bloom_ms,gpu_taa_ms,gpu_fxaa_ms,"
            "gpu_display_ms,gpu_total_ms,gpu_unavailable_reason\n";
     const auto optDouble = [&](const std::optional<double>& v) {
         if (v) {
@@ -936,6 +1084,12 @@ std::expected<void, std::string> writeBenchmarkOutputs(
         csv << ',';
         optDouble(r.gpuGtaoTotalMs);
         csv << ',';
+        optDouble(r.gpuBloomMs);
+        csv << ',';
+        optDouble(r.gpuTaaMs);
+        csv << ',';
+        optDouble(r.gpuFxaaMs);
+        csv << ',';
         optDouble(r.gpuDisplayMs);
         csv << ',';
         optDouble(r.gpuTotalMs);
@@ -963,11 +1117,13 @@ std::expected<void, std::string> writeBenchmarkOutputs(
     std::vector<double> cpuCull, cpuRecordSubmit, cpuTotal;
     std::vector<double> gpuCull, gpuShadow, gpuGeometry, gpuLighting, gpuDisplay, gpuTotal;
     std::vector<double> gpuGtaoDepth, gpuGtaoMain, gpuGtaoBlur, gpuGtaoTotal;
+    std::vector<double> gpuBloom, gpuTaa, gpuFxaa;
     std::vector<double> visSamples;
     std::size_t cpuCullMissing = 0u, gpuCullMissing = 0u, gpuShadowMissing = 0u;
     std::size_t gpuGeomMissing = 0u, gpuLightMissing = 0u, gpuDispMissing = 0u, gpuTotMissing = 0u;
     std::size_t gpuGtaoDepthMissing = 0u, gpuGtaoMainMissing = 0u;
     std::size_t gpuGtaoBlurMissing = 0u, gpuGtaoTotalMissing = 0u;
+    std::size_t gpuBloomMissing = 0u, gpuTaaMissing = 0u, gpuFxaaMissing = 0u;
     std::size_t overflowCount = 0u;
     std::size_t formalNonOverflowCount = 0u;
     std::set<std::string> gpuReasons;
@@ -1008,6 +1164,9 @@ std::expected<void, std::string> writeBenchmarkOutputs(
         collectGpu(r.gpuGtaoMainMs, gpuGtaoMain, gpuGtaoMainMissing);
         collectGpu(r.gpuGtaoBlurMs, gpuGtaoBlur, gpuGtaoBlurMissing);
         collectGpu(r.gpuGtaoTotalMs, gpuGtaoTotal, gpuGtaoTotalMissing);
+        collectGpu(r.gpuBloomMs, gpuBloom, gpuBloomMissing);
+        collectGpu(r.gpuTaaMs, gpuTaa, gpuTaaMissing);
+        collectGpu(r.gpuFxaaMs, gpuFxaa, gpuFxaaMissing);
         collectGpu(r.gpuDisplayMs, gpuDisplay, gpuDispMissing);
         collectGpu(r.gpuTotalMs, gpuTotal, gpuTotMissing);
     }
@@ -1055,6 +1214,35 @@ std::expected<void, std::string> writeBenchmarkOutputs(
              {"thickness_heuristic", config.postProcess.gtao.thicknessHeuristic},
              {"max_screen_radius_px", config.postProcess.gtao.maxScreenRadiusPx},
          }},
+        {"post_process",
+         {
+             {"aa_mode",
+              config.postProcess.resolvedAntiAliasingMode() == render::AntiAliasingMode::Taa
+                  ? "taa"
+                  : (config.postProcess.resolvedAntiAliasingMode() == render::AntiAliasingMode::Fxaa
+                         ? "fxaa"
+                         : "off")},
+             {"tone_mapping",
+              {{"mode", std::string(toneMapModeName(config.postProcess.toneMapping.mode))}}},
+             {"bloom",
+              {{"enabled", config.postProcess.bloom.enabled},
+               {"threshold", config.postProcess.bloom.threshold},
+               {"intensity", config.postProcess.bloom.intensity},
+               {"knee", config.postProcess.bloom.knee},
+               {"mip_count", config.postProcess.bloom.mipCount}}},
+             {"fxaa",
+              {{"enabled", config.postProcess.fxaa.enabled},
+               {"contrast_threshold", config.postProcess.fxaa.contrastThreshold},
+               {"relative_threshold", config.postProcess.fxaa.relativeThreshold},
+               {"subpixel_quality", config.postProcess.fxaa.subpixelQuality}}},
+             {"taa",
+              {{"clip_mode", static_cast<std::uint32_t>(config.postProcess.taa.clipMode)},
+               {"velocity_dilation",
+                static_cast<std::uint32_t>(config.postProcess.taa.velocityDilation)},
+               {"adaptive_weight", config.postProcess.taa.adaptiveWeight},
+               {"variance_gamma", config.postProcess.taa.varianceGamma},
+               {"base_history_weight", config.postProcess.taa.baseHistoryWeight}}},
+         }},
         {"instance_count", metadata.instanceCount},
         {"capacity", config.capacity == UINT32_MAX ? 0u : config.capacity},
         {"warmup_frames", config.warmupFrames},
@@ -1098,6 +1286,10 @@ std::expected<void, std::string> writeBenchmarkOutputs(
               metricToJson(computeMetricStats(gpuGtaoBlur, gpuGtaoBlurMissing), gpuReasons)},
              {"gpu_gtao_total_ms",
               metricToJson(computeMetricStats(gpuGtaoTotal, gpuGtaoTotalMissing), gpuReasons)},
+             {"gpu_bloom_ms",
+              metricToJson(computeMetricStats(gpuBloom, gpuBloomMissing), gpuReasons)},
+             {"gpu_taa_ms", metricToJson(computeMetricStats(gpuTaa, gpuTaaMissing), gpuReasons)},
+             {"gpu_fxaa_ms", metricToJson(computeMetricStats(gpuFxaa, gpuFxaaMissing), gpuReasons)},
              {"gpu_display_ms",
               metricToJson(computeMetricStats(gpuDisplay, gpuDispMissing), gpuReasons)},
              {"gpu_total_ms",

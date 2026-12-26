@@ -214,6 +214,7 @@ struct DeviceCaps {
     std::uint64_t maxBufferSize = 0u;
     std::uint32_t maxPushConstantsSize = 128u;
     std::uint32_t maxImageDimension2D = 4096u;
+    std::uint32_t maxColorAttachments = 4u;
     std::uint32_t maxDrawIndirectCount = 0u;
     float maxSamplerAnisotropy = 1.0F;
     std::uint32_t maxPerStageSampledImages = 0u;

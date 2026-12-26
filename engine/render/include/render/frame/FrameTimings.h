@@ -46,6 +46,9 @@ struct GpuFrameTimings {
     std::optional<double> gtaoMainMs;
     std::optional<double> gtaoBlurMs;
     std::optional<double> gtaoTotalMs;
+    std::optional<double> bloomMs;
+    std::optional<double> taaMs;
+    std::optional<double> fxaaMs;
 };
 
 } // namespace ar::render

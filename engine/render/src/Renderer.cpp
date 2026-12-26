@@ -15,6 +15,8 @@
 #include "RenderTestHooks.h"
 #include "core/Memory.h"
 #include "core/Profile.h"
+#include "frame/TemporalViewPreparation.h"
+#include "frame/ViewHistoryStore.h"
 #include "render/graph/PassContext.h"
 #include "render/graph/RenderGraph.h"
 #include "rhi/Device.h"
@@ -137,13 +139,14 @@ struct Renderer::Impl {
     struct ViewBuffers {
         rhi::Device& device;
         rhi::BufferHandle frame{}, shadow{};
+        TemporalViewGpuBuffers temporal;
         CpuIndirectBuffers mainIndirect;
         CpuIndirectBuffers shadowIndirect;
         CpuIndirectBuffers shadowMaskIndirect;
 
         explicit ViewBuffers(rhi::Device& owner)
-            : device(owner), mainIndirect(owner), shadowIndirect(owner), shadowMaskIndirect(owner) {
-        }
+            : device(owner), temporal(owner), mainIndirect(owner), shadowIndirect(owner),
+              shadowMaskIndirect(owner) {}
         ~ViewBuffers() {
             if (frame.valid()) {
                 static_cast<void>(device.buffers().destroy(frame));
@@ -168,6 +171,8 @@ struct Renderer::Impl {
     RenderGraph graph;
     TransientBindingCache bindings;
     RenderPipeline pipeline;
+    ViewHistoryStore historyStore;
+    std::vector<gpu::InstancePrevTransformGpu> scratchPrevTransforms;
     Slot* current = nullptr;
     std::uint64_t frameIndex = 0u;
     std::uint32_t currentSlotIndex = 0u;
@@ -175,7 +180,7 @@ struct Renderer::Impl {
     bool scoped = false;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 
-    explicit Impl(rhi::Device& owner) : device(owner) {}
+    explicit Impl(rhi::Device& owner) : device(owner), historyStore(owner) {}
 };
 
 Renderer::Renderer(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
@@ -325,15 +330,32 @@ std::expected<RgBuffer, core::Error> Renderer::prepareViewFrame(const ViewDesc& 
     return m_impl->graph.importBuffer("FrameView", m_impl->device.buffers(), buffers.frame, host);
 }
 
-std::expected<RenderPipelineOutputs, core::Error>
-Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
+std::expected<RenderPipelineOutputs, core::Error> Renderer::renderView(
+    const ViewDesc& view,
+    RenderPipelineInputs inputs,
+    std::span<const gpu::InstanceGpu> cpuInstances,
+    std::span<const std::uint64_t> cpuObjectIds) {
     if (!m_impl->active || m_impl->closed) {
         return stateError("Renderer requires an active frame");
     }
     if (!m_impl->pipeline.isOutputPrepared(view.output.format)) {
         return stateError("Renderer output format must be prepared before the frame");
     }
-    auto prepared = prepareViewFrame(view);
+    if (!isValidPostProcessSettings(view.config.postProcess)) {
+        return argError("Renderer received invalid post-process settings");
+    }
+
+    // 1. Prepare consumer-driven temporal view state (requirements, history lease, jitter).
+    auto temporalRes = prepareTemporalView(
+        m_impl->historyStore, view, cpuInstances, cpuObjectIds, m_impl->scratchPrevTransforms);
+    if (!temporalRes) {
+        return std::unexpected(std::move(temporalRes.error()));
+    }
+    PreparedTemporalView temporal = std::move(*temporalRes);
+    const ViewDesc& effectiveView = temporal.effectiveView();
+
+    // 2. Upload per-view main camera FrameGpu into the current safe ring slot.
+    auto prepared = prepareViewFrame(effectiveView);
     if (!prepared) {
         return std::unexpected(prepared.error());
     }
@@ -345,6 +367,20 @@ Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
     auto& buffers = *slot.views[slot.usedViews - 1u];
     const RgBufferSyncState host{rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite};
 
+    // 3. Upload temporal GPU buffers (cullFrame / TemporalViewGpu / prevTransforms) and import
+    //    cross-frame history images only when demanded by TemporalRequirements.
+    if (auto ok = populateTemporalPipelineInputs(
+            m_impl->device,
+            m_impl->graph,
+            buffers.temporal,
+            temporal,
+            m_impl->scratchPrevTransforms,
+            inputs);
+        !ok) {
+        return std::unexpected(std::move(ok.error()));
+    }
+
+    // 4. Prepare CPU-cull indirect draw commands and directional shadow inputs.
     const auto uploadCpuIndirect = [&](SceneGeometryInputs& geom,
                                        Impl::CpuIndirectBuffers& indirectBuf,
                                        const char* commandsName,
@@ -411,9 +447,17 @@ Renderer::renderView(const ViewDesc& view, RenderPipelineInputs inputs) {
         }
     }
 
+    // 5. Import output target and build the RenderPipeline graph.
     auto output = m_impl->graph.importTexture(
-        "ViewOutput", m_impl->device.images(), view.output.image, view.output.finalLayout);
-    return m_impl->pipeline.addToGraph(m_impl->graph, view, inputs, output);
+        "ViewOutput",
+        m_impl->device.images(),
+        effectiveView.output.image,
+        effectiveView.output.finalLayout);
+    auto added = m_impl->pipeline.addToGraph(m_impl->graph, effectiveView, inputs, output);
+    if (added) {
+        temporal.disarm();
+    }
+    return added;
 }
 
 std::expected<RgTexture, core::Error>
@@ -464,6 +508,7 @@ Renderer::finishFrame(rhi::Swapchain* swapchain, std::span<const rhi::QueueWait>
         return std::unexpected(submitted.error());
     }
     m_impl->current->submitted = *submitted;
+    m_impl->historyStore.commitPendingFrame(*submitted);
     m_impl->device.endFrame(*submitted);
     m_impl->active = false;
     m_impl->scoped = false;
@@ -478,6 +523,7 @@ void Renderer::cancelFrame() noexcept {
 
 void Renderer::discardFrame() noexcept {
     if (m_impl->active) {
+        m_impl->historyStore.abortPendingFrame();
         m_impl->graph.clear();
         m_impl->device.endFrame({});
         m_impl->active = false;
@@ -503,6 +549,48 @@ const GtaoDepthComputeSupport& Renderer::gtaoDepthComputeSupport() const noexcep
 
 const GtaoComputeSupport& Renderer::gtaoComputeSupport() const noexcept {
     return m_impl->pipeline.gtaoComputeSupport();
+}
+
+const MotionVectorSupport& Renderer::motionVectorSupport() const noexcept {
+    return m_impl->pipeline.motionVectorSupport();
+}
+
+const TaaSupport& Renderer::taaSupport() const noexcept {
+    return m_impl->pipeline.taaSupport();
+}
+
+void Renderer::destroyViewHistory(ViewHistoryKey key) noexcept {
+    if (m_impl != nullptr && !m_impl->closed) {
+        m_impl->historyStore.destroyView(key);
+    }
+}
+
+ViewHistoryStats Renderer::viewHistoryStats(ViewHistoryKey key) const noexcept {
+    if (m_impl == nullptr || m_impl->closed) {
+        return {};
+    }
+    return m_impl->historyStore.stats(key);
+}
+
+std::size_t Renderer::activeViewHistoryCount() const noexcept {
+    if (m_impl == nullptr || m_impl->closed) {
+        return 0u;
+    }
+    return m_impl->historyStore.activeViewCount();
+}
+
+std::uint64_t Renderer::totalViewHistoryVramBytes() const noexcept {
+    if (m_impl == nullptr || m_impl->closed) {
+        return 0u;
+    }
+    return m_impl->historyStore.totalEstimatedVramBytes();
+}
+
+std::uint64_t Renderer::totalTemporalObjectHistoryCopies() const noexcept {
+    if (m_impl == nullptr || m_impl->closed) {
+        return 0u;
+    }
+    return m_impl->historyStore.totalObjectHistoryCopies();
 }
 
 std::expected<void, core::Error> Renderer::close() {
@@ -535,6 +623,7 @@ std::expected<void, core::Error> Renderer::close() {
             }
         }
     }
+    m_impl->historyStore.releaseAll();
     m_impl->graph.clear();
     m_impl->bindings.clear(m_impl->device.binding());
     m_impl->pipeline.release(m_impl->device.binding());

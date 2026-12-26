@@ -392,6 +392,9 @@ render::PostProcessSettings RenderConfigStore::resolveWithMaps(
     render::PostProcessSettings out = preserveUnmanaged;
     const render::PostProcessSettings base = sceneBaselinePostProcess(m_baseline);
     for (const auto& desc : renderConfigKeyDescriptors()) {
+        if (desc.key == "r.aa.mode") {
+            continue;
+        }
         core::CVarValue val = readManagedPostProcessField(base, desc.key);
         if (const auto* proj = findOverride(m_projectOverrides, desc.key)) {
             val = *proj;
@@ -405,6 +408,25 @@ render::PostProcessSettings RenderConfigStore::resolveWithMaps(
             val = *ses;
         }
         writeManagedPostProcessField(out, desc.key, val);
+    }
+    // TA-08 INI migration rule: legacy files without explicit `r.aa.mode` inherit `r.fxaa.enabled`
+    // (out.aaMode stays std::nullopt); explicit `r.aa.mode` from any layer takes precedence.
+    std::optional<core::CVarValue> explicitAaMode;
+    if (const auto* proj = findOverride(m_projectOverrides, "r.aa.mode")) {
+        explicitAaMode = *proj;
+    }
+    if (!containsKey(sessionClr, "r.aa.mode")) {
+        if (const auto* usr = findOverride(m_userOverrides, "r.aa.mode")) {
+            explicitAaMode = *usr;
+        }
+    }
+    if (const auto* ses = findOverride(sessionOv, "r.aa.mode")) {
+        explicitAaMode = *ses;
+    }
+    if (explicitAaMode.has_value()) {
+        writeManagedPostProcessField(out, "r.aa.mode", *explicitAaMode);
+    } else {
+        out.aaMode.reset();
     }
     return out;
 }

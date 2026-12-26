@@ -125,7 +125,10 @@ public:
     [[nodiscard]] std::expected<bool, core::Error> pollStaticSceneUpdates();
     [[nodiscard]] bool hasPendingStaticScene() const noexcept;
     [[nodiscard]] std::optional<core::Error> lastSceneLoadError() const;
-    [[nodiscard]] std::expected<void, core::Error> setCamera(const render::StaticCamera& camera);
+    [[nodiscard]] std::expected<void, core::Error>
+    setCamera(const render::StaticCamera& camera, bool cameraCut = false);
+    // Signals a discontinuous camera transition (teleport/cut) for the next committed frame.
+    void notifyCameraCut() noexcept;
     [[nodiscard]] std::optional<render::StaticCamera> activeCamera() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
     setDirectionalLight(const render::DirectionalLight& light) override;
@@ -144,6 +147,8 @@ public:
     [[nodiscard]] render::OitSupport oitSupport() const noexcept;
     [[nodiscard]] render::GtaoDepthComputeSupport gtaoDepthComputeSupport() const noexcept;
     [[nodiscard]] render::GtaoComputeSupport gtaoComputeSupport() const noexcept;
+    [[nodiscard]] render::MotionVectorSupport motionVectorSupport() const noexcept;
+    [[nodiscard]] render::TaaSupport taaSupport() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
     setTransparencyMode(render::TransparencyMode mode);
     [[nodiscard]] render::TransparencyMode activeTransparencyMode() const noexcept;
@@ -194,6 +199,7 @@ public:
     // Geometry/texture: last accepted candidate; table bytes: most recently prepared frame.
     // Counts successful logical copies, excluding failed-candidate traffic.
     [[nodiscard]] render::WorldUploadStats lastWorldUpdateStats() const noexcept;
+    [[nodiscard]] render::ViewHistoryStats mainViewHistoryStats() const noexcept;
     [[nodiscard]] const SceneOutline& sceneOutline() const noexcept;
     [[nodiscard]] std::uint64_t sceneOutlineBuildCount() const noexcept;
     [[nodiscard]] std::uint64_t sceneContentRevision() const noexcept;

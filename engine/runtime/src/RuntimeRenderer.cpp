@@ -264,6 +264,7 @@ struct RuntimeRenderer::Impl {
 
     render::AttachmentProbeLayout probeLayout = render::defaultGBufferProbeLayout();
     std::uint64_t staticSceneUploads = 0u;
+    render::ViewHistoryKey mainViewHistoryKey{1u, 1u};
     render::WorldUploadStats lastWorldUpdate{};
 
     bool shadowsEnabled = false;
@@ -411,6 +412,12 @@ struct RuntimeRenderer::Impl {
         input.shadowResolution = shadowResolution;
         input.indirectCapacity = indirectCapacity;
         input.sortMainDrawsByObjectId = (!query.enableGBuffer && query.enableStaticScene);
+        input.viewId = mainViewHistoryKey.viewId;
+        input.historyKey = mainViewHistoryKey;
+        // True active-scene identity generation (advances ONLY on scene open/replace, never on
+        // ordinary node/material/light edits tracked by staticSceneUploads or contentRevision).
+        input.sceneGeneration = params.sceneGeneration;
+        input.cameraCut = params.cameraCut;
         return input;
     }
 
@@ -1311,12 +1318,40 @@ render::GtaoComputeSupport RuntimeRenderer::gtaoComputeSupport() const noexcept 
     return m_impl->renderer->gtaoComputeSupport();
 }
 
+render::MotionVectorSupport RuntimeRenderer::motionVectorSupport() const noexcept {
+    if (m_impl->closed || !m_impl->renderer) {
+        return render::MotionVectorSupport{false, 0u, "no active render session"};
+    }
+    if (!m_impl->query.enableGBuffer) {
+        return render::MotionVectorSupport{
+            false, 0u, "GBuffer motion vectors require deferred lighting"};
+    }
+    return m_impl->renderer->motionVectorSupport();
+}
+
+render::TaaSupport RuntimeRenderer::taaSupport() const noexcept {
+    if (m_impl->closed || !m_impl->renderer) {
+        return render::TaaSupport{false, "no active render session"};
+    }
+    if (!m_impl->query.enableGBuffer) {
+        return render::TaaSupport{false, "Native TAA requires deferred lighting"};
+    }
+    return m_impl->renderer->taaSupport();
+}
+
 std::uint64_t RuntimeRenderer::staticSceneUploadCount() const noexcept {
     return m_impl->staticSceneUploads;
 }
 
 render::WorldUploadStats RuntimeRenderer::lastWorldUpdateStats() const noexcept {
     return m_impl->lastWorldUpdate;
+}
+
+render::ViewHistoryStats RuntimeRenderer::mainViewHistoryStats() const noexcept {
+    if (m_impl->closed || !m_impl->renderer) {
+        return {};
+    }
+    return m_impl->renderer->viewHistoryStats(m_impl->mainViewHistoryKey);
 }
 
 std::expected<ShaderReloadSummary, core::Error> RuntimeRenderer::reloadChangedShaders() {

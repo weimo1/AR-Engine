@@ -6,6 +6,7 @@
 #include <memory>
 #include <span>
 
+#include "InstanceGpu.h"
 #include "render/RenderPipeline.h"
 #include "rhi/GpuTimings.h"
 #include "rhi/Queue.h"
@@ -45,8 +46,11 @@ public:
     // Uploads camera data into the current safe frame slot; returned Graph handle is frame-local.
     [[nodiscard]] std::expected<RgBuffer, core::Error> prepareViewFrame(const ViewDesc& view);
 
-    [[nodiscard]] std::expected<RenderPipelineOutputs, core::Error>
-    renderView(const ViewDesc& view, RenderPipelineInputs inputs);
+    [[nodiscard]] std::expected<RenderPipelineOutputs, core::Error> renderView(
+        const ViewDesc& view,
+        RenderPipelineInputs inputs,
+        std::span<const gpu::InstanceGpu> cpuInstances = {},
+        std::span<const std::uint64_t> cpuObjectIds = {});
 
     // Overlay-only composite into `target` (for EditorViewport Swapchain composition and 0x0
     // collapsed viewports where no 3D scene pass executes).
@@ -62,6 +66,18 @@ public:
     [[nodiscard]] const OitSupport& oitSupport() const noexcept;
     [[nodiscard]] const GtaoDepthComputeSupport& gtaoDepthComputeSupport() const noexcept;
     [[nodiscard]] const GtaoComputeSupport& gtaoComputeSupport() const noexcept;
+    [[nodiscard]] const MotionVectorSupport& motionVectorSupport() const noexcept;
+    [[nodiscard]] const TaaSupport& taaSupport() const noexcept;
+
+    // Destroys cross-frame history owned by `key`. When called outside an active frame (or for a
+    // view not participating in the active frame), physical images are retired immediately. When
+    // called while `key` is referenced by the active frame's graph, destruction is safely deferred
+    // until that frame commits or cancels so in-flight Graph handles remain valid.
+    void destroyViewHistory(ViewHistoryKey key) noexcept;
+    [[nodiscard]] ViewHistoryStats viewHistoryStats(ViewHistoryKey key) const noexcept;
+    [[nodiscard]] std::size_t activeViewHistoryCount() const noexcept;
+    [[nodiscard]] std::uint64_t totalViewHistoryVramBytes() const noexcept;
+    [[nodiscard]] std::uint64_t totalTemporalObjectHistoryCopies() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error> close();
 

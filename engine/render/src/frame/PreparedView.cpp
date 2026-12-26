@@ -25,7 +25,8 @@ void buildViewDrawLists(
         const std::uint32_t cap =
             (std::min)(input.indirectCapacity,
                        static_cast<std::uint32_t>(sources.mainInstances.size()));
-        auto mainResult = cpuCullReference(sources.mainInstances, input.camera.viewProj, cap);
+        auto mainResult =
+            cpuCullReference(sources.mainInstances, input.camera.effectiveCullViewProj(), cap);
         outStats.visibleCount = mainResult.visibleCount;
         outStats.drawCount = static_cast<std::uint32_t>(mainResult.commands.size());
         outStats.overflowed = (mainResult.visibleCount > cap);
@@ -65,7 +66,7 @@ void buildViewDrawLists(
             sources.transparentObjectIds,
             sources.materials,
             input.camera.view,
-            input.camera.viewProj,
+            input.camera.effectiveCullViewProj(),
             sortFarToNear);
         outStats.transparentCullMs = sorted.cullAndClassifyMs;
         outStats.transparentSortMs = sorted.sortMs;
@@ -98,6 +99,9 @@ PreparedView::PreparedView(const ViewDrawListSources& sources, const ViewWorkInp
 ViewDesc PreparedView::describe(RenderOutputTarget target) const noexcept {
     ViewDesc view{};
     view.viewId = m_input.viewId;
+    view.historyKey = m_input.historyKey;
+    view.sceneGeneration = m_input.sceneGeneration;
+    view.cameraCut = m_input.cameraCut;
     view.camera = m_input.camera;
     view.renderExtent = m_input.renderExtent;
     view.output = target;

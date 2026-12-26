@@ -394,4 +394,128 @@ TEST_CASE(
         store.commitStagedEdit(*noop);
         CHECK(store.effectiveRevision() == revBefore);
     }
+
+    // T132.5: ToneMapMode, Bloom, and FXAA persist cleanly across save/reload and reject invalid
+    // bounds atomically without partial mutation.
+    {
+        fs::remove(userIni);
+        fs::remove(projectIni);
+        const auto init =
+            store.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(init.errors.empty());
+        CHECK(init.resolved.toneMapping.mode == ar::render::ToneMapMode::ACES);
+
+        auto pp = init.resolved;
+        pp.toneMapping.mode = ar::render::ToneMapMode::Neutral;
+        pp.bloom.enabled = true;
+        pp.bloom.threshold = 1.4F;
+        pp.bloom.intensity = 0.35F;
+        pp.bloom.knee = 0.6F;
+        pp.bloom.mipCount = 6u;
+        pp.fxaa.enabled = true;
+
+        const auto stagedT132 = store.stagePostProcessEdit(init.resolved, pp);
+        REQUIRE(stagedT132.has_value());
+        CHECK(stagedT132->anyManagedChange);
+        store.commitStagedEdit(*stagedT132);
+        REQUIRE(store.saveUserIni().has_value());
+        CHECK_FALSE(store.hasUnsavedChanges());
+
+        ar::app::RenderConfigStore reloadedStore;
+        const auto reloaded = reloadedStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK(reloaded.errors.empty());
+        CHECK(reloaded.resolved.toneMapping.mode == ar::render::ToneMapMode::Neutral);
+        CHECK(reloaded.resolved.bloom.enabled);
+        CHECK(reloaded.resolved.bloom.threshold == Catch::Approx(1.4F));
+        CHECK(reloaded.resolved.bloom.intensity == Catch::Approx(0.35F));
+        CHECK(reloaded.resolved.bloom.knee == Catch::Approx(0.6F));
+        CHECK(reloaded.resolved.bloom.mipCount == 6u);
+        CHECK(reloaded.resolved.fxaa.enabled);
+        REQUIRE(reloadedStore.snapshot().findKey("r.tonemap.mode") != nullptr);
+        CHECK(
+            reloadedStore.snapshot().findKey("r.tonemap.mode")->source ==
+            ar::app::ConfigValueSource::UserIni);
+
+        // Invalid r.tonemap.mode=4 rejects the entire user.ini layer atomically.
+        writeBinary(
+            userIni,
+            "[Bloom]\n"
+            "r.bloom.enabled=true\n"
+            "[ToneMapping]\n"
+            "r.tonemap.mode=4\n");
+        ar::app::RenderConfigStore badStore;
+        const auto bad =
+            badStore.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(bad.errors.size() == 1u);
+        CHECK(bad.errors[0].key == "r.tonemap.mode");
+        CHECK(bad.userIniCorrupted);
+        CHECK_FALSE(bad.resolved.bloom.enabled);
+        CHECK(bad.resolved.toneMapping.mode == ar::render::ToneMapMode::ACES);
+    }
+
+    // TA-08: r.aa.mode (Off/FXAA/TAA) persistence, legacy r.fxaa.enabled migration, and atomic
+    // rejection of out-of-range r.aa.mode.
+    {
+        fs::remove(userIni);
+        fs::remove(projectIni);
+
+        // Legacy INI with only r.fxaa.enabled=true (no r.aa.mode) maps cleanly to FXAA.
+        writeBinary(userIni, "[FXAA]\nr.fxaa.enabled=true\n");
+        ar::app::RenderConfigStore legacyStore;
+        const auto legacy = legacyStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK(legacy.errors.empty());
+        CHECK(legacy.resolved.resolvedAntiAliasingMode() == ar::render::AntiAliasingMode::Fxaa);
+        CHECK(legacy.resolved.usesFxaa());
+        CHECK_FALSE(legacy.resolved.usesTaa());
+
+        // Explicit r.aa.mode=2 (TAA) takes precedence over legacy r.fxaa.enabled=true.
+        writeBinary(userIni, "[FXAA]\nr.fxaa.enabled=true\n[AntiAliasing]\nr.aa.mode=2\n");
+        ar::app::RenderConfigStore taaStore;
+        const auto taaLoaded =
+            taaStore.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK(taaLoaded.errors.empty());
+        CHECK(taaLoaded.resolved.aaMode == ar::render::AntiAliasingMode::Taa);
+        CHECK(taaLoaded.resolved.usesTaa());
+        CHECK_FALSE(taaLoaded.resolved.usesFxaa());
+
+        // Stage edit from Off -> TAA, save, and reload roundtrip.
+        fs::remove(userIni);
+        ar::app::RenderConfigStore saveStore;
+        const auto base = saveStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(base.errors.empty());
+        auto editedAa = base.resolved;
+        editedAa.aaMode = ar::render::AntiAliasingMode::Taa;
+        editedAa.fxaa.enabled = false;
+        const auto stagedAa = saveStore.stagePostProcessEdit(base.resolved, editedAa);
+        REQUIRE(stagedAa.has_value());
+        CHECK(stagedAa->anyManagedChange);
+        saveStore.commitStagedEdit(*stagedAa);
+        REQUIRE(saveStore.saveUserIni().has_value());
+        CHECK(readText(userIni).find("r.aa.mode=2") != std::string::npos);
+
+        ar::app::RenderConfigStore reloadStore;
+        const auto reloaded = reloadStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        CHECK(reloaded.errors.empty());
+        CHECK(reloaded.resolved.aaMode == ar::render::AntiAliasingMode::Taa);
+        CHECK(reloaded.resolved.usesTaa());
+        REQUIRE(reloadStore.snapshot().findKey("r.aa.mode") != nullptr);
+        CHECK(
+            reloadStore.snapshot().findKey("r.aa.mode")->source ==
+            ar::app::ConfigValueSource::UserIni);
+
+        // Invalid r.aa.mode=3 atomically rejects user.ini.
+        writeBinary(userIni, "[Bloom]\nr.bloom.enabled=true\n[AntiAliasing]\nr.aa.mode=3\n");
+        ar::app::RenderConfigStore badAaStore;
+        const auto badAa = badAaStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(badAa.errors.size() == 1u);
+        CHECK(badAa.errors[0].key == "r.aa.mode");
+        CHECK(badAa.userIniCorrupted);
+        CHECK_FALSE(badAa.resolved.bloom.enabled);
+        CHECK_FALSE(badAa.resolved.usesTaa());
+    }
 }

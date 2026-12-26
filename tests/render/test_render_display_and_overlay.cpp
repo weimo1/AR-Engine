@@ -1365,3 +1365,1327 @@ TEST_CASE(
     CHECK(heapRes.thresh10 == setRes.thresh10);
     CHECK(heapRes.disabled == setRes.disabled);
 }
+
+namespace {
+
+constexpr std::uint16_t kHalfPosInf = 0x7C00u;
+constexpr std::uint16_t kHalfNegInf = 0xFC00u;
+constexpr std::uint16_t kHalfQNaN = 0x7E00u;
+
+std::vector<std::uint8_t> runSingleHdrPostPipeline(
+    rhi::Device& dev,
+    rhi::CommandContext& cmd,
+    render::TransientBindingCache& bindingCache,
+    render::SharedSamplers& sharedSamplers,
+    render::BloomPass& bloomPass,
+    render::DisplayPass& displayPass,
+    render::FxaaPass* fxaaPass,
+    render::OverlayPass* overlayPass,
+    rhi::Format outputFormat,
+    bool outputIsSrgb,
+    std::uint32_t width,
+    std::uint32_t height,
+    const std::vector<std::uint16_t>& hdrHalfs,
+    const render::ViewDesc& baseView,
+    const render::OverlayDrawData* overlayDraw = nullptr,
+    rhi::ImageHandle overlayFontImg = {},
+    rhi::ImageHandle emissiveAoImg = {},
+    rhi::ImageHandle depthImg = {}) {
+    const std::size_t pixelCount = std::size_t{width} * height;
+    REQUIRE(hdrHalfs.size() == pixelCount * 4u);
+
+    auto createImg = [&](rhi::Format fmt, rhi::ImageUsage usage) {
+        rhi::ImageDesc d{};
+        d.format = fmt;
+        d.width = width;
+        d.height = height;
+        d.usage = usage;
+        auto res = dev.images().create(d);
+        REQUIRE(res.has_value());
+        return *res;
+    };
+    auto createBuf = [&](std::uint64_t bytes, rhi::BufferUsage usage, rhi::MemoryDomain mem) {
+        rhi::BufferDesc d{};
+        d.size = bytes;
+        d.usage = usage;
+        d.memory = mem;
+        auto res = dev.buffers().create(d);
+        REQUIRE(res.has_value());
+        return *res;
+    };
+
+    const rhi::ImageHandle hdrImg = createImg(
+        rhi::Format::Rgba16Float,
+        rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled | rhi::ImageUsage::ColorAttachment);
+    const rhi::ImageHandle outImg = createImg(
+        outputFormat,
+        rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::TransferSrc | rhi::ImageUsage::Sampled);
+    const rhi::BufferHandle hdrStage =
+        createBuf(pixelCount * 8u, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+    const rhi::BufferHandle readback =
+        createBuf(pixelCount * 4u, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu);
+    REQUIRE(dev.buffers().write(hdrStage, 0u, std::as_bytes(std::span{hdrHalfs})).has_value());
+
+    rhi::BufferHandle ovVb{};
+    rhi::BufferHandle ovIb{};
+    if (overlayPass != nullptr && overlayDraw != nullptr && !overlayDraw->commands.empty()) {
+        ovVb = createBuf(
+            overlayDraw->vertices.size() * sizeof(render::OverlayVertex),
+            rhi::BufferUsage::VertexBuffer,
+            rhi::MemoryDomain::CpuToGpu);
+        ovIb = createBuf(
+            overlayDraw->indices.size() * sizeof(std::uint16_t),
+            rhi::BufferUsage::IndexBuffer,
+            rhi::MemoryDomain::CpuToGpu);
+        REQUIRE(dev.buffers()
+                    .write(ovVb, 0u, std::as_bytes(std::span{overlayDraw->vertices}))
+                    .has_value());
+        REQUIRE(dev.buffers()
+                    .write(ovIb, 0u, std::as_bytes(std::span{overlayDraw->indices}))
+                    .has_value());
+    }
+
+    core::FrameLinearArena arena(512u * 1024u);
+    {
+        auto slot = dev.beginFrame();
+        REQUIRE(slot.has_value());
+        render::RenderGraph graph;
+        graph.reset(arena);
+        const auto rgStage = graph.importBuffer("T132Stage", dev.buffers(), hdrStage);
+        const auto rgHdr =
+            graph.importTexture("T132Hdr", dev.images(), hdrImg, rhi::ImageLayout::ShaderReadOnly);
+        const auto rgOut = graph.importTexture("T132Out", dev.images(), outImg);
+        const auto rgRb = graph.importBuffer(
+            "T132Rb",
+            dev.buffers(),
+            readback,
+            {},
+            render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+        struct Upload {
+            render::RgTransferBuffer src;
+            render::RgTransferTexture dst;
+        };
+        render::RgTexture uploadedHdr{};
+        graph.addTransferPass<Upload>(
+            "T132UploadHdr",
+            [&](render::TransferPassBuilder& b, Upload& d) {
+                d.src = b.readBuffer(rgStage);
+                const auto wr = b.writeTexture(rgHdr);
+                d.dst = wr.token;
+                uploadedHdr = wr.texture;
+            },
+            [width, height](render::TransferContext& ctx, const Upload& d) {
+                const rhi::BufferImageCopyRegion reg{
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {width, height, 1u}};
+                ctx.copyBufferToImage(d.src, d.dst, std::span{&reg, 1u});
+            });
+
+        render::ViewDesc view = baseView;
+        view.output.format = outputFormat;
+        view.output.extent = {width, height};
+        view.output.isSrgbFormat = outputIsSrgb;
+
+        render::DisplayPassInputs dispIn{};
+        dispIn.hdr = uploadedHdr;
+        if (emissiveAoImg.valid()) {
+            dispIn.emissiveAo = graph.importTexture(
+                "T132EmissiveAo", dev.images(), emissiveAoImg, rhi::ImageLayout::ShaderReadOnly);
+        }
+        if (depthImg.valid()) {
+            dispIn.depth = graph.importTexture(
+                "T132Depth", dev.images(), depthImg, rhi::ImageLayout::ShaderReadOnly);
+        }
+        if (view.config.debugView == render::DebugViewMode::Final &&
+            view.config.postProcess.bloom.active()) {
+            auto bOut = bloomPass.addToGraph(
+                graph,
+                render::BloomInputs{uploadedHdr, sharedSamplers.slots().bindingEpoch},
+                view.config.postProcess.bloom);
+            REQUIRE(bOut.has_value());
+            dispIn.bloom = bOut->bloom;
+        }
+
+        const bool useFxaa = fxaaPass != nullptr &&
+                             view.config.debugView == render::DebugViewMode::Final &&
+                             view.config.postProcess.fxaa.enabled;
+        render::RgTexture finalTex{};
+        if (useFxaa) {
+            render::RgTextureDesc ldrDesc{};
+            ldrDesc.format = outputFormat;
+            ldrDesc.width = width;
+            ldrDesc.height = height;
+            const auto rgLdr = graph.createTexture("T132DisplayLdr", ldrDesc);
+            auto dOut = displayPass.addToGraph(graph, view, dispIn, rgLdr);
+            REQUIRE(dOut.has_value());
+            auto fOut = fxaaPass->addToGraph(
+                graph, *dOut, rgOut, view.config.postProcess.fxaa, sharedSamplers.slots());
+            REQUIRE(fOut.has_value());
+            finalTex = *fOut;
+        } else {
+            auto dOut = displayPass.addToGraph(graph, view, dispIn, rgOut);
+            REQUIRE(dOut.has_value());
+            finalTex = *dOut;
+        }
+
+        if (overlayPass != nullptr && overlayDraw != nullptr && !overlayDraw->commands.empty()) {
+            render::OverlayPassInputs ovIn{};
+            ovIn.vertexBuffer = graph.importBuffer("T132OvVb", dev.buffers(), ovVb);
+            ovIn.indexBuffer = graph.importBuffer("T132OvIb", dev.buffers(), ovIb);
+            const auto rgFont = graph.importTexture(
+                "T132OvFont", dev.images(), overlayFontImg, rhi::ImageLayout::ShaderReadOnly);
+            std::array<render::OverlayTextureBinding, 1> ovTex{{{rgFont, false}}};
+            ovIn.textures = ovTex;
+            ovIn.drawData = *overlayDraw;
+            auto oOut = overlayPass->addToGraph(graph, ovIn, finalTex, false, outputIsSrgb);
+            REQUIRE(oOut.has_value());
+            finalTex = *oOut;
+        }
+
+        struct Rb {
+            render::RgTransferTexture src;
+            render::RgTransferBuffer dst;
+        };
+        graph.addTransferPass<Rb>(
+            "T132Readback",
+            [&](render::TransferPassBuilder& b, Rb& d) {
+                d.src = b.readTexture(finalTex);
+                d.dst = b.writeBuffer(rgRb).token;
+            },
+            [width, height](render::TransferContext& ctx, const Rb& d) {
+                const rhi::BufferImageCopyRegion reg{
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {width, height, 1u}};
+                ctx.copyImageToBuffer(d.src, d.dst, std::span{&reg, 1u});
+            });
+
+        REQUIRE(graph.compile().has_value());
+        const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+    }
+
+    REQUIRE(dev.buffers().invalidate(readback).has_value());
+    std::vector<std::uint8_t> out(pixelCount * 4u, 0u);
+    REQUIRE(dev.buffers().read(readback, 0u, std::as_writable_bytes(std::span{out})).has_value());
+
+    REQUIRE(dev.waitIdle().has_value());
+    bindingCache.clear(dev.binding());
+    REQUIRE(dev.images().destroy(hdrImg).has_value());
+    REQUIRE(dev.images().destroy(outImg).has_value());
+    REQUIRE(dev.buffers().destroy(hdrStage).has_value());
+    REQUIRE(dev.buffers().destroy(readback).has_value());
+    if (ovVb.valid()) {
+        REQUIRE(dev.buffers().destroy(ovVb).has_value());
+    }
+    if (ovIb.valid()) {
+        REQUIRE(dev.buffers().destroy(ovIb).has_value());
+    }
+    return out;
+}
+
+std::vector<std::uint16_t> runBloomMip0Readback(
+    rhi::Device& dev,
+    rhi::CommandContext& cmd,
+    render::TransientBindingCache& bindingCache,
+    render::SharedSamplers& sharedSamplers,
+    render::BloomPass& bloomPass,
+    std::uint32_t width,
+    std::uint32_t height,
+    const std::vector<std::uint16_t>& hdrHalfs,
+    const render::BloomSettings& settings,
+    std::uint32_t& outMip0Width,
+    std::uint32_t& outMip0Height) {
+    const std::size_t srcPixels = std::size_t{width} * height;
+    outMip0Width = (std::max)(width >> 1u, 1u);
+    outMip0Height = (std::max)(height >> 1u, 1u);
+    const std::size_t dstPixels = std::size_t{outMip0Width} * outMip0Height;
+
+    rhi::ImageDesc hdrDesc{};
+    hdrDesc.format = rhi::Format::Rgba16Float;
+    hdrDesc.width = width;
+    hdrDesc.height = height;
+    hdrDesc.usage =
+        rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled | rhi::ImageUsage::ColorAttachment;
+    auto hdrRes = dev.images().create(hdrDesc);
+    REQUIRE(hdrRes.has_value());
+    const rhi::ImageHandle hdrImg = *hdrRes;
+
+    auto stageRes = dev.buffers().create(
+        {srcPixels * 8u, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu, "BloomStage"});
+    REQUIRE(stageRes.has_value());
+    const rhi::BufferHandle stageBuf = *stageRes;
+    REQUIRE(dev.buffers().write(stageBuf, 0u, std::as_bytes(std::span{hdrHalfs})).has_value());
+
+    auto rbRes = dev.buffers().create(
+        {dstPixels * 8u, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu, "BloomRb"});
+    REQUIRE(rbRes.has_value());
+    const rhi::BufferHandle rbBuf = *rbRes;
+
+    core::FrameLinearArena arena(512u * 1024u);
+    {
+        auto slot = dev.beginFrame();
+        REQUIRE(slot.has_value());
+        render::RenderGraph graph;
+        graph.reset(arena);
+        const auto rgStage = graph.importBuffer("BloomStage", dev.buffers(), stageBuf);
+        const auto rgHdr =
+            graph.importTexture("BloomHdr", dev.images(), hdrImg, rhi::ImageLayout::ShaderReadOnly);
+        const auto rgRb = graph.importBuffer(
+            "BloomRb",
+            dev.buffers(),
+            rbBuf,
+            {},
+            render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+        struct Upload {
+            render::RgTransferBuffer src;
+            render::RgTransferTexture dst;
+        };
+        render::RgTexture uploadedHdr{};
+        graph.addTransferPass<Upload>(
+            "UploadBloomHdr",
+            [&](render::TransferPassBuilder& b, Upload& d) {
+                d.src = b.readBuffer(rgStage);
+                const auto wr = b.writeTexture(rgHdr);
+                d.dst = wr.token;
+                uploadedHdr = wr.texture;
+            },
+            [width, height](render::TransferContext& ctx, const Upload& d) {
+                const rhi::BufferImageCopyRegion reg{
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {width, height, 1u}};
+                ctx.copyBufferToImage(d.src, d.dst, std::span{&reg, 1u});
+            });
+
+        auto bOut = bloomPass.addToGraph(
+            graph, render::BloomInputs{uploadedHdr, sharedSamplers.slots().bindingEpoch}, settings);
+        REQUIRE(bOut.has_value());
+        REQUIRE(bOut->bloom.valid());
+
+        struct Rb {
+            render::RgTransferTexture src;
+            render::RgTransferBuffer dst;
+        };
+        graph.addTransferPass<Rb>(
+            "ReadbackBloomMip0",
+            [&](render::TransferPassBuilder& b, Rb& d) {
+                d.src = b.readTexture(bOut->bloom);
+                d.dst = b.writeBuffer(rgRb).token;
+            },
+            [outMip0Width, outMip0Height](render::TransferContext& ctx, const Rb& d) {
+                const rhi::BufferImageCopyRegion reg{
+                    0u,
+                    0u,
+                    0u,
+                    rhi::ImageAspect::Color,
+                    0u,
+                    0u,
+                    1u,
+                    {0, 0, 0},
+                    {outMip0Width, outMip0Height, 1u}};
+                ctx.copyImageToBuffer(d.src, d.dst, std::span{&reg, 1u});
+            });
+
+        REQUIRE(graph.compile().has_value());
+        const auto sp = graph.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+    }
+
+    REQUIRE(dev.buffers().invalidate(rbBuf).has_value());
+    std::vector<std::uint16_t> out(dstPixels * 4u, 0u);
+    REQUIRE(dev.buffers().read(rbBuf, 0u, std::as_writable_bytes(std::span{out})).has_value());
+
+    REQUIRE(dev.waitIdle().has_value());
+    bindingCache.clear(dev.binding());
+    REQUIRE(dev.images().destroy(hdrImg).has_value());
+    REQUIRE(dev.buffers().destroy(stageBuf).has_value());
+    REQUIRE(dev.buffers().destroy(rbBuf).has_value());
+    return out;
+}
+
+} // namespace
+
+TEST_CASE(
+    "T132.1 HDR color space: sRGB vs UNORM parity (including FXAA) and Overlay UI isolation",
+    "[render-display-and-overlay-set-heap-parity]") {
+    auto harness = P4bHarness::open("t132-1-colorspace", rhi::BindingBackendPreference::Auto);
+    rhi::Device& dev = *harness.device;
+    render::PassPrepareContext prep(dev);
+    REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+    render::SharedSamplers sharedSamplers;
+    REQUIRE(sharedSamplers.prepare(prep).has_value());
+    render::PassPrepareContext sharedPrep = prep.withSharedSamplers(sharedSamplers.slots());
+
+    render::BloomPass bloomPass;
+    render::DisplayPass dispSrgb;
+    render::DisplayPass dispUnorm;
+    render::FxaaPass fxaaSrgb;
+    render::FxaaPass fxaaUnorm;
+    render::OverlayPass overlaySrgb;
+    REQUIRE(bloomPass.prepare(sharedPrep).has_value());
+    REQUIRE(dispSrgb.prepare(sharedPrep, rhi::Format::Rgba8Srgb).has_value());
+    REQUIRE(dispUnorm.prepare(sharedPrep, rhi::Format::Rgba8Unorm).has_value());
+    REQUIRE(fxaaSrgb.prepare(sharedPrep, rhi::Format::Rgba8Srgb).has_value());
+    REQUIRE(fxaaUnorm.prepare(sharedPrep, rhi::Format::Rgba8Unorm).has_value());
+    REQUIRE(overlaySrgb.prepare(sharedPrep, rhi::Format::Rgba8Srgb).has_value());
+
+    auto cmdRes = dev.createCommandContext(rhi::QueueType::Graphics);
+    REQUIRE(cmdRes.has_value());
+    rhi::CommandContext& cmd = **cmdRes;
+    render::TransientBindingCache bindingCache;
+
+    // 32x32 highlight diagonal edge (linear 0.50 vs 0.78 under Neutral tone mapping):
+    // sRGB encoded values are ~0.735 vs ~0.896. Under correct perceptual luma (one gamma curve),
+    // lumaRange (~0.161) exceeds relativeThreshold (0.896 * 0.125 = 0.112) so FXAA MUST smooth
+    // the stair-step on BOTH sRGB and UNORM targets. Applying sqrt() twice on UNORM crushes
+    // lumaRange below the threshold and silently disables FXAA on bright edges.
+    constexpr std::uint32_t kW = 32u;
+    constexpr std::uint32_t kH = 32u;
+    std::vector<std::uint16_t> hdr(std::size_t{kW} * kH * 4u, 0u);
+    for (std::uint32_t y = 0u; y < kH; ++y) {
+        for (std::uint32_t x = 0u; x < kW; ++x) {
+            const bool upper = (y * 3u < x);
+            const float v = upper ? 0.78F : 0.50F;
+            const std::size_t idx = (std::size_t{y} * kW + x) * 4u;
+            hdr[idx + 0u] = floatToHalf(v);
+            hdr[idx + 1u] = floatToHalf(v);
+            hdr[idx + 2u] = floatToHalf(v);
+            hdr[idx + 3u] = floatToHalf(1.0F);
+        }
+    }
+
+    render::ViewDesc view{};
+    view.config.debugView = render::DebugViewMode::Final;
+    view.config.exposureEV = 0.0F;
+    view.config.postProcess.toneMapping.mode = render::ToneMapMode::Neutral;
+    view.config.postProcess.fxaa.enabled = false;
+
+    // 1. Display-only parity between hardware sRGB ROP and software UNORM sRGB encoding.
+    const auto dispOnlySrgb = runSingleHdrPostPipeline(
+        dev,
+        cmd,
+        bindingCache,
+        sharedSamplers,
+        bloomPass,
+        dispSrgb,
+        nullptr,
+        nullptr,
+        rhi::Format::Rgba8Srgb,
+        true,
+        kW,
+        kH,
+        hdr,
+        view);
+    const auto dispOnlyUnorm = runSingleHdrPostPipeline(
+        dev,
+        cmd,
+        bindingCache,
+        sharedSamplers,
+        bloomPass,
+        dispUnorm,
+        nullptr,
+        nullptr,
+        rhi::Format::Rgba8Unorm,
+        false,
+        kW,
+        kH,
+        hdr,
+        view);
+    int maxDispDiff = 0;
+    for (std::size_t i = 0u; i < dispOnlySrgb.size(); ++i) {
+        maxDispDiff =
+            (std::max)(maxDispDiff, std::abs(int{dispOnlySrgb[i]} - int{dispOnlyUnorm[i]}));
+    }
+    CHECK(maxDispDiff <= 1);
+
+    // 2. Display + FXAA parity on sRGB vs UNORM: both must trigger AA along the bright stair-step.
+    view.config.postProcess.fxaa.enabled = true;
+    const auto fxaaOutSrgb = runSingleHdrPostPipeline(
+        dev,
+        cmd,
+        bindingCache,
+        sharedSamplers,
+        bloomPass,
+        dispSrgb,
+        &fxaaSrgb,
+        nullptr,
+        rhi::Format::Rgba8Srgb,
+        true,
+        kW,
+        kH,
+        hdr,
+        view);
+    const auto fxaaOutUnorm = runSingleHdrPostPipeline(
+        dev,
+        cmd,
+        bindingCache,
+        sharedSamplers,
+        bloomPass,
+        dispUnorm,
+        &fxaaUnorm,
+        nullptr,
+        rhi::Format::Rgba8Unorm,
+        false,
+        kW,
+        kH,
+        hdr,
+        view);
+
+    std::size_t changedSrgb = 0u;
+    std::size_t changedUnorm = 0u;
+    int maxFxaaDiff = 0;
+    for (std::size_t i = 0u; i < fxaaOutSrgb.size(); i += 4u) {
+        if (std::abs(int{fxaaOutSrgb[i]} - int{dispOnlySrgb[i]}) >= 2) {
+            ++changedSrgb;
+        }
+        if (std::abs(int{fxaaOutUnorm[i]} - int{dispOnlyUnorm[i]}) >= 2) {
+            ++changedUnorm;
+        }
+        maxFxaaDiff = (std::max)(maxFxaaDiff, std::abs(int{fxaaOutSrgb[i]} - int{fxaaOutUnorm[i]}));
+    }
+    CHECK(changedSrgb >= 8u);
+    CHECK(changedUnorm >= 8u);
+    CHECK(maxFxaaDiff <= 6);
+
+    // 3. Overlay UI isolation: crisp UI quad after Bloom + Exposure + FXAA is unaffected by
+    // EV/Bloom.
+    rhi::ImageDesc fontDesc{};
+    fontDesc.format = rhi::Format::Rgba8Unorm;
+    fontDesc.width = 4u;
+    fontDesc.height = 4u;
+    fontDesc.usage = rhi::ImageUsage::TransferDst | rhi::ImageUsage::Sampled;
+    auto fontRes = dev.images().create(fontDesc);
+    REQUIRE(fontRes.has_value());
+    const rhi::ImageHandle whiteFont = *fontRes;
+    const std::vector<std::uint8_t> whiteBytes(4u * 4u * 4u, 255u);
+    auto fontStage = dev.buffers().create(
+        {whiteBytes.size(), rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu, "FontStg"});
+    REQUIRE(fontStage.has_value());
+    REQUIRE(dev.buffers().write(*fontStage, 0u, std::as_bytes(std::span{whiteBytes})).has_value());
+    {
+        core::FrameLinearArena arena(64u * 1024u);
+        auto slot = dev.beginFrame();
+        REQUIRE(slot.has_value());
+        render::RenderGraph g;
+        g.reset(arena);
+        const auto s = g.importBuffer("FStg", dev.buffers(), *fontStage);
+        const auto d =
+            g.importTexture("FFont", dev.images(), whiteFont, rhi::ImageLayout::ShaderReadOnly);
+        struct Up {
+            render::RgTransferBuffer src;
+            render::RgTransferTexture dst;
+        };
+        g.addTransferPass<Up>(
+            "UploadWhiteFont",
+            [&](render::TransferPassBuilder& b, Up& u) {
+                u.src = b.readBuffer(s);
+                u.dst = b.writeTexture(d).token;
+            },
+            [](render::TransferContext& ctx, const Up& u) {
+                const rhi::BufferImageCopyRegion r{
+                    0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {4u, 4u, 1u}};
+                ctx.copyBufferToImage(u.src, u.dst, std::span{&r, 1u});
+            });
+        REQUIRE(g.compile().has_value());
+        const auto sp = g.executeAndSubmit(dev, cmd, bindingCache);
+        REQUIRE(sp.has_value());
+        dev.endFrame(*sp);
+        REQUIRE(dev.queues().wait(*sp).has_value());
+    }
+
+    render::OverlayDrawData ui{};
+    ui.displayWidth = static_cast<float>(kW);
+    ui.displayHeight = static_cast<float>(kH);
+    const std::uint32_t uiColor = 0xFF2080E0u; // R=0xE0=224, G=0x80=128, B=0x20=32, A=255
+    const std::array<render::OverlayVertex, 4> uiVerts{{
+        {8.0F, 8.0F, 0.5F, 0.5F, uiColor},
+        {16.0F, 8.0F, 0.5F, 0.5F, uiColor},
+        {16.0F, 16.0F, 0.5F, 0.5F, uiColor},
+        {8.0F, 16.0F, 0.5F, 0.5F, uiColor},
+    }};
+    const std::array<std::uint16_t, 6> uiIdx{0u, 1u, 2u, 0u, 2u, 3u};
+    const std::array<render::OverlayPassDrawCommand, 1> uiCmd{{
+        {0u, 6u, 0, 0, 0, kW, kH, 0u},
+    }};
+    ui.vertices = uiVerts;
+    ui.indices = uiIdx;
+    ui.commands = uiCmd;
+
+    render::ViewDesc lowEvView = view;
+    lowEvView.config.exposureEV = -2.0F;
+    lowEvView.config.postProcess.bloom.enabled = false;
+    const auto withUiLowEv = runSingleHdrPostPipeline(
+        dev,
+        cmd,
+        bindingCache,
+        sharedSamplers,
+        bloomPass,
+        dispSrgb,
+        &fxaaSrgb,
+        &overlaySrgb,
+        rhi::Format::Rgba8Srgb,
+        true,
+        kW,
+        kH,
+        hdr,
+        lowEvView,
+        &ui,
+        whiteFont);
+
+    render::ViewDesc highEvBloomView = view;
+    highEvBloomView.config.exposureEV = +3.0F;
+    highEvBloomView.config.postProcess.bloom.enabled = true;
+    highEvBloomView.config.postProcess.bloom.threshold = 0.2F;
+    highEvBloomView.config.postProcess.bloom.intensity = 1.0F;
+    const auto withUiHighEv = runSingleHdrPostPipeline(
+        dev,
+        cmd,
+        bindingCache,
+        sharedSamplers,
+        bloomPass,
+        dispSrgb,
+        &fxaaSrgb,
+        &overlaySrgb,
+        rhi::Format::Rgba8Srgb,
+        true,
+        kW,
+        kH,
+        hdr,
+        highEvBloomView,
+        &ui,
+        whiteFont);
+
+    for (std::uint32_t y = 8u; y < 16u; ++y) {
+        for (std::uint32_t x = 8u; x < 16u; ++x) {
+            const std::size_t idx = (std::size_t{y} * kW + x) * 4u;
+            CHECK(std::abs(int{withUiLowEv[idx + 0u]} - 224) <= 1);
+            CHECK(std::abs(int{withUiLowEv[idx + 1u]} - 128) <= 1);
+            CHECK(std::abs(int{withUiLowEv[idx + 2u]} - 32) <= 1);
+            CHECK(withUiLowEv[idx + 0u] == withUiHighEv[idx + 0u]);
+            CHECK(withUiLowEv[idx + 1u] == withUiHighEv[idx + 1u]);
+            CHECK(withUiLowEv[idx + 2u] == withUiHighEv[idx + 2u]);
+        }
+    }
+    // Outside UI rect, scene content preserved (clearOutput=false) and responds to EV/Bloom.
+    CHECK(withUiHighEv[(24u * kW + 24u) * 4u] > withUiLowEv[(24u * kW + 24u) * 4u]);
+
+    REQUIRE(dev.waitIdle().has_value());
+    REQUIRE(dev.images().destroy(whiteFont).has_value());
+    REQUIRE(dev.buffers().destroy(*fontStage).has_value());
+    bloomPass.release();
+    dispSrgb.release(dev.binding());
+    dispUnorm.release(dev.binding());
+    fxaaSrgb.release(dev.binding());
+    fxaaUnorm.release(dev.binding());
+    overlaySrgb.release(dev.binding());
+    sharedSamplers.release(dev.binding());
+    bindingCache.clear(dev.binding());
+    harness.closeAndCheckClean();
+}
+
+TEST_CASE(
+    "T132.2 Bloom numerical boundaries: black, Karis impulse, soft knee, NaN/Inf, odd extents, "
+    "mipCount, Set/Heap parity",
+    "[render-display-and-overlay-set-heap-parity]") {
+    auto runBloomSuite = [](const std::string& runName, rhi::BindingBackendPreference pref) {
+        auto harness = P4bHarness::open(runName, pref);
+        rhi::Device& dev = *harness.device;
+        render::PassPrepareContext prep(dev);
+        REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers sharedSamplers;
+        REQUIRE(sharedSamplers.prepare(prep).has_value());
+        render::PassPrepareContext sharedPrep = prep.withSharedSamplers(sharedSamplers.slots());
+
+        render::BloomPass bloomPass;
+        REQUIRE(bloomPass.prepare(sharedPrep).has_value());
+
+        auto cmdRes = dev.createCommandContext(rhi::QueueType::Graphics);
+        REQUIRE(cmdRes.has_value());
+        rhi::CommandContext& cmd = **cmdRes;
+        render::TransientBindingCache bindingCache;
+
+        std::uint32_t mw = 0u, mh = 0u;
+        render::BloomSettings bs{};
+        bs.enabled = true;
+        bs.threshold = 1.0F;
+        bs.knee = 0.5F;
+        bs.intensity = 1.0F;
+        bs.mipCount = 3u;
+
+        // 1. Pure black image -> exact zero bloom everywhere.
+        {
+            const std::vector<std::uint16_t> black(16u * 16u * 4u, 0u);
+            const auto out = runBloomMip0Readback(
+                dev, cmd, bindingCache, sharedSamplers, bloomPass, 16u, 16u, black, bs, mw, mh);
+            for (std::size_t i = 0u; i < out.size(); i += 4u) {
+                CHECK(halfToFloat(out[i + 0u]) == 0.0F);
+                CHECK(halfToFloat(out[i + 1u]) == 0.0F);
+                CHECK(halfToFloat(out[i + 2u]) == 0.0F);
+            }
+        }
+
+        // 2. Threshold & soft knee monotonicity + RGB hue preservation.
+        auto evalUniform = [&](float r, float g, float b, float knee, std::uint32_t mips) {
+            std::vector<std::uint16_t> buf(16u * 16u * 4u, 0u);
+            for (std::size_t p = 0u; p < 16u * 16u; ++p) {
+                buf[p * 4u + 0u] = floatToHalf(r);
+                buf[p * 4u + 1u] = floatToHalf(g);
+                buf[p * 4u + 2u] = floatToHalf(b);
+                buf[p * 4u + 3u] = floatToHalf(1.0F);
+            }
+            render::BloomSettings s = bs;
+            s.knee = knee;
+            s.mipCount = mips;
+            const auto out = runBloomMip0Readback(
+                dev, cmd, bindingCache, sharedSamplers, bloomPass, 16u, 16u, buf, s, mw, mh);
+            const std::size_t center = (std::size_t{mh / 2u} * mw + mw / 2u) * 4u;
+            return std::array<float, 3>{
+                halfToFloat(out[center + 0u]),
+                halfToFloat(out[center + 1u]),
+                halfToFloat(out[center + 2u])};
+        };
+
+        const auto belowSoft = evalUniform(0.45F, 0.45F, 0.45F, 0.5F, 1u);
+        const auto inSoftKnee = evalUniform(0.75F, 0.75F, 0.75F, 0.5F, 1u);
+        const auto aboveThresh = evalUniform(1.50F, 1.50F, 1.50F, 0.5F, 1u);
+        const auto brighter = evalUniform(3.00F, 3.00F, 3.00F, 0.5F, 1u);
+        CHECK(belowSoft[0] == 0.0F);
+        CHECK(inSoftKnee[0] > 0.01F);
+        CHECK(inSoftKnee[0] < 0.25F);
+        CHECK(aboveThresh[0] > inSoftKnee[0]);
+        CHECK(brighter[0] > aboveThresh[0]);
+
+        const auto hardBelow = evalUniform(0.95F, 0.95F, 0.95F, 0.0F, 1u);
+        const auto hardAbove = evalUniform(1.50F, 1.50F, 1.50F, 0.0F, 1u);
+        CHECK(hardBelow[0] == 0.0F);
+        CHECK(hardAbove[0] > 0.40F);
+
+        const auto redPatch = evalUniform(4.0F, 0.2F, 0.1F, 0.5F, 2u);
+        CHECK(redPatch[0] > redPatch[1] * 10.0F);
+        CHECK(redPatch[0] > redPatch[2] * 10.0F);
+
+        // 3. Mip count scaling: wider mip chains accumulate monotonically on broad bright fields.
+        const auto m1 = evalUniform(3.0F, 3.0F, 3.0F, 0.5F, 1u);
+        const auto m3 = evalUniform(3.0F, 3.0F, 3.0F, 0.5F, 3u);
+        const auto m5 = evalUniform(3.0F, 3.0F, 3.0F, 0.5F, 5u);
+        CHECK(m1[0] > 0.0F);
+        CHECK(m3[0] > m1[0]);
+        CHECK(m5[0] >= m3[0]);
+
+        // 4. NaN / +Inf / -Inf / negative sanitization: must NEVER poison pyramid with NaN/Inf.
+        std::vector<std::uint16_t> toxicOut;
+        {
+            std::vector<std::uint16_t> toxic(16u * 16u * 4u, 0u);
+            for (std::size_t p = 0u; p < 16u * 16u; ++p) {
+                toxic[p * 4u + 0u] = floatToHalf(3.0F);
+                toxic[p * 4u + 1u] = floatToHalf(3.0F);
+                toxic[p * 4u + 2u] = floatToHalf(3.0F);
+                toxic[p * 4u + 3u] = floatToHalf(1.0F);
+            }
+            const auto setRaw = [&](std::uint32_t x, std::uint32_t y, std::uint16_t h) {
+                const std::size_t idx = (std::size_t{y} * 16u + x) * 4u;
+                toxic[idx + 0u] = h;
+                toxic[idx + 1u] = h;
+                toxic[idx + 2u] = h;
+            };
+            setRaw(3u, 3u, kHalfQNaN);
+            setRaw(11u, 4u, kHalfPosInf);
+            setRaw(5u, 12u, kHalfNegInf);
+            setRaw(12u, 12u, floatToHalf(-10.0F));
+
+            toxicOut = runBloomMip0Readback(
+                dev, cmd, bindingCache, sharedSamplers, bloomPass, 16u, 16u, toxic, bs, mw, mh);
+            for (std::size_t i = 0u; i < toxicOut.size(); i += 4u) {
+                const float r = halfToFloat(toxicOut[i + 0u]);
+                const float g = halfToFloat(toxicOut[i + 1u]);
+                const float b = halfToFloat(toxicOut[i + 2u]);
+                REQUIRE(std::isfinite(r));
+                REQUIRE(std::isfinite(g));
+                REQUIRE(std::isfinite(b));
+                CHECK(r >= 0.0F);
+                CHECK(g >= 0.0F);
+                CHECK(b >= 0.0F);
+            }
+            // Healthy center pixels still preserve strong bloom energy.
+            const std::size_t mid = (std::size_t{mh / 2u} * mw + mw / 2u) * 4u;
+            CHECK(halfToFloat(toxicOut[mid]) > 1.0F);
+        }
+
+        // 5. Odd & tiny extents (1x1, 17x9, 65x37) + single-pixel impulse symmetry.
+        for (const auto [w, h] : std::array<std::pair<std::uint32_t, std::uint32_t>, 3>{
+                 {{1u, 1u}, {17u, 9u}, {65u, 37u}}}) {
+            std::vector<std::uint16_t> imp(std::size_t{w} * h * 4u, 0u);
+            const std::size_t c = (std::size_t{h / 2u} * w + w / 2u) * 4u;
+            imp[c + 0u] = floatToHalf(40.0F);
+            imp[c + 1u] = floatToHalf(40.0F);
+            imp[c + 2u] = floatToHalf(40.0F);
+            imp[c + 3u] = floatToHalf(1.0F);
+            render::BloomSettings oddBs = bs;
+            oddBs.mipCount = 5u;
+            const auto out = runBloomMip0Readback(
+                dev, cmd, bindingCache, sharedSamplers, bloomPass, w, h, imp, oddBs, mw, mh);
+            float maxVal = 0.0F;
+            for (std::size_t i = 0u; i < out.size(); i += 4u) {
+                const float v = halfToFloat(out[i]);
+                REQUIRE(std::isfinite(v));
+                CHECK(v >= 0.0F);
+                maxVal = (std::max)(maxVal, v);
+            }
+            CHECK(maxVal > 0.0F);
+            // Karis average prevents single-pixel impulse (40.0) from exploding near raw 40.
+            if (w >= 17u) {
+                CHECK(maxVal < 30.0F);
+            }
+        }
+
+        REQUIRE(dev.waitIdle().has_value());
+        bloomPass.release();
+        sharedSamplers.release(dev.binding());
+        bindingCache.clear(dev.binding());
+        harness.closeAndCheckClean();
+        return toxicOut;
+    };
+
+    const auto heapToxic = runBloomSuite("t132-2-bloom-heap", rhi::BindingBackendPreference::Auto);
+    const auto setToxic =
+        runBloomSuite("t132-2-bloom-set13", rhi::BindingBackendPreference::DescriptorSet13);
+    CHECK(heapToxic == setToxic);
+}
+
+TEST_CASE(
+    "T132.3 Tone Mapping (ACES/AgX/Reinhard/Neutral) and Exposure EV numerical contract",
+    "[render-display-and-overlay-set-heap-parity]") {
+    auto runToneSuite = [](const std::string& runName, rhi::BindingBackendPreference pref) {
+        auto harness = P4bHarness::open(runName, pref);
+        rhi::Device& dev = *harness.device;
+        render::PassPrepareContext prep(dev);
+        REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers sharedSamplers;
+        REQUIRE(sharedSamplers.prepare(prep).has_value());
+        render::PassPrepareContext sharedPrep = prep.withSharedSamplers(sharedSamplers.slots());
+
+        render::BloomPass bloomPass;
+        render::DisplayPass dispPass;
+        REQUIRE(bloomPass.prepare(sharedPrep).has_value());
+        REQUIRE(dispPass.prepare(sharedPrep, rhi::Format::Rgba8Srgb).has_value());
+
+        auto cmdRes = dev.createCommandContext(rhi::QueueType::Graphics);
+        REQUIRE(cmdRes.has_value());
+        rhi::CommandContext& cmd = **cmdRes;
+        render::TransientBindingCache bindingCache;
+
+        // 16x4 test chart:
+        // Row 0: 10 grayscale ramp steps [0, 0.02, 0.08, 0.18, 0.5, 1, 2, 5, 20, 100], then special
+        //        columns: 10=NaN, 11=+Inf, 12=-Inf, 13=(-2,-2,-2), 14=pure white(1), 15=black(0).
+        // Row 1: saturated colors (10,0,0), (0,10,0), (0,0,10), (20,0.5,0.5), (0.4,0.2,0.1).
+        constexpr std::uint32_t kW = 16u;
+        constexpr std::uint32_t kH = 4u;
+        constexpr std::array<float, 10> kRamp{
+            0.0F, 0.02F, 0.08F, 0.18F, 0.5F, 1.0F, 2.0F, 5.0F, 20.0F, 100.0F};
+        std::vector<std::uint16_t> chart(std::size_t{kW} * kH * 4u, 0u);
+        auto setRgb = [&](std::uint32_t x, std::uint32_t y, float r, float g, float b) {
+            const std::size_t idx = (std::size_t{y} * kW + x) * 4u;
+            chart[idx + 0u] = floatToHalf(r);
+            chart[idx + 1u] = floatToHalf(g);
+            chart[idx + 2u] = floatToHalf(b);
+            chart[idx + 3u] = floatToHalf(1.0F);
+        };
+        auto setRaw = [&](std::uint32_t x, std::uint32_t y, std::uint16_t h) {
+            const std::size_t idx = (std::size_t{y} * kW + x) * 4u;
+            chart[idx + 0u] = h;
+            chart[idx + 1u] = h;
+            chart[idx + 2u] = h;
+            chart[idx + 3u] = floatToHalf(1.0F);
+        };
+        for (std::uint32_t x = 0u; x < kRamp.size(); ++x) {
+            setRgb(x, 0u, kRamp[x], kRamp[x], kRamp[x]);
+        }
+        setRaw(10u, 0u, kHalfQNaN);
+        setRaw(11u, 0u, kHalfPosInf);
+        setRaw(12u, 0u, kHalfNegInf);
+        setRgb(13u, 0u, -2.0F, -2.0F, -2.0F);
+        setRgb(14u, 0u, 1.0F, 1.0F, 1.0F);
+
+        setRgb(0u, 1u, 10.0F, 0.0F, 0.0F);
+        setRgb(1u, 1u, 0.0F, 10.0F, 0.0F);
+        setRgb(2u, 1u, 0.0F, 0.0F, 10.0F);
+        setRgb(3u, 1u, 20.0F, 0.5F, 0.5F);
+        setRgb(4u, 1u, 0.4F, 0.2F, 0.1F);
+
+        std::array<std::vector<std::uint8_t>, render::kToneMapModeCount> modeOutputs{};
+        for (std::uint32_t m = 0u; m < render::kToneMapModeCount; ++m) {
+            render::ViewDesc view{};
+            view.config.debugView = render::DebugViewMode::Final;
+            view.config.exposureEV = 0.0F;
+            view.config.postProcess.toneMapping.mode = static_cast<render::ToneMapMode>(m);
+            modeOutputs[m] = runSingleHdrPostPipeline(
+                dev,
+                cmd,
+                bindingCache,
+                sharedSamplers,
+                bloomPass,
+                dispPass,
+                nullptr,
+                nullptr,
+                rhi::Format::Rgba8Srgb,
+                true,
+                kW,
+                kH,
+                chart,
+                view);
+            const auto& px = modeOutputs[m];
+            auto at = [&](std::uint32_t x, std::uint32_t y, std::uint32_t c) {
+                return px[(std::size_t{y} * kW + x) * 4u + c];
+            };
+
+            // Zero -> exact black.
+            CHECK(at(0u, 0u, 0u) == 0u);
+            CHECK(at(0u, 0u, 1u) == 0u);
+            CHECK(at(0u, 0u, 2u) == 0u);
+
+            // Strict non-decreasing grayscale ramp + highlight compression.
+            for (std::uint32_t x = 1u; x < kRamp.size(); ++x) {
+                CHECK(at(x, 0u, 0u) >= at(x - 1u, 0u, 0u));
+                CHECK(std::abs(int{at(x, 0u, 0u)} - int{at(x, 0u, 1u)}) <= 1);
+                CHECK(std::abs(int{at(x, 0u, 0u)} - int{at(x, 0u, 2u)}) <= 1);
+            }
+            CHECK(at(9u, 0u, 0u) > at(3u, 0u, 0u));
+
+            // NaN, -Inf, negative -> clean 0; +Inf -> bright finite highlight (NOT black/NaN!).
+            CHECK(at(10u, 0u, 0u) == 0u);
+            CHECK(at(11u, 0u, 0u) >= 230u);
+            CHECK(at(12u, 0u, 0u) == 0u);
+            CHECK(at(13u, 0u, 0u) == 0u);
+
+            // Primary RGB dominance preserved.
+            CHECK(at(0u, 1u, 0u) > at(0u, 1u, 1u));
+            CHECK(at(1u, 1u, 1u) > at(1u, 1u, 0u));
+            CHECK(at(2u, 1u, 2u) > at(2u, 1u, 0u));
+
+            // Exposure EV power-of-2 equivalence: EV +2 on 0.18 == EV 0 on 0.72 (and EV -1 on 1.0
+            // == EV 0 on 0.5).
+            render::ViewDesc evPlus2 = view;
+            evPlus2.config.exposureEV = +2.0F;
+            const auto outPlus2 = runSingleHdrPostPipeline(
+                dev,
+                cmd,
+                bindingCache,
+                sharedSamplers,
+                bloomPass,
+                dispPass,
+                nullptr,
+                nullptr,
+                rhi::Format::Rgba8Srgb,
+                true,
+                kW,
+                kH,
+                chart,
+                evPlus2);
+            render::ViewDesc evMinus1 = view;
+            evMinus1.config.exposureEV = -1.0F;
+            const auto outMinus1 = runSingleHdrPostPipeline(
+                dev,
+                cmd,
+                bindingCache,
+                sharedSamplers,
+                bloomPass,
+                dispPass,
+                nullptr,
+                nullptr,
+                rhi::Format::Rgba8Srgb,
+                true,
+                kW,
+                kH,
+                chart,
+                evMinus1);
+
+            // Column 4 (0.5) at EV +2 -> 2.0 == Column 6 (2.0) at EV 0.
+            CHECK(std::abs(int{outPlus2[4u * 4u]} - int{at(6u, 0u, 0u)}) <= 1);
+            // Column 5 (1.0) at EV -1 -> 0.5 == Column 4 (0.5) at EV 0.
+            CHECK(std::abs(int{outMinus1[5u * 4u]} - int{at(4u, 0u, 0u)}) <= 1);
+        }
+
+        // ACES and AgX desaturate extreme red (20, 0.5, 0.5) toward white (G/B lifted).
+        CHECK(modeOutputs[0][(1u * kW + 3u) * 4u + 1u] > 100u);
+        CHECK(modeOutputs[1][(1u * kW + 3u) * 4u + 1u] > 100u);
+
+        // Emissive + Bloom compositing lifts dark neighbor next to bright pixel.
+        {
+            std::vector<std::uint16_t> emHdr(16u * 16u * 4u, 0u);
+            for (std::uint32_t y = 6u; y < 10u; ++y) {
+                for (std::uint32_t x = 6u; x < 10u; ++x) {
+                    const std::size_t idx = (std::size_t{y} * 16u + x) * 4u;
+                    emHdr[idx + 0u] = floatToHalf(8.0F);
+                    emHdr[idx + 1u] = floatToHalf(8.0F);
+                    emHdr[idx + 2u] = floatToHalf(8.0F);
+                    emHdr[idx + 3u] = floatToHalf(1.0F);
+                }
+            }
+            render::ViewDesc noBloom{};
+            noBloom.config.postProcess.bloom.enabled = false;
+            const auto offPx = runSingleHdrPostPipeline(
+                dev,
+                cmd,
+                bindingCache,
+                sharedSamplers,
+                bloomPass,
+                dispPass,
+                nullptr,
+                nullptr,
+                rhi::Format::Rgba8Srgb,
+                true,
+                16u,
+                16u,
+                emHdr,
+                noBloom);
+
+            render::ViewDesc withBloom = noBloom;
+            withBloom.config.postProcess.bloom.enabled = true;
+            withBloom.config.postProcess.bloom.threshold = 1.0F;
+            withBloom.config.postProcess.bloom.intensity = 0.5F;
+            withBloom.config.postProcess.bloom.mipCount = 3u;
+            const auto onPx = runSingleHdrPostPipeline(
+                dev,
+                cmd,
+                bindingCache,
+                sharedSamplers,
+                bloomPass,
+                dispPass,
+                nullptr,
+                nullptr,
+                rhi::Format::Rgba8Srgb,
+                true,
+                16u,
+                16u,
+                emHdr,
+                withBloom);
+
+            const std::size_t haloIdx = (4u * 16u + 8u) * 4u;
+            CHECK(offPx[haloIdx] == 0u);
+            CHECK(onPx[haloIdx] > 10u);
+        }
+
+        REQUIRE(dev.waitIdle().has_value());
+        bloomPass.release();
+        dispPass.release(dev.binding());
+        sharedSamplers.release(dev.binding());
+        bindingCache.clear(dev.binding());
+        harness.closeAndCheckClean();
+        return modeOutputs;
+    };
+
+    const auto heapModes = runToneSuite("t132-3-tonemap-heap", rhi::BindingBackendPreference::Auto);
+    const auto setModes =
+        runToneSuite("t132-3-tonemap-set13", rhi::BindingBackendPreference::DescriptorSet13);
+    CHECK(heapModes == setModes);
+}
+
+TEST_CASE(
+    "T132.4 FXAA 3.11 deterministic patterns: H/V/diagonal, checkerboard, tiny/odd extents, "
+    "borders, Set/Heap parity",
+    "[render-display-and-overlay-set-heap-parity]") {
+    auto runFxaaSuite = [](const std::string& runName, rhi::BindingBackendPreference pref) {
+        auto harness = P4bHarness::open(runName, pref);
+        rhi::Device& dev = *harness.device;
+        render::PassPrepareContext prep(dev);
+        REQUIRE(prep.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers sharedSamplers;
+        REQUIRE(sharedSamplers.prepare(prep).has_value());
+        render::PassPrepareContext sharedPrep = prep.withSharedSamplers(sharedSamplers.slots());
+
+        render::BloomPass bloomPass;
+        render::DisplayPass dispPass;
+        render::FxaaPass fxaaPass;
+        REQUIRE(bloomPass.prepare(sharedPrep).has_value());
+        REQUIRE(dispPass.prepare(sharedPrep, rhi::Format::Rgba8Srgb).has_value());
+        REQUIRE(fxaaPass.prepare(sharedPrep, rhi::Format::Rgba8Srgb).has_value());
+
+        auto cmdRes = dev.createCommandContext(rhi::QueueType::Graphics);
+        REQUIRE(cmdRes.has_value());
+        rhi::CommandContext& cmd = **cmdRes;
+        render::TransientBindingCache bindingCache;
+
+        auto makeHdr = [](std::uint32_t w, std::uint32_t h, auto&& fn) {
+            std::vector<std::uint16_t> buf(std::size_t{w} * h * 4u, 0u);
+            for (std::uint32_t y = 0u; y < h; ++y) {
+                for (std::uint32_t x = 0u; x < w; ++x) {
+                    const float v = fn(x, y);
+                    const std::size_t idx = (std::size_t{y} * w + x) * 4u;
+                    buf[idx + 0u] = floatToHalf(v);
+                    buf[idx + 1u] = floatToHalf(v);
+                    buf[idx + 2u] = floatToHalf(v);
+                    buf[idx + 3u] = floatToHalf(1.0F);
+                }
+            }
+            return buf;
+        };
+
+        render::ViewDesc vOff{};
+        vOff.config.postProcess.toneMapping.mode = render::ToneMapMode::Neutral;
+        vOff.config.postProcess.fxaa.enabled = false;
+        render::ViewDesc vOn = vOff;
+        vOn.config.postProcess.fxaa.enabled = true;
+
+        // 1. Shallow diagonal stair-step (y*3 < x): FXAA smooths stair pixels while keeping flat
+        // corners untouched.
+        const auto diagHdr = makeHdr(32u, 32u, [](std::uint32_t x, std::uint32_t y) {
+            return (y * 3u < x) ? 0.85F : 0.05F;
+        });
+        const auto diagOff = runSingleHdrPostPipeline(
+            dev,
+            cmd,
+            bindingCache,
+            sharedSamplers,
+            bloomPass,
+            dispPass,
+            nullptr,
+            nullptr,
+            rhi::Format::Rgba8Srgb,
+            true,
+            32u,
+            32u,
+            diagHdr,
+            vOff);
+        const auto diagOn = runSingleHdrPostPipeline(
+            dev,
+            cmd,
+            bindingCache,
+            sharedSamplers,
+            bloomPass,
+            dispPass,
+            &fxaaPass,
+            nullptr,
+            rhi::Format::Rgba8Srgb,
+            true,
+            32u,
+            32u,
+            diagHdr,
+            vOn);
+
+        std::size_t smoothedCount = 0u;
+        for (std::uint32_t y = 0u; y < 32u; ++y) {
+            for (std::uint32_t x = 0u; x < 32u; ++x) {
+                const std::size_t idx = (std::size_t{y} * 32u + x) * 4u;
+                if (std::abs(int{diagOn[idx]} - int{diagOff[idx]}) >= 4) {
+                    ++smoothedCount;
+                }
+            }
+        }
+        CHECK(smoothedCount >= 12u);
+        // Flat corners far from edge stay byte-identical.
+        CHECK(diagOn[(28u * 32u + 2u) * 4u] == diagOff[(28u * 32u + 2u) * 4u]);
+        CHECK(diagOn[(1u * 32u + 28u) * 4u] == diagOff[(1u * 32u + 28u) * 4u]);
+
+        // 2. Pure horizontal & vertical step edges: interior away from edge stays exact, values
+        // remain bounded within [min, max].
+        const auto hvHdr = makeHdr(32u, 32u, [](std::uint32_t x, std::uint32_t y) {
+            return (x < 16u && y < 16u) ? 0.85F : 0.05F;
+        });
+        const auto hvOff = runSingleHdrPostPipeline(
+            dev,
+            cmd,
+            bindingCache,
+            sharedSamplers,
+            bloomPass,
+            dispPass,
+            nullptr,
+            nullptr,
+            rhi::Format::Rgba8Srgb,
+            true,
+            32u,
+            32u,
+            hvHdr,
+            vOff);
+        const auto hvOn = runSingleHdrPostPipeline(
+            dev,
+            cmd,
+            bindingCache,
+            sharedSamplers,
+            bloomPass,
+            dispPass,
+            &fxaaPass,
+            nullptr,
+            rhi::Format::Rgba8Srgb,
+            true,
+            32u,
+            32u,
+            hvHdr,
+            vOn);
+        const std::uint8_t loVal = hvOff[(24u * 32u + 24u) * 4u];
+        const std::uint8_t hiVal = hvOff[(4u * 32u + 4u) * 4u];
+        for (std::size_t i = 0u; i < hvOn.size(); i += 4u) {
+            CHECK(hvOn[i] >= loVal);
+            CHECK(hvOn[i] <= hiVal);
+        }
+        CHECK(hvOn[(4u * 32u + 4u) * 4u] == hiVal);
+        CHECK(hvOn[(24u * 32u + 24u) * 4u] == loVal);
+
+        // 3. 1x1 checkerboard (high-frequency): subpixelQuality=0.75 attenuates contrast more than
+        // 0.0, while staying bounded.
+        const auto checkHdr = makeHdr(16u, 16u, [](std::uint32_t x, std::uint32_t y) {
+            return ((x + y) & 1u) != 0u ? 0.85F : 0.05F;
+        });
+        render::ViewDesc vSub0 = vOn;
+        vSub0.config.postProcess.fxaa.subpixelQuality = 0.0F;
+        const auto chkSub0 = runSingleHdrPostPipeline(
+            dev,
+            cmd,
+            bindingCache,
+            sharedSamplers,
+            bloomPass,
+            dispPass,
+            &fxaaPass,
+            nullptr,
+            rhi::Format::Rgba8Srgb,
+            true,
+            16u,
+            16u,
+            checkHdr,
+            vSub0);
+        const auto chkSub75 = runSingleHdrPostPipeline(
+            dev,
+            cmd,
+            bindingCache,
+            sharedSamplers,
+            bloomPass,
+            dispPass,
+            &fxaaPass,
+            nullptr,
+            rhi::Format::Rgba8Srgb,
+            true,
+            16u,
+            16u,
+            checkHdr,
+            vOn);
+        int rangeSub0 = 0;
+        int rangeSub75 = 0;
+        {
+            std::uint8_t min0 = 255u, max0 = 0u, min75 = 255u, max75 = 0u;
+            for (std::uint32_t y = 2u; y < 14u; ++y) {
+                for (std::uint32_t x = 2u; x < 14u; ++x) {
+                    const std::size_t idx = (std::size_t{y} * 16u + x) * 4u;
+                    min0 = (std::min)(min0, chkSub0[idx]);
+                    max0 = (std::max)(max0, chkSub0[idx]);
+                    min75 = (std::min)(min75, chkSub75[idx]);
+                    max75 = (std::max)(max75, chkSub75[idx]);
+                }
+            }
+            rangeSub0 = int{max0} - int{min0};
+            rangeSub75 = int{max75} - int{min75};
+        }
+        CHECK(rangeSub75 < rangeSub0);
+
+        // 4. Tiny / odd extents & viewport border contrast stripes (1x1, 2x2, 17x9).
+        for (const auto [w, h] : std::array<std::pair<std::uint32_t, std::uint32_t>, 3>{
+                 {{1u, 1u}, {2u, 2u}, {17u, 9u}}}) {
+            const auto borderHdr = makeHdr(w, h, [w, h](std::uint32_t x, std::uint32_t y) {
+                return (x == 0u || y == 0u || x + 1u == w || y + 1u == h) ? 0.85F : 0.05F;
+            });
+            const auto out = runSingleHdrPostPipeline(
+                dev,
+                cmd,
+                bindingCache,
+                sharedSamplers,
+                bloomPass,
+                dispPass,
+                &fxaaPass,
+                nullptr,
+                rhi::Format::Rgba8Srgb,
+                true,
+                w,
+                h,
+                borderHdr,
+                vOn);
+            REQUIRE(out.size() == std::size_t{w} * h * 4u);
+            for (std::size_t i = 0u; i < out.size(); i += 4u) {
+                CHECK(out[i + 3u] == 255u);
+            }
+        }
+
+        // 5. Legal zero thresholds (contrastThreshold=0, relativeThreshold=0) on a perfectly flat
+        //    color field: lumaRange == 0 MUST early-out cleanly without 0/0 NaN corruption.
+        {
+            const auto flatHdr =
+                makeHdr(16u, 16u, [](std::uint32_t, std::uint32_t) { return 0.35F; });
+            render::ViewDesc vZeroThresh = vOn;
+            vZeroThresh.config.postProcess.fxaa.contrastThreshold = 0.0F;
+            vZeroThresh.config.postProcess.fxaa.relativeThreshold = 0.0F;
+            vZeroThresh.config.postProcess.fxaa.subpixelQuality = 1.0F;
+            const auto flatOff = runSingleHdrPostPipeline(
+                dev,
+                cmd,
+                bindingCache,
+                sharedSamplers,
+                bloomPass,
+                dispPass,
+                nullptr,
+                nullptr,
+                rhi::Format::Rgba8Srgb,
+                true,
+                16u,
+                16u,
+                flatHdr,
+                vOff);
+            const auto flatZero = runSingleHdrPostPipeline(
+                dev,
+                cmd,
+                bindingCache,
+                sharedSamplers,
+                bloomPass,
+                dispPass,
+                &fxaaPass,
+                nullptr,
+                rhi::Format::Rgba8Srgb,
+                true,
+                16u,
+                16u,
+                flatHdr,
+                vZeroThresh);
+            CHECK(flatZero == flatOff);
+        }
+
+        REQUIRE(dev.waitIdle().has_value());
+        bloomPass.release();
+        dispPass.release(dev.binding());
+        fxaaPass.release(dev.binding());
+        sharedSamplers.release(dev.binding());
+        bindingCache.clear(dev.binding());
+        harness.closeAndCheckClean();
+        return diagOn;
+    };
+
+    const auto heapDiag = runFxaaSuite("t132-4-fxaa-heap", rhi::BindingBackendPreference::Auto);
+    const auto setDiag =
+        runFxaaSuite("t132-4-fxaa-set13", rhi::BindingBackendPreference::DescriptorSet13);
+    CHECK(heapDiag == setDiag);
+}

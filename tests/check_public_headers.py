@@ -98,6 +98,7 @@ EXPECTED_STEMS = (
     "header_render_frame_capture",
     "header_render_frame_telemetry",
     "header_render_view_preparation",
+    "header_render_temporal_camera",
     "header_render_frame",
     "header_render_prepared_view",
     "header_render_directional_shadow",

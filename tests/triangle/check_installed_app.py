@@ -43,15 +43,20 @@ EXPECTED_PRODUCT_SHADERS = [
     "render_scene_cull.comp.spv",
     "render_scene_gbuffer.frag.spv",
     "render_scene_gbuffer.vert.spv",
+    "render_scene_gbuffer_motion.frag.spv",
+    "render_scene_gbuffer_motion.vert.spv",
     "render_scene_shadow.vert.spv",
     "render_scene_shadow_mask.frag.spv",
     "render_scene_shadow_mask.vert.spv",
     "render_scene_transparent.frag.spv",
+    "render_scene_transparent_reactive.frag.spv",
     "render_scene_transparent.vert.spv",
     "render_scene_oit_accum.frag.spv",
     "render_oit_composite.frag.spv",
     "render_shader_lab.frag.spv",
     "render_skybox.frag.spv",
+    "render_taa_resolve.comp.spv",
+    "render_temporal_history_depth.frag.spv",
 ]
 
 ALLOWED_SYSTEM_DLL_PREFIXES = (

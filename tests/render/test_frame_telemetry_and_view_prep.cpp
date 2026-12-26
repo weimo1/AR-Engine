@@ -51,8 +51,20 @@ TEST_CASE(
     ar::rhi::GpuPassTiming passLit{};
     passLit.debugName = "DeferredLighting";
     passLit.durationMs = 2.0;
+    ar::rhi::GpuPassTiming passBloom0{};
+    passBloom0.debugName = "BloomDown.0";
+    passBloom0.durationMs = 0.08;
+    ar::rhi::GpuPassTiming passBloomUp{};
+    passBloomUp.debugName = "BloomUp.0";
+    passBloomUp.durationMs = 0.05;
+    ar::rhi::GpuPassTiming passFxaa{};
+    passFxaa.debugName = "FxaaPass";
+    passFxaa.durationMs = 0.12;
     gpu11.passes.push_back(std::move(passGb));
     gpu11.passes.push_back(std::move(passLit));
+    gpu11.passes.push_back(std::move(passBloom0));
+    gpu11.passes.push_back(std::move(passBloomUp));
+    gpu11.passes.push_back(std::move(passFxaa));
     telemetry.ingestGpuTiming(gpu11);
 
     // Duplicate frame 11 ingestion must be ignored.
@@ -66,11 +78,15 @@ TEST_CASE(
     CHECK(completed[0].overflowed);
     CHECK(completed[0].geometryMs == 1.5);
     CHECK(completed[0].lightingMs == 2.0);
+    REQUIRE(completed[0].bloomMs.has_value());
+    CHECK(std::abs(*completed[0].bloomMs - 0.13) < 1e-6);
+    REQUIRE(completed[0].fxaaMs.has_value());
+    CHECK(std::abs(*completed[0].fxaaMs - 0.12) < 1e-6);
     CHECK(completed[0].totalGpuMs == 4.5);
 
     // Raw dynamic GPU timing frame is preserved intact.
     CHECK(telemetry.latestRawGpuTimings().submittedFrame == 11u);
-    CHECK(telemetry.latestRawGpuTimings().passes.size() == 2u);
+    CHECK(telemetry.latestRawGpuTimings().passes.size() == 5u);
 
     // Frame 10 arrives later and gets its own counts (12/12/false), not frame 11's.
     ar::rhi::GpuTimingFrame gpu10{};

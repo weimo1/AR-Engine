@@ -11,20 +11,41 @@ Texture DisplayPass::render(
     TextureTarget& outputTarget) const {
     using DispPush = gpu::RenderDisplayPushParams;
     const DebugViewMode mode = view.config.debugView;
-    const bool gtaoDebugVis = mode == DebugViewMode::Final &&
+    const TemporalDebugView temporalDebug = (mode == DebugViewMode::Final)
+                                                ? view.config.postProcess.temporal.debugView
+                                                : TemporalDebugView::None;
+    const bool motionDebugVis = (temporalDebug != TemporalDebugView::None);
+    const TaaDebugView taaDebug = (mode == DebugViewMode::Final && !motionDebugVis &&
+                                   view.config.postProcess.usesTaa() && inputs.taaDebugVis.valid())
+                                      ? view.config.postProcess.taa.debugView
+                                      : TaaDebugView::None;
+    const bool taaDebugVis = (taaDebug != TaaDebugView::None);
+    const bool taaDebugIsHdr =
+        taaDebugVis &&
+        (taaDebug == TaaDebugView::CurrentReconstructed ||
+         taaDebug == TaaDebugView::ReprojectedHistory || taaDebug == TaaDebugView::ResolvedColor ||
+         taaDebug == TaaDebugView::HistoryDifference || taaDebug == TaaDebugView::PreClipHistory ||
+         taaDebug == TaaDebugView::PostClipHistory);
+    const bool gtaoDebugVis = !motionDebugVis && !taaDebugVis && mode == DebugViewMode::Final &&
                               view.config.postProcess.gtao.active() &&
                               view.config.postProcess.gtao.debugVisualize;
-    const DebugViewMode shaderViewMode = gtaoDebugVis ? DebugViewMode::BaseColor : mode;
-    const float bloomIntensity = (!gtaoDebugVis && mode == DebugViewMode::Final &&
-                                  view.config.postProcess.bloom.enabled && inputs.bloom.valid())
-                                     ? view.config.postProcess.bloom.intensity
-                                     : 0.0F;
+    const std::uint32_t shaderViewMode =
+        motionDebugVis
+            ? (7u + static_cast<std::uint32_t>(temporalDebug))
+            : (taaDebugVis
+                   ? (taaDebugIsHdr ? 0u : 11u)
+                   : static_cast<std::uint32_t>(gtaoDebugVis ? DebugViewMode::BaseColor : mode));
+    const float bloomIntensity =
+        (!motionDebugVis && !taaDebugVis && !gtaoDebugVis && mode == DebugViewMode::Final &&
+         view.config.postProcess.bloom.enabled && inputs.bloom.valid())
+            ? view.config.postProcess.bloom.intensity
+            : 0.0F;
 
     auto draw = ctx.fullscreen(m_display);
     DispPush params{};
     params.sourceImageSlot = rhi::kBindlessDefaultSlot;
     params.depthImageSlot = rhi::kBindlessDefaultSlot;
-    params.viewMode = static_cast<std::uint32_t>(shaderViewMode);
+    params.viewMode = shaderViewMode;
     params.encodeSrgb = !view.output.isSrgbFormat ? 1u : 0u;
     params.exposureEV = view.config.exposureEV;
     params.cameraNear = view.camera.nearPlane;
@@ -56,41 +77,47 @@ Texture DisplayPass::render(
 
     // Declare ONLY the inputs needed by the active debug view so dead-pass culling prunes unused
     // passes.
-    switch (mode) {
-    case DebugViewMode::Final:
-        bindOptionalColor("hdr", inputs.hdr, &DispPush::sourceImageSlot);
-        if (gtaoDebugVis) {
+    if (motionDebugVis) {
+        bindOptionalColor("motion", inputs.motion, &DispPush::sourceImageSlot);
+    } else if (taaDebugVis) {
+        bindOptionalColor("taaDebugVis", inputs.taaDebugVis, &DispPush::sourceImageSlot);
+    } else {
+        switch (mode) {
+        case DebugViewMode::Final:
+            bindOptionalColor("hdr", inputs.hdr, &DispPush::sourceImageSlot);
+            if (gtaoDebugVis) {
+                bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
+            }
+            if (bloomIntensity > 0.0F) {
+                bindOptionalColor("bloom", inputs.bloom, &DispPush::bloomImageSlot, true);
+            }
+            break;
+        case DebugViewMode::BaseColor:
+            bindOptionalColor("baseColor", inputs.baseColor, &DispPush::sourceImageSlot);
             bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
+            break;
+        case DebugViewMode::ViewNormal:
+            bindOptionalColor("normal", inputs.normal, &DispPush::sourceImageSlot);
+            bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
+            break;
+        case DebugViewMode::MetallicRoughness:
+            bindOptionalColor("material", inputs.material, &DispPush::sourceImageSlot);
+            bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
+            break;
+        case DebugViewMode::MainDepth:
+            bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
+            break;
+        case DebugViewMode::ShadowDepth:
+            bindOptionalDepth("shadowDepth", inputs.shadowDepth, &DispPush::sourceImageSlot);
+            break;
+        case DebugViewMode::Emissive:
+        case DebugViewMode::AmbientOcclusion:
+            bindOptionalColor("emissiveAo", inputs.emissiveAo, &DispPush::sourceImageSlot);
+            bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
+            break;
+        default:
+            break;
         }
-        if (bloomIntensity > 0.0F) {
-            bindOptionalColor("bloom", inputs.bloom, &DispPush::bloomImageSlot, true);
-        }
-        break;
-    case DebugViewMode::BaseColor:
-        bindOptionalColor("baseColor", inputs.baseColor, &DispPush::sourceImageSlot);
-        bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
-        break;
-    case DebugViewMode::ViewNormal:
-        bindOptionalColor("normal", inputs.normal, &DispPush::sourceImageSlot);
-        bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
-        break;
-    case DebugViewMode::MetallicRoughness:
-        bindOptionalColor("material", inputs.material, &DispPush::sourceImageSlot);
-        bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
-        break;
-    case DebugViewMode::MainDepth:
-        bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
-        break;
-    case DebugViewMode::ShadowDepth:
-        bindOptionalDepth("shadowDepth", inputs.shadowDepth, &DispPush::sourceImageSlot);
-        break;
-    case DebugViewMode::Emissive:
-    case DebugViewMode::AmbientOcclusion:
-        bindOptionalColor("emissiveAo", inputs.emissiveAo, &DispPush::sourceImageSlot);
-        bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
-        break;
-    default:
-        break;
     }
 
     draw.pushConstants(params);
@@ -167,7 +194,9 @@ std::expected<RgTexture, core::Error> DisplayPass::addToGraph(
         bb.gbuffer.material,
         bb.gbuffer.depth,
         bb.shadow.directionalDepth,
-        bb.gbuffer.emissiveAo};
+        bb.gbuffer.emissiveAo,
+        bb.gbuffer.motion,
+        bb.post.taaDebugVis};
     auto outTex = addToGraph(graph, view, inputs, outputTarget);
     if (!outTex) {
         return std::unexpected(std::move(outTex.error()));

@@ -1,0 +1,661 @@
+#version 450
+// TaaPass.cpp / TaaResolve (8x8 Compute) -> NextHistoryHdr (RGBA16F) + NextHistoryDepth (R32Float)
+// Stage: Compute (Native Resolution TAA Resolve, TA-04..TA-08)
+// Inputs:
+//   - currentHdrSlot    : Current jittered linear HDR scene color (RGBA16F)
+//   - currentDepthSlot  : Current Reverse-Z D32 scene depth
+//   - motionSlot        : GBuffer 5th attachment RGBA16F (motionUV, expectedPrevViewZ, validCode)
+//   - prevHdrSlot       : Previous committed fixed-grid HDR history (0 on first/reset frame)
+//   - prevDepthSlot     : Previous committed fixed-grid linear view depth (0 on first/reset frame)
+//   - reactiveSlot      : Optional Sorted R8 coverage or OIT R16F revealage (0 if no transparency)
+//   - frameSlot         : FrameGpu buffer (view, invViewProj)
+//   - temporalViewSlot  : TemporalViewGpu buffer (jitter, skyReproject, historyAge)
+//   - linearSamplerSlot : LinearClamp sampler
+// Outputs:
+//   - outHdrSlot        : Resolved linear HDR (written directly to NextHistoryHdr; unsharpened)
+//   - outDepthSlot      : Representative linear positive view depth on fixed grid (0 = sky)
+//   - outDebugSlot      : Optional RGBA16F diagnostic output (0 when debugView == None)
+#include "common/bindless_access.glsl"
+#include "common/depth.glsl"
+#include "common/taa_core.glsl"
+#include "shared/FrameGpu.h"
+#include "shared/TemporalGpu.h"
+#include "shared/params/TemporalParams.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform RenderTaaResolvePush {
+    RenderTaaResolvePushParams params;
+} pc;
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(set = 0, binding = 2, std430) readonly buffer TemporalViews {
+    TemporalViewGpu value;
+} temporalViewBuffers[];
+
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D hdrStorageImages[];
+layout(set = 0, binding = 1, r32f) writeonly uniform image2D depthStorageImages[];
+
+// 8x8 workgroup + 1px halo = 10x10 tile cache (1.6 KB LDS).
+// Eliminates redundant global texture fetches across Blackman-Harris 3x3, Cross5/Box3x3 depth
+// dilation, and 3x3 neighborhood clipping/variance statistics while staying bit-exact with direct
+// fetches (including odd/tiny extents such as 1x1 and 17x9).
+shared vec3 sTileHdr[100];
+shared float sTileDepth[100];
+
+uint tileIndex(ivec2 localPx, int dx, int dy) {
+    return uint((localPx.y + 1 + dy) * 10 + (localPx.x + 1 + dx));
+}
+
+void loadWorkgroupTile(ivec2 extent) {
+    ivec2 groupOrigin = ivec2(gl_WorkGroupID.xy) * 8 - ivec2(1);
+    ivec2 maxPx = max(extent - ivec2(1), ivec2(0));
+    uint flatId = gl_LocalInvocationIndex;
+    for (uint i = flatId; i < 100u; i += 64u) {
+        ivec2 t = ivec2(int(i % 10u), int(i / 10u));
+        ivec2 p = clamp(groupOrigin + t, ivec2(0), maxPx);
+        sTileHdr[i] = arTaaSanitizeHdr(arFetch2D(pc.params.currentHdrSlot, p, 0).rgb);
+        sTileDepth[i] = arFetch2D(pc.params.currentDepthSlot, p, 0).r;
+    }
+    barrier();
+}
+
+// Reject reason codes for TA-07 diagnostics:
+//   0 = Accepted
+//   1 = NoHistory (first frame / camera cut / resize / mode switch)
+//   2 = InvalidMotion (new object / hidden->restored / behind camera / sky w/o rotation)
+//   3 = OutOfBounds (history UV outside [0, 1]^2 or motion validCode == 0.5)
+//   4 = Disoccluded (expected vs stored previous view-space depth mismatch)
+const uint kRejectAccepted = 0u;
+const uint kRejectNoHistory = 1u;
+const uint kRejectInvalidMotion = 2u;
+const uint kRejectOutOfBounds = 3u;
+const uint kRejectDisoccluded = 4u;
+
+struct TaaMode {
+    uint clipMode;
+    uint velocityDilation;
+    bool catmullRomHistory;
+    bool blackmanHarrisCurrent;
+    bool adaptiveWeight;
+    bool karisWeighting;
+    bool skyRotationReprojection;
+    bool depthDisocclusion;
+    bool hasHistory;
+    bool reactiveIsRevealage;
+    uint debugView;
+};
+
+struct CurrentSample {
+    vec3 color;
+    float centerDeviceDepth;
+    float repViewDepth;
+    float reactive;
+};
+
+struct MotionSample {
+    vec2 motionUv;
+    vec2 historyUv;
+    float expectedPrevViewDepth;
+    float validCode;
+    bool isSky;
+    bool historyReachable;
+    uint rejectReason;
+};
+
+struct HistorySample {
+    vec3 color;
+    float storedPrevViewDepth;
+    float depthDiff;
+    bool accepted;
+    uint rejectReason;
+};
+
+struct NeighborhoodStats {
+    vec3 minRgb;
+    vec3 maxRgb;
+    vec3 minYcocg;
+    vec3 maxYcocg;
+    vec3 meanYcocg;
+    vec3 sigmaYcocg;
+};
+
+TaaMode unpackMode(uint flags) {
+    TaaMode m;
+    m.clipMode = flags & 7u;
+    m.velocityDilation = (flags >> 3u) & 3u;
+    m.catmullRomHistory = ((flags >> 5u) & 1u) != 0u;
+    m.blackmanHarrisCurrent = ((flags >> 6u) & 1u) != 0u;
+    m.adaptiveWeight = ((flags >> 7u) & 1u) != 0u;
+    m.karisWeighting = ((flags >> 8u) & 1u) != 0u;
+    m.skyRotationReprojection = ((flags >> 9u) & 1u) != 0u;
+    m.depthDisocclusion = ((flags >> 10u) & 1u) != 0u;
+    m.hasHistory = ((flags >> 11u) & 1u) != 0u && pc.params.prevHdrSlot != 0u &&
+                   pc.params.prevDepthSlot != 0u;
+    m.reactiveIsRevealage = ((flags >> 12u) & 1u) != 0u;
+    m.debugView = (flags >> 16u) & 31u;
+    return m;
+}
+
+float reconstructLinearViewDepth(ivec2 pixel, ivec2 extent, float deviceDepth, mat4 viewInvVP) {
+    if (arIsBackgroundDepth(deviceDepth)) {
+        return 0.0;
+    }
+    vec3 viewPos;
+    return arReconstructViewPosition(arPixelToUv(pixel, extent), deviceDepth, viewInvVP, viewPos)
+               ? max(-viewPos.z, 0.0)
+               : 0.0;
+}
+
+// Step 1: Reconstruct current pixel from jittered input grid onto fixed output grid.
+CurrentSample reconstructCurrentPixel(
+    ivec2 pixel,
+    ivec2 localPx,
+    ivec2 extent,
+    vec2 outputUv,
+    vec2 invSize,
+    vec2 jitterPx,
+    TaaMode mode,
+    mat4 viewInvVP) {
+    CurrentSample cur;
+    cur.centerDeviceDepth = sTileDepth[tileIndex(localPx, 0, 0)];
+    cur.repViewDepth = reconstructLinearViewDepth(pixel, extent, cur.centerDeviceDepth, viewInvVP);
+
+    // Transparency reactive mask (Sorted R8 coverage or OIT 1 - revealage). Never reads HDR alpha.
+    cur.reactive = 0.0;
+    if (pc.params.reactiveSlot != 0u) {
+        float raw = arFetch2D(pc.params.reactiveSlot, pixel, 0).r;
+        raw = arTaaFinite(raw) ? clamp(raw, 0.0, 1.0) : 0.0;
+        cur.reactive = mode.reactiveIsRevealage ? clamp(1.0 - raw, 0.0, 1.0) : raw;
+    }
+
+    if (!mode.blackmanHarrisCurrent) {
+        // TA-04 baseline: bilinear reconstruction at outputUV + jitter / extent.
+        vec2 currentSampleUv =
+            clamp(outputUv + jitterPx * invSize, 0.5 * invSize, 1.0 - 0.5 * invSize);
+        cur.color = arTaaSanitizeHdr(
+            arSample2D(pc.params.currentHdrSlot, pc.params.linearSamplerSlot, currentSampleUv).rgb);
+        return cur;
+    }
+
+    // 3x3 normalized jitter-centered Blackman-Harris / Gaussian reconstruction kernel.
+    // Input texel (pixel + off) lies at unjittered coordinate (pixel + off - jitterPx), so its
+    // distance to the fixed output pixel center is `d = off - jitterPx`.
+    vec3 accum = vec3(0.0);
+    float weightSum = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        int sy = pixel.y + dy;
+        if (sy < 0 || sy >= extent.y) {
+            continue;
+        }
+        for (int dx = -1; dx <= 1; ++dx) {
+            int sx = pixel.x + dx;
+            if (sx < 0 || sx >= extent.x) {
+                continue;
+            }
+            vec3 tap = sTileHdr[tileIndex(localPx, dx, dy)];
+            vec2 d = vec2(float(dx), float(dy)) - jitterPx;
+            float spatialW = exp(-2.29 * dot(d, d));
+            float lumaW = mode.karisWeighting ? (1.0 / (1.0 + arTaaLuminance(tap))) : 1.0;
+            float w = spatialW * lumaW;
+            accum += tap * w;
+            weightSum += w;
+        }
+    }
+    vec3 fallback = sTileHdr[tileIndex(localPx, 0, 0)];
+    cur.color = (weightSum > 1e-6) ? arTaaSanitizeHdr(accum / weightSum) : fallback;
+    return cur;
+}
+
+// Step 2: Select representative foreground pixel (Center / Cross5 / Box3x3 Reverse-Z closest) so
+// velocity, expected previous view depth, and validity come from the exact same surface candidate.
+MotionSample resolveMotion(
+    ivec2 pixel,
+    ivec2 localPx,
+    ivec2 extent,
+    vec2 outputUv,
+    TaaMode mode,
+    TemporalViewGpu tv,
+    inout CurrentSample cur,
+    mat4 viewInvVP) {
+    ivec2 bestPixel = pixel;
+    float bestDepth = cur.centerDeviceDepth;
+
+    if (mode.velocityDilation == 1u) {
+        // TA-07: Cross-5 diagonal neighborhood (Karis 2014).
+        const ivec2 kCross[4] = ivec2[4](ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1));
+        for (int i = 0; i < 4; ++i) {
+            ivec2 off = kCross[i];
+            float d = sTileDepth[tileIndex(localPx, off.x, off.y)];
+            if (d > bestDepth) {
+                bestDepth = d;
+                bestPixel = clamp(pixel + off, ivec2(0), extent - ivec2(1));
+            }
+        }
+    } else if (mode.velocityDilation == 2u) {
+        // TA-07: Full 3x3 neighborhood closest Reverse-Z depth.
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) {
+                    continue;
+                }
+                float d = sTileDepth[tileIndex(localPx, dx, dy)];
+                if (d > bestDepth) {
+                    bestDepth = d;
+                    bestPixel = clamp(pixel + ivec2(dx, dy), ivec2(0), extent - ivec2(1));
+                }
+            }
+        }
+    }
+
+    // Keep reference depth aligned with the chosen representative surface when center is sky or
+    // dilated foreground wins cleanly on the silhouette.
+    if (bestPixel != pixel && !arIsBackgroundDepth(bestDepth)) {
+        cur.repViewDepth = reconstructLinearViewDepth(bestPixel, extent, bestDepth, viewInvVP);
+    }
+
+    MotionSample m;
+    m.motionUv = vec2(0.0);
+    m.historyUv = outputUv;
+    m.expectedPrevViewDepth = 0.0;
+    m.validCode = 0.0;
+    m.isSky = arIsBackgroundDepth(bestDepth);
+    m.historyReachable = false;
+    m.rejectReason = kRejectAccepted;
+
+    if (!mode.hasHistory) {
+        m.rejectReason = kRejectNoHistory;
+        return m;
+    }
+
+    if (m.isSky) {
+        if (!mode.skyRotationReprojection) {
+            m.rejectReason = kRejectInvalidMotion;
+            return m;
+        }
+        vec2 skyMotionUv;
+        if (!arReconstructSkyMotionUv(tv.skyReproject, outputUv, skyMotionUv)) {
+            m.rejectReason = kRejectInvalidMotion;
+            return m;
+        }
+        vec2 skyHistoryUv = outputUv + skyMotionUv;
+        m.motionUv = skyMotionUv;
+        m.historyUv = skyHistoryUv;
+        m.validCode = 1.0;
+        if (skyHistoryUv.x < 0.0 || skyHistoryUv.x > 1.0 || skyHistoryUv.y < 0.0 ||
+            skyHistoryUv.y > 1.0) {
+            m.validCode = 0.5;
+            m.rejectReason = kRejectOutOfBounds;
+            return m;
+        }
+        m.historyReachable = true;
+        return m;
+    }
+
+    vec4 packed = arFetch2D(pc.params.motionSlot, bestPixel, 0);
+    bool finitePacked = arTaaFiniteVec2(packed.xy) && arTaaFinite(packed.z) && arTaaFinite(packed.w);
+    if (!finitePacked || packed.w < 0.25) {
+        m.rejectReason = kRejectInvalidMotion;
+        return m;
+    }
+
+    m.motionUv = packed.xy;
+    m.expectedPrevViewDepth = max(packed.z, 0.0);
+    m.validCode = packed.w;
+    m.historyUv = outputUv + packed.xy;
+
+    // Respect TA-01 MotionValidOnly (0.5) AND screen UV bounds before touching history textures.
+    if (packed.w < 0.75 || m.historyUv.x < 0.0 || m.historyUv.x > 1.0 || m.historyUv.y < 0.0 ||
+        m.historyUv.y > 1.0) {
+        m.rejectReason = kRejectOutOfBounds;
+        return m;
+    }
+
+    m.historyReachable = true;
+    return m;
+}
+
+// Step 3 + TA-07 Disocclusion: Sample history ONLY when motion & bounds are valid (never sample
+// uninitialized history and multiply by zero). Verify expected vs stored previous view depth.
+HistorySample reprojectHistory(
+    MotionSample motion, vec2 texSize, vec2 invSize, TaaMode mode, vec3 fallbackCurrent) {
+    HistorySample h;
+    h.color = fallbackCurrent;
+    h.storedPrevViewDepth = 0.0;
+    h.depthDiff = 0.0;
+    h.accepted = false;
+    h.rejectReason = motion.rejectReason;
+
+    if (!motion.historyReachable) {
+        return h;
+    }
+
+    // TA-07: Check previous reference view depth with point taps around historyUv to prevent
+    // bilinear smearing across depth discontinuities from masking a true disocclusion.
+    ivec2 extentI = ivec2(pc.params.outputWidth, pc.params.outputHeight);
+    vec2 histCoord = motion.historyUv * texSize - vec2(0.5);
+    ivec2 basePx = clamp(ivec2(floor(histCoord)), ivec2(0), extentI - ivec2(1));
+    ivec2 maxPx = extentI - ivec2(1);
+
+    float d00 = arFetch2D(pc.params.prevDepthSlot, basePx, 0).r;
+    float d10 = arFetch2D(pc.params.prevDepthSlot, clamp(basePx + ivec2(1, 0), ivec2(0), maxPx), 0).r;
+    float d01 = arFetch2D(pc.params.prevDepthSlot, clamp(basePx + ivec2(0, 1), ivec2(0), maxPx), 0).r;
+    float d11 = arFetch2D(pc.params.prevDepthSlot, clamp(basePx + ivec2(1, 1), ivec2(0), maxPx), 0).r;
+
+    if (motion.isSky) {
+        // Sky pixel must match previous sky (storedPrevZ == 0); if geometry previously occupied
+        // that pixel, reject to avoid foreground leaking onto newly revealed sky.
+        if (mode.depthDisocclusion && d00 > 0.0 && d10 > 0.0 && d01 > 0.0 && d11 > 0.0) {
+            h.storedPrevViewDepth = d00;
+            h.depthDiff = d00;
+            h.rejectReason = kRejectDisoccluded;
+            return h;
+        }
+    } else if (mode.depthDisocclusion) {
+        float expZ = motion.expectedPrevViewDepth;
+        float bestStored = d00;
+        float bestDiff = (d00 > 0.0) ? abs(d00 - expZ) : 1e9;
+        float cands[3] = float[3](d10, d01, d11);
+        for (int i = 0; i < 3; ++i) {
+            if (cands[i] > 0.0) {
+                float diff = abs(cands[i] - expZ);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestStored = cands[i];
+                }
+            }
+        }
+        h.storedPrevViewDepth = bestStored;
+        h.depthDiff = (bestDiff < 1e8) ? bestDiff : expZ;
+        float tol = pc.params.depthAbsTolerance + pc.params.depthRelTolerance * expZ;
+        if (!(bestStored > 0.0) || bestDiff > tol) {
+            h.rejectReason = kRejectDisoccluded;
+            return h;
+        }
+    } else {
+        h.storedPrevViewDepth = d00;
+    }
+
+    vec2 clampedHistUv = clamp(motion.historyUv, 0.5 * invSize, 1.0 - 0.5 * invSize);
+    if (mode.catmullRomHistory) {
+        h.color = arSampleHistoryCatmullRom5Tap(
+            pc.params.prevHdrSlot, pc.params.linearSamplerSlot, clampedHistUv, texSize, invSize);
+    } else {
+        h.color = arTaaSanitizeHdr(
+            arSample2D(pc.params.prevHdrSlot, pc.params.linearSamplerSlot, clampedHistUv).rgb);
+    }
+    h.accepted = true;
+    h.rejectReason = kRejectAccepted;
+    return h;
+}
+
+// Step 4: Gather 3x3 current neighborhood min/max and FP32 first/second moments (TA-05 / TA-06).
+NeighborhoodStats
+gatherNeighborhood(ivec2 pixel, ivec2 localPx, ivec2 extent, vec3 currentColor, TaaMode mode) {
+    vec3 curW = mode.karisWeighting ? arTaaKarisCompress(currentColor) : currentColor;
+    vec3 curY = arRgbToYcocg(curW);
+
+    NeighborhoodStats s;
+    s.minRgb = curW;
+    s.maxRgb = curW;
+    s.minYcocg = curY;
+    s.maxYcocg = curY;
+
+    vec3 m1 = vec3(0.0);
+    vec3 m2 = vec3(0.0);
+    float count = 0.0;
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        int sy = pixel.y + dy;
+        if (sy < 0 || sy >= extent.y) {
+            continue;
+        }
+        for (int dx = -1; dx <= 1; ++dx) {
+            int sx = pixel.x + dx;
+            if (sx < 0 || sx >= extent.x) {
+                continue;
+            }
+            vec3 raw = sTileHdr[tileIndex(localPx, dx, dy)];
+            vec3 w = mode.karisWeighting ? arTaaKarisCompress(raw) : raw;
+            vec3 y = arRgbToYcocg(w);
+            s.minRgb = min(s.minRgb, w);
+            s.maxRgb = max(s.maxRgb, w);
+            s.minYcocg = min(s.minYcocg, y);
+            s.maxYcocg = max(s.maxYcocg, y);
+            m1 += y;
+            m2 += y * y;
+            count += 1.0;
+        }
+    }
+
+    float invN = 1.0 / max(count, 1.0);
+    s.meanYcocg = m1 * invN;
+    vec3 variance = max(m2 * invN - s.meanYcocg * s.meanYcocg, vec3(0.0));
+    s.sigmaYcocg = sqrt(variance);
+    return s;
+}
+
+// Step 5: Clip/clamp reprojected history to current neighborhood (TA-04..TA-06).
+vec3 clipHistory(
+    vec3 historyRgb, NeighborhoodStats stats, TaaMode mode, out float outClipMagnitude) {
+    vec3 histW = mode.karisWeighting ? arTaaKarisCompress(historyRgb) : historyRgb;
+    vec3 clippedW = histW;
+
+    if (mode.clipMode == 1u) {
+        // TA-05: RGB min/max clamp.
+        clippedW = clamp(histW, stats.minRgb, stats.maxRgb);
+    } else if (mode.clipMode == 2u) {
+        // TA-05: YCoCg min/max clamp.
+        vec3 histY = arRgbToYcocg(histW);
+        vec3 clampedY = clamp(histY, stats.minYcocg, stats.maxYcocg);
+        clippedW = arYcocgToRgb(clampedY);
+    } else if (mode.clipMode == 3u) {
+        // TA-05: YCoCg ray-to-AABB clip.
+        vec3 histY = arRgbToYcocg(histW);
+        vec3 clippedY = arClipHistoryToAabb(histY, stats.minYcocg, stats.maxYcocg);
+        clippedW = arYcocgToRgb(clippedY);
+    } else if (mode.clipMode == 4u) {
+        // TA-06: FP32 Variance clipping (mean +/- gamma*sigma) intersected with 3x3 AABB.
+        vec3 histY = arRgbToYcocg(histW);
+        vec3 varMin = max(stats.minYcocg, stats.meanYcocg - pc.params.varianceGamma * stats.sigmaYcocg);
+        vec3 varMax = min(stats.maxYcocg, stats.meanYcocg + pc.params.varianceGamma * stats.sigmaYcocg);
+        // Ensure valid non-inverted interval under near-zero variance.
+        vec3 boxMin = min(varMin, varMax);
+        vec3 boxMax = max(varMin, varMax);
+        vec3 clippedY = arClipHistoryToAabb(histY, boxMin, boxMax);
+        clippedW = arYcocgToRgb(clippedY);
+    }
+
+    vec3 clippedRgb = mode.karisWeighting ? arTaaKarisDecompress(clippedW) : arTaaSanitizeHdr(clippedW);
+    outClipMagnitude = length(clippedW - histW);
+    return clippedRgb;
+}
+
+// Step 6: Evaluate history weight h for `mix(current, clippedHistory, h)` (TA-04 fixed vs TA-08 adaptive).
+float evaluateHistoryWeight(
+    CurrentSample cur,
+    HistorySample hist,
+    MotionSample motion,
+    float clipMagnitude,
+    vec2 texSize,
+    TaaMode mode) {
+    if (!hist.accepted) {
+        return 0.0;
+    }
+    if (!mode.adaptiveWeight) {
+        // TA-04 fixed baseline blend weight (e.g. 0.9).
+        return clamp(pc.params.baseHistoryWeight, 0.0, 0.98);
+    }
+
+    // 1. Progressive accumulation ramp by committed history age (age=1 -> <=0.5, age=2 -> <=0.67...).
+    float age = float(max(pc.params.historyAge, 1u));
+    float ageCap = age / (age + 1.0);
+    float weight = min(pc.params.baseHistoryWeight, ageCap);
+
+    // 2. Pixel-space velocity attenuation (component-wise * extent so H/V 8 px match identically).
+    float speedPx = length(motion.motionUv * texSize);
+    weight *= exp(-speedPx * pc.params.velocityRejectScale);
+
+    // 3. Luminance contrast attenuation (prevents bright flash lag).
+    float curLuma = arTaaLuminance(cur.color);
+    float histLuma = arTaaLuminance(hist.color);
+    float lumaDiff = abs(curLuma - histLuma) / max(max(curLuma, histLuma), 0.15);
+    weight *= mix(1.0, 0.55, clamp(lumaDiff, 0.0, 1.0));
+
+    // 4. Clip-magnitude attenuation (heavily clipped history gets reduced confidence).
+    weight *= mix(1.0, 0.5, clamp(clipMagnitude * 2.0, 0.0, 1.0));
+
+    // 5. Transparency reactive mask attenuation (TA-08 Sorted & OIT).
+    weight *= (1.0 - clamp(cur.reactive * pc.params.reactiveStrength, 0.0, 1.0));
+
+    return clamp(weight, pc.params.minHistoryWeight, pc.params.baseHistoryWeight);
+}
+
+// Step 7: Blend current and clipped history in linear HDR (with optional reversible Karis weighting).
+vec3 blendTemporal(vec3 currentRgb, vec3 clippedHistoryRgb, float historyWeight, TaaMode mode) {
+    if (historyWeight <= 0.0) {
+        return currentRgb;
+    }
+    if (mode.karisWeighting) {
+        vec3 cw = arTaaKarisCompress(currentRgb);
+        vec3 hw = arTaaKarisCompress(clippedHistoryRgb);
+        return arTaaKarisDecompress(mix(cw, hw, historyWeight));
+    }
+    return arTaaSanitizeHdr(mix(currentRgb, clippedHistoryRgb, historyWeight));
+}
+
+vec3 buildDebugVisualization(
+    uint debugView,
+    CurrentSample cur,
+    MotionSample motion,
+    HistorySample hist,
+    vec3 clippedHistory,
+    vec3 resolvedColor,
+    float clipMagnitude,
+    float historyWeight,
+    vec2 texSize) {
+    if (debugView == 1u) { // CurrentReconstructed
+        return cur.color;
+    }
+    if (debugView == 2u) { // ReprojectedHistory
+        return hist.accepted ? hist.color : vec3(0.45, 0.03, 0.35);
+    }
+    if (debugView == 3u) { // HistoryValidity
+        return hist.accepted ? vec3(0.08, 0.65, 0.22) : vec3(0.95, 0.08, 0.72);
+    }
+    if (debugView == 4u) { // ResolvedColor
+        return resolvedColor;
+    }
+    if (debugView == 5u) { // HistoryDifference
+        return abs(resolvedColor - cur.color) * 4.0;
+    }
+    if (debugView == 6u) { // PreClipHistory
+        return hist.color;
+    }
+    if (debugView == 7u) { // PostClipHistory
+        return clippedHistory;
+    }
+    if (debugView == 8u) { // ClipMagnitude
+        return arTaaHeatColor(clipMagnitude * 3.0);
+    }
+    if (debugView == 9u) { // DisocclusionMask
+        return (hist.rejectReason == kRejectDisoccluded) ? vec3(1.0, 0.12, 0.08)
+                                                         : vec3(0.04, 0.08, 0.06);
+    }
+    if (debugView == 10u) { // DilatedVelocity
+        float magPx = length(motion.motionUv * texSize);
+        return arTaaHeatColor(magPx / 16.0);
+    }
+    if (debugView == 11u) { // DepthDifference
+        return arTaaHeatColor(hist.depthDiff * 2.0);
+    }
+    if (debugView == 12u) { // RejectReason
+        if (hist.rejectReason == kRejectAccepted) {
+            return vec3(0.08, 0.68, 0.24); // Green: Accepted
+        }
+        if (hist.rejectReason == kRejectNoHistory) {
+            return vec3(0.12, 0.38, 0.92); // Blue: NoHistory (first frame / cut)
+        }
+        if (hist.rejectReason == kRejectInvalidMotion) {
+            return vec3(0.92, 0.08, 0.72); // Magenta: InvalidMotion
+        }
+        if (hist.rejectReason == kRejectOutOfBounds) {
+            return vec3(0.95, 0.68, 0.08); // Amber: OutOfBounds
+        }
+        return vec3(0.98, 0.14, 0.08); // Red: Disoccluded
+    }
+    if (debugView == 13u) { // HistoryWeight
+        return vec3(clamp(historyWeight, 0.0, 1.0));
+    }
+    if (debugView == 14u) { // ReactiveMask
+        return vec3(cur.reactive, cur.reactive * 0.6, 0.0);
+    }
+    return resolvedColor;
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 localPx = ivec2(gl_LocalInvocationID.xy);
+    ivec2 extent = ivec2(int(pc.params.outputWidth), int(pc.params.outputHeight));
+    // All 64 lanes in the 8x8 workgroup must participate in loading and barrier() before returning.
+    loadWorkgroupTile(extent);
+    if (pixel.x >= extent.x || pixel.y >= extent.y) {
+        return;
+    }
+
+    TaaMode mode = unpackMode(pc.params.modeFlags);
+    vec2 texSize = vec2(float(extent.x), float(extent.y));
+    vec2 invSize = 1.0 / max(texSize, vec2(1.0));
+    vec2 outputUv = (vec2(pixel) + 0.5) * invSize;
+
+    FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
+    TemporalViewGpu tv = temporalViewBuffers[nonuniformEXT(pc.params.temporalViewSlot)].value;
+    mat4 viewInvVP = frame.view * frame.invViewProj;
+    vec2 jitterPx = tv.jitterAndPrevJitterPixels.xy;
+
+    CurrentSample current =
+        reconstructCurrentPixel(pixel, localPx, extent, outputUv, invSize, jitterPx, mode, viewInvVP);
+
+    MotionSample motion =
+        resolveMotion(pixel, localPx, extent, outputUv, mode, tv, current, viewInvVP);
+
+    HistorySample history = reprojectHistory(motion, texSize, invSize, mode, current.color);
+
+    vec3 clippedHistory = history.color;
+    float clipMagnitude = 0.0;
+    if (history.accepted && mode.clipMode != 0u) {
+        NeighborhoodStats neighborhood =
+            gatherNeighborhood(pixel, localPx, extent, current.color, mode);
+        clippedHistory = clipHistory(history.color, neighborhood, mode, clipMagnitude);
+    }
+
+    float historyWeight =
+        evaluateHistoryWeight(current, history, motion, clipMagnitude, texSize, mode);
+
+    vec3 resolvedColor = blendTemporal(current.color, clippedHistory, historyWeight, mode);
+
+    // Store clean, unsharpened fixed-grid HDR history and representative linear depth.
+    imageStore(hdrStorageImages[nonuniformEXT(pc.params.outHdrSlot)], pixel, vec4(resolvedColor, 1.0));
+    imageStore(
+        depthStorageImages[nonuniformEXT(pc.params.outDepthSlot)],
+        pixel,
+        vec4(current.repViewDepth, 0.0, 0.0, 0.0));
+
+    // Optional diagnostic visualization is written to a separate transient image so history stays clean.
+    if (mode.debugView != 0u && pc.params.outDebugSlot != 0u) {
+        vec3 vis = buildDebugVisualization(
+            mode.debugView,
+            current,
+            motion,
+            history,
+            clippedHistory,
+            resolvedColor,
+            clipMagnitude,
+            historyWeight,
+            texSize);
+        imageStore(hdrStorageImages[nonuniformEXT(pc.params.outDebugSlot)], pixel, vec4(vis, 1.0));
+    }
+}

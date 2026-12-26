@@ -12,7 +12,10 @@ layout(location = 0) out vec4 fxaaOut;
 
 float fxaaLuma(vec3 rgb) {
     // Perceptual gamma-space luma proxy (green-weighted Rec.709).
-    vec3 g = sqrt(clamp(rgb, 0.0, 1.0));
+    // sRGB-format inputs are hardware-decoded to linear on sample (apply sqrt proxy);
+    // UNORM inputs are already sRGB-encoded by DisplayPass (avoid double gamma).
+    vec3 c = clamp(rgb, 0.0, 1.0);
+    vec3 g = (pc.params.inputIsLinear != 0u) ? sqrt(c) : c;
     return dot(g, vec3(0.299, 0.587, 0.114));
 }
 
@@ -35,7 +38,10 @@ void main() {
     float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
     float lumaRange = lumaMax - lumaMin;
 
-    if (lumaRange < max(pc.params.contrastThreshold, lumaMax * pc.params.relativeThreshold)) {
+    // Guard against lumaRange == 0 (including legal zero contrast/relative thresholds on flat
+    // regions) so abs(subpixelAvg - lumaM) / lumaRange never divides 0/0 into NaN.
+    if (lumaRange <= 1e-6 ||
+        lumaRange < max(pc.params.contrastThreshold, lumaMax * pc.params.relativeThreshold)) {
         fxaaOut = vec4(rgbM, 1.0);
         return;
     }

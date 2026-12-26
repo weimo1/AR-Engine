@@ -73,6 +73,9 @@ struct ViewWorkInput {
     std::uint32_t indirectCapacity = 0u;
     bool sortMainDrawsByObjectId = false;
     std::uint32_t viewId = 0u;
+    ViewHistoryKey historyKey{};
+    std::uint64_t sceneGeneration = 0u;
+    bool cameraCut = false;
     rhi::Extent2D renderExtent{};
     float exposureEV = 0.0F;
     DebugViewMode debugView = DebugViewMode::Final;

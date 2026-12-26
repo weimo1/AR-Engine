@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "core/Bounds.h"
@@ -169,13 +170,217 @@ struct ToneMappingSettings {
     bool operator==(const ToneMappingSettings&) const = default;
 };
 
+// Device capability verdict for the 5th GBuffer motion attachment (RGBA16F).
+struct MotionVectorSupport {
+    bool supported = false;
+    std::uint32_t maxColorAttachments = 0u;
+    std::string reason;
+};
+
+// Device capability verdict for Native Resolution TAA Resolve (8x8 Compute + RGBA16F/R32F Storage).
+struct TaaSupport {
+    bool supported = false;
+    std::string reason;
+};
+
+enum class AntiAliasingMode : std::uint8_t {
+    Off = 0u,
+    Fxaa = 1u,
+    Taa = 2u,
+};
+
+inline constexpr std::uint32_t kAntiAliasingModeCount = 3u;
+
+enum class TaaClipMode : std::uint8_t {
+    None = 0u,          // TA-04 baseline: no neighborhood clipping
+    RgbClamp = 1u,      // TA-05: RGB 3x3 min/max clamp
+    YcocgClamp = 2u,    // TA-05: YCoCg 3x3 min/max clamp
+    YcocgAabbClip = 3u, // TA-05: YCoCg ray-to-AABB clip from neighborhood center
+    VarianceClip = 4u,  // TA-06: YCoCg FP32 mean +/- gamma*sigma intersected with 3x3 AABB clip
+};
+
+enum class TaaVelocityDilation : std::uint8_t {
+    Center = 0u, // TA-04: center pixel motion vector
+    Cross5 = 1u, // TA-07: 5-tap diagonal/cross closest Reverse-Z depth foreground velocity
+    Box3x3 = 2u, // TA-07: full 3x3 closest Reverse-Z depth foreground velocity
+};
+
+enum class TaaHistoryFilter : std::uint8_t {
+    Bilinear = 0u,      // TA-04 baseline bilinear history reprojection
+    CatmullRom5Tap = 1u // TA-04/08 5-tap Catmull-Rom bicubic with anti-ringing clamp
+};
+
+enum class TaaCurrentFilter : std::uint8_t {
+    Bilinear = 0u,         // TA-04 baseline bilinear current reconstruction at outputUV + jitter
+    BlackmanHarris3x3 = 1u // TA-04/08 3x3 jitter-centered normalized reconstruction kernel
+};
+
+enum class TaaDebugView : std::uint8_t {
+    None = 0u,
+    CurrentReconstructed = 1u,
+    ReprojectedHistory = 2u,
+    HistoryValidity = 3u,
+    ResolvedColor = 4u,
+    HistoryDifference = 5u,
+    PreClipHistory = 6u,
+    PostClipHistory = 7u,
+    ClipMagnitude = 8u,
+    DisocclusionMask = 9u,
+    DilatedVelocity = 10u,
+    DepthDifference = 11u,
+    RejectReason = 12u,
+    HistoryWeight = 13u,
+    ReactiveMask = 14u,
+};
+
+inline constexpr std::uint32_t kTaaDebugViewCount = 15u;
+
+struct TaaSettings {
+    TaaClipMode clipMode = TaaClipMode::VarianceClip;
+    TaaVelocityDilation velocityDilation = TaaVelocityDilation::Cross5;
+    TaaHistoryFilter historyFilter = TaaHistoryFilter::CatmullRom5Tap;
+    TaaCurrentFilter currentFilter = TaaCurrentFilter::BlackmanHarris3x3;
+    bool adaptiveWeight = true;
+    bool karisWeighting = true;
+    bool skyRotationReprojection = true;
+    bool depthDisocclusion = true;
+    float baseHistoryWeight = 0.9F;
+    float minHistoryWeight = 0.05F;
+    float varianceGamma = 1.25F;
+    float depthAbsTolerance = 0.08F;
+    float depthRelTolerance = 0.03F;
+    float velocityRejectionScale = 0.04F;
+    float reactiveStrength = 0.85F;
+    TaaDebugView debugView = TaaDebugView::None;
+
+    bool operator==(const TaaSettings&) const = default;
+    [[nodiscard]] bool valid() const noexcept {
+        if (static_cast<std::uint32_t>(clipMode) >
+                static_cast<std::uint32_t>(TaaClipMode::VarianceClip) ||
+            static_cast<std::uint32_t>(velocityDilation) >
+                static_cast<std::uint32_t>(TaaVelocityDilation::Box3x3) ||
+            static_cast<std::uint32_t>(historyFilter) >
+                static_cast<std::uint32_t>(TaaHistoryFilter::CatmullRom5Tap) ||
+            static_cast<std::uint32_t>(currentFilter) >
+                static_cast<std::uint32_t>(TaaCurrentFilter::BlackmanHarris3x3) ||
+            static_cast<std::uint32_t>(debugView) >= kTaaDebugViewCount) {
+            return false;
+        }
+        return std::isfinite(baseHistoryWeight) && baseHistoryWeight >= 0.0F &&
+               baseHistoryWeight <= 0.98F && std::isfinite(minHistoryWeight) &&
+               minHistoryWeight >= 0.0F && minHistoryWeight <= baseHistoryWeight &&
+               std::isfinite(varianceGamma) && varianceGamma >= 0.25F && varianceGamma <= 4.0F &&
+               std::isfinite(depthAbsTolerance) && depthAbsTolerance >= 0.0F &&
+               depthAbsTolerance <= 10.0F && std::isfinite(depthRelTolerance) &&
+               depthRelTolerance >= 0.0F && depthRelTolerance <= 1.0F &&
+               std::isfinite(velocityRejectionScale) && velocityRejectionScale >= 0.0F &&
+               velocityRejectionScale <= 2.0F && std::isfinite(reactiveStrength) &&
+               reactiveStrength >= 0.0F && reactiveStrength <= 1.0F;
+    }
+};
+
+// Stable logical view identity across frames. Temporary views (e.g. thumbnails) leave viewId == 0
+// or incarnation == 0 and never allocate cross-frame history.
+struct ViewHistoryKey {
+    std::uint32_t viewId = 0u;
+    std::uint64_t incarnation = 0u;
+
+    [[nodiscard]] constexpr bool valid() const noexcept {
+        return viewId != 0u && incarnation != 0u;
+    }
+    constexpr bool operator==(const ViewHistoryKey&) const noexcept = default;
+};
+
+enum class HistoryResetReason : std::uint8_t {
+    None = 0u,
+    FirstFrame = 1u,
+    CameraCut = 2u,
+    SceneChanged = 3u,
+    Resize = 4u,
+    ProjectionDiscontinuity = 5u,
+    AaModeChanged = 6u,
+    ViewRecreated = 7u,
+    Disabled = 8u,
+    BudgetExhausted = 9u,
+};
+
+struct ViewHistoryStats {
+    bool exists = false;
+    bool hasValidHistory = false;
+    bool hasPreviousCamera = false;
+    bool hasPreviousObjectTransforms = false;
+    bool hasReadableColorHistory = false;
+    bool hasReadableDepthHistory = false;
+    bool destroyDeferred = false;
+    std::uint64_t historyAge = 0u;
+    std::uint32_t nextJitterPhase = 0u;
+    std::size_t liveImagePairCount = 0u;
+    std::uint64_t estimatedVramBytes = 0u;
+    std::uint64_t lastPreparedObjectCount = 0u;
+    std::uint64_t totalObjectHistoryCopies = 0u;
+    HistoryResetReason lastResetReason = HistoryResetReason::None;
+};
+
+enum class TemporalDebugView : std::uint8_t {
+    None = 0u,
+    MotionDirection = 1u,
+    MotionMagnitude = 2u,
+    InvalidMotion = 3u,
+};
+
+inline constexpr std::uint32_t kTemporalDebugViewCount = 4u;
+
+// Temporal foundation controls (TA-01..TA-03). All features default OFF so existing Off/FXAA
+// product behavior and non-temporal GBuffer bandwidth stay unchanged until TAA Resolve lands.
+struct TemporalSettings {
+    bool enabled = false;
+    bool jitterEnabled = false;
+    bool jitterPaused = false;
+    std::uint32_t jitterPeriod = 8u;
+    std::optional<std::uint32_t> fixedJitterPhase{};
+    bool captureHistory = false;
+    TemporalDebugView debugView = TemporalDebugView::None;
+
+    bool operator==(const TemporalSettings&) const = default;
+    [[nodiscard]] bool needsMotionVectors() const noexcept {
+        return enabled || debugView != TemporalDebugView::None;
+    }
+    [[nodiscard]] bool valid() const noexcept {
+        if (jitterPeriod < 1u || jitterPeriod > 16u) {
+            return false;
+        }
+        if (fixedJitterPhase.has_value() && *fixedJitterPhase >= jitterPeriod) {
+            return false;
+        }
+        return static_cast<std::uint32_t>(debugView) < kTemporalDebugViewCount;
+    }
+};
+
 struct PostProcessSettings {
     BloomSettings bloom{};
     FxaaSettings fxaa{};
     ToneMappingSettings toneMapping{};
     ShaderLabParams shaderLab{};
     GtaoSettings gtao{};
+    TemporalSettings temporal{};
+    // Explicit product AA selector (TA-08). When unset (nullopt), legacy `fxaa.enabled` governs
+    // Off vs Fxaa so existing callers, presets, and old INI files remain 100% compatible.
+    std::optional<AntiAliasingMode> aaMode{};
+    TaaSettings taa{};
     bool operator==(const PostProcessSettings&) const = default;
+
+    [[nodiscard]] AntiAliasingMode resolvedAntiAliasingMode() const noexcept {
+        if (aaMode.has_value()) {
+            return *aaMode;
+        }
+        return fxaa.enabled ? AntiAliasingMode::Fxaa : AntiAliasingMode::Off;
+    }
+    [[nodiscard]] bool usesTaa() const noexcept {
+        return resolvedAntiAliasingMode() == AntiAliasingMode::Taa;
+    }
+    [[nodiscard]] bool usesFxaa() const noexcept {
+        return resolvedAntiAliasingMode() == AntiAliasingMode::Fxaa;
+    }
 };
 
 [[nodiscard]] inline bool isValidPostProcessSettings(const PostProcessSettings& s) noexcept {
@@ -184,8 +389,11 @@ struct PostProcessSettings {
             return false;
         }
     }
-    return s.bloom.valid() && s.gtao.valid() && s.fxaa.valid() &&
-           static_cast<std::uint32_t>(s.toneMapping.mode) < kToneMapModeCount;
+    if (s.aaMode.has_value() && static_cast<std::uint32_t>(*s.aaMode) >= kAntiAliasingModeCount) {
+        return false;
+    }
+    return s.bloom.valid() && s.gtao.valid() && s.fxaa.valid() && s.temporal.valid() &&
+           s.taa.valid() && static_cast<std::uint32_t>(s.toneMapping.mode) < kToneMapModeCount;
 }
 
 struct CameraData {
@@ -193,11 +401,30 @@ struct CameraData {
     glm::mat4 proj{1.0F};
     glm::mat4 viewProj{1.0F};
     glm::mat4 invViewProj{1.0F};
+    // Unjittered projection/viewProj and conservative unjittered culling matrix (populated by
+    // buildCameraData / applyCameraJitter; zero-initialized default falls back to proj/viewProj).
+    glm::mat4 unjitteredProj{0.0F};
+    glm::mat4 unjitteredViewProj{0.0F};
+    glm::mat4 cullViewProj{0.0F};
+    glm::vec2 jitterPixels{0.0F, 0.0F};
     glm::vec3 position{0.0F, 0.0F, 0.0F};
     float nearPlane = 0.1F;
     float farPlane = 100.0F;
     bool reverseZ = true;
     core::Frustum frustum{};
+
+    [[nodiscard]] bool hasUnjitteredMatrices() const noexcept {
+        return unjitteredProj[0][0] != 0.0F || unjitteredProj[1][1] != 0.0F;
+    }
+    [[nodiscard]] glm::mat4 effectiveUnjitteredProj() const noexcept {
+        return hasUnjitteredMatrices() ? unjitteredProj : proj;
+    }
+    [[nodiscard]] glm::mat4 effectiveUnjitteredViewProj() const noexcept {
+        return hasUnjitteredMatrices() ? unjitteredViewProj : viewProj;
+    }
+    [[nodiscard]] glm::mat4 effectiveCullViewProj() const noexcept {
+        return (cullViewProj[0][0] != 0.0F || cullViewProj[1][1] != 0.0F) ? cullViewProj : viewProj;
+    }
 };
 
 struct RenderPipelineConfig {
@@ -225,6 +452,9 @@ struct RenderOutputTarget {
 // viewport, thumbnail RT, or offline screenshot capture).
 struct ViewDesc {
     std::uint32_t viewId = 0u;
+    ViewHistoryKey historyKey{};
+    std::uint64_t sceneGeneration = 0u;
+    bool cameraCut = false;
     CameraData camera{};
     rhi::Extent2D renderExtent{};
     RenderOutputTarget output{};

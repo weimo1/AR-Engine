@@ -236,6 +236,40 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderOitCompositePushParams, revealageSlot),
          AR_FIELD(RenderOitCompositePushParams, pad0),
          AR_FIELD(RenderOitCompositePushParams, pad1)}};
+    reg["RenderTemporalHistoryDepthPushParams"] = ExpectedDto{
+        "RenderTemporalHistoryDepthPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderTemporalHistoryDepthPushParams)),
+        {AR_FIELD(RenderTemporalHistoryDepthPushParams, depthSlot),
+         AR_FIELD(RenderTemporalHistoryDepthPushParams, frameSlot),
+         AR_FIELD(RenderTemporalHistoryDepthPushParams, outputWidth),
+         AR_FIELD(RenderTemporalHistoryDepthPushParams, outputHeight)}};
+    reg["RenderTaaResolvePushParams"] = ExpectedDto{
+        "RenderTaaResolvePushParams",
+        static_cast<std::uint32_t>(sizeof(RenderTaaResolvePushParams)),
+        {AR_FIELD(RenderTaaResolvePushParams, currentHdrSlot),
+         AR_FIELD(RenderTaaResolvePushParams, currentDepthSlot),
+         AR_FIELD(RenderTaaResolvePushParams, motionSlot),
+         AR_FIELD(RenderTaaResolvePushParams, prevHdrSlot),
+         AR_FIELD(RenderTaaResolvePushParams, prevDepthSlot),
+         AR_FIELD(RenderTaaResolvePushParams, reactiveSlot),
+         AR_FIELD(RenderTaaResolvePushParams, frameSlot),
+         AR_FIELD(RenderTaaResolvePushParams, temporalViewSlot),
+         AR_FIELD(RenderTaaResolvePushParams, linearSamplerSlot),
+         AR_FIELD(RenderTaaResolvePushParams, outHdrSlot),
+         AR_FIELD(RenderTaaResolvePushParams, outDepthSlot),
+         AR_FIELD(RenderTaaResolvePushParams, outDebugSlot),
+         AR_FIELD(RenderTaaResolvePushParams, outputWidth),
+         AR_FIELD(RenderTaaResolvePushParams, outputHeight),
+         AR_FIELD(RenderTaaResolvePushParams, modeFlags),
+         AR_FIELD(RenderTaaResolvePushParams, historyAge),
+         AR_FIELD(RenderTaaResolvePushParams, baseHistoryWeight),
+         AR_FIELD(RenderTaaResolvePushParams, minHistoryWeight),
+         AR_FIELD(RenderTaaResolvePushParams, varianceGamma),
+         AR_FIELD(RenderTaaResolvePushParams, depthAbsTolerance),
+         AR_FIELD(RenderTaaResolvePushParams, depthRelTolerance),
+         AR_FIELD(RenderTaaResolvePushParams, velocityRejectScale),
+         AR_FIELD(RenderTaaResolvePushParams, reactiveStrength),
+         AR_FIELD(RenderTaaResolvePushParams, pad0)}};
     reg["RenderGtaoDepthPushParams"] = ExpectedDto{
         "RenderGtaoDepthPushParams",
         static_cast<std::uint32_t>(sizeof(RenderGtaoDepthPushParams)),
@@ -344,6 +378,17 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderGeometryPushParams, materialsSlot),
          AR_FIELD(RenderGeometryPushParams, frameSlot),
          AR_FIELD(RenderGeometryPushParams, samplerSlot)}};
+    reg["RenderGeometryMotionPushParams"] = ExpectedDto{
+        "RenderGeometryMotionPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderGeometryMotionPushParams)),
+        {AR_FIELD(RenderGeometryMotionPushParams, instancesSlot),
+         AR_FIELD(RenderGeometryMotionPushParams, materialsSlot),
+         AR_FIELD(RenderGeometryMotionPushParams, frameSlot),
+         AR_FIELD(RenderGeometryMotionPushParams, samplerSlot),
+         AR_FIELD(RenderGeometryMotionPushParams, temporalViewSlot),
+         AR_FIELD(RenderGeometryMotionPushParams, prevTransformsSlot),
+         AR_FIELD(RenderGeometryMotionPushParams, pad0),
+         AR_FIELD(RenderGeometryMotionPushParams, pad1)}};
     reg["RenderBloomPushParams"] = ExpectedDto{
         "RenderBloomPushParams",
         static_cast<std::uint32_t>(sizeof(RenderBloomPushParams)),
@@ -365,7 +410,7 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderFxaaPushParams, contrastThreshold),
          AR_FIELD(RenderFxaaPushParams, relativeThreshold),
          AR_FIELD(RenderFxaaPushParams, subpixelQuality),
-         AR_FIELD(RenderFxaaPushParams, pad0)}};
+         AR_FIELD(RenderFxaaPushParams, inputIsLinear)}};
     reg["RenderShaderLabPushParams"] = ExpectedDto{
         "RenderShaderLabPushParams",
         static_cast<std::uint32_t>(sizeof(RenderShaderLabPushParams)),

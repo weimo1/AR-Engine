@@ -31,6 +31,9 @@ struct TransparentForwardInputs {
     std::optional<LightingEnvironmentInputs> environment{};
     float receiverDepthBias = 0.0005F;
     float pcfRadiusTexels = 1.F;
+    // Optional TA-08 Sorted transparency reactive mask (R8Unorm coverage a + (1-a)*old).
+    bool outputReactiveMask = false;
+    RgTexture* outReactiveMask = nullptr;
 };
 
 // Sorted forward transparency pass (T110):
@@ -57,11 +60,13 @@ public:
         std::span<const TransparentDraw> sortedDraws,
         std::optional<LightingEnvironmentInputs> environment = std::nullopt,
         float receiverDepthBias = 0.0005F,
-        float pcfRadiusTexels = 1.F) const;
+        float pcfRadiusTexels = 1.F,
+        bool outputReactiveMask = false) const;
     void release(rhi::BindingSystem& binding) noexcept;
 
 private:
     std::array<rhi::PipelineHandle, 3> m_pipelines{};
+    std::array<rhi::PipelineHandle, 3> m_reactivePipelines{};
     std::array<rhi::BindlessHandle, 3> m_samplers{};
     std::array<std::uint32_t, 3> m_samplerSlots{};
 };

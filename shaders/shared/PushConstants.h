@@ -11,6 +11,7 @@
 #include "params/LightingParams.h"
 #include "params/OutputParams.h"
 #include "params/PostProcessParams.h"
+#include "params/TemporalParams.h"
 #include "params/TransparencyParams.h"
 
 #endif // AR_SHADERS_SHARED_PUSH_CONSTANTS_H

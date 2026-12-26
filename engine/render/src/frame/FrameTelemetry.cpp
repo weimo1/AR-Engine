@@ -94,7 +94,7 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
             accumulate(out.cullMs, ms);
         } else if (name == "Shadow" || name == "DirectionalShadow") {
             accumulate(out.shadowMs, ms);
-        } else if (name == "GBuffer") {
+        } else if (name == "GBuffer" || name == "GBufferMotion") {
             accumulate(out.geometryMs, ms);
         } else if (name == "DeferredLighting") {
             accumulate(out.lightingMs, ms);
@@ -117,6 +117,12 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
         } else if (name == "GtaoBlur" || name == "GtaoBlurCompute") {
             accumulate(out.gtaoBlurMs, ms);
             accumulate(out.gtaoTotalMs, ms);
+        } else if (name.starts_with("BloomDown.") || name.starts_with("BloomUp.")) {
+            accumulate(out.bloomMs, ms);
+        } else if (name == "TaaResolve") {
+            accumulate(out.taaMs, ms);
+        } else if (name == "FxaaPass" || name == "Fxaa") {
+            accumulate(out.fxaaMs, ms);
         } else if (name == "DisplayPass" || name == "Display") {
             accumulate(out.displayMs, ms);
         } else if (name == "OverlayPass" || name == "Overlay") {

@@ -2,8 +2,9 @@
 
 #include <utility>
 
-#include "render/graph/RenderGraph.h"
+#include "render/frame/TemporalCamera.h"
 #include "render/frame/ViewPreparation.h"
+#include "render/graph/RenderGraph.h"
 #include "rhi/Device.h"
 
 namespace ar::render {
@@ -147,7 +148,20 @@ RenderFrame::prepareView(const ViewWorkInput& input) const {
                 core::ErrorStage::Validation,
                 "Views sharing a WorldFrame must use compatible packed lighting"});
     }
-    auto view = prepareCpuView(*m_world, input);
+    ViewWorkInput effectiveInput = input;
+    if ((effectiveInput.postProcess.temporal.jitterEnabled ||
+         effectiveInput.postProcess.usesTaa()) &&
+        effectiveInput.debugView == DebugViewMode::Final) {
+        const glm::mat4 baseProj = effectiveInput.camera.effectiveUnjitteredProj();
+        const glm::mat4 cullProj =
+            makeConservativeCullProjection(baseProj, effectiveInput.renderExtent, 1.0F);
+        effectiveInput.camera.unjitteredProj = baseProj;
+        effectiveInput.camera.unjitteredViewProj = baseProj * effectiveInput.camera.view;
+        effectiveInput.camera.cullViewProj = cullProj * effectiveInput.camera.view;
+        effectiveInput.camera.frustum =
+            core::Frustum::fromViewProjectionReverseZ(effectiveInput.camera.cullViewProj);
+    }
+    auto view = prepareCpuView(*m_world, effectiveInput);
     view.m_generation = m_generation;
     return view;
 }
@@ -248,7 +262,8 @@ std::expected<RenderPipelineOutputs, core::Error> RenderFrame::appendSceneView(
         pipeInputs.overlay = std::move(*overlay);
     }
 
-    return renderer.renderView(view, std::move(pipeInputs));
+    return renderer.renderView(
+        view, std::move(pipeInputs), m_world->instances(false), m_world->objectIds());
 }
 
 } // namespace ar::render

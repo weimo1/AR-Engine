@@ -36,8 +36,14 @@ void forceNextOitUnsupportedForTesting(const char* reason) noexcept;
 // Forces the named step inside RenderPipeline::prepareCore() / prepare() to fail (one-shot),
 // verifying short-circuit preparation, reverse rollback, and non-pollution of prior output formats.
 // Supported step names: "Cull", "Shadow", "GBuffer", "Lighting", "Skybox", "TransparentForward",
-// "ShaderLab", "Gtao", "Bloom", "OitAccum", "OitComposite", "Display", "Fxaa", "Overlay".
+// "ShaderLab", "Gtao", "Bloom", "TemporalHistoryExport", "OitAccum", "OitComposite", "Display",
+// "Fxaa", "Overlay".
 void failNextPipelinePrepareStepForTesting(const char* stepName) noexcept;
+
+// Forces the N-th (1-based) physical history image allocation inside ViewHistoryStore to fail
+// (one-shot: 1 = HDR image fails, 2 = HDR succeeds and RefDepth fails), verifying atomic rollback
+// with zero leaked images and intact published history.
+void failNextHistoryImageCreateForTesting(std::uint32_t failOnCallIndex) noexcept;
 
 } // namespace ar::render::detail
 

@@ -80,6 +80,9 @@ layout(location = 5) flat in float inDetSign;
 
 #ifdef TRANSPARENT_FORWARD_FRAGMENT
 layout(location = 0) out vec4 outHdrColor;
+#ifdef TRANSPARENT_REACTIVE
+layout(location = 1) out float outReactive;
+#endif
 
 void main() {
     ArTransparentSurface s = arEvaluateTransparentSurface(
@@ -91,6 +94,11 @@ void main() {
         inMaterialIndex,
         inDetSign);
     outHdrColor = vec4(s.radiance * s.alpha, s.alpha);
+#ifdef TRANSPARENT_REACTIVE
+    // Blended via ONE / ONE_MINUS_SRC_ALPHA so multi-layer coverage accumulates cleanly as
+    // a + (1 - a) * old without relying on HDR color alpha.
+    outReactive = clamp(s.alpha, 0.0, 1.0);
+#endif
 }
 #endif // TRANSPARENT_FORWARD_FRAGMENT
 

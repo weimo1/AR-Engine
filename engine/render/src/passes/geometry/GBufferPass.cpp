@@ -8,6 +8,7 @@
 #include "FrameGpu.h"
 #include "InstanceGpu.h"
 #include "MaterialGpu.h"
+#include "TemporalGpu.h"
 #include "params/GeometryParams.h"
 #include "passes/common/CheckedGraphPass.h"
 #include "passes/common/PassInputContracts.h"
@@ -24,6 +25,7 @@ struct GBufferTargets {
     TextureTarget material{};
     TextureTarget emissiveAo{};
     TextureTarget depth{};
+    std::optional<TextureTarget> motion{};
 
     [[nodiscard]] GBufferOutputs current() const noexcept {
         return GBufferOutputs{
@@ -31,18 +33,26 @@ struct GBufferTargets {
             normal.current().rg(),
             material.current().rg(),
             emissiveAo.current().rg(),
-            depth.current().rg()};
+            depth.current().rg(),
+            motion ? motion->current().rg() : RgTexture{}};
     }
 };
 
-[[nodiscard]] GBufferTargets createGBuffer(RenderContext& ctx, rhi::Extent2D extent) {
-    return GBufferTargets{
+[[nodiscard]] GBufferTargets
+createGBuffer(RenderContext& ctx, rhi::Extent2D extent, bool withMotion) {
+    GBufferTargets targets{
         .baseColor = ctx.createTexture({"GBuffer.BaseColor", rhi::Format::Rgba8Unorm, extent}),
         .normal = ctx.createTexture({"GBuffer.Normal", rhi::Format::Rgba16Float, extent}),
         .material = ctx.createTexture({"GBuffer.Material", rhi::Format::Rg8Unorm, extent}),
         .emissiveAo = ctx.createTexture({"GBuffer.EmissiveAo", rhi::Format::Rgba16Float, extent}),
         .depth = ctx.createTexture({"GBuffer.Depth", rhi::Format::D32Sfloat, extent}),
+        .motion = std::nullopt,
     };
+    if (withMotion) {
+        targets.motion.emplace(
+            ctx.createTexture({"GBuffer.Motion", rhi::Format::Rgba16Float, extent}));
+    }
+    return targets;
 }
 
 } // namespace
@@ -86,8 +96,54 @@ GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> share
         return std::unexpected(pipeline.error());
     }
 
+    // Prepare optional 5th MRT motion-vector pipeline when device color-attachment & RGBA16F
+    // capabilities allow it; unsupported devices keep the 4-MRT path healthy and report explicit
+    // capability diagnostics when motion vectors are requested.
+    MotionVectorSupport motionSupport{};
+    motionSupport.maxColorAttachments = ctx.caps().maxColorAttachments;
+    rhi::PipelineHandle motionPipeline{};
+    const auto rgba16Features = ctx.formatFeatures(rhi::Format::Rgba16Float);
+    const bool rgba16Ok =
+        (rgba16Features & rhi::FormatFeatures::ColorAttachment) != rhi::FormatFeatures::None &&
+        (rgba16Features & rhi::FormatFeatures::Sampled) != rhi::FormatFeatures::None;
+    if (ctx.caps().maxColorAttachments < 5u) {
+        motionSupport.reason = "Device maxColorAttachments (" +
+                               std::to_string(ctx.caps().maxColorAttachments) +
+                               ") is below 5 required for GBuffer motion MRT";
+    } else if (!rgba16Ok) {
+        motionSupport.reason =
+            "Device lacks RGBA16F ColorAttachment + SampledImage support for GBuffer motion MRT";
+    } else {
+        auto mVert = ctx.shaders().getOrLoad("render_scene_gbuffer_motion.vert");
+        auto mFrag = ctx.shaders().getOrLoad("render_scene_gbuffer_motion.frag");
+        if (!mVert) {
+            motionSupport.reason =
+                "Motion GBuffer vertex shader unavailable: " + mVert.error().message;
+        } else if (!mFrag) {
+            motionSupport.reason =
+                "Motion GBuffer fragment shader unavailable: " + mFrag.error().message;
+        } else {
+            rhi::GraphicsPipelineDesc mDesc = desc;
+            mDesc.vertexShader = *mVert;
+            mDesc.fragmentShader = *mFrag;
+            mDesc.colorFormatCount = 5u;
+            mDesc.colorFormats[4] = rhi::Format::Rgba16Float;
+            mDesc.debugName = "SceneGBufferMotion";
+            auto mp = ctx.pipelines().getOrCreateGraphicsPipeline(mDesc);
+            if (!mp) {
+                motionSupport.reason =
+                    "Motion GBuffer pipeline creation failed: " + mp.error().message;
+            } else {
+                motionPipeline = *mp;
+                motionSupport.supported = true;
+            }
+        }
+    }
+
     stagedSampler->commit();
     m_pipeline = *pipeline;
+    m_motionPipeline = motionPipeline;
+    m_motionSupport = std::move(motionSupport);
     m_maxIndirectDraws = ctx.caps().maxDrawIndirectCount;
     m_supportsIndirect = ctx.caps().supportsMultiDrawIndirect &&
                          ctx.caps().supportsMultiDrawIndirectCount &&
@@ -122,7 +178,33 @@ GBufferOutputs GBufferPass::render(
         return {};
     }
 
-    auto targets = createGBuffer(ctx, extent);
+    const bool withMotion = inputs.temporalView.valid();
+    if (withMotion) {
+        if (!m_motionSupport.supported || !m_motionPipeline.valid()) {
+            ctx.fail(
+                core::Error{
+                    core::ErrorCategory::RequestedApiUnsupported,
+                    core::ErrorStage::Capability,
+                    m_motionSupport.reason.empty() ? "GBuffer motion attachment is unavailable"
+                                                   : m_motionSupport.reason});
+            return {};
+        }
+        if (const auto ok = requireBufferElements<gpu::TemporalViewGpu>(
+                ctx.graph(), kPass, "temporalView", inputs.temporalView);
+            !ok) {
+            ctx.fail(ok.error());
+            return {};
+        }
+        const std::uint32_t requiredPrev = (std::max)(1u, inputs.prevTransformCount);
+        if (const auto ok = requireBufferElements<gpu::InstancePrevTransformGpu>(
+                ctx.graph(), kPass, "prevTransforms", inputs.prevTransforms, requiredPrev);
+            !ok) {
+            ctx.fail(ok.error());
+            return {};
+        }
+    }
+
+    auto targets = createGBuffer(ctx, extent, withMotion);
     if (ctx.failed()) {
         return {};
     }
@@ -132,25 +214,38 @@ GBufferOutputs GBufferPass::render(
     const auto materialIntent = targets.material.clear({{0.F, 0.F, 0.F, 0.F}});
     const auto emissiveIntent = targets.emissiveAo.clear({{0.F, 0.F, 0.F, 1.F}});
     const auto depthIntent = targets.depth.clearReverseZ();
+    std::optional<TextureWriteIntent> motionIntent;
+    if (targets.motion.has_value()) {
+        motionIntent.emplace(targets.motion->clear({{0.F, 0.F, 0.F, 0.F}}));
+    }
 
     struct Data {
         RgVertexBuffer vertices;
         RgIndexBuffer indices;
         RgBufferRead instances, materials, frame;
+        RgBufferRead temporalView, prevTransforms;
         GeometryDrawBindings draws;
+        bool withMotion = false;
     };
     GBufferOutputs written{};
-    const auto pipeline = m_pipeline;
+    const auto pipeline = withMotion ? m_motionPipeline : m_pipeline;
     const auto samplerSlot = m_sampler.slot();
     const auto passResult = addCheckedRasterPass<Data>(
         ctx.graph(),
-        "GBuffer",
+        withMotion ? "GBufferMotion" : "GBuffer",
         [&](RasterPassBuilder& builder, Data& data) {
+            data.withMotion = withMotion;
             data.vertices = builder.useVertexBuffer(inputs.vertices);
             data.indices = builder.useIndexBuffer(inputs.indices);
             data.instances = builder.readBuffer(inputs.instances, rhi::ShaderStage::Vertex);
             data.materials = builder.readBuffer(inputs.materials, rhi::ShaderStage::Fragment);
             data.frame = builder.readBuffer(inputs.frame, rhi::ShaderStage::Vertex);
+            if (withMotion) {
+                data.temporalView =
+                    builder.readBuffer(inputs.temporalView, rhi::ShaderStage::Vertex);
+                data.prevTransforms =
+                    builder.readBuffer(inputs.prevTransforms, rhi::ShaderStage::Vertex);
+            }
             builder.readBindlessGroup(inputs.materialTextures);
             data.draws = declareGeometryDrawPlan(builder, *drawPlan);
             written.baseColor = builder.writeColor(
@@ -177,6 +272,14 @@ GBufferOutputs GBufferPass::render(
                 emissiveIntent.loadOp(),
                 rhi::StoreOp::Store,
                 emissiveIntent.clearColor());
+            if (motionIntent.has_value()) {
+                written.motion = builder.writeColor(
+                    4u,
+                    motionIntent->currentRg(),
+                    motionIntent->loadOp(),
+                    rhi::StoreOp::Store,
+                    motionIntent->clearColor());
+            }
             written.depth = builder.writeDepth(
                 depthIntent.currentRg(),
                 rhi::LoadOp::Clear,
@@ -184,6 +287,45 @@ GBufferOutputs GBufferPass::render(
                 rhi::ClearDepthStencilValue{depthIntent.clearDepthValue(), 0u});
         },
         [pipeline, samplerSlot](RasterContext& rc, const Data& data) {
+            if (data.withMotion) {
+                gpu::RenderGeometryMotionPushParams push{};
+                push.instancesSlot = rc.bufferSlot(data.instances);
+                push.materialsSlot = rc.bufferSlot(data.materials);
+                push.frameSlot = rc.bufferSlot(data.frame);
+                push.samplerSlot = samplerSlot;
+                push.temporalViewSlot = rc.bufferSlot(data.temporalView);
+                push.prevTransformsSlot = rc.bufferSlot(data.prevTransforms);
+                if (rc.isBindingTraceActive()) [[unlikely]] {
+                    BindingTracePassSnapshot snap{};
+                    snap.passName = std::string(rc.passLabel());
+                    snap.shaderId = "render_scene_gbuffer_motion.frag";
+                    snap.variantLabel = "GBUFFER_MOTION";
+                    snap.backend = rc.bindingBackend();
+                    const auto bytes = std::as_bytes(std::span{&push, 1u});
+                    snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
+                    snap.bindings.reserve(6u);
+                    snap.bindings.push_back(
+                        rc.inspectBufferBinding(data.instances, "instancesSlot", "ReadBuffer"));
+                    snap.bindings.push_back(
+                        rc.inspectBufferBinding(data.materials, "materialsSlot", "ReadBuffer"));
+                    snap.bindings.push_back(
+                        rc.inspectBufferBinding(data.frame, "frameSlot", "ReadBuffer"));
+                    snap.bindings.push_back(
+                        rc.inspectSamplerBinding(samplerSlot, "samplerSlot", "Sampler"));
+                    snap.bindings.push_back(rc.inspectBufferBinding(
+                        data.temporalView, "temporalViewSlot", "ReadBuffer"));
+                    snap.bindings.push_back(rc.inspectBufferBinding(
+                        data.prevTransforms, "prevTransformsSlot", "ReadBuffer"));
+                    rc.emitBindingTracePass(std::move(snap));
+                }
+                setFlippedYViewport(rc);
+                rc.bindPipeline(pipeline);
+                rc.bindVertexBuffer(0u, data.vertices);
+                rc.bindIndexBuffer(data.indices);
+                rc.pushConstants(push);
+                recordGeometryDrawPlan(rc, data.draws);
+                return;
+            }
             gpu::RenderGeometryPushParams push{};
             push.instancesSlot = rc.bufferSlot(data.instances);
             push.materialsSlot = rc.bufferSlot(data.materials);
@@ -226,6 +368,9 @@ GBufferOutputs GBufferPass::render(
     materialIntent.commitVersion(written.material);
     emissiveIntent.commitVersion(written.emissiveAo);
     depthIntent.commitVersion(written.depth);
+    if (motionIntent.has_value()) {
+        motionIntent->commitVersion(written.motion);
+    }
     return targets.current();
 }
 
@@ -245,6 +390,8 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
 void GBufferPass::release(rhi::BindingSystem& binding) noexcept {
     m_sampler.release(binding);
     m_pipeline = {};
+    m_motionPipeline = {};
+    m_motionSupport = {};
 }
 
 } // namespace ar::render

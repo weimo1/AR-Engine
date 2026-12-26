@@ -913,6 +913,7 @@ VulkanDevice::create(const DeviceDesc& desc, core::DiagnosticSession& diagnostic
     caps.minStorageBufferOffsetAlignment = sel.properties.limits.minStorageBufferOffsetAlignment;
     caps.maxPushConstantsSize = sel.properties.limits.maxPushConstantsSize;
     caps.maxImageDimension2D = sel.properties.limits.maxImageDimension2D;
+    caps.maxColorAttachments = sel.properties.limits.maxColorAttachments;
     caps.maxDrawIndirectCount = sel.properties.limits.maxDrawIndirectCount;
     caps.maxSamplerAnisotropy = sel.properties.limits.maxSamplerAnisotropy;
     caps.maxPerStageSampledImages = sel.properties.limits.maxPerStageDescriptorSampledImages;

@@ -42,7 +42,7 @@ struct RenderConfigKeyDescriptor {
     float maxFloat = 0.0F;
 };
 
-inline constexpr std::size_t kRenderConfigKeyCount = 12u;
+inline constexpr std::size_t kRenderConfigKeyCount = 14u;
 
 [[nodiscard]] const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount>&
 renderConfigKeyDescriptors() noexcept;

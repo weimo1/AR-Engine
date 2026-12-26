@@ -14,8 +14,8 @@ AR_GPU_PUSH_STRUCT(RenderBloomPushParams) {
     ar_uint dstWidth;
     ar_uint dstHeight;
     ar_uint reserved;      // Keep the original 32-byte layout.
-    ar_float threshold;   // Prefilter: brightness cutoff in linear HDR.
-    ar_float knee;        // Prefilter: soft transition as a fraction of threshold.
+    ar_float threshold;    // Prefilter: brightness cutoff in linear HDR.
+    ar_float knee;         // Prefilter: soft transition as a fraction of threshold.
     ar_float filterRadius; // Upsample: tent radius in destination pixels.
 };
 #if defined(__cplusplus)
@@ -33,7 +33,7 @@ AR_GPU_PUSH_STRUCT(RenderFxaaPushParams) {
     ar_float contrastThreshold;
     ar_float relativeThreshold;
     ar_float subpixelQuality;
-    ar_uint pad0;
+    ar_uint inputIsLinear; // 1 = sRGB-format source (hardware-decoded linear), 0 = UNORM sRGB.
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(sizeof(RenderFxaaPushParams) == 32u, "RenderFxaaPushParams size");

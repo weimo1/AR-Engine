@@ -17,8 +17,16 @@ layout(location = 0) out vec4 bloomOut;
 #error Select exactly one Bloom stage
 #endif
 
+vec3 sanitizeHdr(vec3 c) {
+    bvec3 nanMask = isnan(c);
+    bvec3 infMask = isinf(c);
+    vec3 safe = mix(c, vec3(0.0), nanMask);
+    safe = mix(safe, mix(vec3(0.0), vec3(65504.0), greaterThan(c, vec3(0.0))), infMask);
+    return clamp(safe, vec3(0.0), vec3(65504.0));
+}
+
 vec3 sampleSource(vec2 uv) {
-    return max(arSample2D(bloom.sourceSlot, bloom.samplerSlot, uv).rgb, vec3(0.0));
+    return sanitizeHdr(arSample2D(bloom.sourceSlot, bloom.samplerSlot, uv).rgb);
 }
 
 #ifdef BLOOM_PREFILTER
@@ -45,7 +53,8 @@ vec3 softThreshold(vec3 color, float threshold, float knee) {
 #ifndef BLOOM_UPSAMPLE
 // The first reduction extracts highlights. Later reductions only spread their energy.
 vec3 reduce13Tap(vec2 uv, vec2 invDst) {
-    vec2 texel = 0.5 * invDst;
+    // Use exact source texel size so odd mip transitions (e.g. 135->67, 17->8) stay symmetric.
+    vec2 texel = 1.0 / max(vec2(arTexSize2D(bloom.sourceSlot, 0)), vec2(1.0));
     float x = texel.x;
     float y = texel.y;
 
@@ -117,8 +126,8 @@ void main() {
     vec2 invDst = 1.0 / vec2(bloom.dstWidth, bloom.dstHeight);
     vec2 uv = gl_FragCoord.xy * invDst;
 #ifdef BLOOM_UPSAMPLE
-    bloomOut = vec4(upsampleTent(uv, invDst), 1.0);
+    bloomOut = vec4(sanitizeHdr(upsampleTent(uv, invDst)), 1.0);
 #else
-    bloomOut = vec4(max(reduce13Tap(uv, invDst), vec3(0.0)), 1.0);
+    bloomOut = vec4(sanitizeHdr(reduce13Tap(uv, invDst)), 1.0);
 #endif
 }

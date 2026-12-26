@@ -25,7 +25,9 @@ struct FrameBlackboard {
 
     struct Post {
         RgTexture screenSpaceAo{}; // Screen-space AO (GTAO/SSAO) output.
-        RgTexture hdrSceneColor{}; // Current linear HDR scene color (lighting -> skybox -> lab).
+        RgTexture
+            hdrSceneColor{}; // Current linear HDR scene color (lighting -> skybox -> taa -> lab).
+        RgTexture taaDebugVis{};   // Optional TAA diagnostic output (zero pollution of history).
         RgTexture bloom{};         // Multi-mip bloom contribution.
         RgTexture ldrTonemapped{}; // Tone-mapped LDR output.
     } post;
@@ -33,6 +35,7 @@ struct FrameBlackboard {
     struct Transparent {
         RgTexture oitAccum{};     // Transient RGBA16F Weighted Blended OIT accumulation.
         RgTexture oitRevealage{}; // Transient R16F Weighted Blended OIT revealage.
+        RgTexture reactiveMask{}; // Optional R8Unorm Sorted transparency coverage mask for TAA.
     } transparent;
 
     RgBuffer cameraFrameBuffer{};

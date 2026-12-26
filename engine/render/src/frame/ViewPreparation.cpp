@@ -75,6 +75,10 @@ buildCameraData(const StaticCamera& camera, rhi::Extent2D extent) {
     data.proj = proj;
     data.viewProj = viewProj;
     data.invViewProj = invViewProj;
+    data.unjitteredProj = proj;
+    data.unjitteredViewProj = viewProj;
+    data.cullViewProj = viewProj;
+    data.jitterPixels = {0.F, 0.F};
     data.position = {px, py, pz};
     data.nearPlane = camera.nearPlane;
     data.farPlane = camera.farPlane;
