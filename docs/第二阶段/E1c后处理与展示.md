@@ -4,6 +4,8 @@
 
 ## 当前进度（T131 采样对照）
 
+T131.4 起的实验矩阵、学习顺序与 AO-01～10 验收见 [GTAO 技术方案](GTAO技术方案.md)。以下保留现有实现与基线证据。
+
 - **已完成**：`render::PostProcessSettings` / `ToneMapMode`（ACES / AgX / Reinhard / Khronos PBR Neutral）、自治 `BloomPass`（`engine/render/src/passes/postprocess/BloomPass.cpp` + `shaders/postprocess/bloom.glsl`，13-tap Karis 降采样 + 3×3 Tent 加法上采样）、`FxaaPass`（`engine/render/src/passes/postprocess/FxaaPass.cpp` + `shaders/postprocess/render_fxaa.frag`，位于 `DisplayPass` 后、`OverlayPass` 前）、`RenderPipeline` 编排、`RuntimeSession::setPostProcess` 与编辑器 Render Settings 面板实时调参（Set 1.3 / Heap 1.4 逐像素等价）。
 - **尚未完成**：GTAO 多场景运动画质与 GPU 耗时验收、后处理设置随场景持久化、Bloom/FXAA 专项数值边界夹具与 `FeatureTest` 综合展示场景。
 
@@ -177,6 +179,121 @@ RTX 4060 Laptop，Vulkan 1.4 Heap，RelWithDebInfo，1280×720，半径 0.75 m�
 - **已落地实现**：[render_gtao_depth.comp](../../shaders/lighting/render_gtao_depth.comp)（8×8 工作组、`sDepthA[15*15]`/`sDepthB[7*7]` 共享内存轮换、`memoryBarrierShared()+barrier()` 一致控制流、精确整数除法区间递推）、[GtaoParams.h](../../shaders/shared/params/GtaoParams.h) `RenderGtaoDepthComputePushParams`（48 B）、[ComputeDispatch.h](../../engine/render/src/passes/common/ComputeDispatch.h)（`bindDepth`/`writeStorageTexture`/`dispatchGroups` 与重叠/格式/单 mip/失败保游标校验）、[GtaoDepthPass.cpp](../../engine/render/src/passes/lighting/GtaoDepthPass.cpp)（`computeGtaoDepthDispatchGroups`/`computeGtaoDepthWorkgroupPartition`、R32Float `StorageImage` 能力检测与无静默回退）、[RuntimeSession.cpp](../../engine/runtime/src/RuntimeSession.cpp) 能力校验、[RenderSettingsPanel.cpp](../../editor/ui/panels/RenderSettingsPanel.cpp) 会话级 `Depth Prefilter Backend` 切换，以及 [test_render_scene_passes.cpp](../../tests/render/test_render_scene_passes.cpp) 与 [test_gtao_passes_gpu.cpp](../../tests/render/test_gtao_passes_gpu.cpp) 回归。
 - **验收证据**：双配置 clean-first 全量门禁 `python scripts/build_checks.py` **16/16** 通过（Debug / RelWithDebInfo 各 **166/166**、每配置 65 GPU、零警告零错误，`input_hash` `06d22ff8ba05c214fcae0b3bc0e40eaa5bb394696c18e700d027f6904f0fdc60`），`render-gbuffer-input-validation`、`render-gtao-parity`（含真实 `recordedDispatchCount() == 1`、`BindingTrace`、Heap 1.4 / Set 1.3 与 Vulkan Sync Validation）、`shader-build-pipeline`（59 条编译条目）、`shader-reflect`、`sample-installed-package`、`check_cpp_quality.py --worktree` 与 `workflow.py ci` 全过；DSH 独立代码评审结论 **PASS**。
 - **后续事项**：不支持 Compute 设备的独立硬件负向实测列为非阻断观察项；多场景与多分辨率画质/性能实测、RenderDoc 抓帧与最终默认方案决策按 T131.4–T131.5 推进。
+
+### T131.4 Sponza 1080p 综合画质与性能实测
+
+#### 测试基础设施复用
+
+复用既有 [FrameTelemetry](../../engine/render/src/frame/FrameTelemetry.cpp) 与 [BenchmarkRun](../../editor/BenchmarkRun.cpp)（`ar_engine.exe --benchmark SPEC_JSON`），未新建平行基准框架：
+
+- [FrameTimings.h](../../engine/render/include/render/frame/FrameTimings.h) 与 `mapGpuTimingFromProfile()` 逐帧汇总 `gtaoDepthMs`（`GtaoDepth.*` 累加或 `GtaoDepthCompute`）、`gtaoMainMs`（`GtaoMain`）、`gtaoBlurMs`（`GtaoBlur`）及同帧合计 `gtaoTotalMs`。
+- `BenchmarkConfig` 向后兼容扩展 `post_process.gtao`、`environment`（`constant`/`directional`）、`camera` 覆盖、`camera_path`（`static`/`strafe`/`advance`/`corner_reveal`/`sweep`）及分离式 `capture_frames` / `capture_modes`（`final`/`ao_filtered`/`ao_raw`）。
+- **正确性验证与性能计时严格分离**：计时轮在 `RelWithDebInfo`（`validation_enabled = false`）下关闭截屏与读回（`enableScreenshot = false`）；画质捕获轮显式走 `mode = "capture_only"`，输出原子无损 RGBA PNG 且不计入正式计时统计。
+
+#### Sponza 1080p 固定条件与硬件环境
+
+- **设备与驱动**：NVIDIA GeForce RTX 4060 Laptop GPU · Vulkan 1.4.357 · 驱动原始版本号 `2604679168` · `RelWithDebInfo`（`validation_enabled = false`）· `immediate` 呈现模式 · `1920 × 1080`。
+- **场景与固定参数**：Sponza Atrium（25 实例），中性环境光（`constant`），2048 方向光阴影，`exposure_ev = 0.0`，GTAO `radius_meters = 0.75`、`strength = 1.0`、`falloff = 0.65`。基准相机 `pos = [9.0, 1.65, 0.0]` 沿中庭长轴向 `-X` 观察柱列与拱廊；4 条路径：`static`（静止）、`strafe`（沿右轴 `±1.4 m` 缓慢横移）、`advance`（沿水平前向推进 `4.0 m`）、`corner_reveal`（横移 `±1.6 m` + 前进 `0.8 m` + `22°` 偏航绕柱显露）。
+- **样本与原始产物**：热机 120 帧后每组 `warmup = 48` 帧 + Drain + `sample = 180` 帧；静止路径采用正反两轮对称（每组 360 帧，两轮中位数漂移 `0.001–0.38 ms`）。全套 74 组可复跑 JSON、原始 `frames.csv`、`summary.json`、1080p 无损 PNG 及聚合报告保存在 `build/benchmarks/t131-4-sponza-1080p/`。
+
+#### 分项与整帧 GPU / CPU 耗时（Heap 1.4 主路径，单位 ms）
+
+**静止镜头（`static`，正反两轮合并 n = 360 帧）：**
+
+| 配置 | Depth 中位 | Main 中位 | Blur 中位 | GTAO 合计中位 / P95 | 整帧 GPU 中位 / P95 | CPU 帧时间中位 / P95（含等待帧槽） |
+|---|---:|---:|---:|---:|---:|---:|
+| `gtao_off` | - | - | - | - | 1.715 / 3.373 | 3.524 / 4.545 |
+| `d32_32` | - | 2.372 | 0.868 | 4.106 / 4.676 | 6.204 / 7.428 | 7.579 / 9.139 |
+| `d32_18` | - | 1.412 | 0.867 | 2.325 / 3.532 | 5.038 / 5.546 | 6.340 / 7.311 |
+| `d32_16` | - | 1.222 | 0.843 | 2.126 / 3.566 | 4.966 / 5.656 | 6.279 / 7.755 |
+| `raster_32` | 0.129 | 2.467 | 0.838 | 4.237 / 4.803 | 6.145 / 7.207 | 7.573 / 8.905 |
+| `raster_18` | 0.129 | 1.453 | 0.837 | 2.702 / 4.055 | 5.302 / 6.112 | 6.689 / 8.476 |
+| `raster_16` | 0.130 | 1.298 | 0.850 | 2.336 / 3.774 | 5.043 / 6.127 | 6.340 / 7.971 |
+| `compute_32` | 0.289 | 2.517 | 0.854 | 4.526 / 5.014 | 6.526 / 7.656 | 7.957 / 9.277 |
+| `compute_18` | 0.290 | 1.472 | 0.842 | 2.825 / 4.014 | 5.416 / 6.058 | 6.729 / 8.143 |
+| `compute_16` | 0.290 | 1.306 | 0.844 | 2.506 / 3.849 | 5.191 / 5.946 | 6.551 / 7.776 |
+| `compute_32_smooth` | 0.287 | 4.173 | 0.855 | 5.507 / 6.600 | 7.772 / 9.728 | 9.393 / 11.195 |
+
+**三条运动路径（Heap 1.4，n = 180 帧）与 Set 1.3 静止抽查（整帧 GPU 中位 / GTAO 合计中位，ms）：**
+
+| 配置 | `strafe` 横移 | `advance` 前进 | `corner_reveal` 转角显露 | Set 1.3 `static` 抽查 |
+|---|---:|---:|---:|---:|
+| `gtao_off` | 1.592 / - | 1.679 / - | 1.704 / - | - |
+| `d32_32` | 6.018 / 3.997 | 6.500 / 4.389 | 6.496 / 4.291 | 6.457 / 4.165 |
+| `raster_32` | 6.268 / 4.301 | 6.352 / 4.319 | 6.199 / 4.256 | 6.361 / 4.328 |
+| `compute_32` | 6.828 / 4.732 | 6.660 / 4.609 | 6.632 / 4.623 | 6.527 / 4.529 |
+| `compute_18` | 5.554 / 2.949 | - | 5.375 / 2.804 | - |
+| `compute_16` | 5.312 / 2.564 | - | 5.159 / 2.504 | - |
+| `compute_32_smooth` | 7.402 / 5.391 | 7.349 / 5.414 | 7.921 / 5.479 | - |
+
+#### 画质、运动稳定性与实测结论（非预设判断）
+
+1. **像素正确性与双后端一致性**：Sponza 1080p 全图 2,073,600 像素下，`raster_32` 与 `compute_32` 在 `ao_raw`、`ao_filtered`、`final`（静止及 `strafe` 6 帧）均达到 **MAE = 0.0000、Max = 0.0**；Vulkan 1.4 Heap 与 Vulkan 1.3 Set 在 `d32_32`、`raster_32`、`compute_32` 三组同样 **MAE = 0.0000、Max = 0.0**。
+2. **Compute 深度链（0.289 ms）当前慢于逐级 Raster（0.129 ms）**：8×8 工作组每线程串行写 4 个 Mip 0 纹素且绕过硬件 ROP/颜色压缩，后三级归约活跃线程少（16/4/1 of 64）；且深度预过滤仅占 1080p 整帧的 2%–4.5%，真正瓶颈是 `GtaoMain`（2.37–2.52 ms）与 `GtaoBlur`（0.84–0.87 ms）。
+3. **1080p 下 Depth Mips 未能明显加速 `GtaoMain`**：RTX 4060 的 24 MB L2 可完整容纳 7.9 MB 的 1080p D32 深度图，额外 mip 计算略增主积分耗时（+0.05–0.15 ms），但在高对比边缘（占全图 4.76% 像素）远侧加权使边缘平均变亮 `+3.28 / 255`、轻微抑制细前景暗晕，全图最终画面仅差 `MAE = 0.25 / 255`。
+4. **采样档位 32 / 18 / 16 权衡**：`18` 档与 `16` 档分别削减 `GtaoMain` 耗时约 **41%** 与 **48%**（整帧节省 `1.1–1.3 ms`）。`16` 档（2×4）因保留 4 步径向步进，滤波后更接近 32 档（`ao_filtered MAE = 1.33–1.36 / 255`，边缘偏置 `+3.05`；对比 `18` 档 3×3 `MAE = 1.98–2.06`，边缘偏置 `+10.54` 偏亮丢细节），但 `16` 档原始高频噪声（`9.29–9.41`）约为 32 档（`4.81–4.97`）的两倍，更依赖双边滤波（降噪 83%），运动时薄边与远景纯白区更易闪烁。
+5. **`Smooth Depth LOD` 为负收益实验**：`GtaoMain` 激增 **+65.8%**（2.52 → 4.17 ms），而静止与三条运动路径上的 `ao_filtered` 差异仅 `MAE = 0.037–0.063 / 255`、`final MAE = 0.015 / 255`，不建议设为默认。
+6. **漏光与暗晕核查**：开 GTAO 相对 `gtao_off` 异常变亮（`> +1 / 255`）像素仅 `0.044%–0.059%`（Tone Mapping 量化边界），无大面积漏光；墙角/柱脚接触暗化可达 `-134 ~ -138 / 255`。
+
+#### T131.4 扩展实测：720p / 1440p 与多场景（Sculpture Studio / Showroom）
+
+沿同一 `ar_engine --benchmark` 入口、`RelWithDebInfo` 无验证层、RTX 4060 Laptop GPU（Vulkan 1.4.357，`driver_version = 2604679168`，`immediate`）完成扩展矩阵（ABBA 2 轮交错、每轮预热 48 帧 + 采集 180 帧 = 360 帧，独立 `capture_only` 无损 PNG 截屏与 Set 1.3 抽查），产物位于 `build/benchmarks/t131-4-extended/`。
+
+**Sponza 720p（1280×720）与 1440p（2560×1440）Heap 1.4 静止 ABBA 汇总（中位 / P95，ms）：**
+
+| 配置 | 720p Depth | 720p Main | 720p Blur | 720p GTAO | 720p GPU 整帧 | 1440p Depth | 1440p Main | 1440p Blur | 1440p GTAO | 1440p GPU 整帧 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `gtao_off` | - | - | - | - | 0.908 / 1.990 | - | - | - | - | 3.607 / 4.515 |
+| `d32_32` | - | 0.939 | 0.354 | 1.311 / 2.591 | 2.896 / 3.802 | - | 5.383 | 1.782 | 7.338 / 9.104 | 11.741 / 13.553 |
+| `d32_18` | - | 0.563 | 0.345 | 0.922 / 2.014 | 2.410 / 3.380 | - | 3.671 | 1.798 | 5.520 / 6.226 | 9.682 / 10.878 |
+| `d32_16` | - | 0.498 | 0.346 | 0.854 / 1.883 | 2.048 / 3.147 | - | 3.397 | 1.857 | 5.253 / 6.007 | 9.265 / 10.595 |
+| `raster_32` | 0.060 | 0.984 | 0.345 | 1.508 / 2.884 | 3.154 / 3.998 | 0.225 | 5.760 | 1.744 | 8.142 / 9.573 | 12.330 / 14.280 |
+| `raster_18` | 0.058 | 0.572 | 0.334 | 0.991 / 2.053 | 2.456 / 3.416 | 0.225 | 3.799 | 1.779 | 5.949 / 7.017 | 10.292 / 11.474 |
+| `raster_16` | 0.059 | 0.516 | 0.337 | 0.924 / 1.999 | 2.370 / 3.574 | 0.225 | 3.451 | 1.772 | 5.584 / 6.320 | 9.569 / 11.012 |
+| `compute_32` | 0.119 | 0.993 | 0.345 | 1.576 / 2.724 | 3.217 / 3.914 | 0.531 | 5.831 | 2.205 | 8.822 / 10.187 | 13.039 / 14.690 |
+| `compute_18` | 0.116 | 0.579 | 0.332 | 1.049 / 2.169 | 2.551 / 3.372 | 0.532 | 3.776 | 1.662 | 6.222 / 7.701 | 10.473 / 11.876 |
+| `compute_16` | 0.116 | 0.517 | 0.336 | 0.989 / 2.180 | 2.320 / 3.471 | 0.536 | 3.390 | 1.668 | 5.923 / 6.898 | 10.176 / 11.424 |
+| `compute_32_smooth` | 0.119 | 1.374 | 0.349 | 2.243 / 3.269 | 3.697 / 4.403 | 0.528 | 7.400 | 2.535 | 10.776 / 12.098 | 14.698 / 16.508 |
+
+**Sculpture Studio（Bunny/Buddha/Dragon，1080p）与 Showroom（材质实验室，1080p）Heap 1.4 汇总（中位 / P95，ms）：**
+
+| 场景 / 配置 | Depth | Main | Blur | GTAO 合计 | GPU 整帧 | CPU 整帧 | 轮间波动 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Sculptures `gtao_off` | - | - | - | - | 2.343 / 3.460 | 4.183 / 5.090 | 0.491 |
+| Sculptures `d32_32` | - | 2.481 | 0.855 | 3.964 / 4.646 | 6.702 / 8.124 | 8.269 / 9.556 | 0.138 |
+| Sculptures `d32_16` | - | 1.237 | 0.862 | 2.618 / 3.634 | 5.804 / 7.136 | 7.357 / 9.157 | 0.122 |
+| Sculptures `raster_32` | 0.125 | 2.821 | 1.047 | 4.515 / 5.179 | 7.679 / 9.191 | 9.446 / 10.772 | 0.609 |
+| Sculptures `compute_32` | 0.285 | 2.697 | 1.067 | 4.773 / 5.367 | 8.001 / 9.278 | 9.759 / 10.741 | 0.074 |
+| Sculptures `compute_18` | 0.281 | 1.614 | 1.024 | 3.484 / 4.274 | 6.548 / 7.936 | 8.429 / 9.759 | 0.053 |
+| Sculptures `compute_16` | 0.283 | 1.460 | 1.007 | 3.255 / 4.073 | 6.321 / 7.585 | 8.073 / 9.594 | 0.027 |
+| Sculptures `compute_32_smooth` | 0.283 | 4.524 | 1.050 | 5.974 / 7.083 | 9.266 / 10.738 | 11.011 / 12.789 | 0.207 |
+| Showroom `gtao_off` | - | - | - | - | 0.653 / 2.192 | 2.849 / 3.946 | 0.316 |
+| Showroom `d32_32` | - | 3.611 | 1.960 | 5.184 / 7.451 | 6.442 / 9.079 | 9.373 / 11.709 | 1.949 |
+| Showroom `raster_32` | 0.393 | 3.273 | 1.961 | 5.867 / 8.216 | 7.752 / 9.920 | 10.269 / 12.179 | 1.459 |
+| Showroom `compute_32` | 0.273 | 3.180 | 1.717 | 5.264 / 7.847 | 6.504 / 9.134 | 8.799 / 11.190 | 0.780 |
+| Showroom `compute_16` | 0.264 | 1.302 | 0.940 | 3.377 / 4.340 | 4.458 / 5.571 | 6.399 / 8.135 | 0.183 |
+
+注：Showroom 整帧负载极轻（`gtao_off` 仅 `0.653 ms`），笔记本 GPU 动态降频造成轮间波动达 `0.78–1.95 ms`，计时结论以 Sponza 720p/1080p/1440p 与 Sculptures 1080p 为准；Showroom 重点用于验证光照隔离与材质球接触表现。
+
+**扩展定量比对结论**：
+- `raster_32` vs `compute_32`（Raw AO）：720p、1440p、Sculptures、Showroom 全部 **MAE = 0.0000、Max = 0**；
+- Vulkan 1.4 Heap vs Vulkan 1.3 Set（Final）：Sponza 1440p（`d32_32` / `raster_32` / `compute_32`）与 Sculptures 1080p（`compute_32`）全部 **MAE = 0.0000、Max = 0**；
+- 漏光核查（`gtao_off` vs `compute_32` Final）：Sculptures 与 Showroom `brighter_gt1_pct = 0.0%`，Sponza 1440p `0.134%`（色调映射边界量化）；
+- 即使在 **1440p**（14.7 MB D32 深度），64 px 半径上限下 `d32_32` Main（`5.383 ms`）仍快于 `raster_32`（`5.760 ms`）与 `compute_32`（`5.831 ms`）；Compute 深度链（`0.531 ms`）仍慢于 Raster（`0.225 ms`）约 2.4×；`Smooth Depth LOD` 在全部场景与分辨率均为负收益（`+27% ~ +68%` Main 耗时）。
+
+### T131.5 基础版本默认选型与冻结基线
+
+严格依据 T131.4 横跨 720p / 1080p / 1440p × 3 个真实场景的画质、稳定性、设备支持与 GPU 计时证据，确定并冻结以下产品默认基线：
+
+1. **默认采样档位**：保持 `GtaoSampling::Baseline32`（4×4，32 次采样）。1080p 下 `d32_32` 整帧中位 `6.2 ms`，原始噪声约为 `Radial16` 的一半且无 `Balanced18` 的边缘偏亮；`Balanced18` 与 `Radial16` 保留在 INI（`r.gtao.sampling`）与面板中作为低预算档位。
+2. **默认深度路径**：保持 `depthMips = false`（原始 D32 直读），若开启 `depthMips = true` 则默认 `depthBackend = GtaoDepthBackend::Raster`。在 720p / 1080p / 1440p 实测中，64 px 搜索上限下 D32 直读在全部三档预算均最快且零额外深度链显存；Raster 深度预过滤比 Compute 稳定快 2.0–2.4× 且不依赖 `R32Float` StorageImage。
+3. **会话实验项与不支持设备行为**：
+   - `depthBackend = Compute` 保留为会话对照开关；若物理设备不支持 `R32Float` `StorageImage`，`RuntimeSession::setPostProcess()` 与 `GtaoPass::addToGraph()` 显式返回 `RequestedApiUnsupported`，绝不静默回退至 Raster，编辑器面板对应选项灰显并展示具体原因。
+   - `smoothDepthLod` 保留为会话对照开关（默认 `false`），实测负收益不作为默认。
+4. **设置持久化与手动对照方法**：
+   - `r.gtao.enabled`、`r.gtao.sampling`、`r.gtao.depthMips`、`r.gtao.radiusMeters`、`r.gtao.strength`、`r.gtao.falloff` 通过 `RenderConfigStore` 持久化并经 `editor-render-config` 回归验证（1/1 PASS）；会话实验开关不写入用户 INI，重开编辑器自动回到冻结基线。
+   - 手动复跑与对照命令：使用 `ar_engine.exe --benchmark <spec.json>`（规格模板位于 `build/benchmarks/t131-4-sponza-1080p/specs/` 与 `build/benchmarks/t131-4-extended/specs/`），或在编辑器 `Render Settings` 面板实时切换 `GTAO Samples`、`Prefilter Depth Mips`、`Depth Prefilter Backend` 与 `GTAO Debug View (Grayscale)` / `Raw AO`。
+5. **下一步瓶颈定位**：1080p / 1440p 下 GTAO 占整帧 GPU 62%–68%，其中 `GtaoMain`（58%–73%）与 `GtaoBlur`（21%–25%）为主瓶颈，深度链仅占 3%–6%，因此后续 AO-01（薄物体与大半径）、AO-02（Compute Evaluate）与 AO-03（Compute Shared-Memory Blur）直接对准主要画质与性能瓶颈。
 
 ### 首轮探针数据
 

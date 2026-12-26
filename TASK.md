@@ -176,11 +176,15 @@ S10 交接后按[技术方案与验收表](docs/架构重塑/引擎应用层与�
 - [ ] T131（E1c）GTAO 综合画质与性能验收：核对已有空间 GTAO 与双边滤波（Reverse-Z 视空间重建、法线空间/地平角积分、半径/衰减/屏幕边界、双边滤波/漏光/光晕/移动闪烁、对直接光/自发光/IBL 影响、Sponza/材质实验室/复杂模型对照、关闭裁剪、GPU 分项计时与设置保存重开）。
   - 首段已接入 [32 / 18 / 16 样本对照](docs/第二阶段/E1c后处理与展示.md)，保留 32 默认档。编辑器与 INI、GPU 折角探针及双后端对照通过，双配置增量各 7/7。多场景运动画质、GPU 分项耗时与阶段评审待完成。
   - [x] T131.3 [单次 Compute 深度预过滤](docs/第二阶段/E1c后处理与展示.md#t1313-单次-compute-生成-gtao-深度链)。保留 D32 直读与默认逐级 Raster，新增 `render_gtao_depth.comp`（8×8 单次 Dispatch 1–5 级归约）、`ComputeDispatch` 深度采样读与单 mip 存储纹理写契约、`GtaoDepthBackend::Compute` 能力查询与无静默回退拒绝、`CommandContext::recordedDispatchCount()` 及编辑器会话切换开关；补齐 CPU 奇数分区/契约单测与双后端 GPU 逐 mip 读回/三档 AO/BindingTrace 回归。双配置 clean-first 全量门禁 `python scripts/build_checks.py` 16/16 命令通过（Debug/RelWithDebInfo 各 166/166、每配置 65 GPU、零警告零错误，`input_hash` `06d22ff8ba05c214fcae0b3bc0e40eaa5bb394696c18e700d027f6904f0fdc60`），`check_cpp_quality.py --worktree` 与 `workflow.py ci` 全过，DSH 独立评审 **PASS**（性能、RenderDoc 抓帧及多场景验收归 T131.4；不支持 Compute 设备的独立硬件负向实测列为非阻断观察项）。
-  - [ ] T131.4 先固定 Sponza 1080p 静止、横移与转角显露路径，对照关 AO、D32、逐级 Raster、单次 Compute，覆盖 32/18/16 采样。再扩到 720p/1440p、材质实验室及三组模型。固定曝光、半径、LOD 与镜头，单独记录 LOD 实验。保存原始 AO、滤波 AO、最终帧和运动片段，检查闪烁、漏光、薄边。Heap 主测，Set 同输入抽查。计时与抓帧分离，保存预热、样本数、设备驱动、分项与整帧 GPU 中位数/P95 和原始数据。
-  - [ ] T131.5 按画质、稳定性、整帧收益和设备支持选择默认路径与档位。差异落在噪声内沿用原默认，记录不支持时的行为与手动对照方法，回归设置保存重开。
+  - [x] T131.4 依照 [GTAO 技术方案](docs/第二阶段/GTAO技术方案.md) 完成全分辨率（Sponza 720p / 1080p / 1440p）与多场景（Sculpture Studio、Showroom）画质与性能实测。复用 `FrameTelemetry` 与 `ar_engine --benchmark` 新增 GTAO 三分项 GPU 计时、4 条确定性相机路径与独立 `capture_only` 无损 PNG 捕获；RTX 4060 Laptop / Vulkan 1.4.357 `RelWithDebInfo` 无验证层完成 Sponza 1080p 74 组与扩展矩阵（720p/1440p/Sculptures/Showroom）全量 ABBA 实测及 Set 1.3 抽查（`raster_32` vs `compute_32` 及 Heap vs Set 全场景 MAE = 0.0000），原始 CSV/JSON/PNG 保存在 `build/benchmarks/t131-4-sponza-1080p/` 与 `build/benchmarks/t131-4-extended/`，数据与结论见[E1c后处理与展示](docs/第二阶段/E1c后处理与展示.md#t1314-sponza-1080p-综合画质与性能实测)。
+  - [x] T131.5 依据 T131.4 多分辨率/多场景实测冻结默认产品基线：保持 `Baseline32`（4×4）与 `depthMips = false`（开启深度链时默认 `Raster`，较 Compute 快 2.0–2.4×）；`Smooth Depth LOD` 实测负收益保持关闭；不支持 `R32Float` StorageImage 时显式拒绝不静默回退；`editor-render-config` 设置持久化回归通过（1/1 PASS），复跑与手动对照方法已记录于[E1c后处理与展示](docs/第二阶段/E1c后处理与展示.md#t1315-基础版本默认选型与冻结基线)。
   - T131.2 [深度 LOD 对照实验](docs/第二阶段/E1c后处理与展示.md)已接入会话开关，默认保持原路径；双配置构建、反射与双后端 GPU 回归已随 T131.3 全量门禁联测通过，Sponza 移动实测与画质/耗时判定留待 T131.4。
   - T131.1 进行中，新增[单像素推导与滤波前后对照](docs/第二阶段/E1c后处理与展示.md)，构建与 GPU 回归已随 T131.3 门禁联测通过，待 T131.4 Sponza 移动观察收口。
   - 按用户确认的五步拆解推进：**T131.1** 算法复核与学习（GTAO 论文 / Intel XeGTAO / Flower AO / 本引擎 Shader 对照）→ **T131.2** Depth LOD 优化 → **T131.3** Compute Shader 单遍多 Mip 深度预过滤（保留旧路径对照）→ **T131.4** 多场景（Sponza / Buddha / Bunny / Dragon / 材质实验室）与 720p/1080p/1440p 画质与性能验收 → **T131.5** 确定产品默认方案。
+- [x] GTAO 进阶 P0（AO-01～AO-03 工程实现、双后端等价性与多分辨率实测均已完成，保持 T131.5 冻结默认基线不覆盖，实验数据并入 T134；用户待运行全量双配置 `build_checks.py` 与阶段统一复核）。
+  - [x] AO-01 薄物体与采样半径。抽离 [gtao_eval_core.glsl](shaders/common/gtao_eval_core.glsl) 对照原始极值、Flower 地平线衰减与 XeGTAO 视空间 Z 轴补偿，及 64/128/256 px 半径上限；补齐薄杆 vs 同高度厚墙及近景半径双后端 GPU 夹具（`render-gtao-parity` 3/3 通过，禁用态与基线逐位一致）并完成 Sponza/Sculptures 1080p 实测（`build/benchmarks/ao01-thin-and-radius/`）。结论：`XeGTAO Z-Comp (0.50)` 最克制，Flower 衰减易削弱雕像狭小褶皱，固定 4 步放大至 256 px 会跳过极近接触缝；维持 T131.5 冻结默认基线，保留会话对照开关，详见 [GTAO 技术方案](docs/第二阶段/GTAO技术方案.md)。
+  - [x] AO-02 Compute Evaluate。新增 8×8 [render_gtao_eval.comp](shaders/lighting/render_gtao_eval.comp)（D32/Mips 双变体）共用 [gtao_eval_core.glsl](shaders/common/gtao_eval_core.glsl)，接入 `R8Unorm StorageImage` 能力检查与无静默回退拒绝；奇数/非整组尺寸（`1×1`/`1×7`/`17×9`/`65×37`/`64×64`）与 Sponza 1080p/1440p 双后端实测 Raw AO 全图 `max_diff = 0/255`（0 差异像素）。1080p 下无稳定提速，1440p `mips_32` 略快约 10%；保持 Fragment 默认，详见 [GTAO 技术方案](docs/第二阶段/GTAO技术方案.md)。
+  - [x] AO-03 Compute Blur。抽离 [gtao_blur_core.glsl](shaders/common/gtao_blur_core.glsl) 并新增同源三变体 [render_gtao_blur.comp](shaders/lighting/render_gtao_blur.comp)（Direct 0 B / Shared 8×8 2,880 B / Shared 16×16 8,000 B LDS，全线程一致屏障后屏蔽越界）；奇数/非整组与 Sponza 1080p/1440p 全 5 种组合 + 双后端实测 `max_diff = 0/255`（0 差异像素）。实测 `Compute Eval + Shared 16×16` 使 1080p Blur 提速 **61.9%**（1.743→0.664 ms）、整帧提速 7.5%，1440p `Frag + Shared 16×16` 整帧提速 6.4%（Direct 慢 10%–26%）；暂维持 T131.5 冻结基线，结论并入 T134，详见 [GTAO 技术方案](docs/第二阶段/GTAO技术方案.md)。
 - [ ] T132（E1c）Bloom / FXAA / ACES / Exposure 数值边界与设置持久化验收。
 - [ ] T133（E1c）FeatureTest 图形效果验证场景。
 - [ ] T134（E1c）CPU / GPU / 显存及编辑性能基线测量。
@@ -217,6 +221,19 @@ S10 交接后按[技术方案与验收表](docs/架构重塑/引擎应用层与�
 
 
 ## 待办池
+
+### GTAO 条件研究
+
+依照 [GTAO 技术方案](docs/第二阶段/GTAO技术方案.md)，以下仅在前置具备后转入执行队列。编号用于索引。
+
+| 项目 | 启动条件与学习验收 |
+| --- | --- |
+| AO-04 | 全分辨率成本需要优化时，测半分辨率与深度感知上采样，检查轮廓与总成本 |
+| AO-05 / AO-06 | 运动向量与历史就绪后，验证 24 相位、历史拒绝、显露和 TAA 叠加 |
+| AO-07 / AO-08 / AO-09 | 间接光阶段依次验证 Bent Normal、Multi-Bounce 与镜面遮蔽 |
+| AO-10 | 画质比较需要定量依据时，对齐参考图语义，保留未参与调参的机位与误差图 |
+
+### 其他待办
 
 **资产与组件扩展**沿用现有 C++23 工程，按[资产与组件系统技术方案](docs/架构重塑/资产与组件系统技术方案.md)分别立项，不作为 GTAO 或 CSM 的前置条件。
 
