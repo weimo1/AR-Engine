@@ -56,10 +56,10 @@ Flower 本地参照根目录为 `F:/cpp project/flower`，仅供阅读，不加�
 
 T131.5 先排除漏绘、闪烁明显、同步错误和不可用配置，再比较完整链及整帧代价。差异在重复测量波动内时保留原默认。记录设备能力不足的实际行为、设置持久化与回退方法，冻结基线供后续实验使用。
 
-> **T131.4 & T131.5 实测收口（RTX 4060 Laptop / Vulkan 1.4.357 / `RelWithDebInfo`）**：
-> 已完成 Sponza 720p / 1080p / 1440p（11 组主矩阵 + 3 条运动路径）、Sculpture Studio 1080p 与 Showroom 1080p 实测及 Vulkan 1.3 Set 抽查（完整表格见 [E1c后处理与展示](E1c后处理与展示.md#t1314-sponza-1080p-综合画质与性能实测)）。
+> **T131.4 & T131.5 实测收口（RTX 4060 Laptop / Vulkan 1.4.357 / `RelWithDebInfo` / `build_identity = 5f919dd0...`）**：
+> 已用最终门禁二进制（`input_hash = 3d7f4700...`）完整复跑 Sponza 720p / 1080p / 1440p（11 组主矩阵 + 3 条运动路径）、Sculpture Studio 1080p 与 Showroom 1080p 实测及 Vulkan 1.3 Set 抽查（完整表格见 [E1c后处理与展示](E1c后处理与展示.md#t1314-sponza-1080p-综合画质与性能实测)，全部 173 个 run 摘要与 2 份汇总报告均核验 `build_identity == 5f919dd0...`）。
 > - `raster_32` vs `compute_32` 与 Heap 1.4 vs Set 1.3 全场景 **MAE = 0.0000、Max = 0**；
-> - 720p / 1080p / 1440p 64 px 上限下，原始 D32 直读均快于 Raster/Compute 深度链（1080p GTAO 合计 `4.106` vs `4.237` / `4.526 ms`；1440p `7.338` vs `8.142` / `8.822 ms`）；Compute 深度链慢于 Raster 2.0–2.4×；`Smooth Depth LOD` 在全分辨率下均为负收益（Main `+27% ~ +68%`）；
+> - 720p / 1080p / 1440p 64 px 上限下，原始 D32 直读均快于 Raster/Compute 深度链（1080p GTAO 合计 `4.526` vs `4.772` / `4.724 ms`；1440p `10.411` vs `10.705` / `11.602 ms`）；Compute 深度链慢于 Raster 2.0–2.4×；`Smooth Depth LOD` 在全分辨率下均为负收益（Main `+23% ~ +67%`）；
 > - **T131.5 冻结基线**：保持 `sampling = Baseline32`、`depthMips = false`（开启时默认 `Raster`）、`smoothDepthLod = false`。后续 AO-01～AO-03 全部以该基线为对照原点。
 
 ## 4. 进阶实验
@@ -68,7 +68,7 @@ T131.5 先排除漏绘、闪烁明显、同步错误和不可用配置，再比�
 
 **AO-01 薄物体与采样半径。** 学习深度缓冲单层表示的局限。先固定上限 64 px，对照原始极值搜索、Flower 式弱样本衰减、XeGTAO 式距离补偿。确认正负方向、角度与余弦空间的遮挡强弱关系，禁用时严格复现原结果。再固定算法，独立对比 64/128/256 px。测试薄杆与同高度厚墙、离地薄片、窗帘、近景雕像及斜面。记录遮蔽宽度、墙角保持、接触丢失和横移稳定性，防止靠全局减弱 AO 获得改善。
 
-> **AO-01 实测记录与结论（已完成，`build/benchmarks/ao01-thin-and-radius/`）**：
+> **AO-01 实测记录与结论（已完成，`build/benchmarks/ao01-thin-and-radius/`，`build_identity = 5f919dd0...` / 37 runs）**：
 > - **共享核心**：已将 GTAO 地平线搜索抽离至 [gtao_eval_core.glsl](../../shaders/common/gtao_eval_core.glsl)，在 `RenderGtaoPushParams` 复用最后 12 字节承载 `maxScreenRadiusPx`、`thicknessMode` 与 `thicknessHeuristic`，禁用态（`None` + `64 px`）与 T131.5 基线逐位一致。
 > - **确定性薄杆 vs 同高度厚墙夹具（`render-gtao-parity`，Heap/Set 双后端一致）**：3 px 悬空薄杆旁暗晕基线 `0.790` → Flower(`0.65`) 升至 `0.875`（`+0.085`）、XeGTAO(`0.70`) 显著去黑晕；同高度厚墙内角基线 `0.834` → Flower(`0.65`) 保持 `0.814`（无削弱），XeGTAO(`0.70`) 保持 `< 0.90` 且薄杆缓解幅度远大于墙角变化。近景半径探测 `64 → 128 → 256 px` 依次 `1.000 → 0.936 → 0.922`。
 > - **真实场景（Sponza 1080p & Sculpture Studio 1080p）**：
@@ -79,15 +79,15 @@ T131.5 先排除漏绘、闪烁明显、同步错误和不可用配置，再比�
 
 **AO-02 Compute Evaluate。** 先做全分辨率 8×8 组。Fragment 与 Compute 共用积分和采样逻辑，各自负责像素坐标与输出。固定像素中心、噪声、LOD、量化和边界，直接比未降噪结果。检查输出格式存储能力、越界保护和写后读依赖。记录 GPU 时间与可获得的寄存器、占用率数据。没有收益可保留 Fragment 默认。
 
-> **AO-02 实测记录与结论（已完成，`build/benchmarks/ao02-compute-evaluate/`）**：
+> **AO-02 实测记录与结论（已完成，`build/benchmarks/ao02-compute-evaluate/`，`build_identity = 5f919dd0...` / 38 runs）**：
 > - **单源共享**：新增 8×8 [render_gtao_eval.comp](../../shaders/lighting/render_gtao_eval.comp)（含 `render_gtao_eval_mips.comp` 变体），与 `render_gtao.frag` 完全共用 [gtao_eval_core.glsl](../../shaders/common/gtao_eval_core.glsl)；`GtaoPass::prepare()` 检查 `R8Unorm StorageImage` 能力，不支持时显式返回 `RequestedApiUnsupported`，绝不静默回退。
 > - **等价性验收**：奇数与非整组尺寸（`1×1`、`1×7`、`17×9`、`65×37`、`64×64`，含天空/斜面/薄边/极近几何，`render-gtao-parity` 双后端通过）以及 Sponza 1080p（2,073,600 px）与 1440p（3,686,400 px）实测中，Fragment vs Compute Raw AO 及 Heap 1.4 vs Set 1.3 **全部达到 `max_diff = 0/255`、不一致像素数 `0`、`MAE = 0.000000`**（远优于 `<= 1/255` 目标），且 `recordedDispatchCount() == 1`、`BindingTrace` 核实 `StorageImage` 绑定。
-> - **GPU 耗时（RTX 4060 Laptop / `RelWithDebInfo` / ABBA 360 帧）**：1080p `d32_32` Main `2.975` (Frag) vs `3.373 ms` (Comp)，GTAO 合计 `4.659` vs `4.475 ms`；1080p `d32_16` Main `1.372` vs `1.384 ms`；1080p `mips_32` Main `2.940` vs `3.539 ms`，GTAO 合计 `4.765` vs `4.743 ms`；1440p `mips_32` Main `6.297` vs `5.643 ms`（`-10.4%`，GTAO 合计 `8.864` vs `7.639 ms`）。
-> - **取舍**：无共享内存的单像素全分辨率 Compute 相比硬件光栅化无稳定 1080p 优势，继续保持 **Fragment** 为产品默认，保留 Compute Evaluate 供 AO-03 整链 Compute 交叉对照。
+> - **GPU 耗时（RTX 4060 Laptop / `RelWithDebInfo` / ABBA 360 帧）**：1080p `d32_32` Main `3.354` (Frag) vs `3.993 ms` (Comp)，GTAO 合计 `5.453` vs `5.231 ms`；1080p `d32_16` Main `1.654` vs `1.808 ms`，GTAO 合计 `3.684` vs `3.300 ms`；1080p `mips_32` Main `3.314` vs `4.214 ms`；1440p `d32_32` Main `7.358` vs `7.114 ms`（`-3.3%`，GTAO 合计 `9.839` vs `9.502 ms`），1440p `d32_16` GTAO 合计 `6.952` vs `6.176 ms`（`-11.2%`）。
+> - **取舍**：无共享内存的单像素全分辨率 Compute 相比硬件光栅化在 1080p 单项略慢，继续保持 **Fragment** 为产品默认，保留 Compute Evaluate 供 AO-03 整链 Compute 交叉对照。
 
 **AO-03 Compute 空间降噪。** 先固定同一张 Raw AO 输入，对照 Fragment、直接读取 Compute、共享内存 Compute。保留原 5×5 权重。16×16 输出需覆盖 20×20 含边界区域，另测 8×8。协作加载时安全处理边界，所有线程完成同步再屏蔽无效输出。列出每组缓存字节数，检查共享深度、AO、法线的成本。理论邻域引用减少不能代替 GPU 时间。最后交叉验证 Evaluate 和 Blur 的组合。
 
-> **AO-03 实测记录与结论（已完成，`build/benchmarks/ao03-compute-blur/`）**：
+> **AO-03 实测记录与结论（已完成，`build/benchmarks/ao03-compute-blur/`，`build_identity = 5f919dd0...` / 37 runs）**：
 > - **单源权重与协作加载安全**：抽离 5×5 平面距离 + 法线 `dot^8` + 空间高斯权重至 [gtao_blur_core.glsl](../../shaders/common/gtao_blur_core.glsl)，Fragment [render_gtao_blur.frag](../../shaders/lighting/render_gtao_blur.frag) 与同源三变体 [render_gtao_blur.comp](../../shaders/lighting/render_gtao_blur.comp) 共用。共享内存路径显式保证**全工作组所有线程先完成协作加载及 `memoryBarrierShared(); barrier();` 后，再屏蔽越界输出线程**（规避 Flower `gtao_prefilter.glsl` 越界提前返回导致的非一致屏障问题）。
 > - **共享内存精确字节数（每纹素 5 × FP32 = 20 B，零额外法线/深度量化误差）**：
 >   - `render_gtao_blur_direct.comp`（8×8）：**0 B LDS**，每像素 75 次全局纹理采样；
@@ -95,9 +95,9 @@ T131.5 先排除漏绘、闪烁明显、同步错误和不可用配置，再比�
 >   - `render_gtao_blur_lds16.comp`（16×16 → 20×20 tile = 400 元素）：**8,000 B（7.81 KiB）LDS/组**，全局纹理采样降至 4.69 次/像素（`-93.75%`）。
 > - **等价性验收**：奇数/非整组尺寸（`1×1`、`1×7`、`17×9`、`65×37`、`64×64`，`render-gtao-parity` 双后端通过）以及 Sponza 1080p（2,073,600 px）与 1440p（3,686,400 px）全 5 种组合 + Heap vs Set 对照，**全部达到 `max_diff = 0/255`、不一致像素数 `0`、`MAE = 0.000000`**。
 > - **真实 GPU 耗时（RTX 4060 Laptop / `RelWithDebInfo` / ABBA 360 帧，ms）**：
->   - **Sponza 1080p**：`Frag+Frag`（Blur `1.743` / GTAO `5.954` / 整帧 `9.313`）、`Frag+Direct`（Blur `1.917` `+10.0%`）、`Frag+LDS8`（Blur `1.925`）、`Frag+LDS16`（Blur `1.445` `-17.1%`）、`CompEval+LDS8`（Blur **`0.715` `-59.0%`** / GTAO `5.726`）、`CompEval+LDS16`（Blur **`0.664` `-61.9%`** / GTAO **`5.327` `-10.5%`** / 整帧 **`8.614` `-7.5%`**）。
->   - **Sponza 1440p**：`Frag+Frag`（Blur `3.271` / GTAO `10.069` / 整帧 `15.401`）、`Frag+Direct`（Blur `4.117` `+25.9%`）、`Frag+LDS8`（Blur `3.240`）、`Frag+LDS16`（Blur `2.742` `-16.2%` / GTAO **`9.249` `-8.1%`** / 整帧 **`14.420` `-6.4%`**）、`CompEval+LDS8`（Blur **`1.814` `-44.5%`**）、`CompEval+LDS16`（Blur **`1.859` `-43.2%`**）。
-> - **核心硬件结论与取舍**：直接读取 Compute 慢于 Fragment（+10%–26%）；16×16 共享内存显著快于 8×8 且大幅削减 5×5 双边滤波耗时（同为 Compute 上游时消除 Graphics→Compute 管线排空气泡，Blur 实测加速 **43%–62%**）。按本方案 §5 约定，暂不覆盖 T131.5 冻结基线（默认维持 `Fragment`），`Compute Shared 16×16` 及 `Compute Eval + Shared 16×16` 作为已验证 0 误差正向加速候选并入 T134。
+>   - **Sponza 1080p**：`Frag+Frag`（Blur `1.347` / GTAO `5.427` / 整帧 `8.223`）、`Frag+Direct`（Blur `1.529` `+13.5%`）、`Frag+LDS8`（Blur `0.952` `-29.3%`）、`Frag+LDS16`（Blur `0.981` `-27.2%` / GTAO `4.411`）、`CompEval+LDS8`（Blur **`0.701` `-48.0%`** / 整帧 `7.904`）、`CompEval+LDS16`（Blur **`0.640` `-52.5%`** / GTAO **`4.807` `-11.4%`** / 整帧 **`7.544` `-8.3%`**）。
+>   - **Sponza 1440p**：`Frag+Frag`（Blur `2.518` / GTAO `9.823` / 整帧 `15.395`）、`Frag+Direct`（Blur `3.122` `+24.0%`）、`Frag+LDS8`（Blur `2.263` `-10.1%` / 整帧 `14.288`）、`Frag+LDS16`（Blur `2.127` `-15.5%`）、`CompEval+LDS8`（Blur **`1.518` `-39.7%`** / 整帧 `14.165`）、`CompEval+LDS16`（Blur **`1.423` `-43.5%`** / GTAO **`8.775` `-10.7%`** / 整帧 **`13.194` `-14.3%`**）。
+> - **核心硬件结论与取舍**：直接读取 Compute 慢于 Fragment（`+13.5% ~ +24.0%`）；16×16 共享内存稳定优于 8×8 且大幅削减 5×5 双边滤波耗时（同为 Compute 上游时消除 Graphics→Compute 管线排空气泡，Blur 实测加速 **43.5%–52.5%**，1080p/1440p 整帧提速 **8.3% / 14.3%**）。按本方案 §5 约定，暂不覆盖 T131.5 冻结基线（默认维持 `Fragment`），`Compute Eval + Shared 16×16` 作为已验证 0 误差正向加速候选并入 T134。
 
 AO-02/03 的等价验收先按同设备同输入 R8 最大误差 1/255 设置目标，另外报告不一致像素数、最大误差坐标和误差图。超出时定位坐标、舍入、读取或公式差异，不自动放宽阈值。覆盖 1×1、1×7、17×9、非整组尺寸、天空、斜面、薄边、极近几何及视口调整。无效访问、NaN、同步报错均阻止启用。
 
