@@ -358,6 +358,18 @@ inline std::string_view ComputeDispatch<Push>::internText(std::string_view text)
 template <typename Push>
 inline void
 ComputeDispatch<Push>::dispatchThreads(std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+    finalizeDispatch(false, x, y, z);
+}
+
+template <typename Push>
+inline void ComputeDispatch<Push>::dispatchGroups(
+    std::uint32_t groupX, std::uint32_t groupY, std::uint32_t groupZ) {
+    finalizeDispatch(true, groupX, groupY, groupZ);
+}
+
+template <typename Push>
+inline void ComputeDispatch<Push>::finalizeDispatch(
+    bool explicitGroups, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
     if (m_ctx.failed()) {
         m_finalized = true;
         return;
@@ -380,8 +392,8 @@ ComputeDispatch<Push>::dispatchThreads(std::uint32_t x, std::uint32_t y, std::ui
                 std::string(diagName()) + ": compute program is not prepared"});
         return;
     }
-    if (m_program.workgroupSize[0] == 0u || m_program.workgroupSize[1] == 0u ||
-        m_program.workgroupSize[2] == 0u) {
+    if (!explicitGroups && (m_program.workgroupSize[0] == 0u || m_program.workgroupSize[1] == 0u ||
+                            m_program.workgroupSize[2] == 0u)) {
         m_ctx.fail(makeContractError(
             diagName(), m_program.label, "non-zero compute workgroup size", "zero"));
         return;
@@ -403,6 +415,20 @@ ComputeDispatch<Push>::dispatchThreads(std::uint32_t x, std::uint32_t y, std::ui
         m_ctx.fail(std::move(*bindErr));
         return;
     }
+    std::array<detail::RawStorageTextureWriteBinding, kMaxWriteStorageBindings>
+        resolvedStorageWrites{};
+    for (std::size_t i = 0u; i < m_writeStorageCount; ++i) {
+        resolvedStorageWrites[i] = m_writeStorages[i];
+        resolvedStorageWrites[i].intent = &m_writeStorageIntents[i];
+    }
+    if (auto storageErr = detail::validateComputeStorageTextureWrites(
+            m_ctx.graph(),
+            diagName(),
+            std::span{m_textures.data(), m_textureCount},
+            std::span{resolvedStorageWrites.data(), m_writeStorageCount})) {
+        m_ctx.fail(std::move(*storageErr));
+        return;
+    }
     std::array<detail::RawBufferWriteBinding, kMaxWriteBufferBindings> resolvedWrites{};
     for (std::size_t i = 0u; i < m_writeBufferCount; ++i) {
         resolvedWrites[i] = m_writeBuffers[i];
@@ -420,9 +446,11 @@ ComputeDispatch<Push>::dispatchThreads(std::uint32_t x, std::uint32_t y, std::ui
     struct PassData {
         PushBindings<Push> bindings{};
         Push basePush{};
-        std::array<std::uint32_t, 3> threads{0u, 0u, 0u};
+        std::array<std::uint32_t, 3> extent{0u, 0u, 0u};
+        bool explicitGroups = false;
     };
 
+    std::array<RgTexture, kMaxWriteStorageBindings> nextStorageVersions{};
     std::array<RgBuffer, kMaxWriteBufferBindings> nextVersions{};
     const std::string_view passLabel =
         m_labelOverride.has_value() ? *m_labelOverride : std::string_view{m_program.label};
@@ -436,7 +464,8 @@ ComputeDispatch<Push>::dispatchThreads(std::uint32_t x, std::uint32_t y, std::ui
         passLabel,
         [&](ComputePassBuilder& builder, PassData& data) {
             data.basePush = m_basePush;
-            data.threads = {x, y, z};
+            data.extent = {x, y, z};
+            data.explicitGroups = explicitGroups;
             for (std::size_t i = 0u; i < m_textureCount; ++i) {
                 const auto& entry = m_textures[i];
                 const RgSampledTexture token =
@@ -445,6 +474,27 @@ ComputeDispatch<Push>::dispatchThreads(std::uint32_t x, std::uint32_t y, std::ui
                         : builder.readTexture(entry.texture, entry.aspect, entry.range);
                 data.bindings.sampled[data.bindings.sampledCount++] = {
                     token, m_textureMembers[i], entry.field, entry.alias, m_textureKinds[i]};
+            }
+            for (std::size_t i = 0u; i < m_writeStorageCount; ++i) {
+                const auto& entry = resolvedStorageWrites[i];
+                RgTexture handle = entry.intent->currentRg();
+                for (std::size_t j = i; j > 0u; --j) {
+                    const RgTexture prev = nextStorageVersions[j - 1u];
+                    if (prev.valid() && prev.id == handle.id && prev.graphGen == handle.graphGen) {
+                        handle = prev;
+                        break;
+                    }
+                }
+                const RgSubresourceRange range = RgSubresourceRange::mip(
+                    entry.intent->isSingleMip() ? entry.intent->mipLevel() : 0u);
+                const auto written = builder.writeStorageTexture(handle, range);
+                nextStorageVersions[i] = written.texture;
+                data.bindings.writeStorages[data.bindings.writeStorageCount++] = {
+                    written.token,
+                    m_writeStorageMembers[i],
+                    entry.field,
+                    entry.alias,
+                    ShaderSlotKind::WriteStorage2D};
             }
             for (std::size_t i = 0u; i < m_readBufferCount; ++i) {
                 const auto& entry = m_readBuffers[i];
@@ -485,19 +535,30 @@ ComputeDispatch<Push>::dispatchThreads(std::uint32_t x, std::uint32_t y, std::ui
             }
             ctx.bindPipeline(pso);
             ctx.pushConstants(push);
-            if (data.threads[0] != 0u && data.threads[1] != 0u && data.threads[2] != 0u) {
-                ctx.dispatchThreads(
-                    data.threads[0],
-                    data.threads[1],
-                    data.threads[2],
-                    groupSize[0],
-                    groupSize[1],
-                    groupSize[2]);
+            if (data.extent[0] != 0u && data.extent[1] != 0u && data.extent[2] != 0u) {
+                if (data.explicitGroups) {
+                    ctx.dispatch(data.extent[0], data.extent[1], data.extent[2]);
+                } else {
+                    ctx.dispatchThreads(
+                        data.extent[0],
+                        data.extent[1],
+                        data.extent[2],
+                        groupSize[0],
+                        groupSize[1],
+                        groupSize[2]);
+                }
             }
         });
     if (!pass) {
         m_ctx.fail(std::move(pass.error()));
         return;
+    }
+    for (std::size_t i = 0u; i < m_writeStorageCount; ++i) {
+        if (!nextStorageVersions[i].valid()) {
+            m_ctx.fail(makeContractError(
+                diagName(), m_writeStorages[i].field, "valid output texture version", "invalid"));
+            return;
+        }
     }
     for (std::size_t i = 0u; i < m_writeBufferCount; ++i) {
         if (!nextVersions[i].valid()) {
@@ -505,6 +566,9 @@ ComputeDispatch<Push>::dispatchThreads(std::uint32_t x, std::uint32_t y, std::ui
                 diagName(), m_writeBuffers[i].field, "valid output buffer version", "invalid"));
             return;
         }
+    }
+    for (std::size_t i = 0u; i < m_writeStorageCount; ++i) {
+        m_writeStorageIntents[i].commitVersion(nextStorageVersions[i]);
     }
     for (std::size_t i = 0u; i < m_writeBufferCount; ++i) {
         m_writeIntents[i].commitVersion(nextVersions[i]);

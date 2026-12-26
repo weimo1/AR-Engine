@@ -1109,6 +1109,22 @@ BindingTraceEntry ComputeContext::inspectSampledBinding(
                : BindingTraceEntry{};
 }
 
+BindingTraceEntry ComputeContext::inspectStorageBinding(
+    RgStorageTexture token,
+    std::string_view fieldName,
+    std::string_view resourceUsage,
+    std::string_view debugAlias) const {
+    if (m_exec == nullptr || !token.valid() || token.passId() != m_passIndex) {
+        return {};
+    }
+    const auto* acc =
+        m_exec->resolveTextureAccess(m_passIndex, token.accessIndex(), token.graphGen());
+    return acc != nullptr
+               ? m_exec->buildTextureTraceEntry(
+                     *acc, rhi::BindlessKind::StorageImage, fieldName, resourceUsage, debugAlias)
+               : BindingTraceEntry{};
+}
+
 BindingTraceEntry ComputeContext::inspectBufferBinding(
     RgBufferRead token,
     std::string_view fieldName,

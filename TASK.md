@@ -162,6 +162,9 @@ S10 交接后按[技术方案与验收表](docs/架构重塑/引擎应用层与�
 
 - [ ] T131（E1c）GTAO 综合画质与性能验收：核对已有空间 GTAO 与双边滤波（Reverse-Z 视空间重建、法线空间/地平角积分、半径/衰减/屏幕边界、双边滤波/漏光/光晕/移动闪烁、对直接光/自发光/IBL 影响、Sponza/材质实验室/复杂模型对照、关闭裁剪、GPU 分项计时与设置保存重开）。
   - 首段已接入 [32 / 18 / 16 样本对照](docs/第二阶段/E1c后处理与展示.md)，保留 32 默认档。编辑器与 INI、GPU 折角探针及双后端对照通过，双配置增量各 7/7。多场景运动画质、GPU 分项耗时与阶段评审待完成。
+  - [x] T131.3 [单次 Compute 深度预过滤](docs/第二阶段/E1c后处理与展示.md#t1313-单次-compute-生成-gtao-深度链)。保留 D32 直读与默认逐级 Raster，新增 `render_gtao_depth.comp`（8×8 单次 Dispatch 1–5 级归约）、`ComputeDispatch` 深度采样读与单 mip 存储纹理写契约、`GtaoDepthBackend::Compute` 能力查询与无静默回退拒绝、`CommandContext::recordedDispatchCount()` 及编辑器会话切换开关；补齐 CPU 奇数分区/契约单测与双后端 GPU 逐 mip 读回/三档 AO/BindingTrace 回归。双配置 clean-first 全量门禁 `python scripts/build_checks.py` 16/16 命令通过（Debug/RelWithDebInfo 各 166/166、每配置 65 GPU、零警告零错误，`input_hash` `06d22ff8ba05c214fcae0b3bc0e40eaa5bb394696c18e700d027f6904f0fdc60`），`check_cpp_quality.py --worktree` 与 `workflow.py ci` 全过，DSH 独立评审 **PASS**（性能、RenderDoc 抓帧及多场景验收归 T131.4；不支持 Compute 设备的独立硬件负向实测列为非阻断观察项）。
+  - T131.2 [深度 LOD 对照实验](docs/第二阶段/E1c后处理与展示.md)已接入会话开关，默认保持原路径；双配置构建、反射与双后端 GPU 回归已随 T131.3 全量门禁联测通过，Sponza 移动实测与画质/耗时判定留待 T131.4。
+  - T131.1 进行中，新增[单像素推导与滤波前后对照](docs/第二阶段/E1c后处理与展示.md)，构建与 GPU 回归已随 T131.3 门禁联测通过，待 T131.4 Sponza 移动观察收口。
   - 按用户确认的五步拆解推进：**T131.1** 算法复核与学习（GTAO 论文 / Intel XeGTAO / Flower AO / 本引擎 Shader 对照）→ **T131.2** Depth LOD 优化 → **T131.3** Compute Shader 单遍多 Mip 深度预过滤（保留旧路径对照）→ **T131.4** 多场景（Sponza / Buddha / Bunny / Dragon / 材质实验室）与 720p/1080p/1440p 画质与性能验收 → **T131.5** 确定产品默认方案。
 - [ ] T132（E1c）Bloom / FXAA / ACES / Exposure 数值边界与设置持久化验收。
 - [ ] T133（E1c）FeatureTest 图形效果验证场景。

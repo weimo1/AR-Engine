@@ -376,6 +376,11 @@ public:
         std::string_view fieldName,
         std::string_view resourceUsage,
         std::string_view debugAlias = {}) const;
+    [[nodiscard]] BindingTraceEntry inspectStorageBinding(
+        RgStorageTexture token,
+        std::string_view fieldName,
+        std::string_view resourceUsage,
+        std::string_view debugAlias = {}) const;
     [[nodiscard]] BindingTraceEntry inspectBufferBinding(
         RgBufferRead token,
         std::string_view fieldName,

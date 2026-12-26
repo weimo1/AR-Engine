@@ -33,7 +33,8 @@ template <> struct ShaderPushContract<gpu::RenderGtaoPushParams> {
                " strength=" + std::to_string(push.strength) +
                " slices=" + std::to_string(push.sliceCount) +
                " steps=" + std::to_string(push.stepsPerSide) +
-               " maxMip=" + std::to_string(push.maxDepthMip);
+               " maxMip=" + std::to_string(push.maxDepthMip) +
+               " smoothLod=" + std::to_string(push.smoothDepthLod);
     }
 };
 
@@ -84,6 +85,10 @@ public:
     [[nodiscard]] bool isPrepared() const noexcept {
         return m_depth.isPrepared() && m_evaluate.valid() && m_evaluateMips.valid() &&
                m_bilateral.valid();
+    }
+
+    [[nodiscard]] const GtaoDepthComputeSupport& depthComputeSupport() const noexcept {
+        return m_depth.computeSupport();
     }
 
 private:

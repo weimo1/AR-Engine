@@ -1290,6 +1290,17 @@ render::OitSupport RuntimeRenderer::oitSupport() const noexcept {
     return m_impl->renderer->oitSupport();
 }
 
+render::GtaoDepthComputeSupport RuntimeRenderer::gtaoDepthComputeSupport() const noexcept {
+    if (m_impl->closed || !m_impl->renderer) {
+        return render::GtaoDepthComputeSupport{false, "no active render session"};
+    }
+    if (!m_impl->query.enableGBuffer) {
+        return render::GtaoDepthComputeSupport{
+            false, "GTAO Compute depth prefilter requires deferred lighting"};
+    }
+    return m_impl->renderer->gtaoDepthComputeSupport();
+}
+
 std::uint64_t RuntimeRenderer::staticSceneUploadCount() const noexcept {
     return m_impl->staticSceneUploads;
 }

@@ -497,6 +497,10 @@ const OitSupport& Renderer::oitSupport() const noexcept {
     return m_impl->pipeline.oitSupport();
 }
 
+const GtaoDepthComputeSupport& Renderer::gtaoDepthComputeSupport() const noexcept {
+    return m_impl->pipeline.gtaoDepthComputeSupport();
+}
+
 std::expected<void, core::Error> Renderer::close() {
     if (m_impl->closed) {
         return {};

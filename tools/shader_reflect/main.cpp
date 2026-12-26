@@ -247,6 +247,21 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderGtaoDepthPushParams, falloff),
          AR_FIELD(RenderGtaoDepthPushParams, level),
          AR_FIELD(RenderGtaoDepthPushParams, pad)}};
+    reg["RenderGtaoDepthComputePushParams"] = ExpectedDto{
+        "RenderGtaoDepthComputePushParams",
+        static_cast<std::uint32_t>(sizeof(RenderGtaoDepthComputePushParams)),
+        {AR_FIELD(RenderGtaoDepthComputePushParams, depthSlot),
+         AR_FIELD(RenderGtaoDepthComputePushParams, frameSlot),
+         AR_FIELD(RenderGtaoDepthComputePushParams, outMip0Slot),
+         AR_FIELD(RenderGtaoDepthComputePushParams, outMip1Slot),
+         AR_FIELD(RenderGtaoDepthComputePushParams, outMip2Slot),
+         AR_FIELD(RenderGtaoDepthComputePushParams, outMip3Slot),
+         AR_FIELD(RenderGtaoDepthComputePushParams, outMip4Slot),
+         AR_FIELD(RenderGtaoDepthComputePushParams, levelCount),
+         AR_FIELD(RenderGtaoDepthComputePushParams, fullWidth),
+         AR_FIELD(RenderGtaoDepthComputePushParams, fullHeight),
+         AR_FIELD(RenderGtaoDepthComputePushParams, radiusMeters),
+         AR_FIELD(RenderGtaoDepthComputePushParams, falloff)}};
     reg["RenderGtaoPushParams"] = ExpectedDto{
         "RenderGtaoPushParams",
         static_cast<std::uint32_t>(sizeof(RenderGtaoPushParams)),
@@ -261,7 +276,11 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderGtaoPushParams, sliceCount),
          AR_FIELD(RenderGtaoPushParams, stepsPerSide),
          AR_FIELD(RenderGtaoPushParams, mipDepthSlot),
-         AR_FIELD(RenderGtaoPushParams, maxDepthMip)}};
+         AR_FIELD(RenderGtaoPushParams, maxDepthMip),
+         AR_FIELD(RenderGtaoPushParams, smoothDepthLod),
+         AR_FIELD(RenderGtaoPushParams, pad0),
+         AR_FIELD(RenderGtaoPushParams, pad1),
+         AR_FIELD(RenderGtaoPushParams, pad2)}};
     reg["RenderGtaoBlurPushParams"] = ExpectedDto{
         "RenderGtaoBlurPushParams",
         static_cast<std::uint32_t>(sizeof(RenderGtaoBlurPushParams)),

@@ -66,6 +66,14 @@ struct ShaderLabParams {
 // Stable INI values. These select sampling budgets, not different AO algorithms.
 enum class GtaoSampling : std::uint8_t { Baseline32 = 0, Balanced18 = 1, Radial16 = 2 };
 
+// Session-only GTAO depth pyramid producer backend (applies only when depthMips is enabled).
+enum class GtaoDepthBackend : std::uint8_t { Raster = 0, Compute = 1 };
+
+struct GtaoDepthComputeSupport {
+    bool supported = false;
+    std::string reason;
+};
+
 struct GtaoSettings {
     bool enabled = false;
     float radiusMeters = 0.75F;
@@ -74,6 +82,9 @@ struct GtaoSettings {
     bool debugVisualize = false;
     GtaoSampling sampling = GtaoSampling::Baseline32;
     bool depthMips = false;
+    GtaoDepthBackend depthBackend = GtaoDepthBackend::Raster; // Session-only, depthMips only.
+    bool smoothDepthLod = false; // Session experiment, applies only to depthMips.
+    bool debugRaw = false;       // Session-only, ignored outside the grayscale debug view.
     bool operator==(const GtaoSettings&) const = default;
     [[nodiscard]] bool active() const noexcept {
         return enabled && strength > 0.F;
@@ -82,7 +93,7 @@ struct GtaoSettings {
         return std::isfinite(radiusMeters) && radiusMeters > 0.F && radiusMeters <= 16.F &&
                std::isfinite(strength) && strength >= 0.F && strength <= 4.F &&
                std::isfinite(falloff) && falloff >= 0.F && falloff <= 1.F &&
-               sampling <= GtaoSampling::Radial16;
+               sampling <= GtaoSampling::Radial16 && depthBackend <= GtaoDepthBackend::Compute;
     }
 };
 

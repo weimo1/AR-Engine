@@ -93,6 +93,17 @@ RTX 4060 Laptop，Vulkan 1.4 Heap，RelWithDebInfo，1280×720，半径 0.75 m�
 3. 固定速度平移并旋转，检查细栏杆背后的黑边、屏幕边缘、倾斜平面条纹和闪烁。[GPU 回归](../../tests/render/test_gtao_passes_gpu.cpp) 以 64×64 折角探针比较三档，并限制同档 Heap/Set 的最大差异为 1/255。与基线的差异不能代替光追真值误差。
 4. 开启深度 Mip 时把同帧所有 `GtaoDepth.*` 节点耗时计入总数。保留已有 Reverse-Z 约定，验证奇数尺寸、前后景深度断层及薄物体，再决定是否改用 Compute 与边缘辅助降噪。
 
+### T131.1 第一课：从一个像素看懂 GTAO
+
+先在 Sponza 找到柱脚和地面相接的位置，固定相机，保持 Debug View 为 Final。打开 GTAO，选 32 样本，Strength 设为 1，关掉 Prefilter Depth Mips。打开 GTAO Debug View (Grayscale)，再切换 Raw AO (Before Blur)。白色表示没有遮蔽，越暗表示估算的环境可见度越低。这个开关只在灰度模式生效，不写入 INI。
+
+1. 在 [GtaoPass::render](../../engine/render/src/passes/lighting/GtaoPass.cpp) 找到输入。深度告诉我们表面在哪，法线告诉我们它朝哪，帧缓冲中的相机矩阵把像素和深度还原为视空间位置。depthSlot 等字段保存资源索引，采样后才得到深度值。
+2. 在 [render_gtao.frag](../../shaders/lighting/render_gtao.frag) 从 main 读起。以当前像素为中心，沿屏幕上一个方向及其反方向找遮挡。每条线对应一个穿过视线的切片。32 样本就是 4 个切片 × 两侧 × 每侧 4 步。先只跟踪一个切片，观察右侧障碍物怎样让 h2 变小，左侧障碍物怎样让 h1 变大。
+3. 假设表面正对相机，投影法线长度为 1，角度 n 为 0。把它代入 gtaoIntegrateArc，得到 (2 − cos(2h1) − cos(2h2)) / 4。两边无遮挡时角度为 −90° 和 90°，结果为 1。右边被墙挡到 45° 时为 0.75，两边都挡到 45° 时为 0.5。这是单个切片的贡献。实际像素还会合并各切片、应用 Strength 并写入 R8。
+4. Raw AO 显示上述 R8 结果，跳过 GtaoBlur。关闭 Raw AO，观察 5×5 双边滤波能否消掉地面颗粒，同时保留柱脚细节。再缓慢横移，比较细栏杆边缘。如果噪声在滤波前就存在，优先追踪采样位置和深度断层。若滤波后才出现跨轮廓的暗边，检查深度与法线权重。两种视图都没有历史帧累积。
+
+动手题：把采样改成 16，先猜沿一条线的步数和方向数哪个发生变化，再回到 samplingPattern 核对。每次只改变一个变量。
+
 ### T131 视空间深度预过滤实验
 
 在 Render Settings 启用 GTAO 后切换 **Prefilter Depth Mips**。用户 INI 的 `[GTAO]` 下 `r.gtao.depthMips` 默认 false。两种路径共享三档采样预算、噪声、积分和滤波。不开启时直接取 D32 的 LOD 0，不创建额外图资源。开启时使用以下路径。
@@ -100,6 +111,16 @@ RTX 4060 Laptop，Vulkan 1.4 Heap，RelWithDebInfo，1280×720，半径 0.75 m�
 1. [GtaoDepthPass](../../engine/render/src/passes/lighting/GtaoDepthPass.cpp) 以全屏三角形逐级写一张 R32Float 图。层数取自然链与 5 的较小值。第 0 层把 Reverse-Z 还原为正视距，天空保留 0。每次降采样使用前一层独立视图，按整数区间分配源像素，奇数边缘最多覆盖 3×3。
 2. [预过滤 Shader](../../shaders/lighting/render_gtao_depth.frag) 参考 [Intel XeGTAO 深度滤波](https://github.com/GameTechDev/XeGTAO/blob/master/Source/Rendering/Shaders/XeGTAO.hlsli) 的远侧加权。忽略天空，以有效最远深度为中心，深度差超过 0.75 倍 AO 半径时权重归零，衰减起点沿用本引擎的 falloff 参数。全空输出 0。这条链只为 AO 服务，不能用作遮挡剔除的保守 HZB。
 3. 主计算变体 `render_gtao_mips.frag` 仍用原深度定位中心。周围采样按 `floor(log2(像素步距) - 2)` 选择层级，限制在有效范围；取该层视距沿原采样射线重建。滤波保持原始深度。没有引入时域历史或 XeGTAO 的其他阶段。
+
+### T131.2 固定与平滑深度 LOD 对照
+
+在 Render Settings 开启 Prefilter Depth Mips 后，使用 **Smooth Depth LOD** 切换实验。默认关闭，开关只保留在当前会话。关闭深度链始终直接读 D32。切换后只改变邻域取样，中心位置、采样方向、半径、强度和双边滤波保持一致。
+
+[主 Shader](../../shaders/lighting/render_gtao.frag) 的 `depthFootprint` 为每对正负采样选择相同的层级和权重。固定模式在 8、16、32、64 px 直接换层。实验模式在边界前后各 0.25 个 LOD 内用 smoothstep 过渡。例如第一次从约 6.73 px 开始，8 px 两层各占一半，约 9.51 px 结束。只有相邻层存在且权重大于零才多采一次。屏幕半径有 64 px 上限，实际采样偏移更小，最后一档可能只走到过渡区前半段。
+
+`sampleHorizon` 使用同一条观察射线分别重建两层的位置。`horizonAngle` 先做距离衰减、限制到表面切平面，再混合两层候选角。无有效深度的一层贡献切平面角。这样不会在栏杆和后墙之间插值出虚假深度，但无法恢复深度预过滤已经丢弃的细节。平滑模式会增加部分深度读取与角度计算，是否改善闪烁、能否接受开销均待实测。
+
+验收时对每个采样档位分别比较 D32、固定 Mip、平滑 Mip。固定 Sponza 相机轨迹、分辨率和光照，先用灰度 Raw AO 看细栏杆、墙角、天空轮廓在平移和旋转时的跳变，再恢复双边滤波对照。正常 Final 模式测同帧所有深度级、主计算与滤波的总耗时，另报主计算增量。下方旧数据只覆盖前两条路径。
 
 **Sponza 首轮对照**，基线为 `a0369a8` 的采样及滤波，同一可执行文件切换选项。沿用上述 720p Heap 场景与相机，按关、开、开、关交错，第二轮反向跑档位，每档每路径 480 帧。单位 ms，合计先逐帧相加再统计。运动残差来自另一组 24 帧转头的 8 位 AO 画面，未测平移。
 
@@ -112,6 +133,50 @@ RTX 4060 Laptop，Vulkan 1.4 Heap，RelWithDebInfo，1280×720，半径 0.75 m�
 同机位开关对照平均相差 0.86–0.90 个灰度级，约 1.9% 的像素差值超过 8，最大差值 214。差异不等于真值误差。当前保持默认关闭。下一步观察深度断层和细栏杆，比较固定与平滑 LOD 过渡，再评估单次 Compute 生成和更高分辨率收益。
 
 `render-gtao-parity` 在 Heap 和 Set 上回读 17×9、1×7、1×1、2×2 的全部层，按已知视距验证末行末列、空背景、近景剔除和权重过渡。另以 65×37 折角场景覆盖三档的整图后端对照。
+
+### T131.3 单次 Compute 生成 GTAO 深度链
+
+**本批只换深度生产者。** 在 `Prefilter Depth Mips` 开启时提供会话级 Raster / Compute 选择，默认 Raster。关闭预过滤时仍直接读 D32，不创建金字塔。沿用 T131.2 的 Smooth Depth LOD、三档采样、Raw AO 和模糊开关，不改变主积分、可见度、光照合成和用户 INI。显式选择 Compute 遇到设备或管线不支持时给出原因，保留可用的旧设置和 Raster 路径，不允许静默替换后端。首次对照不引入异步计算队列。
+
+**参考和差别。** Flower 本地 `source/engine/renderer/pass/hzb_pass.cpp` 与 `install/shader/hzb.glsl` 使用 8×8 线程组，逐级 dispatch，分别输出 Reverse-Z 最近和最远深度。它的 `gtao_prefilter.glsl` 过滤的是 AO。参考 [XeGTAO_PrefilterDepths16x16](https://github.com/GameTechDev/XeGTAO/blob/master/Source/Rendering/Shaders/XeGTAO.hlsli#L546) 的工作组内归约思路。数值基线始终是本项目 [Raster Shader](../../shaders/lighting/render_gtao_depth.frag)，包括天空 0、正视空间轴向深度、忽略无效样本、以最远有效深度为中心的半径衰减和原累加顺序。该深度链不满足通用保守 HZB 的极值契约。
+
+#### 分组与奇数尺寸
+
+沿用 [GtaoDepthPass](../../engine/render/src/passes/lighting/GtaoDepthPass.cpp) 的单张 R32Float 纹理，层数为自然链与 5 的较小值。一个 Graph Compute Pass、一条 dispatch 命令完成所有存在的层，包括 Mip 0。工作组 8×8，**每组拥有最后一级的一个像素**，组数等于最后一级的实际宽高。若调用的是按线程总数向上取整的助手，先核对其参数单位。禁止对原图尺寸直接按 16 向上取整来推断组数。
+
+从最后一级 texel 对应的半开区间 `[g,g+1)` 开始，按 X、Y 两轴分别从子级向父级递推。若子级长为 C、父级长为 P，父区间为 `[floor(begin*P/C), floor(end*P/C))`。逐级整数除法必须与 Raster 一致。邻组共享同一个区间边界，所以每级都无重叠、无遗漏，也不需要跨组等待。不要将多次取整合并成一次比例换算。
+
+| 单轴 Mip 0 长度 | 实际逐级长度 | 最后一组覆盖的 Mip 0 长度 |
+|---:|---|---:|
+| 1（另一轴较长） | 1 → 1 → 1 → 1 → 1 | 1 |
+| 31 | 31 → 15 → 7 → 3 → 1 | 31 |
+| 65 | 65 → 32 → 16 → 8 → 4 | 17 |
+| 1080 | 1080 → 540 → 270 → 135 → 67 | 24 |
+| 1920 | 1920 → 960 → 480 → 240 → 120 | 16 |
+
+1. 常规完整组处理 16×16 原图，64 个线程各负责一个 Mip 1 texel。按该 texel 的父区间加载 D32，线性化、写出唯一的 Mip 0，并在寄存器内过滤出 Mip 1，同时写回图和共享内存。短链按实际尺寸处理，只有一级时只写 Mip 0。
+2. 边界组以线程扁平索引按 64 步长遍历实际 Mip 1 区域。每个父区间每轴最多 3 个样本。由 `P <= 2*C+1` 得最多五级时各层单组跨度上限 31、15、7、3、1，分配共享内存不能只按 8×8 假设。建议两块共享数组轮换，例如 15×15 和 7×7 个 float，避免同一轮提前覆写其他线程尚未读取的数据。
+3. 后续每级读取上一层共享值，按全图分区求采样范围，减去本组上一层起点得到局部下标。写出独立的单 Mip Storage View。每轮生产与消费之间所有线程执行相同的共享内存屏障，空闲线程也要参加。禁止非一致提前返回，禁止跨组读取其他组在本次 dispatch 刚写的结果。常规组的快捷路径仅在先验证与通用路径相等后采用。
+
+#### 接入边界
+
+- [ComputeDispatch](../../engine/render/src/passes/common/ComputeDispatch.h) 现有 bindTexture 按 Color2D 校验，已有写入助手主要针对 Buffer。补最小的深度采样读和单 mip Storage 写契约，复用 [PassContext](../../engine/render/include/render/graph/PassContext.h) 的 writeStorageTexture、storageSlot 及 [现有用例](../../tests/render/test_render_graph_v2.cpp)。先验证同 Pass 内同纹理不同 mip 写入可表达；不得扩大允许重叠访问的范围，也不得把 D32 伪装为 Color。
+- 声明 D32 深度和 FrameGpu 的 Compute 读取，每个实际输出 mip 单独声明一次写入并解析相应 View。顺序传递图版本，整组成功后发布完整链，失败时保留原写游标并报告首错。下游仍用整链采样视图。RenderGraph 负责逐子资源 Compute 写到 Fragment 采样读和测试 Transfer 读的屏障。不要在效果层手写 Vulkan 命令。
+- 新 Shader 采用独立逻辑 ID、共享推送参数和具名 Slot 契约。输出槽不假定连续，缺失层不解析也不访问。同步 [参数](../../shaders/shared/params/GtaoParams.h)、[反射](../../tools/shader_reflect/main.cpp)、[清单](../../shaders/shaders.json)、安装及 Shader 测试。Set/Heap 使用同一 SPIR-V。追踪中可区分 Raster 各级与 Compute 单节点，检查各 mip 的范围与真实槽号，Profiler 记录真实时间。
+- 两条生产路径共享深度语义。允许复用局部 GLSL 纯函数，保留独立 CPU 参考和 Raster 结果，不能仅依赖两条共享代码路径互相证明。准备、热重载失败、释放与重建遵循既有 Pass 生命周期。无需修改全局 Bindless 分配策略。
+
+#### 验收与交接
+
+- 先用 CPU 分区测试覆盖 1–5 级、单轴为 1、跨组边界和最坏尾块，断言每层每个像素恰写一次。增加同 mip 重叠拒绝、缺层、过期句柄和失败不发布测试。
+- 扩展 [GTAO GPU 测试](../../tests/render/test_gtao_passes_gpu.cpp)。原深度用例的上传和回读各固定 4096 B，增加尺寸前按实际总字节和对齐扩容。对 1×1、1×7、17×9、31×31、32×32、33×17、65×37、64×1080 等输入逐级独立读回，覆盖全空、常量、仅尾像素、深度台阶、跨组细条和斜面。天空严格为 0，排除 NaN/Inf，记录最坏误差的坐标与层级，预先确定浮点容差并保持原断言。
+- 检查真实 Heap 1.4 与 Set 1.3，固定及平滑 LOD × 三档，最终 AO 沿用跨后端 1/255 容差。关闭预过滤时零深度节点，Raster 有 L 个，Compute 仅一个且只有一次 dispatch。验证 Sync Validation、可选资源和追踪，不以节点个数代替 dispatch 计数。
+- T131.4 再统一测 Sponza 与复杂模型，固定轨迹、分辨率、采样和 LOD，比 Raster 各级之和与 Compute 节点，以及完整 GTAO 链的中位数/P95。记录边界工作量、移动闪烁、误差和性能回退。保留旧路径直到 T131.5 决定默认值。用户执行全量脚本，未运行项不得记为通过。
+
+#### 工程实现与验收状态
+
+- **已落地实现**：[render_gtao_depth.comp](../../shaders/lighting/render_gtao_depth.comp)（8×8 工作组、`sDepthA[15*15]`/`sDepthB[7*7]` 共享内存轮换、`memoryBarrierShared()+barrier()` 一致控制流、精确整数除法区间递推）、[GtaoParams.h](../../shaders/shared/params/GtaoParams.h) `RenderGtaoDepthComputePushParams`（48 B）、[ComputeDispatch.h](../../engine/render/src/passes/common/ComputeDispatch.h)（`bindDepth`/`writeStorageTexture`/`dispatchGroups` 与重叠/格式/单 mip/失败保游标校验）、[GtaoDepthPass.cpp](../../engine/render/src/passes/lighting/GtaoDepthPass.cpp)（`computeGtaoDepthDispatchGroups`/`computeGtaoDepthWorkgroupPartition`、R32Float `StorageImage` 能力检测与无静默回退）、[RuntimeSession.cpp](../../engine/runtime/src/RuntimeSession.cpp) 能力校验、[RenderSettingsPanel.cpp](../../editor/ui/panels/RenderSettingsPanel.cpp) 会话级 `Depth Prefilter Backend` 切换，以及 [test_render_scene_passes.cpp](../../tests/render/test_render_scene_passes.cpp) 与 [test_gtao_passes_gpu.cpp](../../tests/render/test_gtao_passes_gpu.cpp) 回归。
+- **验收证据**：双配置 clean-first 全量门禁 `python scripts/build_checks.py` **16/16** 通过（Debug / RelWithDebInfo 各 **166/166**、每配置 65 GPU、零警告零错误，`input_hash` `06d22ff8ba05c214fcae0b3bc0e40eaa5bb394696c18e700d027f6904f0fdc60`），`render-gbuffer-input-validation`、`render-gtao-parity`（含真实 `recordedDispatchCount() == 1`、`BindingTrace`、Heap 1.4 / Set 1.3 与 Vulkan Sync Validation）、`shader-build-pipeline`（59 条编译条目）、`shader-reflect`、`sample-installed-package`、`check_cpp_quality.py --worktree` 与 `workflow.py ci` 全过；DSH 独立代码评审结论 **PASS**。
+- **后续事项**：不支持 Compute 设备的独立硬件负向实测列为非阻断观察项；多场景与多分辨率画质/性能实测、RenderDoc 抓帧与最终默认方案决策按 T131.4–T131.5 推进。
 
 ### 首轮探针数据
 

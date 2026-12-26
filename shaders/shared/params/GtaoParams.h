@@ -28,7 +28,34 @@ AR_GPU_STATIC_ASSERT(
 AR_GPU_STATIC_ASSERT(sizeof(RenderGtaoDepthPushParams) == 32u, "GTAO depth parameters");
 #endif
 
-// Spatial Ground Truth Ambient Occlusion (GTAO) evaluation push parameters (48 bytes).
+// Single-dispatch GTAO view-space depth pyramid prefilter parameters (48 bytes).
+// Consumed by shaders/lighting/render_gtao_depth.comp (GtaoDepthPass Compute backend).
+AR_GPU_PUSH_STRUCT(RenderGtaoDepthComputePushParams) {
+    ar_uint depthSlot;     // [system] offset 0:  Main Reverse-Z D32 depth texture (Mip 0)
+    ar_uint frameSlot;     // [system] offset 4:  FrameGpu SSBO slot (view, invViewProj)
+    ar_uint outMip0Slot;   // [system] offset 8:  R32F storage image view for Mip 0 (required)
+    ar_uint outMip1Slot;   // [system] offset 12: R32F storage image view for Mip 1 (optional)
+    ar_uint outMip2Slot;   // [system] offset 16: R32F storage image view for Mip 2 (optional)
+    ar_uint outMip3Slot;   // [system] offset 20: R32F storage image view for Mip 3 (optional)
+    ar_uint outMip4Slot;   // [system] offset 24: R32F storage image view for Mip 4 (optional)
+    ar_uint levelCount;    // [author] offset 28: Valid mip levels in [1, 5]
+    ar_uint fullWidth;     // [system] offset 32: Mip 0 width in pixels (>= 1)
+    ar_uint fullHeight;    // [system] offset 36: Mip 0 height in pixels (>= 1)
+    ar_float radiusMeters; // [author] offset 40: AO sampling radius in view-space meters (> 0)
+    ar_float falloff;      // [author] offset 44: Far-surface fade start ratio in [0, 1]
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(
+    std::is_trivially_copyable_v<RenderGtaoDepthComputePushParams>,
+    "RenderGtaoDepthComputePushParams must be trivially copyable");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderGtaoDepthComputePushParams) == 48u, "GTAO compute depth parameters");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderGtaoDepthComputePushParams, radiusMeters) == 40u,
+    "GTAO compute depth radiusMeters offset");
+#endif
+
+// Spatial Ground Truth Ambient Occlusion (GTAO) evaluation push parameters (64 bytes).
 // Consumed by shaders/lighting/render_gtao.frag (render_gtao.frag & render_gtao_mips.frag).
 AR_GPU_PUSH_STRUCT(RenderGtaoPushParams) {
     ar_uint depthSlot;     // [system] offset 0:  Main Reverse-Z D32 depth texture
@@ -43,13 +70,17 @@ AR_GPU_PUSH_STRUCT(RenderGtaoPushParams) {
     ar_uint stepsPerSide;  // [author] offset 36: March steps per half-slice (3..4)
     ar_uint
         mipDepthSlot; // [system] offset 40: Optional R32F view-depth pyramid (AR_GTAO_DEPTH_MIPS)
-    ar_uint maxDepthMip; // [author] offset 44: Max valid mip index in mipDepthSlot (levels - 1)
+    ar_uint maxDepthMip;    // [author] offset 44: Max valid mip index in mipDepthSlot (levels - 1)
+    ar_uint smoothDepthLod; // [author] offset 48: Blend horizon angles near mip boundaries
+    ar_uint pad0;
+    ar_uint pad1;
+    ar_uint pad2;
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(
     std::is_trivially_copyable_v<RenderGtaoPushParams>,
     "RenderGtaoPushParams must be trivially copyable");
-AR_GPU_STATIC_ASSERT(sizeof(RenderGtaoPushParams) == 48u, "RenderGtaoPushParams size");
+AR_GPU_STATIC_ASSERT(sizeof(RenderGtaoPushParams) == 64u, "RenderGtaoPushParams size");
 AR_GPU_STATIC_ASSERT(
     offsetof(RenderGtaoPushParams, radiusMeters) == 20u,
     "RenderGtaoPushParams radiusMeters offset");

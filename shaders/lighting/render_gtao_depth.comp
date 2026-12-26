@@ -1,0 +1,222 @@
+#version 450
+// GtaoDepthPass.cpp / GtaoDepthCompute -> Gtao.ViewDepth (R32Float, 1..5 mips, single dispatch)
+// Inputs:
+//   - depthSlot : Main Reverse-Z D32 depth texture (Mip 0)
+//   - frameSlot : FrameGpu SSBO (view, invViewProj)
+// Outputs (writeonly R32F storage image views, one per mip in [0, levelCount)):
+//   - outMip0Slot .. outMip4Slot
+// Workgroup partition:
+//   - Dispatched with groupCount = (extent[lastLevel].x, extent[lastLevel].y, 1).
+//   - Each 8x8 workgroup owns one unique output texel on lastLevel = clamp(levelCount, 1, 5) - 1
+//     and its exact integer-division ancestor subtree down to Mip 0, matching render_gtao_depth.frag
+//     without cross-workgroup dependencies or dropped odd-edge texels.
+#include "common/effect_prelude.glsl"
+#include "shared/FrameGpu.h"
+#include "shared/params/GtaoParams.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D gBindlessStorageR32F[];
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(push_constant) uniform RenderGtaoDepthComputePush {
+    RenderGtaoDepthComputePushParams params;
+} pc;
+
+// Provable per-axis upper bounds for L <= 5: span[4]=1, span[3]<=3, span[2]<=7, span[1]<=15.
+shared float sDepthA[15 * 15];
+shared float sDepthB[7 * 7];
+
+void storeViewDepth(uint slot, uvec2 pixel, float z) {
+    imageStore(gBindlessStorageR32F[nonuniformEXT(slot)], ivec2(pixel), vec4(z, 0.0, 0.0, 0.0));
+}
+
+float linearizeReverseZ(uvec2 pixel, ivec2 fullExtent, mat4 invProj) {
+    float depth = arFetch2D(pc.params.depthSlot, ivec2(pixel), 0).r;
+    vec3 pos;
+    return arReconstructViewPosition(arPixelToUv(ivec2(pixel), fullExtent), depth, invProj, pos)
+               ? max(-pos.z, 0.0)
+               : 0.0;
+}
+
+float filterFarWeighted(float taps[9], int count, float farthest, float radius, float fade) {
+    float sum = 0.0;
+    float weights = 0.0;
+    for (int i = 0; i < count; ++i) {
+        float w = clamp((radius - (farthest - taps[i])) / fade, 0.0, 1.0);
+        sum += w * taps[i];
+        weights += w;
+    }
+    return sum / max(weights, 1.0);
+}
+
+void main() {
+    uint levelCount = clamp(pc.params.levelCount, 1u, 5u);
+    uint lastLevel = levelCount - 1u;
+
+    uvec2 extents[5];
+    extents[0] = uvec2(max(pc.params.fullWidth, 1u), max(pc.params.fullHeight, 1u));
+    extents[1] = max(extents[0] >> 1u, uvec2(1u));
+    extents[2] = max(extents[0] >> 2u, uvec2(1u));
+    extents[3] = max(extents[0] >> 3u, uvec2(1u));
+    extents[4] = max(extents[0] >> 4u, uvec2(1u));
+
+    uvec2 begin[5];
+    uvec2 end[5];
+    begin[lastLevel] = gl_WorkGroupID.xy;
+    end[lastLevel] = gl_WorkGroupID.xy + uvec2(1u);
+    for (int k = int(lastLevel) - 1; k >= 0; --k) {
+        uvec2 dstExt = extents[k + 1];
+        uvec2 srcExt = extents[k];
+        begin[k] = (begin[k + 1] * srcExt) / dstExt;
+        end[k] = (end[k + 1] * srcExt) / dstExt;
+    }
+
+    uint lane = gl_LocalInvocationIndex;
+    ivec2 fullExtent = ivec2(extents[0]);
+    FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
+    mat4 invProj = frame.view * frame.invViewProj;
+
+    if (levelCount == 1u) {
+        if (lane == 0u) {
+            float z0 = linearizeReverseZ(begin[0], fullExtent, invProj);
+            storeViewDepth(pc.params.outMip0Slot, begin[0], z0);
+        }
+        return;
+    }
+
+    float radius = max(0.75 * pc.params.radiusMeters, 1e-5);
+    float fade = radius * (1.0 - min(pc.params.falloff, 0.99));
+
+    // Stage 1: Linearize Mip 0 and filter directly into Mip 1 (normal 8x8 group runs 1 iteration).
+    uvec2 m1Span = end[1] - begin[1];
+    uint m1Count = m1Span.x * m1Span.y;
+    for (uint idx = lane; idx < m1Count; idx += 64u) {
+        uvec2 local1 = uvec2(idx % m1Span.x, idx / m1Span.x);
+        uvec2 dst1 = begin[1] + local1;
+        uvec2 srcBegin = (dst1 * extents[0]) / extents[1];
+        uvec2 srcEnd = ((dst1 + uvec2(1u)) * extents[0]) / extents[1];
+
+        float taps[9];
+        int count = 0;
+        float farthest = 0.0;
+        for (uint y = srcBegin.y; y < srcEnd.y; ++y) {
+            for (uint x = srcBegin.x; x < srcEnd.x; ++x) {
+                float z0 = linearizeReverseZ(uvec2(x, y), fullExtent, invProj);
+                storeViewDepth(pc.params.outMip0Slot, uvec2(x, y), z0);
+                if (z0 > 0.0) {
+                    taps[count++] = z0;
+                    farthest = max(farthest, z0);
+                }
+            }
+        }
+        float z1 = filterFarWeighted(taps, count, farthest, radius, fade);
+        storeViewDepth(pc.params.outMip1Slot, dst1, z1);
+        if (levelCount > 2u) {
+            sDepthA[local1.y * 15u + local1.x] = z1;
+        }
+    }
+
+    if (levelCount <= 2u) {
+        return;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Stage 2: Reduce Mip 1 (sDepthA) -> Mip 2 (m2Count <= 7*7 = 49 <= 64).
+    uvec2 m2Span = end[2] - begin[2];
+    uint m2Count = m2Span.x * m2Span.y;
+    if (lane < m2Count) {
+        uvec2 local2 = uvec2(lane % m2Span.x, lane / m2Span.x);
+        uvec2 dst2 = begin[2] + local2;
+        uvec2 srcBegin = (dst2 * extents[1]) / extents[2];
+        uvec2 srcEnd = ((dst2 + uvec2(1u)) * extents[1]) / extents[2];
+
+        float taps[9];
+        int count = 0;
+        float farthest = 0.0;
+        for (uint y = srcBegin.y; y < srcEnd.y; ++y) {
+            for (uint x = srcBegin.x; x < srcEnd.x; ++x) {
+                uvec2 rel = uvec2(x, y) - begin[1];
+                float z1 = sDepthA[rel.y * 15u + rel.x];
+                if (z1 > 0.0) {
+                    taps[count++] = z1;
+                    farthest = max(farthest, z1);
+                }
+            }
+        }
+        float z2 = filterFarWeighted(taps, count, farthest, radius, fade);
+        storeViewDepth(pc.params.outMip2Slot, dst2, z2);
+        if (levelCount > 3u) {
+            sDepthB[local2.y * 7u + local2.x] = z2;
+        }
+    }
+
+    if (levelCount <= 3u) {
+        return;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Stage 3: Reduce Mip 2 (sDepthB) -> Mip 3 (m3Count <= 3*3 = 9 <= 64).
+    // Safe to reuse sDepthA after the preceding barrier completed all Stage 2 reads.
+    uvec2 m3Span = end[3] - begin[3];
+    uint m3Count = m3Span.x * m3Span.y;
+    if (lane < m3Count) {
+        uvec2 local3 = uvec2(lane % m3Span.x, lane / m3Span.x);
+        uvec2 dst3 = begin[3] + local3;
+        uvec2 srcBegin = (dst3 * extents[2]) / extents[3];
+        uvec2 srcEnd = ((dst3 + uvec2(1u)) * extents[2]) / extents[3];
+
+        float taps[9];
+        int count = 0;
+        float farthest = 0.0;
+        for (uint y = srcBegin.y; y < srcEnd.y; ++y) {
+            for (uint x = srcBegin.x; x < srcEnd.x; ++x) {
+                uvec2 rel = uvec2(x, y) - begin[2];
+                float z2 = sDepthB[rel.y * 7u + rel.x];
+                if (z2 > 0.0) {
+                    taps[count++] = z2;
+                    farthest = max(farthest, z2);
+                }
+            }
+        }
+        float z3 = filterFarWeighted(taps, count, farthest, radius, fade);
+        storeViewDepth(pc.params.outMip3Slot, dst3, z3);
+        if (levelCount > 4u) {
+            sDepthA[local3.y * 3u + local3.x] = z3;
+        }
+    }
+
+    if (levelCount <= 4u) {
+        return;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Stage 4: Reduce Mip 3 (sDepthA) -> Mip 4 (exact single texel owned by this workgroup).
+    if (lane == 0u) {
+        uvec2 dst4 = begin[4];
+        uvec2 srcBegin = (dst4 * extents[3]) / extents[4];
+        uvec2 srcEnd = ((dst4 + uvec2(1u)) * extents[3]) / extents[4];
+
+        float taps[9];
+        int count = 0;
+        float farthest = 0.0;
+        for (uint y = srcBegin.y; y < srcEnd.y; ++y) {
+            for (uint x = srcBegin.x; x < srcEnd.x; ++x) {
+                uvec2 rel = uvec2(x, y) - begin[3];
+                float z3 = sDepthA[rel.y * 3u + rel.x];
+                if (z3 > 0.0) {
+                    taps[count++] = z3;
+                    farthest = max(farthest, z3);
+                }
+            }
+        }
+        float z4 = filterFarWeighted(taps, count, farthest, radius, fade);
+        storeViewDepth(pc.params.outMip4Slot, dst4, z4);
+    }
+}

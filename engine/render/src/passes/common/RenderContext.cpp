@@ -242,6 +242,84 @@ std::optional<core::Error> validateComputeBufferWrites(
     return std::nullopt;
 }
 
+std::optional<core::Error> validateComputeStorageTextureWrites(
+    const RenderGraph& graph,
+    std::string_view diagName,
+    std::span<const RawTextureBinding> readTextures,
+    std::span<const RawStorageTextureWriteBinding> writeTextures) {
+    for (std::size_t i = 0u; i < writeTextures.size(); ++i) {
+        const auto& w = writeTextures[i];
+        const std::string_view fieldName = w.diagField();
+        if (!w.intent || !w.intent->valid()) {
+            return makeContractError(
+                diagName,
+                fieldName,
+                "valid unconsumed TextureWriteIntent",
+                "invalid or already consumed");
+        }
+        if (w.intent->mode() != FullscreenWriteMode::Overwrite) {
+            return makeContractError(
+                diagName,
+                fieldName,
+                "overwrite storage write intent",
+                "unsupported non-overwrite write mode");
+        }
+        const RgTexture writeRg = w.intent->currentRg();
+        const auto liveDesc = graph.textureDesc(writeRg);
+        if (!liveDesc) {
+            return makeContractError(
+                diagName,
+                fieldName,
+                "writable storage texture belonging to active graph",
+                "invalid or stale handle");
+        }
+        if (liveDesc->format == rhi::Format::Undefined || rhi::isDepthFormat(liveDesc->format)) {
+            return makeContractError(
+                diagName, fieldName, "color storage texture format", "undefined or depth format");
+        }
+        if (w.requiredFormat != rhi::Format::Undefined && liveDesc->format != w.requiredFormat) {
+            return makeContractError(
+                diagName, fieldName, "storage texture format matching contract", "format mismatch");
+        }
+        if (liveDesc->mipLevels > 1u && !w.intent->isSingleMip()) {
+            return makeContractError(
+                diagName,
+                fieldName,
+                "single-mip write intent for multi-mip storage texture",
+                "whole-chain write intent");
+        }
+        if (w.intent->isSingleMip() && w.intent->mipLevel() >= liveDesc->mipLevels) {
+            return makeContractError(
+                diagName,
+                fieldName,
+                "target mip within chain bounds",
+                std::to_string(w.intent->mipLevel()));
+        }
+        const RgSubresourceRange writeRange = w.intent->range();
+        for (std::size_t j = 0u; j < i; ++j) {
+            const auto& prev = writeTextures[j];
+            if (rangesOverlap(
+                    prev.intent->currentRg(), prev.intent->range(), writeRg, writeRange)) {
+                return makeContractError(
+                    diagName,
+                    fieldName,
+                    "non-overlapping storage texture write subresources",
+                    "overlapping storage write subresource");
+            }
+        }
+        for (const auto& r : readTextures) {
+            if (rangesOverlap(r.texture, r.range, writeRg, writeRange)) {
+                return makeContractError(
+                    diagName,
+                    fieldName,
+                    "non-overlapping sampled read and storage write subresources",
+                    "overlapping read/write texture subresource");
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 std::expected<RgBuffer, core::Error> clearGraphBuffer(
     RenderGraph& graph,
     std::string_view effectName,

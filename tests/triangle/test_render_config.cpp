@@ -99,10 +99,35 @@ TEST_CASE(
 
     // 3. Session edit to 0.60 without saving -> reload still sees 0.45.
     ar::render::PostProcessSettings active = loaded.resolved;
+    {
+        auto grayscale = active;
+        grayscale.gtao.debugVisualize = true;
+        auto raw = grayscale;
+        raw.gtao.debugRaw = true;
+        const auto preview = store.stagePostProcessEdit(grayscale, raw);
+        REQUIRE(preview.has_value());
+        CHECK_FALSE(preview->anyManagedChange);
+        CHECK(preview->anyEffectiveValueChange);
+        CHECK(preview->candidate.gtao.debugRaw);
+        store.commitStagedEdit(*preview);
+        CHECK_FALSE(store.hasUnsavedChanges());
+    }
     ar::render::PostProcessSettings edited = active;
     edited.bloom.intensity = 0.60F;
     CHECK(active.gtao.sampling == ar::render::GtaoSampling::Baseline32);
     CHECK_FALSE(active.gtao.depthMips);
+    CHECK_FALSE(active.gtao.smoothDepthLod);
+    {
+        auto fixed = active;
+        fixed.gtao.depthMips = true;
+        auto smooth = fixed;
+        smooth.gtao.smoothDepthLod = true;
+        const auto experiment = store.stagePostProcessEdit(fixed, smooth);
+        REQUIRE(experiment.has_value());
+        CHECK(experiment->anyEffectiveValueChange);
+        CHECK_FALSE(experiment->anyManagedChange);
+        CHECK(experiment->candidate.gtao.smoothDepthLod);
+    }
     edited.gtao.depthMips = true;
     edited.gtao.sampling = ar::render::GtaoSampling::Radial16;
     const auto staged = store.stagePostProcessEdit(active, edited);

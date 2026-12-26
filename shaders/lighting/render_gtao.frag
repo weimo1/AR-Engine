@@ -37,21 +37,89 @@ float gtaoIntegrateArc(float h1, float h2, float n) {
     return 0.25 * (a + b);
 }
 
-bool sampleViewPosition(ivec2 pixel, ivec2 extent, float offsetPx, mat4 invProj, out vec3 pos) {
+// Both sides of a slice use the same footprint. A zero weight needs one fetch only.
+struct DepthFootprint {
+    int mip;
+    float nextWeight;
+};
+
+DepthFootprint depthFootprint(float offsetPx) {
+#ifdef AR_GTAO_DEPTH_MIPS
+    float lod = log2(offsetPx) - 2.0;
+    int last = int(pc.params.maxDepthMip);
+    if (pc.params.smoothDepthLod != 0u) {
+        // Center a half-octave transition on each existing switch (8, 16, 32, 64 px).
+        int fine = int(floor(lod - 0.25));
+        if (fine >= 0 && fine < last) {
+            float boundary = float(fine + 1);
+            return DepthFootprint(fine, smoothstep(boundary - 0.25, boundary + 0.25, lod));
+        }
+    }
+    return DepthFootprint(clamp(int(floor(lod)), 0, last), 0.0);
+#else
+    return DepthFootprint(0, 0.0);
+#endif
+}
+
+struct HorizonSearch {
+    vec3 origin;
+    vec3 viewDir;
+    float falloffStart;
+    float invFalloffRange;
+};
+
+// Work in positive angular distances on both sides. The tangent is the unoccluded limit.
+float horizonAngle(HorizonSearch search, vec3 pos, float tangent) {
+    vec3 delta = pos - search.origin;
+    float distSq = dot(delta, delta);
+    if (distSq <= 1e-6) {
+        return tangent;
+    }
+    float dist = sqrt(distSq);
+    float falloff = clamp(1.0 - (dist - search.falloffStart) * search.invFalloffRange, 0.0, 1.0);
+    if (falloff <= 0.0) {
+        return tangent;
+    }
+    float cosH = clamp(dot(delta / dist, search.viewDir), -1.0, 1.0);
+    return min(tangent, mix(tangent, acos(cosH), falloff));
+}
+
+#ifdef AR_GTAO_DEPTH_MIPS
+float mipHorizon(HorizonSearch search, vec2 uv, ivec2 extent, vec3 ray, int mip, float tangent) {
+    ivec2 size = max(extent >> mip, ivec2(1));
+    float z = arFetch2D(pc.params.mipDepthSlot, ivec2(uv * vec2(size)), mip).r;
+    if (z <= 0.0) {
+        return tangent;
+    }
+    return horizonAngle(search, ray * (-z / ray.z), tangent);
+}
+#endif
+
+float sampleHorizon(HorizonSearch search, ivec2 pixel, ivec2 extent, mat4 invProj,
+                    DepthFootprint footprint, float tangent) {
+    if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, extent))) {
+        return tangent;
+    }
     vec2 uv = arPixelToUv(pixel, extent);
 #ifdef AR_GTAO_DEPTH_MIPS
-    // Preserve the original ray. Only its distance comes from the coarser footprint.
-    int lod = clamp(int(floor(log2(offsetPx) - 2.0)), 0, int(pc.params.maxDepthMip));
-    ivec2 size = max(extent >> lod, ivec2(1));
-    float z = arFetch2D(pc.params.mipDepthSlot, ivec2(uv * vec2(size)), lod).r;
-    vec4 ray = invProj * vec4(arUvToNdc(uv), 1.0, 1.0);
-    if (z <= 0.0 || abs(ray.z) < 1e-8) {
-        return false;
+    vec3 ray = (invProj * vec4(arUvToNdc(uv), 1.0, 1.0)).xyz;
+    if (abs(ray.z) < 1e-8) {
+        return tangent;
     }
-    pos = ray.xyz * (-z / ray.z);
-    return true;
+    float fine = mipHorizon(search, uv, extent, ray, footprint.mip, tangent);
+    if (footprint.nextWeight <= 0.0) {
+        return fine;
+    }
+    // Mixing depths across a silhouette would invent a surface between foreground and wall.
+    float coarse = mipHorizon(search, uv, extent, ray, footprint.mip + 1, tangent);
+    return mix(fine, coarse, footprint.nextWeight);
 #else
-    return arReconstructViewPosition(uv, arFetch2D(pc.params.depthSlot, pixel, 0).r, invProj, pos);
+    vec3 pos;
+    float depth = arFetch2D(pc.params.depthSlot, pixel, 0).r;
+    if (!arReconstructViewPosition(uv, depth, invProj, pos)) {
+        return tangent;
+    }
+    return horizonAngle(search, pos, tangent);
 #endif
 }
 
@@ -93,6 +161,8 @@ void main() {
 
     float falloffStart = radius * clamp(pc.params.falloff, 0.0, 0.99);
     float invFalloffRange = 1.0 / max(radius - falloffStart, 1e-4);
+
+    HorizonSearch search = HorizonSearch(originPos, viewDir, falloffStart, invFalloffRange);
 
     float noiseAngle = interleavedGradientNoise(vec2(pixel));
     float noiseJitter = interleavedGradientNoise(vec2(pixel) + vec2(17.0, 31.0));
@@ -136,47 +206,12 @@ void main() {
             float t = (float(stepIdx) + 0.5 + 0.5 * (noiseJitter - 0.5)) / float(stepsPerSide);
             float sampleOffsetPx = max(t * t * screenRadiusPx, 1.0);
 
-            // Positive side (+omega): smaller h2 (closer to viewDir) means stronger occlusion.
-            {
-                ivec2 sPix = ivec2(round(vec2(pixel) + omega * sampleOffsetPx));
-                if (sPix.x >= 0 && sPix.x < extent.x && sPix.y >= 0 && sPix.y < extent.y) {
-                    vec3 sPos;
-                    if (sampleViewPosition(sPix, extent, sampleOffsetPx, invProj, sPos)) {
-                        vec3 delta = sPos - originPos;
-                        float distSq = dot(delta, delta);
-                        if (distSq > 1e-6) {
-                            float dist = sqrt(distSq);
-                            float falloff = clamp(1.0 - (dist - falloffStart) * invFalloffRange, 0.0, 1.0);
-                            if (falloff > 0.0) {
-                                float cosH = clamp(dot(delta / dist, viewDir), -1.0, 1.0);
-                                float hCand = mix(n + kHalfPi, acos(cosH), falloff);
-                                h2 = min(h2, hCand);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Negative side (-omega): larger h1 (closer to viewDir) means stronger occlusion.
-            {
-                ivec2 sPix = ivec2(round(vec2(pixel) - omega * sampleOffsetPx));
-                if (sPix.x >= 0 && sPix.x < extent.x && sPix.y >= 0 && sPix.y < extent.y) {
-                    vec3 sPos;
-                    if (sampleViewPosition(sPix, extent, sampleOffsetPx, invProj, sPos)) {
-                        vec3 delta = sPos - originPos;
-                        float distSq = dot(delta, delta);
-                        if (distSq > 1e-6) {
-                            float dist = sqrt(distSq);
-                            float falloff = clamp(1.0 - (dist - falloffStart) * invFalloffRange, 0.0, 1.0);
-                            if (falloff > 0.0) {
-                                float cosH = clamp(dot(delta / dist, viewDir), -1.0, 1.0);
-                                float hCand = mix(n - kHalfPi, -acos(cosH), falloff);
-                                h1 = max(h1, hCand);
-                            }
-                        }
-                    }
-                }
-            }
+            DepthFootprint footprint = depthFootprint(sampleOffsetPx);
+            vec2 offset = omega * sampleOffsetPx;
+            ivec2 positive = ivec2(round(vec2(pixel) + offset));
+            ivec2 negative = ivec2(round(vec2(pixel) - offset));
+            h2 = min(h2, sampleHorizon(search, positive, extent, invProj, footprint, kHalfPi + n));
+            h1 = max(h1, -sampleHorizon(search, negative, extent, invProj, footprint, kHalfPi - n));
         }
 
         h1 = clamp(h1, n - kHalfPi, n + kHalfPi);

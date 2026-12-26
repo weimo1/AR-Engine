@@ -142,6 +142,7 @@ public:
     setPostProcess(const render::PostProcessSettings& settings);
     [[nodiscard]] render::PostProcessSettings activePostProcess() const noexcept;
     [[nodiscard]] render::OitSupport oitSupport() const noexcept;
+    [[nodiscard]] render::GtaoDepthComputeSupport gtaoDepthComputeSupport() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
     setTransparencyMode(render::TransparencyMode mode);
     [[nodiscard]] render::TransparencyMode activeTransparencyMode() const noexcept;

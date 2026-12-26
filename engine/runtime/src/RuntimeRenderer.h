@@ -88,6 +88,7 @@ public:
     drainCompletedGpuTimings();
     [[nodiscard]] bool shadowMappingEnabled() const noexcept;
     [[nodiscard]] render::OitSupport oitSupport() const noexcept;
+    [[nodiscard]] render::GtaoDepthComputeSupport gtaoDepthComputeSupport() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error>

@@ -21,6 +21,7 @@ namespace ar::render {
 
 inline constexpr std::size_t kMaxContractSlots = 16u;
 inline constexpr std::size_t kMaxSampledBindings = 12u;
+inline constexpr std::size_t kMaxWriteStorageBindings = 8u;
 inline constexpr std::size_t kMaxReadBufferBindings = 6u;
 inline constexpr std::size_t kMaxWriteBufferBindings = 4u;
 inline constexpr std::size_t kMaxSamplerBindings = 4u;
@@ -30,6 +31,7 @@ enum class ShaderSlotKind : std::uint8_t {
     Color2D,
     DepthOrColor2D,
     ColorCube,
+    WriteStorage2D,
     ReadBuffer,
     WriteBuffer,
     ReadWriteBuffer,
@@ -55,6 +57,8 @@ isSlotKindCompatible(ShaderSlotKind expected, ShaderSlotKind actual) noexcept {
         return "DepthOrColor2D";
     case ShaderSlotKind::ColorCube:
         return "ColorCube";
+    case ShaderSlotKind::WriteStorage2D:
+        return "WriteStorage2D";
     case ShaderSlotKind::ReadBuffer:
         return "ReadBuffer";
     case ShaderSlotKind::WriteBuffer:
@@ -166,6 +170,31 @@ template <typename Push>
 [[nodiscard]] consteval ShaderSlotSpec<Push>
 optionalCubeSlot(std::uint32_t Push::* member, std::string_view name) noexcept {
     return cubeSlot<Push>(member, name, false);
+}
+
+template <typename Push>
+[[nodiscard]] consteval ShaderSlotSpec<Push> writeStorageTextureSlot(
+    std::uint32_t Push::* member,
+    std::string_view name,
+    rhi::Format format = rhi::Format::Undefined,
+    bool required = true) noexcept {
+    return ShaderSlotSpec<Push>{
+        .member = member,
+        .name = name,
+        .kind = ShaderSlotKind::WriteStorage2D,
+        .required = required,
+        .format = format,
+        .elementBytes = 0u,
+        .allowMultiMip = false,
+    };
+}
+
+template <typename Push>
+[[nodiscard]] consteval ShaderSlotSpec<Push> optionalWriteStorageTextureSlot(
+    std::uint32_t Push::* member,
+    std::string_view name,
+    rhi::Format format = rhi::Format::Undefined) noexcept {
+    return writeStorageTextureSlot<Push>(member, name, format, false);
 }
 
 template <typename ElemT, typename Push>
@@ -376,7 +405,8 @@ template <
     std::size_t MaxSampled = kMaxSampledBindings,
     std::size_t MaxReadBuf = kMaxReadBufferBindings,
     std::size_t MaxWriteBuf = kMaxWriteBufferBindings,
-    std::size_t MaxSamplers = kMaxSamplerBindings>
+    std::size_t MaxSamplers = kMaxSamplerBindings,
+    std::size_t MaxWriteStorage = kMaxWriteStorageBindings>
 struct PushBindings {
     struct SampledEntry {
         RgSampledTexture token{};
@@ -384,6 +414,13 @@ struct PushBindings {
         std::string_view fieldName{};
         std::string_view debugAlias{};
         ShaderSlotKind kind = ShaderSlotKind::Color2D;
+    };
+    struct WriteStorageEntry {
+        RgStorageTexture token{};
+        std::uint32_t Push::* slotMember = nullptr;
+        std::string_view fieldName{};
+        std::string_view debugAlias{};
+        ShaderSlotKind kind = ShaderSlotKind::WriteStorage2D;
     };
     struct ReadBufferEntry {
         RgBufferRead token{};
@@ -408,6 +445,8 @@ struct PushBindings {
 
     std::array<SampledEntry, MaxSampled> sampled{};
     std::size_t sampledCount = 0u;
+    std::array<WriteStorageEntry, MaxWriteStorage> writeStorages{};
+    std::size_t writeStorageCount = 0u;
     std::array<ReadBufferEntry, MaxReadBuf> readBuffers{};
     std::size_t readBufferCount = 0u;
     std::array<WriteBufferEntry, MaxWriteBuf> writeBuffers{};
@@ -430,6 +469,9 @@ struct PushBindings {
     void resolve(ComputeContext& ctx, Push& push) const {
         for (std::size_t i = 0u; i < sampledCount; ++i) {
             push.*(sampled[i].slotMember) = ctx.sampledSlot(sampled[i].token);
+        }
+        for (std::size_t i = 0u; i < writeStorageCount; ++i) {
+            push.*(writeStorages[i].slotMember) = ctx.storageSlot(writeStorages[i].token);
         }
         for (std::size_t i = 0u; i < readBufferCount; ++i) {
             push.*(readBuffers[i].slotMember) = ctx.bufferSlot(readBuffers[i].token);
@@ -494,13 +536,21 @@ struct PushBindings {
         const auto bytes = std::as_bytes(std::span{&resolvedPush, 1u});
         snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
         snap.pushSummary = detail::formatContractPushSummary(resolvedPush);
-        snap.bindings.reserve(sampledCount + readBufferCount + writeBufferCount + samplerCount);
+        snap.bindings.reserve(
+            sampledCount + writeStorageCount + readBufferCount + writeBufferCount + samplerCount);
         for (std::size_t i = 0u; i < sampledCount; ++i) {
             snap.bindings.push_back(ctx.inspectSampledBinding(
                 sampled[i].token,
                 sampled[i].fieldName,
                 shaderSlotKindName(sampled[i].kind),
                 sampled[i].debugAlias));
+        }
+        for (std::size_t i = 0u; i < writeStorageCount; ++i) {
+            snap.bindings.push_back(ctx.inspectStorageBinding(
+                writeStorages[i].token,
+                writeStorages[i].fieldName,
+                shaderSlotKindName(writeStorages[i].kind),
+                writeStorages[i].debugAlias));
         }
         for (std::size_t i = 0u; i < readBufferCount; ++i) {
             snap.bindings.push_back(ctx.inspectBufferBinding(

@@ -204,6 +204,7 @@ ar::app::EditorFrameInput buildEditorFrameInput(
     editorInput.activePostProcess = session.activePostProcess();
     editorInput.activeTransparencyMode = session.activeTransparencyMode();
     editorInput.oitSupport = session.oitSupport();
+    editorInput.gtaoDepthComputeSupport = session.gtaoDepthComputeSupport();
     editorInput.activeLight =
         session.activeDirectionalLight().value_or(ar::render::defaultDirectionalLight());
     editorInput.activeSceneLightOverride = session.sceneDirectionalLightOverride();

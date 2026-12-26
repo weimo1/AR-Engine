@@ -227,6 +227,66 @@ void RenderSettingsPanel::onDraw(
                 drawKeyControls("r.gtao.sampling");
                 ppChanged |= ImGui::Checkbox("Prefilter Depth Mips", &pp.gtao.depthMips);
                 drawKeyControls("r.gtao.depthMips");
+                if (pp.gtao.depthMips) {
+                    const char* currentBackendLabel =
+                        pp.gtao.depthBackend == render::GtaoDepthBackend::Compute
+                            ? "Compute (Single Dispatch)"
+                            : "Raster (Fragment)";
+                    if (ImGui::BeginCombo("Depth Prefilter Backend", currentBackendLabel)) {
+                        const bool rasterSelected =
+                            pp.gtao.depthBackend == render::GtaoDepthBackend::Raster;
+                        if (ImGui::Selectable("Raster (Fragment)", rasterSelected)) {
+                            if (!rasterSelected) {
+                                pp.gtao.depthBackend = render::GtaoDepthBackend::Raster;
+                                ppChanged = true;
+                            }
+                        }
+                        if (rasterSelected) {
+                            ImGui::SetItemDefaultFocus();
+                        }
+
+                        const bool computeSelected =
+                            pp.gtao.depthBackend == render::GtaoDepthBackend::Compute;
+                        const bool computeDisabled = !input.gtaoDepthComputeSupport.supported;
+                        if (ImGui::Selectable(
+                                computeDisabled ? "Compute (Unavailable)"
+                                                : "Compute (Single Dispatch)",
+                                computeSelected,
+                                computeDisabled ? ImGuiSelectableFlags_Disabled
+                                                : ImGuiSelectableFlags_None)) {
+                            if (!computeSelected) {
+                                pp.gtao.depthBackend = render::GtaoDepthBackend::Compute;
+                                ppChanged = true;
+                            }
+                        }
+                        if (computeSelected) {
+                            ImGui::SetItemDefaultFocus();
+                        }
+                        ImGui::EndCombo();
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip(
+                            "Switch between multi-pass Fragment and single-dispatch Compute "
+                            "depth pyramid prefiltering. Session only.");
+                    }
+                    if (!input.gtaoDepthComputeSupport.supported) {
+                        const std::string safeReason = sanitizeDisplayUtf8(
+                            input.gtaoDepthComputeSupport.reason.empty()
+                                ? "Device lacks R32Float storage image support"
+                                : input.gtaoDepthComputeSupport.reason,
+                            160u);
+                        ImGui::TextColored(
+                            ImVec4(0.95F, 0.72F, 0.35F, 1.0F),
+                            "Compute Depth Unavailable: %s",
+                            safeReason.c_str());
+                    }
+
+                    ppChanged |= ImGui::Checkbox("Smooth Depth LOD", &pp.gtao.smoothDepthLod);
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip(
+                            "Blend horizon angles near mip transitions. Session only.");
+                    }
+                }
                 ppChanged |= ImGui::SliderFloat(
                     "GTAO Radius (m)", &pp.gtao.radiusMeters, 0.1F, 4.0F, "%.2f m");
                 drawKeyControls("r.gtao.radiusMeters");
@@ -238,6 +298,12 @@ void RenderSettingsPanel::onDraw(
                 drawKeyControls("r.gtao.falloff");
                 ppChanged |=
                     ImGui::Checkbox("GTAO Debug View (Grayscale)", &pp.gtao.debugVisualize);
+                if (pp.gtao.debugVisualize) {
+                    ppChanged |= ImGui::Checkbox("Raw AO (Before Blur)", &pp.gtao.debugRaw);
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Skip the 5x5 bilateral filter. White means unoccluded.");
+                    }
+                }
             }
             ppChanged |= ImGui::Checkbox("Bloom (HDR Multi-Mip)", &pp.bloom.enabled);
             drawKeyControls("r.bloom.enabled");

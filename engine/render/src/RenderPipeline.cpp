@@ -235,6 +235,10 @@ const OitSupport& RenderPipeline::oitSupport() const noexcept {
     return m_impl->oitSupport;
 }
 
+const GtaoDepthComputeSupport& RenderPipeline::gtaoDepthComputeSupport() const noexcept {
+    return m_impl->gtao.depthComputeSupport();
+}
+
 std::expected<void, core::Error>
 RenderPipeline::prepare(PassPrepareContext& context, rhi::Format outputFormat) {
     const auto index = static_cast<std::size_t>(outputFormat);
@@ -598,6 +602,18 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
                 m_impl->oitSupport.reason.empty()
                     ? std::string("Weighted Blended OIT is unsupported on this device")
                     : m_impl->oitSupport.reason});
+    }
+    if (view.config.postProcess.gtao.active() && view.config.postProcess.gtao.depthMips &&
+        view.config.postProcess.gtao.depthBackend == GtaoDepthBackend::Compute &&
+        !m_impl->gtao.depthComputeSupport().supported) {
+        const auto& support = m_impl->gtao.depthComputeSupport();
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty()
+                    ? std::string("GTAO Compute depth prefilter is unsupported on this device")
+                    : support.reason});
     }
 
     Impl::ViewBuilder build{*m_impl, graph, view, inputs};

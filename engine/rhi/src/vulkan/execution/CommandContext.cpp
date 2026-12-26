@@ -356,6 +356,7 @@ std::expected<void, core::Error> CommandContext::begin() {
 
     m_impl->recording = true;
     m_impl->renderingActive = false;
+    m_impl->dispatchCount = 0u;
     m_impl->boundPipeline = {};
     m_impl->hasBoundPipeline = false;
     m_impl->globalBoundMask = 0u;
@@ -799,11 +800,16 @@ void CommandContext::drawIndexedIndirectCount(
         stride);
 }
 
+std::uint32_t CommandContext::recordedDispatchCount() const noexcept {
+    return m_impl != nullptr ? m_impl->dispatchCount : 0u;
+}
+
 void CommandContext::dispatch(
     std::uint32_t groupCountX, std::uint32_t groupCountY, std::uint32_t groupCountZ) {
     AR_ASSERT(m_impl->recording, "CommandContext::dispatch requires active recording");
     m_impl->vulkan->table().vkCmdDispatch(
         m_impl->currentCmd(), groupCountX, groupCountY, groupCountZ);
+    ++m_impl->dispatchCount;
 }
 
 void CommandContext::dispatchThreads(
@@ -834,6 +840,7 @@ void CommandContext::dispatchIndirect(BufferHandle buffer, std::uint64_t offset)
     }
     m_impl->pin(resolved->retireId);
     m_impl->vulkan->table().vkCmdDispatchIndirect(m_impl->currentCmd(), resolved->buffer, offset);
+    ++m_impl->dispatchCount;
 }
 
 void CommandContext::copyBuffer(

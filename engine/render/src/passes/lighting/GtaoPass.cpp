@@ -34,7 +34,8 @@ Texture GtaoPass::render(RenderContext& ctx, const GtaoInput& in) const {
 
     GtaoDepthChain viewDepth{};
     if (settings.depthMips) {
-        viewDepth = m_depth.render(ctx, depth, camera, settings.radiusMeters, settings.falloff);
+        viewDepth = m_depth.render(
+            ctx, depth, camera, settings.radiusMeters, settings.falloff, settings.depthBackend);
     }
 
     // 1. Spatial horizon-based GTAO evaluation into a new R8 visibility target.
@@ -54,10 +55,14 @@ Texture GtaoPass::render(RenderContext& ctx, const GtaoInput& in) const {
     if (viewDepth) {
         evaluate.bindTexture(&Eval::mipDepthSlot, viewDepth.viewDepth);
         params.maxDepthMip = viewDepth.levels - 1u;
+        params.smoothDepthLod = settings.smoothDepthLod ? 1u : 0u;
     }
     evaluate.pushConstants(params);
     const auto rawAo =
         evaluate.drawToNew("PostProcess.GtaoRaw", rhi::Format::R8Unorm, depth.extent());
+    if (settings.debugVisualize && settings.debugRaw) {
+        return rawAo;
+    }
 
     // 2. Depth/normal-aware 5x5 bilateral filter reading rawAo into a distinct R8 target.
     using Blur = gpu::RenderGtaoBlurPushParams;
@@ -96,6 +101,17 @@ GtaoPass::addToGraph(RenderGraph& graph, const GtaoInput& input) const {
                 core::ErrorCategory::InvalidState,
                 core::ErrorStage::Validation,
                 "GtaoPass requires prepare before addToGraph"});
+    }
+    if (input.settings.depthMips && input.settings.depthBackend == GtaoDepthBackend::Compute &&
+        !m_depth.computeSupport().supported) {
+        const auto& support = m_depth.computeSupport();
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty()
+                    ? std::string("GTAO Compute depth prefilter is unsupported on this device")
+                    : support.reason});
     }
     auto surface = validateSurfaceInput(graph, "GtaoPass", input.surface);
     if (!surface) {

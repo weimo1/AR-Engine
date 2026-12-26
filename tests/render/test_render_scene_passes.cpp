@@ -3,7 +3,9 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <type_traits>
+#include <vector>
 #include <catch2/catch_test_macros.hpp>
 #include "FrameGpu.h"
 #include "passes/atmosphere/SkyboxPass.h"
@@ -1866,6 +1868,251 @@ TEST_CASE(
             REQUIRE(compiled.has_value());
             CHECK(compiled->totalPasses == 1u);
         }
+        graph.clear();
+        arena.reset();
+    }
+}
+
+TEST_CASE(
+    "GTAO Compute depth partition covers every mip texel exactly once and enforces storage "
+    "texture write contracts",
+    "[render-gbuffer-input-validation]") {
+    using namespace ar::render;
+    using ComputePush = ar::gpu::RenderGtaoDepthComputePushParams;
+
+    // 1. Workgroup partition across odd and tall extents (1..5 mip levels):
+    //    every texel at every mip is covered exactly once, within provable shared-memory bounds.
+    constexpr std::array<std::uint32_t, 5> kMaxSpanPerLevel{31u, 15u, 7u, 3u, 1u};
+    constexpr std::array<ar::rhi::Extent2D, 11> kExtents{{
+        {1u, 1u},
+        {1u, 7u},
+        {7u, 1u},
+        {2u, 2u},
+        {17u, 9u},
+        {31u, 31u},
+        {32u, 32u},
+        {33u, 17u},
+        {65u, 37u},
+        {64u, 1080u},
+        {1920u, 1080u},
+    }};
+
+    for (const auto extent : kExtents) {
+        const std::uint32_t levels = mipChainLevels(extent, 5u);
+        REQUIRE(levels >= 1u);
+        REQUIRE(levels <= 5u);
+        const auto groups = computeGtaoDepthDispatchGroups(extent, levels);
+        const std::uint32_t lastLevel = levels - 1u;
+        CHECK(groups.width == (std::max)(1u, extent.width >> lastLevel));
+        CHECK(groups.height == (std::max)(1u, extent.height >> lastLevel));
+
+        std::array<std::vector<std::uint32_t>, 5> coverage{};
+        for (std::uint32_t k = 0u; k < levels; ++k) {
+            const std::uint32_t w = (std::max)(1u, extent.width >> k);
+            const std::uint32_t h = (std::max)(1u, extent.height >> k);
+            coverage[k].assign(std::size_t{w} * std::size_t{h}, 0u);
+        }
+
+        for (std::uint32_t gy = 0u; gy < groups.height; ++gy) {
+            for (std::uint32_t gx = 0u; gx < groups.width; ++gx) {
+                const auto part = computeGtaoDepthWorkgroupPartition(extent, levels, gx, gy);
+                REQUIRE(part.levelCount == levels);
+                for (std::uint32_t k = 0u; k < levels; ++k) {
+                    const auto s = part.slices[k];
+                    const auto lvlExt = part.extents[k];
+                    REQUIRE(s.beginX < s.endX);
+                    REQUIRE(s.beginY < s.endY);
+                    REQUIRE(s.endX <= lvlExt.width);
+                    REQUIRE(s.endY <= lvlExt.height);
+                    const std::uint32_t spanX = s.endX - s.beginX;
+                    const std::uint32_t spanY = s.endY - s.beginY;
+                    const std::uint32_t maxSpan = kMaxSpanPerLevel[k];
+                    CHECK(spanX <= maxSpan);
+                    CHECK(spanY <= maxSpan);
+                    // Only run dense per-texel counting for reasonably sized extents to stay fast.
+                    if (extent.width <= 128u && extent.height <= 128u) {
+                        for (std::uint32_t y = s.beginY; y < s.endY; ++y) {
+                            for (std::uint32_t x = s.beginX; x < s.endX; ++x) {
+                                ++coverage[k][std::size_t{y} * lvlExt.width + x];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (extent.width <= 128u && extent.height <= 128u) {
+            for (std::uint32_t k = 0u; k < levels; ++k) {
+                for (std::uint32_t count : coverage[k]) {
+                    REQUIRE(count == 1u);
+                }
+            }
+        }
+    }
+
+    // 2. Settings validation accepts Raster & Compute and rejects out-of-range enum values.
+    {
+        GtaoSettings s{};
+        CHECK(s.depthBackend == GtaoDepthBackend::Raster);
+        CHECK(s.valid());
+        s.depthBackend = GtaoDepthBackend::Compute;
+        CHECK(s.valid());
+        s.depthBackend = static_cast<GtaoDepthBackend>(2u);
+        CHECK_FALSE(s.valid());
+    }
+
+    // 3. Unprepared GtaoDepthPass rejects explicit Compute request without silent fallback.
+    ar::core::FrameLinearArena arena(256u * 1024u);
+    RenderGraph graph;
+    {
+        graph.reset(arena);
+        auto depth = graph.createTexture(
+            "Depth",
+            RgTextureDesc{
+                .type = ar::rhi::ImageType::Image2D,
+                .format = ar::rhi::Format::D32Sfloat,
+                .width = 16u,
+                .height = 16u,
+            });
+        auto cam = graph.createBuffer("Cam", RgBufferDesc{sizeof(ar::gpu::FrameGpu)});
+        GtaoDepthPass unprepared{};
+        CHECK_FALSE(unprepared.computeSupport().supported);
+        auto res = unprepared.addToGraph(graph, depth, cam, 1.0F, 0.5F, GtaoDepthBackend::Compute);
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().category == ar::core::ErrorCategory::InvalidState);
+        graph.clear();
+        arena.reset();
+    }
+
+    // 4. ComputeDispatch storage texture write contract: multi-mip chain compiles into 1 pass,
+    //    and overlap / format / missing-required / stale-handle errors leave cursor untouched.
+    ComputeProgram<ComputePush> csProg{};
+    auto stage = csProg.stage("render_gtao_depth.comp");
+    REQUIRE_FALSE(stage.setupError.has_value());
+    csProg.pipeline = ar::rhi::PipelineHandle::make(33u, 1u);
+
+    auto makeValidInputs = [&](RenderContext& ctx, ar::rhi::Extent2D ext) {
+        RgTextureDesc depthDesc{};
+        depthDesc.format = ar::rhi::Format::D32Sfloat;
+        depthDesc.width = ext.width;
+        depthDesc.height = ext.height;
+        const ar::rhi::SubresourceStateSpan depthInit{
+            ar::rhi::SubresourceRange{ar::rhi::ImageAspect::Depth, 0u, 1u, 0u, 1u},
+            ar::rhi::SubresourceState{ar::rhi::ImageLayout::ShaderReadOnly}};
+        const auto depthRg = graph.importTexture(
+            "Depth", depthDesc, ar::rhi::ImageHandle::make(10u, 1u), std::span{&depthInit, 1u});
+        const auto camRg = graph.importBuffer(
+            "Cam", RgBufferDesc{sizeof(ar::gpu::FrameGpu)}, ar::rhi::BufferHandle::make(11u, 1u));
+        auto chain = ctx.createMipChain({
+            .name = "Gtao.ViewDepth",
+            .format = ar::rhi::Format::R32Float,
+            .extent = ext,
+            .maxLevels = 5u,
+        });
+        return std::tuple{ctx.texture(depthRg), ctx.buffer(camRg), std::move(chain)};
+    };
+
+    // 4a. Valid 5-level storage write compiles into exactly 1 Compute pass and advances cursor.
+    {
+        graph.reset(arena);
+        RenderContext ctx(graph, "GtaoDepthComputeValid");
+        auto [depth, cam, chain] = makeValidInputs(ctx, {33u, 17u});
+        REQUIRE(chain.levels() == 5u);
+        const auto verBefore = chain.current().rg().version;
+        auto dispatch = ctx.compute(csProg);
+        dispatch.bindDepth(&ComputePush::depthSlot, depth);
+        dispatch.bindBuffer(&ComputePush::frameSlot, cam);
+        dispatch.writeStorageTexture(&ComputePush::outMip0Slot, chain.overwriteMip(0u));
+        dispatch.writeStorageTexture(&ComputePush::outMip1Slot, chain.overwriteMip(1u));
+        dispatch.writeStorageTexture(&ComputePush::outMip2Slot, chain.overwriteMip(2u));
+        dispatch.writeStorageTexture(&ComputePush::outMip3Slot, chain.overwriteMip(3u));
+        dispatch.writeStorageTexture(&ComputePush::outMip4Slot, chain.overwriteMip(4u));
+        dispatch.dispatchGroups(2u, 1u, 1u);
+        REQUIRE_FALSE(ctx.failed());
+        CHECK(chain.current().rg().version > verBefore);
+        const auto compiled = graph.compile();
+        if (!compiled.has_value()) {
+            INFO(compiled.error().message);
+        }
+        REQUIRE(compiled.has_value());
+        CHECK(compiled->totalPasses == 1u);
+        graph.clear();
+        arena.reset();
+    }
+
+    // 4b. Duplicate write to the same mip is rejected without mutating cursor or graph error.
+    {
+        graph.reset(arena);
+        RenderContext ctx(graph, "GtaoDepthComputeOverlapMip");
+        auto [depth, cam, chain] = makeValidInputs(ctx, {17u, 9u});
+        const auto verBefore = chain.current().rg().version;
+        auto dispatch = ctx.compute(csProg);
+        dispatch.bindDepth(&ComputePush::depthSlot, depth);
+        dispatch.bindBuffer(&ComputePush::frameSlot, cam);
+        dispatch.writeStorageTexture(&ComputePush::outMip0Slot, chain.overwriteMip(0u));
+        dispatch.writeStorageTexture(&ComputePush::outMip1Slot, chain.overwriteMip(1u));
+        dispatch.writeStorageTexture(&ComputePush::outMip2Slot, chain.overwriteMip(1u));
+        dispatch.dispatchGroups(1u, 1u, 1u);
+        REQUIRE(ctx.failed());
+        CHECK(ctx.error()->category == ar::core::ErrorCategory::InvalidArguments);
+        CHECK(chain.current().rg().version == verBefore);
+        CHECK_FALSE(graph.hasSetupError());
+        graph.clear();
+        arena.reset();
+    }
+
+    // 4c. Missing required outMip0Slot is rejected with field diagnostic.
+    {
+        graph.reset(arena);
+        RenderContext ctx(graph, "GtaoDepthComputeMissingMip0");
+        auto [depth, cam, chain] = makeValidInputs(ctx, {17u, 9u});
+        const auto verBefore = chain.current().rg().version;
+        auto dispatch = ctx.compute(csProg);
+        dispatch.bindDepth(&ComputePush::depthSlot, depth);
+        dispatch.bindBuffer(&ComputePush::frameSlot, cam);
+        dispatch.writeStorageTexture(&ComputePush::outMip1Slot, chain.overwriteMip(1u));
+        dispatch.dispatchGroups(1u, 1u, 1u);
+        REQUIRE(ctx.failed());
+        CHECK(ctx.error()->message.find("outMip0Slot") != std::string::npos);
+        CHECK(ctx.error()->message.find("unbound") != std::string::npos);
+        CHECK(chain.current().rg().version == verBefore);
+        graph.clear();
+        arena.reset();
+    }
+
+    // 4d. Format mismatch and depth format as storage target are rejected.
+    {
+        graph.reset(arena);
+        RenderContext ctx(graph, "GtaoDepthComputeBadFormat");
+        auto [depth, cam, chain] = makeValidInputs(ctx, {16u, 16u});
+        auto wrongFmt = ctx.createTexture({"WrongFmt", ar::rhi::Format::Rgba8Unorm, {16u, 16u}});
+        const auto verBefore = wrongFmt.current().rg().version;
+        auto dispatch = ctx.compute(csProg);
+        dispatch.bindDepth(&ComputePush::depthSlot, depth);
+        dispatch.bindBuffer(&ComputePush::frameSlot, cam);
+        dispatch.writeStorageTexture(&ComputePush::outMip0Slot, wrongFmt.overwrite());
+        dispatch.dispatchGroups(1u, 1u, 1u);
+        REQUIRE(ctx.failed());
+        CHECK(ctx.error()->category == ar::core::ErrorCategory::InvalidArguments);
+        CHECK(wrongFmt.current().rg().version == verBefore);
+        graph.clear();
+        arena.reset();
+    }
+
+    // 4e. Depth texture passed as storage write target is rejected.
+    {
+        graph.reset(arena);
+        RenderContext ctx(graph, "GtaoDepthComputeDepthAsStorage");
+        auto [depth, cam, chain] = makeValidInputs(ctx, {16u, 16u});
+        auto depthTarget =
+            ctx.createTexture({"DepthTarget", ar::rhi::Format::D32Sfloat, {16u, 16u}});
+        auto dispatch = ctx.compute(csProg);
+        dispatch.bindDepth(&ComputePush::depthSlot, depth);
+        dispatch.bindBuffer(&ComputePush::frameSlot, cam);
+        dispatch.writeStorageTexture(&ComputePush::outMip0Slot, depthTarget.overwrite());
+        dispatch.dispatchGroups(1u, 1u, 1u);
+        REQUIRE(ctx.failed());
+        CHECK(ctx.error()->category == ar::core::ErrorCategory::InvalidArguments);
         graph.clear();
         arena.reset();
     }

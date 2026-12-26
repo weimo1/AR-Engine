@@ -70,6 +70,17 @@ struct RawBufferWriteBinding {
     }
 };
 
+struct RawStorageTextureWriteBinding {
+    const TextureWriteIntent* intent = nullptr;
+    rhi::Format requiredFormat = rhi::Format::Undefined;
+    std::string_view field{}; // Stable contract Shader member name
+    std::string_view alias{}; // Optional arena-interned caller diagnostic alias
+
+    [[nodiscard]] constexpr std::string_view diagField() const noexcept {
+        return alias.empty() ? field : alias;
+    }
+};
+
 struct RawSamplerBinding {
     std::uint32_t slot = 0u;
     std::string_view field{}; // Stable contract Shader member name
@@ -122,6 +133,12 @@ isWriteModeCompatible(FullscreenWriteMode pipelineMode, FullscreenWriteMode inte
     std::string_view diagName,
     std::span<const RawBufferBinding> readBuffers,
     std::span<const RawBufferWriteBinding> writeBuffers);
+
+[[nodiscard]] std::optional<core::Error> validateComputeStorageTextureWrites(
+    const RenderGraph& graph,
+    std::string_view diagName,
+    std::span<const RawTextureBinding> readTextures,
+    std::span<const RawStorageTextureWriteBinding> writeTextures);
 
 [[nodiscard]] std::expected<RgBuffer, core::Error> clearGraphBuffer(
     RenderGraph& graph,

@@ -932,6 +932,18 @@ RuntimeSession::setPostProcess(const render::PostProcessSettings& settings) {
             core::ErrorStage::Validation,
             "invalid post-processing settings"));
     }
+    if (settings.gtao.depthMips &&
+        settings.gtao.depthBackend == render::GtaoDepthBackend::Compute) {
+        const render::GtaoDepthComputeSupport support = m_impl->modern->gtaoDepthComputeSupport();
+        if (!support.supported) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty()
+                    ? std::string("GTAO Compute depth prefilter is unsupported on this device")
+                    : support.reason));
+        }
+    }
     m_impl->frames.acceptPostProcess(settings);
     return {};
 }
@@ -945,6 +957,13 @@ render::OitSupport RuntimeSession::oitSupport() const noexcept {
         return render::OitSupport{false, "no active render session"};
     }
     return m_impl->modern->oitSupport();
+}
+
+render::GtaoDepthComputeSupport RuntimeSession::gtaoDepthComputeSupport() const noexcept {
+    if (m_impl->closed || !m_impl->modern) {
+        return render::GtaoDepthComputeSupport{false, "no active render session"};
+    }
+    return m_impl->modern->gtaoDepthComputeSupport();
 }
 
 std::expected<void, core::Error>

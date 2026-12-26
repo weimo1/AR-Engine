@@ -67,6 +67,7 @@ struct CommandContext::Impl {
     std::optional<detail::GpuTimestampPool::RecordingHandle> tsRecording;
     bool activePassOpen = false;
     std::uint32_t openPassIndex = 0u;
+    std::uint32_t dispatchCount = 0u;
 
     [[nodiscard]] static std::expected<std::unique_ptr<CommandContext>, core::Error> create(
         const detail::VulkanDevice& vulkan,

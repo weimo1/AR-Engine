@@ -112,6 +112,7 @@ public:
 
     [[nodiscard]] QueueType queueType() const noexcept;
     [[nodiscard]] bool isRecording() const noexcept;
+    [[nodiscard]] std::uint32_t recordedDispatchCount() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error> begin();
     [[nodiscard]] std::expected<SyncPoint, core::Error>

@@ -140,7 +140,11 @@ public:
     ComputeDispatch(ComputeDispatch&& other) noexcept
         : m_ctx(other.m_ctx), m_program(other.m_program), m_textures(other.m_textures),
           m_textureMembers(other.m_textureMembers), m_textureKinds(other.m_textureKinds),
-          m_textureCount(other.m_textureCount), m_readBuffers(other.m_readBuffers),
+          m_textureCount(other.m_textureCount),
+          m_writeStorageIntents(std::move(other.m_writeStorageIntents)),
+          m_writeStorages(other.m_writeStorages),
+          m_writeStorageMembers(other.m_writeStorageMembers),
+          m_writeStorageCount(other.m_writeStorageCount), m_readBuffers(other.m_readBuffers),
           m_readBufferMembers(other.m_readBufferMembers),
           m_readBufferCount(other.m_readBufferCount),
           m_writeIntents(std::move(other.m_writeIntents)), m_writeBuffers(other.m_writeBuffers),
@@ -154,6 +158,81 @@ public:
     }
 
     ~ComputeDispatch() = default;
+
+    ComputeDispatch& bindDepth(
+        std::uint32_t Push::* slotMember,
+        Texture source,
+        std::optional<rhi::Extent2D> expectedExtent = std::nullopt,
+        std::string_view debugAlias = {}) {
+        const auto* spec = resolveAndValidateSlot(slotMember, ShaderSlotKind::Depth2D, debugAlias);
+        if (spec == nullptr) {
+            return *this;
+        }
+        const std::string_view diagField = debugAlias.empty() ? spec->name : debugAlias;
+        if (m_textureCount >= kMaxSampledBindings) {
+            recordBindError(makeContractError(
+                diagName(),
+                diagField,
+                "<= 12 sampled texture bindings",
+                "binding capacity overflow"));
+            return *this;
+        }
+        const std::string_view internedAlias = (!debugAlias.empty() && debugAlias != spec->name)
+                                                   ? internText(debugAlias)
+                                                   : std::string_view{};
+        m_textures[m_textureCount] = detail::RawTextureBinding{
+            .texture = source.rg(),
+            .range = RgSubresourceRange::all(),
+            .aspect = rhi::ImageAspect::Depth,
+            .kind = detail::TextureBindKind::Depth2D,
+            .req =
+                Image2DRequirement{
+                    .format = rhi::Format::D32Sfloat,
+                    .extent = expectedExtent,
+                    .requireSingleMip = !spec->allowMultiMip},
+            .field = spec->name,
+            .alias = internedAlias,
+            .singleMipLevel = 0u,
+            .isSingleMip = false,
+        };
+        m_textureMembers[m_textureCount] = slotMember;
+        m_textureKinds[m_textureCount] = ShaderSlotKind::Depth2D;
+        ++m_textureCount;
+        return *this;
+    }
+
+    ComputeDispatch& writeStorageTexture(
+        std::uint32_t Push::* slotMember,
+        TextureWriteIntent&& target,
+        std::string_view debugAlias = {}) {
+        const auto* spec =
+            resolveAndValidateSlot(slotMember, ShaderSlotKind::WriteStorage2D, debugAlias);
+        if (spec == nullptr) {
+            return *this;
+        }
+        const std::string_view diagField = debugAlias.empty() ? spec->name : debugAlias;
+        if (m_writeStorageCount >= kMaxWriteStorageBindings) {
+            recordBindError(makeContractError(
+                diagName(),
+                diagField,
+                "<= 8 storage texture write bindings",
+                "binding capacity overflow"));
+            return *this;
+        }
+        const std::string_view internedAlias = (!debugAlias.empty() && debugAlias != spec->name)
+                                                   ? internText(debugAlias)
+                                                   : std::string_view{};
+        m_writeStorageIntents[m_writeStorageCount] = std::move(target);
+        m_writeStorages[m_writeStorageCount] = detail::RawStorageTextureWriteBinding{
+            .intent = nullptr,
+            .requiredFormat = spec->format,
+            .field = spec->name,
+            .alias = internedAlias,
+        };
+        m_writeStorageMembers[m_writeStorageCount] = slotMember;
+        ++m_writeStorageCount;
+        return *this;
+    }
 
     ComputeDispatch& bindTexture(
         std::uint32_t Push::* slotMember,
@@ -385,9 +464,12 @@ public:
     }
 
     void dispatchThreads(std::uint32_t x, std::uint32_t y = 1u, std::uint32_t z = 1u);
+    void dispatchGroups(std::uint32_t groupX, std::uint32_t groupY = 1u, std::uint32_t groupZ = 1u);
 
 private:
     friend class RenderContext;
+
+    void finalizeDispatch(bool explicitGroups, std::uint32_t x, std::uint32_t y, std::uint32_t z);
 
     ComputeDispatch(RenderContext& ctx, const ComputeProgram<Push>& program) noexcept
         : m_ctx(ctx), m_program(program) {}
@@ -464,6 +546,11 @@ private:
     [[nodiscard]] bool isSlotAlreadyBound(std::uint32_t Push::* slotMember) const noexcept {
         for (std::size_t i = 0u; i < m_textureCount; ++i) {
             if (m_textureMembers[i] == slotMember) {
+                return true;
+            }
+        }
+        for (std::size_t i = 0u; i < m_writeStorageCount; ++i) {
+            if (m_writeStorageMembers[i] == slotMember) {
                 return true;
             }
         }
@@ -569,6 +656,10 @@ private:
     std::array<std::uint32_t Push::*, kMaxSampledBindings> m_textureMembers{};
     std::array<ShaderSlotKind, kMaxSampledBindings> m_textureKinds{};
     std::size_t m_textureCount = 0u;
+    std::array<TextureWriteIntent, kMaxWriteStorageBindings> m_writeStorageIntents{};
+    std::array<detail::RawStorageTextureWriteBinding, kMaxWriteStorageBindings> m_writeStorages{};
+    std::array<std::uint32_t Push::*, kMaxWriteStorageBindings> m_writeStorageMembers{};
+    std::size_t m_writeStorageCount = 0u;
     std::array<detail::RawBufferBinding, kMaxReadBufferBindings> m_readBuffers{};
     std::array<std::uint32_t Push::*, kMaxReadBufferBindings> m_readBufferMembers{};
     std::size_t m_readBufferCount = 0u;

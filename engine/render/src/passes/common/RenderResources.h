@@ -169,7 +169,20 @@ public:
         other.m_cursor = nullptr;
         other.m_consumed = true;
     }
-    TextureWriteIntent& operator=(TextureWriteIntent&&) = delete;
+    TextureWriteIntent& operator=(TextureWriteIntent&& other) noexcept {
+        if (this != &other) {
+            m_cursor = other.m_cursor;
+            m_desc = other.m_desc;
+            m_mode = other.m_mode;
+            m_mipLevel = other.m_mipLevel;
+            m_singleMip = other.m_singleMip;
+            m_clearColor = other.m_clearColor;
+            m_consumed = other.m_consumed;
+            other.m_cursor = nullptr;
+            other.m_consumed = true;
+        }
+        return *this;
+    }
 
     [[nodiscard]] bool valid() const noexcept {
         return m_cursor != nullptr && m_cursor->valid() && !m_consumed;
