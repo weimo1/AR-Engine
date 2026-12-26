@@ -42,6 +42,10 @@ struct GpuFrameTimings {
     std::optional<double> transparentMs;
     std::optional<double> oitAccumMs;
     std::optional<double> oitCompositeMs;
+    std::optional<double> gtaoDepthMs;
+    std::optional<double> gtaoMainMs;
+    std::optional<double> gtaoBlurMs;
+    std::optional<double> gtaoTotalMs;
 };
 
 } // namespace ar::render

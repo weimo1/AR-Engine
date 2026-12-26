@@ -501,6 +501,10 @@ const GtaoDepthComputeSupport& Renderer::gtaoDepthComputeSupport() const noexcep
     return m_impl->pipeline.gtaoDepthComputeSupport();
 }
 
+const GtaoComputeSupport& Renderer::gtaoComputeSupport() const noexcept {
+    return m_impl->pipeline.gtaoComputeSupport();
+}
+
 std::expected<void, core::Error> Renderer::close() {
     if (m_impl->closed) {
         return {};

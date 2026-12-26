@@ -508,6 +508,52 @@
       ]
     },
     {
+      "name": "gtao_eval_compute",
+      "source": "lighting/render_gtao_eval.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true,
+      "variants": [
+        {
+          "id": "render_gtao_eval.comp",
+          "defines": {}
+        },
+        {
+          "id": "render_gtao_eval_mips.comp",
+          "defines": { "AR_GTAO_DEPTH_MIPS": 1 }
+        }
+      ]
+    },
+    {
+      "name": "gtao_blur_compute",
+      "source": "lighting/render_gtao_blur.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true,
+      "variants": [
+        {
+          "id": "render_gtao_blur_direct.comp",
+          "defines": { "AR_GTAO_BLUR_SHARED": 0, "AR_GTAO_BLUR_GROUP_SIZE": 8 }
+        },
+        {
+          "id": "render_gtao_blur_lds8.comp",
+          "defines": { "AR_GTAO_BLUR_SHARED": 1, "AR_GTAO_BLUR_GROUP_SIZE": 8 }
+        },
+        {
+          "id": "render_gtao_blur_lds16.comp",
+          "defines": { "AR_GTAO_BLUR_SHARED": 1, "AR_GTAO_BLUR_GROUP_SIZE": 16 }
+        }
+      ]
+    },
+    {
       "name": "test_gbuffer",
       "source": "tests/gbuffer.frag",
       "stage": "fragment",

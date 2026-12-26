@@ -165,6 +165,162 @@ TEST_CASE(
         CHECK(c75.position[0] < base.position[0] - 0.5F);
     }
 
+    SECTION("loadBenchmarkConfig parses GTAO settings, camera paths, and separated capture mode") {
+        const auto writeSpec = [&](const std::string& filename, const Json& j) {
+            const fs::path p = temp.path / filename;
+            std::ofstream out(p, std::ios::binary);
+            out << j.dump(2);
+            return p;
+        };
+
+        const auto gtaoSpec = app::loadBenchmarkConfig(
+            writeSpec(
+                "gtao_valid.json",
+                {{"version", 1},
+                 {"name", "sponza-1080p-compute-18"},
+                 {"binding", "descriptor_heap"},
+                 {"cull", "gpu"},
+                 {"environment", "constant"},
+                 {"camera_path", "corner_reveal"},
+                 {"camera_path_amplitude", 1.5},
+                 {"camera",
+                  {{"position", {9.0, 1.65, 0.0}},
+                   {"orientation", {0.0, 0.70710678, 0.0, 0.70710678}},
+                   {"fov_y", 1.03},
+                   {"near", 0.05},
+                   {"far", 100.0}}},
+                 {"post_process",
+                  {{"gtao",
+                    {{"enabled", true},
+                     {"sampling", "balanced18"},
+                     {"depth_mips", true},
+                     {"depth_backend", "compute"},
+                     {"smooth_depth_lod", true},
+                     {"radius_meters", 0.85},
+                     {"strength", 1.1},
+                     {"falloff", 0.6}}}}},
+                 {"width", 1920},
+                 {"height", 1080},
+                 {"warmup_frames", 16},
+                 {"sample_frames", 60},
+                 {"capture_frames", {0, 30, 59}},
+                 {"capture_modes", {"final", "ao_filtered", "ao_raw"}},
+                 {"output_dir", "gtao_out"}}),
+            paths);
+        REQUIRE(gtaoSpec.has_value());
+        CHECK(gtaoSpec->environment == render::EnvironmentPreset::Constant);
+        CHECK(gtaoSpec->cameraPath == app::BenchmarkCameraPath::CornerReveal);
+        REQUIRE(gtaoSpec->cameraPathAmplitude.has_value());
+        CHECK(*gtaoSpec->cameraPathAmplitude == Catch::Approx(1.5F));
+        REQUIRE(gtaoSpec->cameraOverride.has_value());
+        CHECK(gtaoSpec->cameraOverride->position[0] == Catch::Approx(9.0F));
+        CHECK(gtaoSpec->postProcess.gtao.enabled);
+        CHECK(gtaoSpec->postProcess.gtao.sampling == render::GtaoSampling::Balanced18);
+        CHECK(gtaoSpec->postProcess.gtao.depthMips);
+        CHECK(gtaoSpec->postProcess.gtao.depthBackend == render::GtaoDepthBackend::Compute);
+        CHECK(gtaoSpec->postProcess.gtao.smoothDepthLod);
+        CHECK(gtaoSpec->postProcess.gtao.radiusMeters == Catch::Approx(0.85F));
+        REQUIRE(gtaoSpec->captureFrames.size() == 3u);
+        REQUIRE(gtaoSpec->captureModes.size() == 3u);
+
+        CHECK_FALSE(
+            app::loadBenchmarkConfig(
+                writeSpec(
+                    "bad_backend.json",
+                    {{"version", 1},
+                     {"name", "bad"},
+                     {"post_process", {{"gtao", {{"depth_backend", "vulkan"}}}}},
+                     {"output_dir", "o"}}),
+                paths)
+                .has_value());
+        CHECK_FALSE(
+            app::loadBenchmarkConfig(
+                writeSpec(
+                    "bad_capture_idx.json",
+                    {{"version", 1},
+                     {"name", "bad"},
+                     {"sample_frames", 10},
+                     {"capture_frames", {10}},
+                     {"output_dir", "o"}}),
+                paths)
+                .has_value());
+        CHECK_FALSE(
+            app::loadBenchmarkConfig(
+                writeSpec(
+                    "bad_path.json",
+                    {{"version", 1},
+                     {"name", "bad"},
+                     {"camera_path", "teleport"},
+                     {"output_dir", "o"}}),
+                paths)
+                .has_value());
+
+        const auto aoExp = app::loadBenchmarkConfig(
+            writeSpec(
+                "gtao_ao_exp.json",
+                {{"version", 1},
+                 {"name", "gtao-ao-exp"},
+                 {"post_process",
+                  {{"gtao",
+                    {{"enabled", true},
+                     {"eval_backend", "compute"},
+                     {"blur_backend", "compute_shared16"},
+                     {"thickness_mode", "xegtao_comp"},
+                     {"thickness_heuristic", 0.5},
+                     {"max_screen_radius_px", 256}}}}},
+                 {"output_dir", "out-exp"}}),
+            paths);
+        REQUIRE(aoExp.has_value());
+        CHECK(aoExp->postProcess.gtao.evalBackend == render::GtaoEvalBackend::Compute);
+        CHECK(aoExp->postProcess.gtao.blurBackend == render::GtaoBlurBackend::ComputeShared16);
+        CHECK(
+            aoExp->postProcess.gtao.thicknessMode == render::GtaoThicknessMode::XeGtaoCompensation);
+        CHECK(aoExp->postProcess.gtao.thicknessHeuristic == Catch::Approx(0.5F));
+        CHECK(aoExp->postProcess.gtao.maxScreenRadiusPx == 256u);
+        CHECK_FALSE(
+            app::loadBenchmarkConfig(
+                writeSpec(
+                    "bad_blur.json",
+                    {{"version", 1},
+                     {"name", "bad"},
+                     {"post_process", {{"gtao", {{"blur_backend", "lds32"}}}}},
+                     {"output_dir", "o"}}),
+                paths)
+                .has_value());
+
+        render::StaticCamera base{};
+        base.position = {9.F, 1.65F, 0.F};
+        base.orientation = {0.F, 0.70710678F, 0.F, 0.70710678F}; // Looking down -X, right = -Z.
+        const auto s0 =
+            app::evaluateBenchmarkCamera(base, 0u, 60u, app::BenchmarkCameraPath::Static);
+        const auto s59 =
+            app::evaluateBenchmarkCamera(base, 59u, 60u, app::BenchmarkCameraPath::Static);
+        CHECK(s0.position == s59.position);
+        CHECK(s0.orientation == s59.orientation);
+
+        const auto st0 =
+            app::evaluateBenchmarkCamera(base, 0u, 60u, app::BenchmarkCameraPath::Strafe, 1.5F);
+        const auto st59 =
+            app::evaluateBenchmarkCamera(base, 59u, 60u, app::BenchmarkCameraPath::Strafe, 1.5F);
+        CHECK(st0.position[2] == Catch::Approx(1.5F).margin(1e-3F));
+        CHECK(st59.position[2] == Catch::Approx(-1.5F).margin(1e-3F));
+
+        const auto ad0 =
+            app::evaluateBenchmarkCamera(base, 0u, 60u, app::BenchmarkCameraPath::Advance, 4.0F);
+        const auto ad59 =
+            app::evaluateBenchmarkCamera(base, 59u, 60u, app::BenchmarkCameraPath::Advance, 4.0F);
+        CHECK(ad0.position[0] == Catch::Approx(9.0F).margin(1e-3F));
+        CHECK(ad59.position[0] == Catch::Approx(5.0F).margin(1e-3F));
+        CHECK(ad59.position[1] == Catch::Approx(1.65F).margin(1e-4F));
+
+        const auto cr0 = app::evaluateBenchmarkCamera(
+            base, 0u, 60u, app::BenchmarkCameraPath::CornerReveal, 1.6F);
+        const auto cr59 = app::evaluateBenchmarkCamera(
+            base, 59u, 60u, app::BenchmarkCameraPath::CornerReveal, 1.6F);
+        CHECK(cr0.position != cr59.position);
+        CHECK(cr0.orientation != cr59.orientation);
+    }
+
     SECTION("computeMetricStats calculates exact median, P95, min, max, mean") {
         const std::vector<double> values{10.0, 2.0, 4.0, 8.0, 6.0, 12.0, 14.0, 16.0, 18.0, 20.0};
         const auto stats = app::computeMetricStats(values, 2u);
@@ -258,6 +414,10 @@ TEST_CASE(
                 .displayMs = 0.2,
                 .overlayMs = std::nullopt,
                 .totalGpuMs = 2.8,
+                .gtaoDepthMs = 0.08,
+                .gtaoMainMs = 0.42,
+                .gtaoBlurMs = 0.16,
+                .gtaoTotalMs = 0.66,
             },
             render::GpuFrameTimings{
                 .frameNumber = 10u,
@@ -271,6 +431,10 @@ TEST_CASE(
                 .displayMs = 0.1,
                 .overlayMs = std::nullopt,
                 .totalGpuMs = 1.5,
+                .gtaoDepthMs = 0.06,
+                .gtaoMainMs = 0.38,
+                .gtaoBlurMs = 0.14,
+                .gtaoTotalMs = 0.58,
             },
             render::GpuFrameTimings{
                 .frameNumber = 13u,
@@ -334,6 +498,19 @@ TEST_CASE(
         CHECK(
             summary.at("metrics").at("gpu_total_ms").at("median_ms").get<double>() ==
             Catch::Approx(2.15));
+        CHECK(summary.at("metrics").at("gpu_gtao_depth_ms").at("sample_count") == 2u);
+        CHECK(
+            summary.at("metrics").at("gpu_gtao_depth_ms").at("median_ms").get<double>() ==
+            Catch::Approx(0.07));
+        CHECK(
+            summary.at("metrics").at("gpu_gtao_main_ms").at("median_ms").get<double>() ==
+            Catch::Approx(0.40));
+        CHECK(
+            summary.at("metrics").at("gpu_gtao_blur_ms").at("median_ms").get<double>() ==
+            Catch::Approx(0.15));
+        CHECK(
+            summary.at("metrics").at("gpu_gtao_total_ms").at("median_ms").get<double>() ==
+            Catch::Approx(0.62));
         CHECK(summary.at("metrics").at("gpu_cull_ms").at("sample_count") == 0u);
     }
 }

@@ -1,0 +1,40 @@
+#version 450
+// GtaoPass.cpp / GtaoMainCompute -> PostProcess.GtaoRaw (R8Unorm visibility in [0, 1])
+// Space: View space (RH/ZO, Reverse-Z, negative-height viewport) via common/depth.glsl.
+// Workgroup: 8x8 threads, one output pixel per invocation (out-of-bounds threads return early).
+// Shares exact horizon search, noise, LOD, thin-occluder heuristics, and integration math with
+// shaders/lighting/render_gtao.frag via common/gtao_eval_core.glsl.
+// Inputs:
+//   - depthSlot    : Main Reverse-Z D32 depth (single mip)
+//   - normalSlot   : View-space normal (RGBA16F)
+//   - mipDepthSlot : Optional R32F view-depth pyramid (active only under AR_GTAO_DEPTH_MIPS)
+//   - frameSlot    : FrameGpu SSBO (view, invViewProj, proj)
+// Output:
+//   - outAoSlot    : Writeonly R8Unorm storage image (PostProcess.GtaoRaw)
+#include "common/effect_prelude.glsl"
+#include "shared/FrameGpu.h"
+#include "shared/params/GtaoParams.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 1, r8) uniform writeonly image2D gBindlessStorageR8[];
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(push_constant) uniform RenderGtaoPush {
+    RenderGtaoPushParams params;
+} pc;
+
+#include "common/gtao_eval_core.glsl"
+
+void main() {
+    ivec2 extent = ivec2(int(max(pc.params.outputWidth, 1u)), int(max(pc.params.outputHeight, 1u)));
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= extent.x || pixel.y >= extent.y) {
+        return;
+    }
+    float ao = gtaoEvaluatePixel(pc.params, pixel);
+    imageStore(gBindlessStorageR8[nonuniformEXT(pc.params.outAoSlot)], pixel, vec4(ao, 0.0, 0.0, 1.0));
+}

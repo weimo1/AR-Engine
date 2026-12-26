@@ -108,6 +108,15 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
         } else if (name == "OitComposite") {
             accumulate(out.oitCompositeMs, ms);
             accumulate(out.transparentMs, ms);
+        } else if (name == "GtaoDepthCompute" || name.starts_with("GtaoDepth.")) {
+            accumulate(out.gtaoDepthMs, ms);
+            accumulate(out.gtaoTotalMs, ms);
+        } else if (name == "GtaoMain" || name == "GtaoMainCompute") {
+            accumulate(out.gtaoMainMs, ms);
+            accumulate(out.gtaoTotalMs, ms);
+        } else if (name == "GtaoBlur" || name == "GtaoBlurCompute") {
+            accumulate(out.gtaoBlurMs, ms);
+            accumulate(out.gtaoTotalMs, ms);
         } else if (name == "DisplayPass" || name == "Display") {
             accumulate(out.displayMs, ms);
         } else if (name == "OverlayPass" || name == "Overlay") {

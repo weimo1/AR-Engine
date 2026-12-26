@@ -55,8 +55,8 @@ AR_GPU_STATIC_ASSERT(
     "GTAO compute depth radiusMeters offset");
 #endif
 
-// Spatial Ground Truth Ambient Occlusion (GTAO) evaluation push parameters (64 bytes).
-// Consumed by shaders/lighting/render_gtao.frag (render_gtao.frag & render_gtao_mips.frag).
+// Spatial Ground Truth Ambient Occlusion (GTAO) evaluation push parameters (80 bytes).
+// Consumed by shaders/lighting/render_gtao.frag (Fragment) and render_gtao_eval.comp (Compute).
 AR_GPU_PUSH_STRUCT(RenderGtaoPushParams) {
     ar_uint depthSlot;     // [system] offset 0:  Main Reverse-Z D32 depth texture
     ar_uint normalSlot;    // [system] offset 4:  View-space normal texture (RGBA16F)
@@ -72,22 +72,31 @@ AR_GPU_PUSH_STRUCT(RenderGtaoPushParams) {
         mipDepthSlot; // [system] offset 40: Optional R32F view-depth pyramid (AR_GTAO_DEPTH_MIPS)
     ar_uint maxDepthMip;    // [author] offset 44: Max valid mip index in mipDepthSlot (levels - 1)
     ar_uint smoothDepthLod; // [author] offset 48: Blend horizon angles near mip boundaries
-    ar_uint pad0;
-    ar_uint pad1;
-    ar_uint pad2;
+    ar_uint
+        maxScreenRadiusPx; // [author] offset 52: Max screen-space search radius cap (64/128/256 px)
+    ar_uint thicknessMode; // [author] offset 56: 0=None, 1=FlowerDecay, 2=XeGtaoCompensation
+    ar_float
+        thicknessHeuristic; // [author] offset 60: Decay [0,1] (Flower) or Z-scale [0,4] (XeGTAO)
+    ar_uint outAoSlot;      // [system] offset 64: Writeonly R8Unorm storage image (Compute backend)
+    ar_uint pad0;           // [system] offset 68: 16-byte alignment padding
+    ar_uint pad1;           // [system] offset 72: 16-byte alignment padding
+    ar_uint pad2;           // [system] offset 76: 16-byte alignment padding
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(
     std::is_trivially_copyable_v<RenderGtaoPushParams>,
     "RenderGtaoPushParams must be trivially copyable");
-AR_GPU_STATIC_ASSERT(sizeof(RenderGtaoPushParams) == 64u, "RenderGtaoPushParams size");
+AR_GPU_STATIC_ASSERT(sizeof(RenderGtaoPushParams) == 80u, "RenderGtaoPushParams size");
 AR_GPU_STATIC_ASSERT(
     offsetof(RenderGtaoPushParams, radiusMeters) == 20u,
     "RenderGtaoPushParams radiusMeters offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderGtaoPushParams, outAoSlot) == 64u, "RenderGtaoPushParams outAoSlot offset");
 #endif
 
 // GTAO depth- and normal-aware bilateral filter push parameters (32 bytes).
-// Consumed by shaders/lighting/render_gtao_blur.frag (GtaoPass).
+// Consumed by shaders/lighting/render_gtao_blur.frag (Fragment) and render_gtao_blur.comp
+// (Compute).
 AR_GPU_PUSH_STRUCT(RenderGtaoBlurPushParams) {
     ar_uint rawAoSlot;    // [system] offset 0:  Unfiltered R8 visibility texture from GtaoMain
     ar_uint depthSlot;    // [system] offset 4:  Main Reverse-Z D32 depth texture
@@ -95,8 +104,8 @@ AR_GPU_PUSH_STRUCT(RenderGtaoBlurPushParams) {
     ar_uint frameSlot;    // [system] offset 12: FrameGpu SSBO slot (proj, nearFarAndFlags)
     ar_uint outputWidth;  // [system] offset 16: Output width in pixels (>= 1)
     ar_uint outputHeight; // [system] offset 20: Output height in pixels (>= 1)
-    ar_uint pad0;         // [system] offset 24: Padding
-    ar_uint pad1;         // [system] offset 28: Padding
+    ar_uint outAoSlot;    // [system] offset 24: Writeonly R8Unorm storage image (Compute backend)
+    ar_uint pad0;         // [system] offset 28: Padding
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(

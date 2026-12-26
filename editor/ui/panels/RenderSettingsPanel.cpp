@@ -287,6 +287,54 @@ void RenderSettingsPanel::onDraw(
                             "Blend horizon angles near mip transitions. Session only.");
                     }
                 }
+                {
+                    const char* evalLabel = pp.gtao.evalBackend == render::GtaoEvalBackend::Compute
+                                                ? "Compute (8x8)"
+                                                : "Fragment";
+                    if (ImGui::BeginCombo("GTAO Evaluate Backend", evalLabel)) {
+                        const bool fragSel =
+                            pp.gtao.evalBackend == render::GtaoEvalBackend::Fragment;
+                        if (ImGui::Selectable("Fragment", fragSel) && !fragSel) {
+                            pp.gtao.evalBackend = render::GtaoEvalBackend::Fragment;
+                            ppChanged = true;
+                        }
+                        const bool compSel =
+                            pp.gtao.evalBackend == render::GtaoEvalBackend::Compute;
+                        const bool compDisabled = !input.gtaoComputeSupport.supported;
+                        if (ImGui::Selectable(
+                                compDisabled ? "Compute (Unavailable)" : "Compute (8x8)",
+                                compSel,
+                                compDisabled ? ImGuiSelectableFlags_Disabled
+                                             : ImGuiSelectableFlags_None) &&
+                            !compSel) {
+                            pp.gtao.evalBackend = render::GtaoEvalBackend::Compute;
+                            ppChanged = true;
+                        }
+                        ImGui::EndCombo();
+                    }
+                    constexpr const char* kBlurLabels[] = {
+                        "Fragment (5x5)",
+                        "Compute Direct (8x8)",
+                        "Compute Shared (8x8 / 2.8KB)",
+                        "Compute Shared (16x16 / 7.8KB)"};
+                    const int blurCur = static_cast<int>(pp.gtao.blurBackend);
+                    if (ImGui::BeginCombo("GTAO Blur Backend", kBlurLabels[blurCur])) {
+                        for (int idx = 0; idx < IM_ARRAYSIZE(kBlurLabels); ++idx) {
+                            const bool sel = (blurCur == idx);
+                            const bool disabled = (idx > 0) && !input.gtaoComputeSupport.supported;
+                            if (ImGui::Selectable(
+                                    kBlurLabels[idx],
+                                    sel,
+                                    disabled ? ImGuiSelectableFlags_Disabled
+                                             : ImGuiSelectableFlags_None) &&
+                                !sel) {
+                                pp.gtao.blurBackend = static_cast<render::GtaoBlurBackend>(idx);
+                                ppChanged = true;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                }
                 ppChanged |= ImGui::SliderFloat(
                     "GTAO Radius (m)", &pp.gtao.radiusMeters, 0.1F, 4.0F, "%.2f m");
                 drawKeyControls("r.gtao.radiusMeters");
@@ -296,6 +344,53 @@ void RenderSettingsPanel::onDraw(
                 ppChanged |=
                     ImGui::SliderFloat("GTAO Falloff", &pp.gtao.falloff, 0.0F, 0.95F, "%.2f");
                 drawKeyControls("r.gtao.falloff");
+                {
+                    constexpr const char* kThicknessModes[] = {
+                        "None (Baseline)", "Flower Decay", "XeGTAO Z-Comp"};
+                    int modeIdx = static_cast<int>(pp.gtao.thicknessMode);
+                    if (ImGui::Combo(
+                            "Thin Occluder Mode",
+                            &modeIdx,
+                            kThicknessModes,
+                            IM_ARRAYSIZE(kThicknessModes))) {
+                        pp.gtao.thicknessMode = static_cast<render::GtaoThicknessMode>(modeIdx);
+                        if (pp.gtao.thicknessMode == render::GtaoThicknessMode::FlowerDecay &&
+                            pp.gtao.thicknessHeuristic <= 0.0F) {
+                            pp.gtao.thicknessHeuristic = 0.35F;
+                        } else if (
+                            pp.gtao.thicknessMode ==
+                                render::GtaoThicknessMode::XeGtaoCompensation &&
+                            pp.gtao.thicknessHeuristic <= 0.0F) {
+                            pp.gtao.thicknessHeuristic = 1.0F;
+                        }
+                        ppChanged = true;
+                    }
+                    if (pp.gtao.thicknessMode != render::GtaoThicknessMode::None) {
+                        const float maxVal =
+                            pp.gtao.thicknessMode == render::GtaoThicknessMode::FlowerDecay ? 1.0F
+                                                                                            : 4.0F;
+                        const char* label =
+                            pp.gtao.thicknessMode == render::GtaoThicknessMode::FlowerDecay
+                                ? "Horizon Decay"
+                                : "XeGTAO Z-Comp";
+                        ppChanged |= ImGui::SliderFloat(
+                            label, &pp.gtao.thicknessHeuristic, 0.0F, maxVal, "%.2f");
+                    }
+                    constexpr std::array<std::uint32_t, 3> kRadiusCaps{64u, 128u, 256u};
+                    constexpr const char* kRadiusLabels[] = {
+                        "64 px (Baseline)", "128 px", "256 px"};
+                    int capIdx = pp.gtao.maxScreenRadiusPx >= 256u
+                                     ? 2
+                                     : (pp.gtao.maxScreenRadiusPx >= 128u ? 1 : 0);
+                    if (ImGui::Combo(
+                            "Max Search Radius",
+                            &capIdx,
+                            kRadiusLabels,
+                            IM_ARRAYSIZE(kRadiusLabels))) {
+                        pp.gtao.maxScreenRadiusPx = kRadiusCaps[static_cast<std::size_t>(capIdx)];
+                        ppChanged = true;
+                    }
+                }
                 ppChanged |=
                     ImGui::Checkbox("GTAO Debug View (Grayscale)", &pp.gtao.debugVisualize);
                 if (pp.gtao.debugVisualize) {

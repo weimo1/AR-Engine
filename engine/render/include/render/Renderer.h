@@ -61,6 +61,7 @@ public:
     [[nodiscard]] const rhi::GpuTimingFrame& harvestGpuTimings();
     [[nodiscard]] const OitSupport& oitSupport() const noexcept;
     [[nodiscard]] const GtaoDepthComputeSupport& gtaoDepthComputeSupport() const noexcept;
+    [[nodiscard]] const GtaoComputeSupport& gtaoComputeSupport() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error> close();
 

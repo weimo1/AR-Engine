@@ -23,8 +23,13 @@ EXPECTED_PRODUCT_SHADERS = sorted(
         "render_gtao.frag",
         "render_gtao_depth.comp",
         "render_gtao_depth.frag",
+        "render_gtao_eval.comp",
+        "render_gtao_eval_mips.comp",
         "render_gtao_mips.frag",
         "render_gtao_blur.frag",
+        "render_gtao_blur_direct.comp",
+        "render_gtao_blur_lds8.comp",
+        "render_gtao_blur_lds16.comp",
         "render_overlay.frag",
         "render_overlay.vert",
         "render_scene_cull.comp",
@@ -167,8 +172,8 @@ def check_built_repo_manifest(manifest_path: Path, expected_config: str, spirv_v
             raise RuntimeError(f"missing or misconfigured Bloom variant: {stage}")
     if len({s["spirv_sha256"] for s in bloom.values()}) != 3:
         raise RuntimeError("Bloom variants must compile to three distinct programs")
-    if len(entries) != 59:
-        raise RuntimeError(f"expected 59 compiled shader entries, got {len(entries)}")
+    if len(entries) != 64:
+        raise RuntimeError(f"expected 64 compiled shader entries, got {len(entries)}")
 
     shader_dir = manifest_path.parent
     product_ids: list[str] = []

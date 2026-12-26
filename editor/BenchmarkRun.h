@@ -10,11 +10,27 @@
 #include <vector>
 
 #include "AppPaths.h"
+#include "render/View.h"
+#include "render/lighting/EnvironmentSettings.h"
 #include "render/scene/StaticRenderInput.h"
 
 namespace ar::app {
 
 inline constexpr std::uint32_t kBenchmarkSpecVersion = 1u;
+
+enum class BenchmarkCameraPath : std::uint8_t {
+    Sweep = 0,
+    Static = 1,
+    Strafe = 2,
+    Advance = 3,
+    CornerReveal = 4,
+};
+
+enum class BenchmarkCaptureMode : std::uint8_t {
+    Final = 0,
+    AoFiltered = 1,
+    AoRaw = 2,
+};
 
 struct BenchmarkConfig {
     std::uint32_t version = kBenchmarkSpecVersion;
@@ -31,11 +47,18 @@ struct BenchmarkConfig {
     bool shadows = true;
     std::uint32_t shadowResolution = 2048u;
     float exposureEV = 0.F;
+    render::EnvironmentPreset environment = render::EnvironmentPreset::Directional;
+    render::PostProcessSettings postProcess{};
+    std::optional<render::StaticCamera> cameraOverride{};
+    BenchmarkCameraPath cameraPath = BenchmarkCameraPath::Sweep;
+    std::optional<float> cameraPathAmplitude{};
     std::uint32_t warmupFrames = 16u;
     std::uint32_t sampleFrames = 120u;
     std::uint32_t repeats = 1u;
     std::uint32_t capacity = UINT32_MAX;
     bool hidden = true;
+    std::vector<std::uint32_t> captureFrames{};
+    std::vector<BenchmarkCaptureMode> captureModes{};
     std::filesystem::path outputDir;
 };
 
@@ -71,19 +94,27 @@ struct BenchmarkFrameRecord {
     std::optional<double> gpuShadowMs;
     std::optional<double> gpuGeometryMs;
     std::optional<double> gpuLightingMs;
+    std::optional<double> gpuGtaoDepthMs;
+    std::optional<double> gpuGtaoMainMs;
+    std::optional<double> gpuGtaoBlurMs;
+    std::optional<double> gpuGtaoTotalMs;
     std::optional<double> gpuDisplayMs;
     std::optional<double> gpuTotalMs;
 };
 
 struct BenchmarkSummaryMetadata {
     std::string status = "completed";
+    std::string mode = "timing";
     std::string skipReason;
     std::string deviceName;
     std::string deviceApi;
+    std::optional<std::uint32_t> driverVersion;
+    bool validationEnabled = false;
     std::string buildConfiguration;
     std::string buildIdentity;
     std::uint32_t instanceCount = 0u;
     runtime::PresentMode activePresentMode = runtime::PresentMode::Fifo;
+    std::vector<std::string> capturedFiles{};
 };
 
 [[nodiscard]] std::expected<BenchmarkConfig, std::string>
@@ -93,6 +124,13 @@ loadBenchmarkConfig(const std::filesystem::path& specPath, const AppPaths& paths
     const render::StaticCamera& baseCamera,
     std::uint32_t frameIndex,
     std::uint32_t totalFrames) noexcept;
+
+[[nodiscard]] render::StaticCamera evaluateBenchmarkCamera(
+    const render::StaticCamera& baseCamera,
+    std::uint32_t frameIndex,
+    std::uint32_t totalFrames,
+    BenchmarkCameraPath path,
+    std::optional<float> amplitudeOverride = std::nullopt) noexcept;
 
 [[nodiscard]] BenchmarkMetricStats
 computeMetricStats(std::span<const double> validSamples, std::size_t missingCount = 0u);

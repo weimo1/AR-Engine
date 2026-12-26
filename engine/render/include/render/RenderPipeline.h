@@ -39,6 +39,7 @@ public:
     [[nodiscard]] std::uint32_t maxDrawIndirectCount() const noexcept;
     [[nodiscard]] const OitSupport& oitSupport() const noexcept;
     [[nodiscard]] const GtaoDepthComputeSupport& gtaoDepthComputeSupport() const noexcept;
+    [[nodiscard]] const GtaoComputeSupport& gtaoComputeSupport() const noexcept;
 
     [[nodiscard]] std::expected<RenderPipelineOutputs, core::Error> addToGraph(
         RenderGraph& graph,

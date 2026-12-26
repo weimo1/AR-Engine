@@ -278,6 +278,10 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderGtaoPushParams, mipDepthSlot),
          AR_FIELD(RenderGtaoPushParams, maxDepthMip),
          AR_FIELD(RenderGtaoPushParams, smoothDepthLod),
+         AR_FIELD(RenderGtaoPushParams, maxScreenRadiusPx),
+         AR_FIELD(RenderGtaoPushParams, thicknessMode),
+         AR_FIELD(RenderGtaoPushParams, thicknessHeuristic),
+         AR_FIELD(RenderGtaoPushParams, outAoSlot),
          AR_FIELD(RenderGtaoPushParams, pad0),
          AR_FIELD(RenderGtaoPushParams, pad1),
          AR_FIELD(RenderGtaoPushParams, pad2)}};
@@ -290,8 +294,8 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderGtaoBlurPushParams, frameSlot),
          AR_FIELD(RenderGtaoBlurPushParams, outputWidth),
          AR_FIELD(RenderGtaoBlurPushParams, outputHeight),
-         AR_FIELD(RenderGtaoBlurPushParams, pad0),
-         AR_FIELD(RenderGtaoBlurPushParams, pad1)}};
+         AR_FIELD(RenderGtaoBlurPushParams, outAoSlot),
+         AR_FIELD(RenderGtaoBlurPushParams, pad0)}};
     reg["RenderDisplayPushParams"] = ExpectedDto{
         "RenderDisplayPushParams",
         static_cast<std::uint32_t>(sizeof(RenderDisplayPushParams)),

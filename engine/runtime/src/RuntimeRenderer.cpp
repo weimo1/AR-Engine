@@ -1301,6 +1301,16 @@ render::GtaoDepthComputeSupport RuntimeRenderer::gtaoDepthComputeSupport() const
     return m_impl->renderer->gtaoDepthComputeSupport();
 }
 
+render::GtaoComputeSupport RuntimeRenderer::gtaoComputeSupport() const noexcept {
+    if (m_impl->closed || !m_impl->renderer) {
+        return render::GtaoComputeSupport{false, "no active render session"};
+    }
+    if (!m_impl->query.enableGBuffer) {
+        return render::GtaoComputeSupport{false, "GTAO Compute passes require deferred lighting"};
+    }
+    return m_impl->renderer->gtaoComputeSupport();
+}
+
 std::uint64_t RuntimeRenderer::staticSceneUploadCount() const noexcept {
     return m_impl->staticSceneUploads;
 }

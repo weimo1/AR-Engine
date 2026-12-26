@@ -2782,3 +2782,1125 @@ TEST_CASE(
         harness.closeAndVerifyClean();
     }
 }
+
+TEST_CASE(
+    "GtaoPass AO-01 thin-occluder heuristics reduce thin-bar halo while preserving thick-corner "
+    "occlusion, and maxScreenRadiusPx scales close-up search reach",
+    "[render-gtao-parity]") {
+    std::vector<std::uint8_t> heapThinBaseline{};
+    std::vector<std::uint8_t> heapThinFlower{};
+    std::vector<std::uint8_t> heapThinXe{};
+    std::vector<std::uint8_t> heapRad256{};
+
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "gtao-ao01-heap" : "gtao-ao01-set",
+            backend);
+        auto& device = *harness.device;
+        render::PassPrepareContext baseCtx(device);
+        REQUIRE(baseCtx.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers shared;
+        REQUIRE(shared.prepare(baseCtx).has_value());
+        render::PassPrepareContext sharedCtx = baseCtx.withSharedSamplers(shared.slots());
+
+        render::GtaoPass gtaoPass;
+        REQUIRE(gtaoPass.prepare(sharedCtx).has_value());
+
+        core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto cmd = device.createCommandContext();
+        REQUIRE(cmd);
+
+        auto packF16 = [](float v) -> std::uint16_t {
+            std::uint32_t bits = 0u;
+            std::memcpy(&bits, &v, sizeof(bits));
+            const std::uint32_t sign = (bits >> 16u) & 0x8000u;
+            const std::int32_t exp = static_cast<std::int32_t>((bits >> 23u) & 0xFFu) - 127 + 15;
+            const std::uint32_t mant = bits & 0x7FFFFFu;
+            if (exp <= 0) {
+                return static_cast<std::uint16_t>(sign);
+            }
+            if (exp >= 31) {
+                return static_cast<std::uint16_t>(sign | 0x7C00u);
+            }
+            return static_cast<std::uint16_t>(
+                sign | (static_cast<std::uint32_t>(exp) << 10u) | (mant >> 13u));
+        };
+
+        auto runEval = [&](std::uint32_t width,
+                           std::uint32_t height,
+                           const std::vector<float>& depthData,
+                           const std::vector<std::uint16_t>& normalHalf,
+                           const render::GtaoSettings& settings) -> std::vector<std::uint8_t> {
+            const float nearPlane = 0.1F;
+            const float farPlane = 100.0F;
+            const float aspect = static_cast<float>(width) / static_cast<float>(height);
+            const glm::mat4 view{1.0F};
+            const glm::mat4 proj =
+                ar::core::perspectiveReverseZ(1.04719755F, aspect, nearPlane, farPlane);
+            gpu::FrameGpu frame{};
+            frame.view = view;
+            frame.proj = proj;
+            frame.viewProj = proj * view;
+            frame.invViewProj = glm::inverse(frame.viewProj);
+            frame.viewportAndInvExtent = {
+                static_cast<float>(width),
+                static_cast<float>(height),
+                1.0F / static_cast<float>(width),
+                1.0F / static_cast<float>(height)};
+            frame.nearFarAndFlags = {nearPlane, farPlane, 1.0F, 0.0F};
+
+            auto makeBuf = [&](std::size_t bytes, rhi::BufferUsage usage, rhi::MemoryDomain dom) {
+                auto b = device.buffers().create({bytes, usage, dom});
+                REQUIRE(b.has_value());
+                return *b;
+            };
+            const std::size_t depthBytes = depthData.size() * sizeof(float);
+            const std::size_t normalBytes = normalHalf.size() * sizeof(std::uint16_t);
+            const std::size_t outBytes = std::size_t{width} * std::size_t{height};
+            const auto cameraBuf = makeBuf(
+                sizeof(gpu::FrameGpu),
+                rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::UniformBuffer |
+                    rhi::BufferUsage::TransferDst,
+                rhi::MemoryDomain::CpuToGpu);
+            const auto depthUpload =
+                makeBuf(depthBytes, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+            const auto normalUpload =
+                makeBuf(normalBytes, rhi::BufferUsage::TransferSrc, rhi::MemoryDomain::CpuToGpu);
+            const auto readback =
+                makeBuf(outBytes, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu);
+
+            REQUIRE(device.buffers()
+                        .write(cameraBuf, 0u, std::as_bytes(std::span{&frame, 1u}))
+                        .has_value());
+            REQUIRE(device.buffers()
+                        .write(depthUpload, 0u, std::as_bytes(std::span{depthData}))
+                        .has_value());
+            REQUIRE(device.buffers()
+                        .write(normalUpload, 0u, std::as_bytes(std::span{normalHalf}))
+                        .has_value());
+
+            REQUIRE(device.beginFrame());
+            arena.reset();
+            graph.reset(arena);
+            const auto rgCamera = graph.importBuffer(
+                "Frame",
+                device.buffers(),
+                cameraBuf,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            render::RgTextureDesc depthDesc{};
+            depthDesc.width = width;
+            depthDesc.height = height;
+            depthDesc.format = rhi::Format::D32Sfloat;
+            render::RgTextureDesc normalDesc{};
+            normalDesc.width = width;
+            normalDesc.height = height;
+            normalDesc.format = rhi::Format::Rgba16Float;
+            auto rgDepth = graph.createTexture("Depth", depthDesc);
+            auto rgNormal = graph.createTexture("Normal", normalDesc);
+            const auto rgDepthUp = graph.importBuffer(
+                "DepthUp",
+                device.buffers(),
+                depthUpload,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto rgNormalUp = graph.importBuffer(
+                "NormalUp",
+                device.buffers(),
+                normalUpload,
+                {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+            const auto rgReadback = graph.importBuffer(
+                "Readback",
+                device.buffers(),
+                readback,
+                {},
+                render::RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+            struct UploadData {
+                render::RgTransferBuffer bDepth, bNorm;
+                render::RgTransferTexture tDepth, tNorm;
+            };
+            graph.addTransferPass<UploadData>(
+                "UploadInputs",
+                [&](render::TransferPassBuilder& b, UploadData& d) {
+                    d.bDepth = b.readBuffer(rgDepthUp);
+                    d.bNorm = b.readBuffer(rgNormalUp);
+                    auto wD = b.writeTexture(
+                        rgDepth,
+                        render::RgSubresourceRange{rhi::ImageAspect::Depth, 0u, 1u, 0u, 1u});
+                    rgDepth = wD.texture;
+                    d.tDepth = wD.token;
+                    auto wN = b.writeTexture(rgNormal);
+                    rgNormal = wN.texture;
+                    d.tNorm = wN.token;
+                },
+                [width, height](render::TransferContext& tc, const UploadData& d) {
+                    const rhi::BufferImageCopyRegion depthReg{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Depth,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {width, height, 1u}};
+                    const rhi::BufferImageCopyRegion colorReg{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Color,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {width, height, 1u}};
+                    tc.copyBufferToImage(d.bDepth, d.tDepth, std::span{&depthReg, 1u});
+                    tc.copyBufferToImage(d.bNorm, d.tNorm, std::span{&colorReg, 1u});
+                });
+
+            render::GtaoInput in{};
+            in.surface = render::SurfaceInput::fromHandles(rgDepth, rgNormal, rgCamera);
+            in.settings = settings;
+            in.bindingEpoch = shared.slots().bindingEpoch;
+            auto aoTex = gtaoPass.addToGraph(graph, in);
+            REQUIRE(aoTex.has_value());
+
+            struct ReadbackData {
+                render::RgTransferTexture tAo;
+                render::RgTransferBuffer bAo;
+            };
+            graph.addTransferPass<ReadbackData>(
+                "ReadbackAo",
+                [&](render::TransferPassBuilder& b, ReadbackData& d) {
+                    d.tAo = b.readTexture(*aoTex);
+                    d.bAo = b.writeBuffer(rgReadback).token;
+                },
+                [width, height](render::TransferContext& tc, const ReadbackData& d) {
+                    const rhi::BufferImageCopyRegion reg{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Color,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {width, height, 1u}};
+                    tc.copyImageToBuffer(d.tAo, d.bAo, std::span{&reg, 1u});
+                });
+
+            auto compiled = graph.compile();
+            REQUIRE(compiled.has_value());
+            auto sp = graph.executeAndSubmit(device, **cmd, cache);
+            REQUIRE(sp.has_value());
+            device.endFrame(*sp);
+            REQUIRE(device.queues().wait(*sp).has_value());
+
+            std::vector<std::uint8_t> out(outBytes, 0u);
+            REQUIRE(device.buffers().invalidate(readback).has_value());
+            REQUIRE(device.buffers()
+                        .read(readback, 0u, std::as_writable_bytes(std::span{out}))
+                        .has_value());
+
+            REQUIRE(device.buffers().destroy(cameraBuf).has_value());
+            REQUIRE(device.buffers().destroy(depthUpload).has_value());
+            REQUIRE(device.buffers().destroy(normalUpload).has_value());
+            REQUIRE(device.buffers().destroy(readback).has_value());
+            return out;
+        };
+
+        // --- Fixture 1: Thin suspended bar vs continuous thick wall corner (128x64) ---
+        {
+            constexpr std::uint32_t kW = 128u;
+            constexpr std::uint32_t kH = 64u;
+            const glm::mat4 proj = ar::core::perspectiveReverseZ(
+                1.04719755F, static_cast<float>(kW) / static_cast<float>(kH), 0.1F, 100.0F);
+            auto depthOf = [&](float zView) -> float {
+                const glm::vec4 c = proj * glm::vec4(0.0F, 0.0F, zView, 1.0F);
+                return c.z / c.w;
+            };
+
+            std::vector<float> depth(std::size_t{kW} * kH, depthOf(-4.0F));
+            std::vector<std::uint16_t> normal(std::size_t{kW} * kH * 4u, 0u);
+            const std::uint16_t zeroH = packF16(0.0F);
+            const std::uint16_t oneH = packF16(1.0F);
+            for (std::uint32_t y = 0u; y < kH; ++y) {
+                for (std::uint32_t x = 0u; x < kW; ++x) {
+                    const std::size_t idx = std::size_t{y} * kW + x;
+                    // Left half: thin suspended vertical bar (3 px wide) at z = -3.35 m in front of
+                    // z = -4.0 m background wall (detached by 0.65 m inside radius 1.1 m).
+                    if (x >= 28u && x <= 30u && y >= 6u && y <= 58u) {
+                        depth[idx] = depthOf(-3.35F);
+                    }
+                    // Right half: continuous thick wall of the SAME height (z = -3.35 m) forming a
+                    // real contact corner at x = 84..89 (steep continuous ramp from -4.0 to -3.35)
+                    // followed by a solid thick wall across x = 90..127.
+                    if (x >= 84u && x < 90u) {
+                        const float t = static_cast<float>(x - 84u) / 6.0F;
+                        depth[idx] = depthOf(-4.0F + 0.65F * t);
+                    } else if (x >= 90u) {
+                        depth[idx] = depthOf(-3.35F);
+                    }
+                    normal[idx * 4u + 0u] = zeroH;
+                    normal[idx * 4u + 1u] = zeroH;
+                    normal[idx * 4u + 2u] = oneH;
+                    normal[idx * 4u + 3u] = zeroH;
+                }
+            }
+
+            render::GtaoSettings base{};
+            base.enabled = true;
+            base.radiusMeters = 1.1F;
+            base.strength = 1.0F;
+            base.falloff = 0.5F;
+            base.debugVisualize = true;
+            base.debugRaw = true;
+            base.thicknessMode = render::GtaoThicknessMode::None;
+            base.thicknessHeuristic = 0.0F;
+            base.maxScreenRadiusPx = 64u;
+
+            const auto aoBase = runEval(kW, kH, depth, normal, base);
+
+            // Disabled heuristic must be bit-identical to baseline.
+            render::GtaoSettings zeroFlower = base;
+            zeroFlower.thicknessMode = render::GtaoThicknessMode::FlowerDecay;
+            zeroFlower.thicknessHeuristic = 0.0F;
+            CHECK(runEval(kW, kH, depth, normal, zeroFlower) == aoBase);
+
+            render::GtaoSettings zeroXe = base;
+            zeroXe.thicknessMode = render::GtaoThicknessMode::XeGtaoCompensation;
+            zeroXe.thicknessHeuristic = 0.0F;
+            CHECK(runEval(kW, kH, depth, normal, zeroXe) == aoBase);
+
+            render::GtaoSettings flower = base;
+            flower.thicknessMode = render::GtaoThicknessMode::FlowerDecay;
+            flower.thicknessHeuristic = 0.65F;
+            const auto aoFlower = runEval(kW, kH, depth, normal, flower);
+
+            render::GtaoSettings xe = base;
+            xe.thicknessMode = render::GtaoThicknessMode::XeGtaoCompensation;
+            xe.thicknessHeuristic = 0.70F;
+            const auto aoXe = runEval(kW, kH, depth, normal, xe);
+
+            auto avgRegion = [&](const std::vector<std::uint8_t>& img,
+                                 std::uint32_t x0,
+                                 std::uint32_t x1,
+                                 std::uint32_t y0,
+                                 std::uint32_t y1) -> double {
+                double sum = 0.0;
+                std::size_t cnt = 0u;
+                for (std::uint32_t y = y0; y <= y1; ++y) {
+                    for (std::uint32_t x = x0; x <= x1; ++x) {
+                        sum += static_cast<double>(img[std::size_t{y} * kW + x]) / 255.0;
+                        ++cnt;
+                    }
+                }
+                return sum / static_cast<double>(cnt);
+            };
+
+            // Probe 1: Background halo immediately beside the thin suspended bar (x=33..37).
+            const double barHaloBase = avgRegion(aoBase, 33u, 37u, 24u, 40u);
+            const double barHaloFlower = avgRegion(aoFlower, 33u, 37u, 24u, 40u);
+            const double barHaloXe = avgRegion(aoXe, 33u, 37u, 24u, 40u);
+
+            // Probe 2: True contact corner beside the continuous thick wall (x=80..83).
+            const double cornerBase = avgRegion(aoBase, 80u, 83u, 24u, 40u);
+            const double cornerFlower = avgRegion(aoFlower, 80u, 83u, 24u, 40u);
+            const double cornerXe = avgRegion(aoXe, 80u, 83u, 24u, 40u);
+
+            INFO(
+                "barHalo base=" << barHaloBase << " flower=" << barHaloFlower << " xe=" << barHaloXe
+                                << " | corner base=" << cornerBase << " flower=" << cornerFlower
+                                << " xe=" << cornerXe);
+            // Baseline actually exhibits a dark halo beside the thin bar AND real corner occlusion.
+            CHECK(barHaloBase < 0.88);
+            CHECK(cornerBase < 0.85);
+            // Both heuristics reduce the false dark halo behind the thin suspended bar.
+            CHECK(barHaloFlower > barHaloBase + 0.04);
+            CHECK(barHaloXe > barHaloBase + 0.06);
+            // Flower preserves thick-corner occlusion without weakening it; XeGTAO reduces the
+            // thin-bar halo substantially more than the thick-corner occlusion.
+            CHECK(cornerFlower < 0.86);
+            CHECK(cornerXe < 0.90);
+            CHECK((barHaloFlower - barHaloBase) > (cornerFlower - cornerBase) * 2.0);
+            CHECK((barHaloXe - barHaloBase) > (cornerXe - cornerBase) * 1.5);
+
+            if (heapThinBaseline.empty()) {
+                heapThinBaseline = aoBase;
+                heapThinFlower = aoFlower;
+                heapThinXe = aoXe;
+            } else {
+                CHECK(aoBase == heapThinBaseline);
+                CHECK(aoFlower == heapThinFlower);
+                CHECK(aoXe == heapThinXe);
+            }
+        }
+
+        // --- Fixture 2: Independent maxScreenRadiusPx (64 vs 128 vs 256 px) on close-up wall ---
+        {
+            constexpr std::uint32_t kW = 256u;
+            constexpr std::uint32_t kH = 256u;
+            const glm::mat4 proj = ar::core::perspectiveReverseZ(
+                1.04719755F, static_cast<float>(kW) / static_cast<float>(kH), 0.1F, 100.0F);
+            auto depthOf = [&](float zView) -> float {
+                const glm::vec4 c = proj * glm::vec4(0.0F, 0.0F, zView, 1.0F);
+                return c.z / c.w;
+            };
+
+            std::vector<float> depth(std::size_t{kW} * kH, depthOf(-1.2F));
+            std::vector<std::uint16_t> normal(std::size_t{kW} * kH * 4u, 0u);
+            const std::uint16_t zeroH = packF16(0.0F);
+            const std::uint16_t oneH = packF16(1.0F);
+            // At 256x256, z=-1.2 m, radius=1.5 m: projScale=221.7, raw screenRadiusPx=277 px.
+            // Place a step occluder at x<=116 (84 px left of probe x=200; within 128/256 but >64)
+            // and a taller closer wall at x<=56 (144 px left of probe x=200; within 256 but >128).
+            for (std::uint32_t y = 0u; y < kH; ++y) {
+                for (std::uint32_t x = 0u; x < kW; ++x) {
+                    const std::size_t idx = std::size_t{y} * kW + x;
+                    if (x <= 56u) {
+                        depth[idx] = depthOf(-0.35F);
+                    } else if (x <= 116u) {
+                        depth[idx] = depthOf(-0.80F);
+                    }
+                    normal[idx * 4u + 0u] = zeroH;
+                    normal[idx * 4u + 1u] = zeroH;
+                    normal[idx * 4u + 2u] = oneH;
+                    normal[idx * 4u + 3u] = zeroH;
+                }
+            }
+
+            render::GtaoSettings s{};
+            s.enabled = true;
+            s.radiusMeters = 1.5F;
+            s.strength = 1.0F;
+            s.falloff = 0.5F;
+            s.debugVisualize = true;
+            s.debugRaw = true;
+            s.maxScreenRadiusPx = 64u;
+            const auto ao64 = runEval(kW, kH, depth, normal, s);
+
+            s.maxScreenRadiusPx = 128u;
+            const auto ao128 = runEval(kW, kH, depth, normal, s);
+
+            s.maxScreenRadiusPx = 256u;
+            const auto ao256 = runEval(kW, kH, depth, normal, s);
+
+            auto avgProbe = [&](const std::vector<std::uint8_t>& img,
+                                std::uint32_t x0,
+                                std::uint32_t x1) -> double {
+                double sum = 0.0;
+                std::size_t cnt = 0u;
+                for (std::uint32_t y = 112u; y <= 144u; ++y) {
+                    for (std::uint32_t x = x0; x <= x1; ++x) {
+                        sum += static_cast<double>(img[std::size_t{y} * kW + x]) / 255.0;
+                        ++cnt;
+                    }
+                }
+                return sum / static_cast<double>(cnt);
+            };
+
+            const double p64 = avgProbe(ao64, 196u, 204u);
+            const double p128 = avgProbe(ao128, 196u, 204u);
+            const double p256 = avgProbe(ao256, 196u, 204u);
+            INFO("close-up probe(196..204) ao64=" << p64 << " ao128=" << p128 << " ao256=" << p256);
+            CHECK(p64 > 0.98);
+            CHECK(p128 < p64 - 0.04);
+            CHECK(p256 < p128 - 0.01);
+
+            if (heapRad256.empty()) {
+                heapRad256 = ao256;
+            } else {
+                CHECK(ao256 == heapRad256);
+            }
+        }
+
+        gtaoPass.release();
+        shared.release(device.binding());
+        cmd->reset();
+        harness.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "GtaoPass AO-02 Compute Evaluate matches Fragment Raw AO within 1/255 across odd extents, "
+    "D32/Mips variants, BindingTrace, and Set/Heap backends",
+    "[render-gtao-parity]") {
+    constexpr std::array<rhi::Extent2D, 5> kExtents{{
+        {1u, 1u},
+        {1u, 7u},
+        {17u, 9u},
+        {65u, 37u},
+        {64u, 64u},
+    }};
+    std::array<std::vector<std::uint8_t>, 5> heapComputeD32{};
+    std::array<std::vector<std::uint8_t>, 5> heapComputeMips{};
+
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "gtao-ao02-heap" : "gtao-ao02-set",
+            backend);
+        auto& device = *harness.device;
+        render::PassPrepareContext baseCtx(device);
+        REQUIRE(baseCtx.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers shared;
+        REQUIRE(shared.prepare(baseCtx).has_value());
+        render::PassPrepareContext sharedCtx = baseCtx.withSharedSamplers(shared.slots());
+
+        render::GtaoPass gtaoPass;
+        REQUIRE(gtaoPass.prepare(sharedCtx).has_value());
+        REQUIRE(gtaoPass.aoComputeSupport().supported);
+
+        core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto cmd = device.createCommandContext();
+        REQUIRE(cmd);
+
+        auto packF16 = [](float v) -> std::uint16_t {
+            std::uint32_t bits = 0u;
+            std::memcpy(&bits, &v, sizeof(bits));
+            const std::uint32_t sign = (bits >> 16u) & 0x8000u;
+            const std::int32_t exp = static_cast<std::int32_t>((bits >> 23u) & 0xFFu) - 127 + 15;
+            const std::uint32_t mant = bits & 0x7FFFFFu;
+            if (exp <= 0) {
+                return static_cast<std::uint16_t>(sign);
+            }
+            if (exp >= 31) {
+                return static_cast<std::uint16_t>(sign | 0x7C00u);
+            }
+            return static_cast<std::uint16_t>(
+                sign | (static_cast<std::uint32_t>(exp) << 10u) | (mant >> 13u));
+        };
+
+        for (std::size_t idx = 0u; idx < kExtents.size(); ++idx) {
+            const std::uint32_t w = kExtents[idx].width;
+            const std::uint32_t h = kExtents[idx].height;
+            const std::size_t n = std::size_t{w} * h;
+            const glm::mat4 view{1.0F};
+            const glm::mat4 proj = ar::core::perspectiveReverseZ(
+                1.04719755F, static_cast<float>(w) / static_cast<float>(h), 0.1F, 100.0F);
+            auto depthOf = [&](float zView) -> float {
+                const glm::vec4 c = proj * glm::vec4(0.0F, 0.0F, zView, 1.0F);
+                return c.z / c.w;
+            };
+
+            // Diverse synthetic depth/normal pattern: sky strip, sloped wall, thin foreground edge,
+            // and very close geometry to stress all branches identically in Fragment & Compute.
+            std::vector<float> depth(n, depthOf(-4.0F));
+            std::vector<std::uint16_t> normal(n * 4u, 0u);
+            for (std::uint32_t y = 0u; y < h; ++y) {
+                for (std::uint32_t x = 0u; x < w; ++x) {
+                    const std::size_t i = std::size_t{y} * w + x;
+                    float nx = 0.0F;
+                    float ny = 0.0F;
+                    float nz = 1.0F;
+                    if (h >= 7u && y == 0u) {
+                        depth[i] = 0.0F; // Sky / background
+                    } else if (w >= 17u && x == w / 3u) {
+                        depth[i] = depthOf(-2.8F); // Thin 1-px vertical edge
+                    } else if (w >= 17u && x >= (2u * w) / 3u) {
+                        const float t = static_cast<float>(x - (2u * w) / 3u) /
+                                        static_cast<float>((std::max)(w / 3u, 1u));
+                        depth[i] = depthOf(-4.0F + 2.6F * t); // Sloped wall -> very close (-1.4m)
+                        nx = -0.6F;
+                        nz = 0.8F;
+                    } else if (w == 1u && h == 1u) {
+                        depth[i] = depthOf(-2.0F);
+                    }
+                    normal[i * 4u + 0u] = packF16(nx);
+                    normal[i * 4u + 1u] = packF16(ny);
+                    normal[i * 4u + 2u] = packF16(nz);
+                    normal[i * 4u + 3u] = packF16(0.0F);
+                }
+            }
+
+            gpu::FrameGpu frame{};
+            frame.view = view;
+            frame.proj = proj;
+            frame.viewProj = proj * view;
+            frame.invViewProj = glm::inverse(frame.viewProj);
+            frame.viewportAndInvExtent = {
+                static_cast<float>(w),
+                static_cast<float>(h),
+                1.0F / static_cast<float>(w),
+                1.0F / static_cast<float>(h)};
+            frame.nearFarAndFlags = {0.1F, 100.0F, 1.0F, 0.0F};
+
+            auto runOne = [&](bool depthMips,
+                              render::GtaoEvalBackend evalBackend,
+                              std::uint32_t& outDispatches,
+                              render::BindingTraceSession* trace) -> std::vector<std::uint8_t> {
+                auto makeBuf =
+                    [&](std::size_t bytes, rhi::BufferUsage usage, rhi::MemoryDomain dom) {
+                        auto b = device.buffers().create({bytes, usage, dom});
+                        REQUIRE(b.has_value());
+                        return *b;
+                    };
+                const auto camBuf = makeBuf(
+                    sizeof(gpu::FrameGpu),
+                    rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::UniformBuffer |
+                        rhi::BufferUsage::TransferDst,
+                    rhi::MemoryDomain::CpuToGpu);
+                const auto dUp = makeBuf(
+                    depth.size() * sizeof(float),
+                    rhi::BufferUsage::TransferSrc,
+                    rhi::MemoryDomain::CpuToGpu);
+                const auto nUp = makeBuf(
+                    normal.size() * sizeof(std::uint16_t),
+                    rhi::BufferUsage::TransferSrc,
+                    rhi::MemoryDomain::CpuToGpu);
+                const auto rb =
+                    makeBuf(n, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu);
+                REQUIRE(device.buffers()
+                            .write(camBuf, 0u, std::as_bytes(std::span{&frame, 1u}))
+                            .has_value());
+                REQUIRE(
+                    device.buffers().write(dUp, 0u, std::as_bytes(std::span{depth})).has_value());
+                REQUIRE(
+                    device.buffers().write(nUp, 0u, std::as_bytes(std::span{normal})).has_value());
+
+                REQUIRE(device.beginFrame());
+                arena.reset();
+                graph.reset(arena);
+                const auto rgCam = graph.importBuffer(
+                    "Frame",
+                    device.buffers(),
+                    camBuf,
+                    {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+                render::RgTextureDesc dDesc{};
+                dDesc.width = w;
+                dDesc.height = h;
+                dDesc.format = rhi::Format::D32Sfloat;
+                render::RgTextureDesc nDesc{};
+                nDesc.width = w;
+                nDesc.height = h;
+                nDesc.format = rhi::Format::Rgba16Float;
+                auto rgD = graph.createTexture("Depth", dDesc);
+                auto rgN = graph.createTexture("Normal", nDesc);
+                const auto rgDUp = graph.importBuffer(
+                    "DUp",
+                    device.buffers(),
+                    dUp,
+                    {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+                const auto rgNUp = graph.importBuffer(
+                    "NUp",
+                    device.buffers(),
+                    nUp,
+                    {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+                const auto rgRb = graph.importBuffer(
+                    "Rb",
+                    device.buffers(),
+                    rb,
+                    {},
+                    render::RgBufferSyncState{
+                        rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+                struct Up {
+                    render::RgTransferBuffer bD, bN;
+                    render::RgTransferTexture tD, tN;
+                };
+                graph.addTransferPass<Up>(
+                    "Upload",
+                    [&](render::TransferPassBuilder& b, Up& d) {
+                        d.bD = b.readBuffer(rgDUp);
+                        d.bN = b.readBuffer(rgNUp);
+                        auto wD = b.writeTexture(
+                            rgD,
+                            render::RgSubresourceRange{rhi::ImageAspect::Depth, 0u, 1u, 0u, 1u});
+                        rgD = wD.texture;
+                        d.tD = wD.token;
+                        auto wN = b.writeTexture(rgN);
+                        rgN = wN.texture;
+                        d.tN = wN.token;
+                    },
+                    [w, h](render::TransferContext& tc, const Up& d) {
+                        const rhi::BufferImageCopyRegion dReg{
+                            0u, 0u, 0u, rhi::ImageAspect::Depth, 0u, 0u, 1u, {0, 0, 0}, {w, h, 1u}};
+                        const rhi::BufferImageCopyRegion cReg{
+                            0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {w, h, 1u}};
+                        tc.copyBufferToImage(d.bD, d.tD, std::span{&dReg, 1u});
+                        tc.copyBufferToImage(d.bN, d.tN, std::span{&cReg, 1u});
+                    });
+
+                render::GtaoSettings s{};
+                s.enabled = true;
+                s.radiusMeters = 1.0F;
+                s.strength = 1.0F;
+                s.falloff = 0.65F;
+                s.depthMips = depthMips;
+                s.depthBackend = render::GtaoDepthBackend::Raster;
+                s.evalBackend = evalBackend;
+                s.debugVisualize = true;
+                s.debugRaw = true;
+                auto aoTex = gtaoPass.addToGraph(
+                    graph,
+                    render::GtaoInput{
+                        .surface = render::SurfaceInput::fromHandles(rgD, rgN, rgCam),
+                        .settings = s,
+                        .bindingEpoch = shared.slots().bindingEpoch});
+                REQUIRE(aoTex.has_value());
+
+                struct Rb {
+                    render::RgTransferTexture t;
+                    render::RgTransferBuffer b;
+                };
+                graph.addTransferPass<Rb>(
+                    "Readback",
+                    [&](render::TransferPassBuilder& b, Rb& d) {
+                        d.t = b.readTexture(*aoTex);
+                        d.b = b.writeBuffer(rgRb).token;
+                    },
+                    [w, h](render::TransferContext& tc, const Rb& d) {
+                        const rhi::BufferImageCopyRegion reg{
+                            0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {w, h, 1u}};
+                        tc.copyImageToBuffer(d.t, d.b, std::span{&reg, 1u});
+                    });
+
+                REQUIRE(graph.compile().has_value());
+                graph.setBindingTrace(trace);
+                auto sp = graph.executeAndSubmit(device, **cmd, cache);
+                REQUIRE(sp.has_value());
+                outDispatches = (*cmd)->recordedDispatchCount();
+                device.endFrame(*sp);
+                REQUIRE(device.queues().wait(*sp).has_value());
+                graph.setBindingTrace(nullptr);
+
+                std::vector<std::uint8_t> out(n, 0u);
+                REQUIRE(device.buffers().invalidate(rb).has_value());
+                REQUIRE(device.buffers()
+                            .read(rb, 0u, std::as_writable_bytes(std::span{out}))
+                            .has_value());
+                REQUIRE(device.buffers().destroy(camBuf).has_value());
+                REQUIRE(device.buffers().destroy(dUp).has_value());
+                REQUIRE(device.buffers().destroy(nUp).has_value());
+                REQUIRE(device.buffers().destroy(rb).has_value());
+                return out;
+            };
+
+            for (bool depthMips : {false, true}) {
+                std::uint32_t fragDispatches = 0u;
+                std::uint32_t compDispatches = 0u;
+                render::BindingTraceSession trace{};
+                if (idx == 3u) {
+                    trace.setFilter({.enabled = true, .frameIndex = 200u});
+                    trace.setNextFrameContext(200u, 0u);
+                }
+                const auto fragOut =
+                    runOne(depthMips, render::GtaoEvalBackend::Fragment, fragDispatches, nullptr);
+                const auto compOut = runOne(
+                    depthMips,
+                    render::GtaoEvalBackend::Compute,
+                    compDispatches,
+                    (idx == 3u) ? &trace : nullptr);
+
+                CHECK(fragDispatches == 0u);
+                CHECK(compDispatches == 1u);
+
+                if (idx == 3u) {
+                    REQUIRE(trace.latestSnapshot().has_value());
+                    const auto& snap = *trace.latestSnapshot();
+                    const auto* passSnap = snap.findPass("GtaoMainCompute");
+                    REQUIRE(passSnap != nullptr);
+                    CHECK(
+                        passSnap->shaderId ==
+                        (depthMips ? "render_gtao_eval_mips.comp" : "render_gtao_eval.comp"));
+                    const auto* outEntry = passSnap->findBinding("outAoSlot");
+                    REQUIRE(outEntry != nullptr);
+                    CHECK(outEntry->bindlessKind == rhi::BindlessKind::StorageImage);
+                }
+
+                std::uint32_t maxDiff = 0u;
+                std::size_t mismatchCount = 0u;
+                std::uint32_t worstX = 0u;
+                std::uint32_t worstY = 0u;
+                for (std::uint32_t y = 0u; y < h; ++y) {
+                    for (std::uint32_t x = 0u; x < w; ++x) {
+                        const std::size_t i = std::size_t{y} * w + x;
+                        const std::uint32_t diff = static_cast<std::uint32_t>(
+                            std::abs(static_cast<int>(fragOut[i]) - static_cast<int>(compOut[i])));
+                        if (diff > 0u) {
+                            ++mismatchCount;
+                        }
+                        if (diff > maxDiff) {
+                            maxDiff = diff;
+                            worstX = x;
+                            worstY = y;
+                        }
+                    }
+                }
+                INFO(
+                    "AO-02 extent=" << w << "x" << h << " depthMips=" << depthMips
+                                    << " maxDiff=" << maxDiff << "/255 mismatch=" << mismatchCount
+                                    << "/" << n << " worst=(" << worstX << "," << worstY << ")");
+                CHECK(maxDiff <= 1u);
+
+                auto& saved = depthMips ? heapComputeMips[idx] : heapComputeD32[idx];
+                if (saved.empty()) {
+                    saved = compOut;
+                } else {
+                    CHECK(saved == compOut);
+                }
+            }
+        }
+
+        gtaoPass.release();
+        shared.release(device.binding());
+        cmd->reset();
+        harness.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "GtaoPass AO-03 Compute Direct/Shared8/Shared16 Blur match Fragment 5x5 within 1/255 across "
+    "odd extents, cross-backend Compute Eval+Blur, BindingTrace, and Set/Heap",
+    "[render-gtao-parity]") {
+    constexpr std::array<rhi::Extent2D, 5> kExtents{{
+        {1u, 1u},
+        {1u, 7u},
+        {17u, 9u},
+        {65u, 37u},
+        {64u, 64u},
+    }};
+    std::array<std::vector<std::uint8_t>, 5> heapShared16{};
+
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto harness = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "gtao-ao03-heap" : "gtao-ao03-set",
+            backend);
+        auto& device = *harness.device;
+        render::PassPrepareContext baseCtx(device);
+        REQUIRE(baseCtx.shaders().loadManifest(fs::path(AR_TEST_SHADER_DIR)).has_value());
+
+        render::SharedSamplers shared;
+        REQUIRE(shared.prepare(baseCtx).has_value());
+        render::PassPrepareContext sharedCtx = baseCtx.withSharedSamplers(shared.slots());
+
+        render::GtaoPass gtaoPass;
+        REQUIRE(gtaoPass.prepare(sharedCtx).has_value());
+        REQUIRE(gtaoPass.aoComputeSupport().supported);
+
+        core::FrameLinearArena arena(256u * 1024u, core::MemoryTag::RenderWorld);
+        render::RenderGraph graph;
+        render::TransientBindingCache cache;
+        auto cmd = device.createCommandContext();
+        REQUIRE(cmd);
+
+        auto packF16 = [](float v) -> std::uint16_t {
+            std::uint32_t bits = 0u;
+            std::memcpy(&bits, &v, sizeof(bits));
+            const std::uint32_t sign = (bits >> 16u) & 0x8000u;
+            const std::int32_t exp = static_cast<std::int32_t>((bits >> 23u) & 0xFFu) - 127 + 15;
+            const std::uint32_t mant = bits & 0x7FFFFFu;
+            if (exp <= 0) {
+                return static_cast<std::uint16_t>(sign);
+            }
+            if (exp >= 31) {
+                return static_cast<std::uint16_t>(sign | 0x7C00u);
+            }
+            return static_cast<std::uint16_t>(
+                sign | (static_cast<std::uint32_t>(exp) << 10u) | (mant >> 13u));
+        };
+
+        for (std::size_t idx = 0u; idx < kExtents.size(); ++idx) {
+            const std::uint32_t w = kExtents[idx].width;
+            const std::uint32_t h = kExtents[idx].height;
+            const std::size_t n = std::size_t{w} * h;
+            const glm::mat4 view{1.0F};
+            const glm::mat4 proj = ar::core::perspectiveReverseZ(
+                1.04719755F, static_cast<float>(w) / static_cast<float>(h), 0.1F, 100.0F);
+            auto depthOf = [&](float zView) -> float {
+                const glm::vec4 c = proj * glm::vec4(0.0F, 0.0F, zView, 1.0F);
+                return c.z / c.w;
+            };
+
+            std::vector<float> depth(n, depthOf(-4.0F));
+            std::vector<std::uint16_t> normal(n * 4u, 0u);
+            for (std::uint32_t y = 0u; y < h; ++y) {
+                for (std::uint32_t x = 0u; x < w; ++x) {
+                    const std::size_t i = std::size_t{y} * w + x;
+                    float nx = 0.0F;
+                    float ny = 0.0F;
+                    float nz = 1.0F;
+                    if (h >= 7u && y == 0u) {
+                        depth[i] = 0.0F;
+                    } else if (w >= 17u && x == w / 3u) {
+                        depth[i] = depthOf(-2.7F);
+                    } else if (w >= 17u && x >= (2u * w) / 3u) {
+                        const float t = static_cast<float>(x - (2u * w) / 3u) /
+                                        static_cast<float>((std::max)(w / 3u, 1u));
+                        depth[i] = depthOf(-4.0F + 2.5F * t);
+                        nx = -0.6F;
+                        nz = 0.8F;
+                    } else if (w == 1u && h == 1u) {
+                        depth[i] = depthOf(-2.0F);
+                    }
+                    normal[i * 4u + 0u] = packF16(nx);
+                    normal[i * 4u + 1u] = packF16(ny);
+                    normal[i * 4u + 2u] = packF16(nz);
+                    normal[i * 4u + 3u] = packF16(0.0F);
+                }
+            }
+
+            gpu::FrameGpu frame{};
+            frame.view = view;
+            frame.proj = proj;
+            frame.viewProj = proj * view;
+            frame.invViewProj = glm::inverse(frame.viewProj);
+            frame.viewportAndInvExtent = {
+                static_cast<float>(w),
+                static_cast<float>(h),
+                1.0F / static_cast<float>(w),
+                1.0F / static_cast<float>(h)};
+            frame.nearFarAndFlags = {0.1F, 100.0F, 1.0F, 0.0F};
+
+            auto runFiltered =
+                [&](render::GtaoEvalBackend evalBackend,
+                    render::GtaoBlurBackend blurBackend,
+                    std::uint32_t& outDispatches,
+                    render::BindingTraceSession* trace) -> std::vector<std::uint8_t> {
+                auto makeBuf =
+                    [&](std::size_t bytes, rhi::BufferUsage usage, rhi::MemoryDomain dom) {
+                        auto b = device.buffers().create({bytes, usage, dom});
+                        REQUIRE(b.has_value());
+                        return *b;
+                    };
+                const auto camBuf = makeBuf(
+                    sizeof(gpu::FrameGpu),
+                    rhi::BufferUsage::StorageBuffer | rhi::BufferUsage::UniformBuffer |
+                        rhi::BufferUsage::TransferDst,
+                    rhi::MemoryDomain::CpuToGpu);
+                const auto dUp = makeBuf(
+                    depth.size() * sizeof(float),
+                    rhi::BufferUsage::TransferSrc,
+                    rhi::MemoryDomain::CpuToGpu);
+                const auto nUp = makeBuf(
+                    normal.size() * sizeof(std::uint16_t),
+                    rhi::BufferUsage::TransferSrc,
+                    rhi::MemoryDomain::CpuToGpu);
+                const auto rb =
+                    makeBuf(n, rhi::BufferUsage::TransferDst, rhi::MemoryDomain::GpuToCpu);
+                REQUIRE(device.buffers()
+                            .write(camBuf, 0u, std::as_bytes(std::span{&frame, 1u}))
+                            .has_value());
+                REQUIRE(
+                    device.buffers().write(dUp, 0u, std::as_bytes(std::span{depth})).has_value());
+                REQUIRE(
+                    device.buffers().write(nUp, 0u, std::as_bytes(std::span{normal})).has_value());
+
+                REQUIRE(device.beginFrame());
+                arena.reset();
+                graph.reset(arena);
+                const auto rgCam = graph.importBuffer(
+                    "Frame",
+                    device.buffers(),
+                    camBuf,
+                    {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+                render::RgTextureDesc dDesc{};
+                dDesc.width = w;
+                dDesc.height = h;
+                dDesc.format = rhi::Format::D32Sfloat;
+                render::RgTextureDesc nDesc{};
+                nDesc.width = w;
+                nDesc.height = h;
+                nDesc.format = rhi::Format::Rgba16Float;
+                auto rgD = graph.createTexture("Depth", dDesc);
+                auto rgN = graph.createTexture("Normal", nDesc);
+                const auto rgDUp = graph.importBuffer(
+                    "DUp",
+                    device.buffers(),
+                    dUp,
+                    {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+                const auto rgNUp = graph.importBuffer(
+                    "NUp",
+                    device.buffers(),
+                    nUp,
+                    {rhi::PipelineStage::Host, rhi::AccessFlags::HostWrite});
+                const auto rgRb = graph.importBuffer(
+                    "Rb",
+                    device.buffers(),
+                    rb,
+                    {},
+                    render::RgBufferSyncState{
+                        rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+
+                struct Up {
+                    render::RgTransferBuffer bD, bN;
+                    render::RgTransferTexture tD, tN;
+                };
+                graph.addTransferPass<Up>(
+                    "Upload",
+                    [&](render::TransferPassBuilder& b, Up& d) {
+                        d.bD = b.readBuffer(rgDUp);
+                        d.bN = b.readBuffer(rgNUp);
+                        auto wD = b.writeTexture(
+                            rgD,
+                            render::RgSubresourceRange{rhi::ImageAspect::Depth, 0u, 1u, 0u, 1u});
+                        rgD = wD.texture;
+                        d.tD = wD.token;
+                        auto wN = b.writeTexture(rgN);
+                        rgN = wN.texture;
+                        d.tN = wN.token;
+                    },
+                    [w, h](render::TransferContext& tc, const Up& d) {
+                        const rhi::BufferImageCopyRegion dReg{
+                            0u, 0u, 0u, rhi::ImageAspect::Depth, 0u, 0u, 1u, {0, 0, 0}, {w, h, 1u}};
+                        const rhi::BufferImageCopyRegion cReg{
+                            0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {w, h, 1u}};
+                        tc.copyBufferToImage(d.bD, d.tD, std::span{&dReg, 1u});
+                        tc.copyBufferToImage(d.bN, d.tN, std::span{&cReg, 1u});
+                    });
+
+                render::GtaoSettings s{};
+                s.enabled = true;
+                s.radiusMeters = 1.0F;
+                s.strength = 1.0F;
+                s.falloff = 0.65F;
+                s.evalBackend = evalBackend;
+                s.blurBackend = blurBackend;
+                auto aoTex = gtaoPass.addToGraph(
+                    graph,
+                    render::GtaoInput{
+                        .surface = render::SurfaceInput::fromHandles(rgD, rgN, rgCam),
+                        .settings = s,
+                        .bindingEpoch = shared.slots().bindingEpoch});
+                REQUIRE(aoTex.has_value());
+
+                struct Rb {
+                    render::RgTransferTexture t;
+                    render::RgTransferBuffer b;
+                };
+                graph.addTransferPass<Rb>(
+                    "Readback",
+                    [&](render::TransferPassBuilder& b, Rb& d) {
+                        d.t = b.readTexture(*aoTex);
+                        d.b = b.writeBuffer(rgRb).token;
+                    },
+                    [w, h](render::TransferContext& tc, const Rb& d) {
+                        const rhi::BufferImageCopyRegion reg{
+                            0u, 0u, 0u, rhi::ImageAspect::Color, 0u, 0u, 1u, {0, 0, 0}, {w, h, 1u}};
+                        tc.copyImageToBuffer(d.t, d.b, std::span{&reg, 1u});
+                    });
+
+                REQUIRE(graph.compile().has_value());
+                graph.setBindingTrace(trace);
+                auto sp = graph.executeAndSubmit(device, **cmd, cache);
+                REQUIRE(sp.has_value());
+                outDispatches = (*cmd)->recordedDispatchCount();
+                device.endFrame(*sp);
+                REQUIRE(device.queues().wait(*sp).has_value());
+                graph.setBindingTrace(nullptr);
+
+                std::vector<std::uint8_t> out(n, 0u);
+                REQUIRE(device.buffers().invalidate(rb).has_value());
+                REQUIRE(device.buffers()
+                            .read(rb, 0u, std::as_writable_bytes(std::span{out}))
+                            .has_value());
+                REQUIRE(device.buffers().destroy(camBuf).has_value());
+                REQUIRE(device.buffers().destroy(dUp).has_value());
+                REQUIRE(device.buffers().destroy(nUp).has_value());
+                REQUIRE(device.buffers().destroy(rb).has_value());
+                return out;
+            };
+
+            auto checkWithin1 = [&](std::string_view label,
+                                    const std::vector<std::uint8_t>& ref,
+                                    const std::vector<std::uint8_t>& got) {
+                std::uint32_t maxDiff = 0u;
+                std::size_t mismatch = 0u;
+                std::uint32_t wx = 0u;
+                std::uint32_t wy = 0u;
+                for (std::uint32_t y = 0u; y < h; ++y) {
+                    for (std::uint32_t x = 0u; x < w; ++x) {
+                        const std::size_t i = std::size_t{y} * w + x;
+                        const std::uint32_t d = static_cast<std::uint32_t>(
+                            std::abs(static_cast<int>(ref[i]) - static_cast<int>(got[i])));
+                        if (d > 0u) {
+                            ++mismatch;
+                        }
+                        if (d > maxDiff) {
+                            maxDiff = d;
+                            wx = x;
+                            wy = y;
+                        }
+                    }
+                }
+                INFO(
+                    "AO-03 " << label << " extent=" << w << "x" << h << " maxDiff=" << maxDiff
+                             << "/255 mismatch=" << mismatch << "/" << n << " worst=(" << wx << ","
+                             << wy << ")");
+                CHECK(maxDiff <= 1u);
+            };
+
+            std::uint32_t dFrag = 0u, dDir = 0u, dLds8 = 0u, dLds16 = 0u, dBoth = 0u;
+            const auto outFrag = runFiltered(
+                render::GtaoEvalBackend::Fragment,
+                render::GtaoBlurBackend::Fragment,
+                dFrag,
+                nullptr);
+            const auto outDir = runFiltered(
+                render::GtaoEvalBackend::Fragment,
+                render::GtaoBlurBackend::ComputeDirect,
+                dDir,
+                nullptr);
+            const auto outLds8 = runFiltered(
+                render::GtaoEvalBackend::Fragment,
+                render::GtaoBlurBackend::ComputeShared8,
+                dLds8,
+                nullptr);
+            render::BindingTraceSession trace{};
+            if (idx == 3u) {
+                trace.setFilter({.enabled = true, .frameIndex = 300u});
+                trace.setNextFrameContext(300u, 0u);
+            }
+            const auto outLds16 = runFiltered(
+                render::GtaoEvalBackend::Fragment,
+                render::GtaoBlurBackend::ComputeShared16,
+                dLds16,
+                (idx == 3u) ? &trace : nullptr);
+            const auto outBoth = runFiltered(
+                render::GtaoEvalBackend::Compute,
+                render::GtaoBlurBackend::ComputeShared16,
+                dBoth,
+                nullptr);
+
+            CHECK(dFrag == 0u);
+            CHECK(dDir == 1u);
+            CHECK(dLds8 == 1u);
+            CHECK(dLds16 == 1u);
+            CHECK(dBoth == 2u);
+
+            checkWithin1("Direct", outFrag, outDir);
+            checkWithin1("Shared8", outFrag, outLds8);
+            checkWithin1("Shared16", outFrag, outLds16);
+            checkWithin1("ComputeEval+Shared16", outFrag, outBoth);
+
+            if (idx == 3u) {
+                REQUIRE(trace.latestSnapshot().has_value());
+                const auto* passSnap = trace.latestSnapshot()->findPass("GtaoBlurCompute");
+                REQUIRE(passSnap != nullptr);
+                CHECK(passSnap->shaderId == "render_gtao_blur_lds16.comp");
+                CHECK(passSnap->variantLabel == "LDS_16x16");
+                const auto* outEntry = passSnap->findBinding("outAoSlot");
+                REQUIRE(outEntry != nullptr);
+                CHECK(outEntry->bindlessKind == rhi::BindlessKind::StorageImage);
+            }
+
+            if (heapShared16[idx].empty()) {
+                heapShared16[idx] = outLds16;
+            } else {
+                CHECK(heapShared16[idx] == outLds16);
+            }
+        }
+
+        gtaoPass.release();
+        shared.release(device.binding());
+        cmd->reset();
+        harness.closeAndVerifyClean();
+    }
+}

@@ -239,6 +239,10 @@ const GtaoDepthComputeSupport& RenderPipeline::gtaoDepthComputeSupport() const n
     return m_impl->gtao.depthComputeSupport();
 }
 
+const GtaoComputeSupport& RenderPipeline::gtaoComputeSupport() const noexcept {
+    return m_impl->gtao.aoComputeSupport();
+}
+
 std::expected<void, core::Error>
 RenderPipeline::prepare(PassPrepareContext& context, rhi::Format outputFormat) {
     const auto index = static_cast<std::size_t>(outputFormat);

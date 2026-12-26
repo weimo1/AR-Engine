@@ -1,0 +1,169 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// GtaoPass.cpp / GtaoBlurCompute -> PostProcess.GtaoFiltered (R8Unorm bilateral AO)
+// Variants compiled from this single source:
+//   - render_gtao_blur_direct.comp : AR_GTAO_BLUR_SHARED=0, AR_GTAO_BLUR_GROUP_SIZE=8  (0 B LDS)
+//   - render_gtao_blur_lds8.comp   : AR_GTAO_BLUR_SHARED=1, AR_GTAO_BLUR_GROUP_SIZE=8  (12x12 = 2,880 B LDS)
+//   - render_gtao_blur_lds16.comp  : AR_GTAO_BLUR_SHARED=1, AR_GTAO_BLUR_GROUP_SIZE=16 (20x20 = 8,000 B LDS)
+// Shares exact 5x5 view-space plane-distance + normal^8 + Gaussian weights via common/gtao_blur_core.glsl.
+#include "common/effect_prelude.glsl"
+#include "shared/FrameGpu.h"
+#include "shared/params/GtaoParams.h"
+
+#ifndef AR_GTAO_BLUR_GROUP_SIZE
+#define AR_GTAO_BLUR_GROUP_SIZE 8
+#endif
+#ifndef AR_GTAO_BLUR_SHARED
+#define AR_GTAO_BLUR_SHARED 0
+#endif
+
+layout(local_size_x = AR_GTAO_BLUR_GROUP_SIZE, local_size_y = AR_GTAO_BLUR_GROUP_SIZE, local_size_z = 1) in;
+
+layout(set = 0, binding = 1, r8) uniform writeonly image2D gBindlessStorageR8[];
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(push_constant) uniform RenderGtaoBlurPush {
+    RenderGtaoBlurPushParams params;
+} pc;
+
+#include "common/gtao_blur_core.glsl"
+
+#if AR_GTAO_BLUR_SHARED != 0
+const int kBlurHalo = 2;
+const int kBlurTileW = AR_GTAO_BLUR_GROUP_SIZE + 2 * kBlurHalo; // 12 (8x8) or 20 (16x16)
+const int kBlurTileCount = kBlurTileW * kBlurTileW;             // 144 or 400
+const int kBlurGroupThreads = AR_GTAO_BLUR_GROUP_SIZE * AR_GTAO_BLUR_GROUP_SIZE;
+
+// Per-texel LDS footprint: 5 x float = 20 bytes (full FP32 precision, zero extra quantization):
+//   8x8  (12x12 tile = 144 entries): 2,880 bytes (2.81 KiB) per workgroup.
+//   16x16 (20x20 tile = 400 entries): 8,000 bytes (7.81 KiB) per workgroup.
+shared float sLinearZ[kBlurTileCount];
+shared float sRawAo[kBlurTileCount];
+shared float sNormalX[kBlurTileCount];
+shared float sNormalY[kBlurTileCount];
+shared float sNormalZ[kBlurTileCount];
+#endif
+
+void main() {
+    ivec2 extent = ivec2(int(max(pc.params.outputWidth, 1u)), int(max(pc.params.outputHeight, 1u)));
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+
+#if AR_GTAO_BLUR_SHARED == 0
+    if (pixel.x >= extent.x || pixel.y >= extent.y) {
+        return;
+    }
+    float ao = gtaoBlurDirectPixel(pc.params, pixel);
+    imageStore(gBindlessStorageR8[nonuniformEXT(pc.params.outAoSlot)], pixel, vec4(ao, 0.0, 0.0, 1.0));
+#else
+    FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
+    float nearPlane = max(frame.nearFarAndFlags.x, 1e-4);
+    float farPlane = max(frame.nearFarAndFlags.y, nearPlane + 1e-3);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy) * AR_GTAO_BLUR_GROUP_SIZE - ivec2(kBlurHalo);
+
+    // Step 1: Cooperative tile load executed by EVERY thread in the workgroup before barrier().
+    for (int idx = int(gl_LocalInvocationIndex); idx < kBlurTileCount; idx += kBlurGroupThreads) {
+        int lx = idx % kBlurTileW;
+        int ly = idx / kBlurTileW;
+        ivec2 p = tileOrigin + ivec2(lx, ly);
+        float linZ = 0.0;
+        float aoVal = 1.0;
+        vec3 nrm = vec3(0.0);
+        if (p.x >= 0 && p.x < extent.x && p.y >= 0 && p.y < extent.y) {
+            float d = arFetch2D(pc.params.depthSlot, p, 0).r;
+            if (!arIsBackgroundDepth(d)) {
+                linZ = arLinearizeDepthReverseZ(d, nearPlane, farPlane);
+                aoVal = arFetch2D(pc.params.rawAoSlot, p, 0).r;
+                vec3 n = arFetch2D(pc.params.normalSlot, p, 0).xyz;
+                float lenSq = dot(n, n);
+                if (lenSq > 1e-8) {
+                    nrm = n * inversesqrt(lenSq);
+                }
+            }
+        }
+        sLinearZ[idx] = linZ;
+        sRawAo[idx] = aoVal;
+        sNormalX[idx] = nrm.x;
+        sNormalY[idx] = nrm.y;
+        sNormalZ[idx] = nrm.z;
+    }
+
+    // Step 2: Uniform workgroup barrier MUST precede any out-of-bounds early return!
+    memoryBarrierShared();
+    barrier();
+
+    // Step 3: Safe to mask out-of-bounds threads after all shared memory writes are visible.
+    if (pixel.x >= extent.x || pixel.y >= extent.y) {
+        return;
+    }
+
+    int cx = int(gl_LocalInvocationID.x) + kBlurHalo;
+    int cy = int(gl_LocalInvocationID.y) + kBlurHalo;
+    int cIdx = cy * kBlurTileW + cx;
+    float centerLinearZ = sLinearZ[cIdx];
+    if (centerLinearZ <= 0.0) {
+        imageStore(
+            gBindlessStorageR8[nonuniformEXT(pc.params.outAoSlot)], pixel, vec4(1.0, 0.0, 0.0, 1.0));
+        return;
+    }
+
+    float invProjX = 1.0 / max(abs(frame.proj[0][0]), 1e-6);
+    float invProjY = 1.0 / max(abs(frame.proj[1][1]), 1e-6);
+    vec2 centerNdc = arUvToNdc(arPixelToUv(pixel, extent));
+    vec3 centerViewPos = vec3(
+        centerNdc.x * invProjX * centerLinearZ,
+        centerNdc.y * invProjY * centerLinearZ,
+        -centerLinearZ);
+    vec3 centerNormal = vec3(sNormalX[cIdx], sNormalY[cIdx], sNormalZ[cIdx]);
+    bool hasCenterNormal = dot(centerNormal, centerNormal) > 1e-8;
+
+    float planeSigma = max(centerLinearZ * 0.03, 0.015);
+    float depthSigma = max(centerLinearZ * 0.04, 0.02);
+    float aoSum = sRawAo[cIdx];
+    float weightSum = 1.0;
+
+    [[unroll]] for (int dy = -2; dy <= 2; ++dy) {
+        int rowOff = (cy + dy) * kBlurTileW;
+        [[unroll]] for (int dx = -2; dx <= 2; ++dx) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            int sIdx = rowOff + (cx + dx);
+            float sLinZ = sLinearZ[sIdx];
+            if (sLinZ <= 0.0) {
+                continue;
+            }
+            vec3 sNormal = vec3(sNormalX[sIdx], sNormalY[sIdx], sNormalZ[sIdx]);
+            bool hasSNormal = dot(sNormal, sNormal) > 1e-8;
+            float w = gtaoBlurSampleWeight(
+                centerViewPos,
+                centerLinearZ,
+                centerNormal,
+                hasCenterNormal,
+                planeSigma,
+                depthSigma,
+                invProjX,
+                invProjY,
+                extent,
+                pixel + ivec2(dx, dy),
+                sLinZ,
+                sNormal,
+                hasSNormal,
+                dx,
+                dy);
+            if (w > 1e-5) {
+                aoSum += sRawAo[sIdx] * w;
+                weightSum += w;
+            }
+        }
+    }
+
+    float filteredAo = clamp(aoSum / max(weightSum, 1e-5), 0.0, 1.0);
+    imageStore(
+        gBindlessStorageR8[nonuniformEXT(pc.params.outAoSlot)],
+        pixel,
+        vec4(filteredAo, 0.0, 0.0, 1.0));
+#endif
+}

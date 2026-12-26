@@ -69,7 +69,34 @@ enum class GtaoSampling : std::uint8_t { Baseline32 = 0, Balanced18 = 1, Radial1
 // Session-only GTAO depth pyramid producer backend (applies only when depthMips is enabled).
 enum class GtaoDepthBackend : std::uint8_t { Raster = 0, Compute = 1 };
 
+// Session-only GTAO main horizon evaluation backend (AO-02).
+enum class GtaoEvalBackend : std::uint8_t { Fragment = 0, Compute = 1 };
+
+// Session-only GTAO 5x5 bilateral spatial denoise backend (AO-03).
+enum class GtaoBlurBackend : std::uint8_t {
+    Fragment = 0,
+    ComputeDirect = 1,
+    ComputeShared8 = 2,
+    ComputeShared16 = 3,
+};
+
+// Session-only GTAO thin-occluder handling experiment (AO-01).
+//   None               : T131.5 baseline extremum horizon search.
+//   FlowerDecay        : Flower-style weak-sample horizon decay for in-radius samples.
+//   XeGtaoCompensation : Intel XeGTAO view-Z falloff distance elongation.
+enum class GtaoThicknessMode : std::uint8_t {
+    None = 0,
+    FlowerDecay = 1,
+    XeGtaoCompensation = 2,
+};
+
 struct GtaoDepthComputeSupport {
+    bool supported = false;
+    std::string reason;
+};
+
+// Device capability verdict for Compute GTAO Evaluate / Blur (R8Unorm StorageImage + pipelines).
+struct GtaoComputeSupport {
     bool supported = false;
     std::string reason;
 };
@@ -83,8 +110,13 @@ struct GtaoSettings {
     GtaoSampling sampling = GtaoSampling::Baseline32;
     bool depthMips = false;
     GtaoDepthBackend depthBackend = GtaoDepthBackend::Raster; // Session-only, depthMips only.
+    GtaoEvalBackend evalBackend = GtaoEvalBackend::Fragment;  // Session experiment (AO-02).
+    GtaoBlurBackend blurBackend = GtaoBlurBackend::Fragment;  // Session experiment (AO-03).
     bool smoothDepthLod = false; // Session experiment, applies only to depthMips.
     bool debugRaw = false;       // Session-only, ignored outside the grayscale debug view.
+    GtaoThicknessMode thicknessMode = GtaoThicknessMode::None; // Session experiment (AO-01).
+    float thicknessHeuristic = 0.0F;       // Flower decay [0, 1] or XeGTAO Z-scale [0, 4].
+    std::uint32_t maxScreenRadiusPx = 64u; // Screen-space radius clamp cap [8, 256] (64/128/256).
     bool operator==(const GtaoSettings&) const = default;
     [[nodiscard]] bool active() const noexcept {
         return enabled && strength > 0.F;
@@ -93,7 +125,12 @@ struct GtaoSettings {
         return std::isfinite(radiusMeters) && radiusMeters > 0.F && radiusMeters <= 16.F &&
                std::isfinite(strength) && strength >= 0.F && strength <= 4.F &&
                std::isfinite(falloff) && falloff >= 0.F && falloff <= 1.F &&
-               sampling <= GtaoSampling::Radial16 && depthBackend <= GtaoDepthBackend::Compute;
+               sampling <= GtaoSampling::Radial16 && depthBackend <= GtaoDepthBackend::Compute &&
+               evalBackend <= GtaoEvalBackend::Compute &&
+               blurBackend <= GtaoBlurBackend::ComputeShared16 &&
+               thicknessMode <= GtaoThicknessMode::XeGtaoCompensation &&
+               std::isfinite(thicknessHeuristic) && thicknessHeuristic >= 0.F &&
+               thicknessHeuristic <= 4.F && maxScreenRadiusPx >= 8u && maxScreenRadiusPx <= 256u;
     }
 };
 

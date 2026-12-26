@@ -944,6 +944,18 @@ RuntimeSession::setPostProcess(const render::PostProcessSettings& settings) {
                     : support.reason));
         }
     }
+    if (settings.gtao.evalBackend == render::GtaoEvalBackend::Compute ||
+        settings.gtao.blurBackend != render::GtaoBlurBackend::Fragment) {
+        const render::GtaoComputeSupport support = m_impl->modern->gtaoComputeSupport();
+        if (!support.supported) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty()
+                    ? std::string("GTAO Compute passes are unsupported on this device")
+                    : support.reason));
+        }
+    }
     m_impl->frames.acceptPostProcess(settings);
     return {};
 }
@@ -964,6 +976,13 @@ render::GtaoDepthComputeSupport RuntimeSession::gtaoDepthComputeSupport() const 
         return render::GtaoDepthComputeSupport{false, "no active render session"};
     }
     return m_impl->modern->gtaoDepthComputeSupport();
+}
+
+render::GtaoComputeSupport RuntimeSession::gtaoComputeSupport() const noexcept {
+    if (m_impl->closed || !m_impl->modern) {
+        return render::GtaoComputeSupport{false, "no active render session"};
+    }
+    return m_impl->modern->gtaoComputeSupport();
 }
 
 std::expected<void, core::Error>

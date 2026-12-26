@@ -77,6 +77,7 @@ struct EditorFrameInput {
     render::TransparencyMode activeTransparencyMode = render::TransparencyMode::SortedAlpha;
     render::OitSupport oitSupport{};
     render::GtaoDepthComputeSupport gtaoDepthComputeSupport{};
+    render::GtaoComputeSupport gtaoComputeSupport{};
     render::DirectionalLight activeLight{};
     std::optional<render::DirectionalLight> activeSceneLightOverride;
     bool shadowsSupported = false;
