@@ -451,9 +451,10 @@ TEST_CASE(
         REQUIRE(feature.input());
         CHECK(feature.input()->draws.size() >= 20u);
         for (const auto* name : {"feature_overview.json", "feature_contact.json"}) {
-            REQUIRE(ar::runtime::loadObservationSettings(
-                        fs::path(AR_PACKAGE_PRESETS_DIR) / name, "showcase/feature_test.json")
-                        .has_value());
+            REQUIRE(
+                ar::runtime::loadObservationSettings(
+                    fs::path(AR_PACKAGE_PRESETS_DIR) / name, "showcase/feature_test.json")
+                    .has_value());
         }
     }
 

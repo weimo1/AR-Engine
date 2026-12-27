@@ -311,7 +311,7 @@ enum class TaaHistoryFilter : std::uint8_t {
 };
 
 enum class TaaCurrentFilter : std::uint8_t {
-    Bilinear = 0u,         // TA-04 baseline bilinear current reconstruction at outputUV + jitter
+    Bilinear = 0u, // TA-04 baseline bilinear current reconstruction at outputUV + jitter
     Gaussian3x3 = 1u,
     BlackmanHarris3x3 = Gaussian3x3 // Legacy name for the same Gaussian kernel.
 };
