@@ -7,7 +7,7 @@
 T131.4 起的实验矩阵、学习顺序与 AO-01～10 验收见 [GTAO 技术方案](GTAO技术方案.md)。以下保留现有实现与基线证据。
 
 - **已完成**：`render::PostProcessSettings` / `ToneMapMode`（ACES / AgX / Reinhard / Khronos PBR Neutral）、自治 `BloomPass`（`engine/render/src/passes/postprocess/BloomPass.cpp` + `shaders/postprocess/bloom.glsl`，13-tap Karis 降采样 + 3×3 Tent 加法上采样）、`FxaaPass`（`engine/render/src/passes/postprocess/FxaaPass.cpp` + `shaders/postprocess/render_fxaa.frag`，位于 `DisplayPass` 后、`OverlayPass` 前）、`RenderPipeline` 编排、`RuntimeSession::setPostProcess` 与编辑器 Render Settings 面板实时调参（Set 1.3 / Heap 1.4 逐像素等价）。
-- **尚未完成**：GTAO 多场景运动画质与 GPU 耗时验收、后处理设置随场景持久化、Bloom/FXAA 专项数值边界夹具与 `FeatureTest` 综合展示场景。
+- **尚未完成**：GTAO 多场景运动画质与 GPU 耗时验收、后处理设置随场景持久化、Bloom/FXAA 专项数值边界夹具。
 
 ### 从 Bloom 看一次全屏效果怎样执行
 
@@ -322,7 +322,7 @@ Bloom 分别使用源和目标 mip，写后读插入相应依赖，同一级的�
 
 ## 场景与验收真值
 
-FeatureTest 用已固定许可与内容身份的资产，分区域放材质球、法线木箱、镂空网、透明片、发光柱与方向光。保存基准机位和每效果的开/关预设。每个数值断言使用自己的小夹具，综合场景用来观察交互和完整画面。
+[Feature Test](../../editor/content/SceneLibrary.md) 已提供独立场景、两个机位和四组同路径截图配置。30 个实例分别覆盖接触阴影、薄几何、材质球、镂空、透明与高亮。渲染比较按相邻配置逐项开启 TAA、Temporal GTAO 和 CAS。每个数值断言使用自己的小夹具，综合场景用来观察交互和完整画面。
 
 | 验证 | 可执行判断 |
 | --- | --- |
@@ -344,3 +344,71 @@ Tracy 区间 PostProcess.Plan、PostProcess.Resize、PostProcess.Publish；GPU �
 ## 取舍
 
 推荐单视图 spatial AO、持久帧槽中间图和显式资源用途。代价是按分辨率增加显存及 AO 缺少时序稳定化；E5 的运动向量/历史系统具备后再接 temporal AO/TAA。Bloom 级数、GTAO 质量档与 FXAA 实现属于本批需要以画质和耗时实验固定的参数。
+
+## T134 性能实验
+
+### 一帧的资源流
+
+下面画出 Compute 深度、Fragment 估算和双边滤波这一路径。虚线是可选的时域分支。
+
+```mermaid
+flowchart LR
+    G[GBuffer] -->|D32| P[Compute 写五级线性深度]
+    P -->|mip 0 至 4| E[GTAO 估算]
+    G -->|深度与法线| E
+    E -->|原始 AO| B[双边滤波]
+    G -->|深度与法线| B
+    B -->|空间模式| L[延迟光照]
+    B -.-> T[时域重投影]
+    H[历史深度与 AO] -.-> T
+    V[运动矢量与当前深度] -.-> T
+    T -.-> L
+    L -->|HDR| A[TAA 与显示]
+    T -.->|成功提交后发布| N[下一帧历史]
+```
+
+在 `tests/render/test_gtao_passes_gpu.cpp` 的 `render-gtao-parity` 中，上传已知深度和法线代替 GBuffer，末端读回 AO 和 HDR。无 IBL、非调试模式下，开启 Compute 深度链有 6 个存活节点、一次 dispatch。关闭 AO 剩上传、光照、读回 3 个节点，dispatch 为零。
+
+- 查看 `graph.passImageBarriers`。估算前，计算阶段的存储写对片元采样可见，布局切至 ShaderReadOnly，逐段覆盖 mip 0–4，不能丢弃内容。光照前按滤波输出的纹理 ID 核对颜色附件写到片元采样读。相同夹具还验证直接光与自发光不受影响。产品 Shader 在 `shaders/lighting/render_deferred.frag` 将材质 AO 与屏幕 AO 相乘，再由共享光照函数作用于间接漫反射。
+- `RgExecutor.cpp` 的帧内末次访问允许受同步约束的物理复用。跨提交由 `RgExecutionReceipt::commit` 把实际提交点交给瞬态池，未提交回滚不虚构 GPU 使用。跨帧历史另归 `HistoryImagePool` 管理。取消帧不推进上一帧历史。图编译断言、真机读回、池回归分别提供证据，未做 RenderDoc 抓帧。
+
+### Sponza 实测（最终门禁构建 `52eb6e5e...`）
+
+RTX 4060 Laptop，Vulkan 1.4 Heap，RelWithDebInfo（`build_id = 52eb6e5e1d1bf0a1759b7946f23d3f91006cb3c6bb92c8f28e2139619e580e20`，`input_hash = 2f234748e81ffdb571f32043ee74050f2205ea88d7770d77912de48fe3cdd1ef`，16/16 门禁与双配置 171/171 通过），1920×1080，25 实例，立即呈现，验证关闭。TAA 开启，Bloom 和锐化关闭。横移幅度 1.2，预热 32 帧，每轮 120 帧，经 `python scripts/measure_gtao.py build/benchmarks/t134-final-52eb6e5e` 轮换三种模式顺序运行 3 轮（9 份 `summary.json` 全部核验为同一最终 `build_id`）。下表每列取三轮对应统计量的中位数，时间单位 ms。CPU 帧时间含等待，不与 GPU 时间相加。
+
+| 模式 | CPU 中位 / P95 | GPU 整帧中位 / P95 | AO 总中位 / P95 | 深度 / 估算 / 滤波 / 时域（中位） | TAA / 几何（中位） | 历史图逻辑字节（Color / Depth / AO / 合计） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 关闭 AO | 6.812 / 8.043 | 4.034 / 5.791 | — | — | 1.124 / 1.577 | 33,177,600 / 16,588,800 / 0 / 49,766,400 |
+| Spatial 32 | 12.884 / 15.006 | 10.606 / 12.678 | 6.768 / 7.862 | 0.301 / 4.441 / 1.120 / — | 0.975 / 1.701 | 33,177,600 / 16,588,800 / 0 / 49,766,400 |
+| Temporal 16 | 11.387 / 13.363 | 8.907 / 10.299 | 4.226 / 6.324 | 0.299 / 2.235 / 0.868 / 0.329 | 0.982 / 1.590 | 33,177,600 / 16,588,800 / 4,147,200 / 53,913,600 |
+
+- **最终构建结论**：`Temporal 16` 相对 `Spatial 32` 的 AO 中位耗时下降 **37.6%**（P95 下降 **19.6%**），GPU 整帧中位下降 **16.0%**（P95 下降 **18.8%**），CPU 整帧中位下降 **11.6%**，`GtaoTemporal` 单项仅 `0.329 ms`。同时改变采样预算和历史复用，不能把收益单独归给时域滤波；各阶段中位数不能直接相加。多出的 `4,147,200 B`（`4.15 MB`）是 R8Unorm AO 历史图逻辑估算值（与 TAA 共享单份 `16,588,800 B` R32F 深度历史），未计驱动分配对齐、瞬态峰值或整机显存。对照图可观察窗格、叶片与柱脚，未量化拖影或证明画质等价。
+- **历史对照（旧构建 `7d9c2b2a...`，保留于 `build/benchmarks/t134/`，不代表当前工作树）**：关闭 AO CPU `5.274` / GPU `3.085 (P95 4.740)`；Spatial 32 CPU `10.836` / GPU `8.991 (P95 11.064)` / AO `5.824 (P95 7.782)`（`0.302 / 4.124 / 0.894 / —`）；Temporal 16 CPU `8.656` / GPU `7.402 (P95 9.134)` / AO `3.744 (P95 5.684)`（`0.319 / 2.114 / 0.909 / 0.351`，AO `-35.7%`，整帧 `-17.7%`）。最终构建因笔记本热态/抖动栅格修复后绝对帧时整体偏高，但相对收益结构（AO `-37.6%`、整帧 `-16.0%`、时域单项 `0.329 ms`）与历史对照一致。
+
+额外（历史 `7d9c2b2a...` 探索）曾用 Temporal 16 比较两个起点：中庭 (9, 1.65, 0) 几何 1.479、AO 3.851，侧廊 (9, 1.65, 4.2) 几何 1.014、AO 3.726。当前只有 25 个实例，未测片元过绘或真实遮挡率。暂不提前 Hi-Z，下一阶段按 T135 做固定分割 CSM。更大场景再比较预深度和剔除总成本。
+
+### 单节点编辑
+
+`tests/render/test_instance_buffers.cpp` 的隐藏用例 `[.t134]` 使用共享网格的不透明投影实例。先初始化槽 0，连续修改同一对象，预热 10 次，计时 100 次。外部时钟覆盖整个 `applyDelta` 调用及旧候选析构，排除构造输入、GPU 上传和等待。持有旧快照验证原值，单位 µs。下表保留首轮旧/新交替对照（历史参考），并列出最终门禁构建 `52eb6e5e...` 的 3 轮独立复核中位数（`build/benchmarks/t134-final-52eb6e5e/edits.log`，每轮 368/368 断言通过）：
+
+| 实例 | 旧实现中位 / P95（历史） | 首轮共享索引中位 / P95（历史） | 最终构建 `52eb6e5e` 3 轮中位 / P95 | 表行估算 B | 冻结快照估算 B | 最后一次补传 B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 24 | 8.00 / 10.00 | 4.20 / 6.10 | **4.80 / 5.70** | 8,480 | 8,064 | 320 |
+| 1024 | 250.40 / 405.70 | 239.70 / 345.20 | **266.60 / 341.10** | 360,480 | 344,064 | 320 |
+| 4096 | 1226.35 / 1846.20 | 945.90 / 1327.00 | **1150.55 / 1520.40** | 1,441,824 | 1,376,256 | 320 |
+
+修改前每次 fork 都复制两份对象 ID 哈希索引。现在同一所有者线程内共享索引，首次增删先分离，清空共享表直接换空索引。代际、行、版本和上传计划仍独立。最终构建 3 轮复核显示 24 行与 4096 行相对旧实现保持正向收益（24 行中位 `8.00 -> 4.80 µs`、P95 `10.00 -> 5.70 µs`；4096 行中位 `1226.35 -> 1150.55 µs`、P95 `1846.20 -> 1520.40 µs` `-17.6%`），1024 行 P95 下降 `15.9%` 而中位受后台调度抖动略高于首轮对照。表行估算不含哈希节点，快照和行仍为 O(N)，未测分配次数。连续编辑后仅提交一次，主实例和投影各补传 160 B（合计 320 B）。
+
+### 复跑与交付
+
+使用同一 RelWithDebInfo 构建，先按[场景库](../../editor/content/SceneLibrary.md)安装 Sponza。输出目录须为新目录。计时期间不要并行跑其他 GPU 任务。
+
+```powershell
+python scripts/measure_gtao.py build/benchmarks/repro-t134
+python scripts/measure_gtao.py build/benchmarks/repro-views --mode views
+python scripts/measure_gtao.py build/benchmarks/repro-capture --mode capture
+& ./build/RelWithDebInfo/tests/RelWithDebInfo/ar_render_tests.exe '[.t134]'
+ctest --test-dir build/RelWithDebInfo -C RelWithDebInfo -R 'render-gtao-parity|render-sharpen-and-temporal-gtao|render-graph-gpu-exec-and-rollback|rhi-transient-pool-reuse-and-ttl|render-world-' --output-on-failure
+```
+
+最终门禁构建（`build_id = 52eb6e5e...`，`input_hash = 2f234748...`）的实测报告与单节点编辑日志归档于 `build/benchmarks/t134-final-52eb6e5e/`；首轮历史对照与演示材料（含演示 `AR-Engine-T134.mp4`、同帧对照 `pair.png`、阶段图 `flow.png` 及旧构建 `7d9c2b2a` 报告）保留在 `build/benchmarks/t134/` 作为历史参考，不冒充当前工作树全量构建结果。截图为 720p，24 帧预热，视频按 24 fps 播放，计时独立采集。复跑脚本生成原始帧和报告，不重制视频。
