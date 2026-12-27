@@ -191,6 +191,64 @@ std::expected<RgTextureDesc, core::Error> requireImage2D(
     return desc;
 }
 
+std::expected<RgTextureDesc, core::Error> requireDepth2DArray(
+    const RenderGraph& graph,
+    std::string_view passName,
+    std::string_view fieldName,
+    RgTexture texture,
+    std::uint32_t minArrayLayers,
+    std::optional<rhi::Extent2D> expectedExtent,
+    bool requireSingleMip) {
+    const auto desc = graph.textureDesc(texture);
+    if (!desc) {
+        return std::unexpected(makeContractError(
+            passName, fieldName, "valid graph texture handle", "invalid or stale handle"));
+    }
+    if (desc->type != rhi::ImageType::Image2D) {
+        return std::unexpected(
+            makeContractError(passName, fieldName, "Image2D", imageTypeName(desc->type)));
+    }
+    if (desc->format != rhi::Format::D32Sfloat) {
+        return std::unexpected(
+            makeContractError(passName, fieldName, "D32Sfloat", formatName(desc->format)));
+    }
+    if (desc->width == 0u || desc->height == 0u) {
+        return std::unexpected(makeContractError(
+            passName, fieldName, "non-zero 2D extent", formatExtent(desc->width, desc->height)));
+    }
+    if (expectedExtent &&
+        (desc->width != expectedExtent->width || desc->height != expectedExtent->height)) {
+        return std::unexpected(makeContractError(
+            passName,
+            fieldName,
+            "extent " + formatExtent(expectedExtent->width, expectedExtent->height),
+            formatExtent(desc->width, desc->height)));
+    }
+    const std::uint32_t minLayers = std::max(1u, minArrayLayers);
+    if (desc->arrayLayers < minLayers) {
+        return std::unexpected(makeContractError(
+            passName,
+            fieldName,
+            ">= " + std::to_string(minLayers) + " array layers",
+            std::to_string(desc->arrayLayers)));
+    }
+    if (requireSingleMip && desc->mipLevels != 1u) {
+        return std::unexpected(
+            makeContractError(passName, fieldName, "1 mip level", std::to_string(desc->mipLevels)));
+    }
+    if (!requireSingleMip && desc->mipLevels == 0u) {
+        return std::unexpected(makeContractError(passName, fieldName, ">= 1 mip level", "0"));
+    }
+    if (desc->samples != rhi::SampleCount::Count1) {
+        return std::unexpected(makeContractError(
+            passName,
+            fieldName,
+            "sample count 1",
+            std::to_string(static_cast<std::uint32_t>(desc->samples))));
+    }
+    return *desc;
+}
+
 std::expected<RgTextureDesc, core::Error> requireColor2D(
     const RenderGraph& graph,
     std::string_view passName,

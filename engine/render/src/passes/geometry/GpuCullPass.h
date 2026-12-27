@@ -51,6 +51,7 @@ struct GpuCullInputs {
     RgBuffer frame{};
     std::uint32_t instanceCount = 0u;
     std::uint32_t capacity = 0u;
+    std::string_view labelPrefix{};
 };
 
 struct CullInput {
@@ -58,6 +59,7 @@ struct CullInput {
     Buffer camera{};
     std::uint32_t instanceCount = 0u;
     std::uint32_t commandCapacity = 0u;
+    std::string_view labelPrefix{};
 };
 
 struct CullOutput {

@@ -5,6 +5,7 @@
 
 #include "common/bindless_access.glsl"
 #include "common/environment_math.glsl"
+#include "common/shadow.glsl"
 #include "common/surface.glsl"
 #include "shared/LightGpu.h"
 
@@ -37,7 +38,7 @@ vec3 arEvaluateDirectBrdf(ArSurface s, vec3 worldL, vec3 radiance) {
     return radiance * nl * (diffuse + specular);
 }
 
-// 3x3 hardware-comparison PCF directional shadow visibility in world space.
+// 3x3 hardware-comparison PCF directional shadow visibility in world space (Single baseline).
 float arEvaluateDirectionalShadowVisibility(
     vec3 worldPos,
     vec3 worldNormal,
@@ -46,26 +47,8 @@ float arEvaluateDirectionalShadowVisibility(
     uint shadowSampler,
     float depthBias,
     float pcfRadius) {
-    vec4 clip = light.lightViewProj * vec4(worldPos + worldNormal * light.colorAndShadowBias.w, 1.0);
-    if (abs(clip.w) <= 1e-6) {
-        return 1.0;
-    }
-    vec3 ndc = clip.xyz / clip.w;
-    vec2 uv = ndc.xy * 0.5 + 0.5;
-    if (any(lessThanEqual(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))) || ndc.z <= 0.0 ||
-        ndc.z >= 1.0) {
-        return 1.0;
-    }
-    vec2 texel =
-        vec2(pcfRadius) / vec2(textureSize(gBindlessTex2D[nonuniformEXT(shadowSlot)], 0));
-    float reference = clamp(ndc.z - depthBias, 0.0, 1.0);
-    float sum = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            sum += arSampleShadow2D(shadowSlot, shadowSampler, uv + vec2(x, y) * texel, reference);
-        }
-    }
-    return sum / 9.0;
+    return arEvaluateSingleShadowVisibility(
+        worldPos, worldNormal, light, shadowSlot, shadowSampler, depthBias, pcfRadius);
 }
 
 vec3 arEvaluateIbl(

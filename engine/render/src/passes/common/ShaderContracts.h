@@ -28,6 +28,8 @@ inline constexpr std::size_t kMaxSamplerBindings = 4u;
 
 enum class ShaderSlotKind : std::uint8_t {
     Depth2D = 0u,
+    Depth2DArray,
+    Depth2DOrArray,
     Color2D,
     DepthOrColor2D,
     ColorCube,
@@ -43,6 +45,9 @@ isSlotKindCompatible(ShaderSlotKind expected, ShaderSlotKind actual) noexcept {
     if (expected == actual) {
         return true;
     }
+    if (expected == ShaderSlotKind::Depth2DOrArray) {
+        return actual == ShaderSlotKind::Depth2D || actual == ShaderSlotKind::Depth2DArray;
+    }
     return expected == ShaderSlotKind::DepthOrColor2D &&
            (actual == ShaderSlotKind::Depth2D || actual == ShaderSlotKind::Color2D);
 }
@@ -51,6 +56,10 @@ isSlotKindCompatible(ShaderSlotKind expected, ShaderSlotKind actual) noexcept {
     switch (kind) {
     case ShaderSlotKind::Depth2D:
         return "Depth2D";
+    case ShaderSlotKind::Depth2DArray:
+        return "Depth2DArray";
+    case ShaderSlotKind::Depth2DOrArray:
+        return "Depth2DOrArray";
     case ShaderSlotKind::Color2D:
         return "Color2D";
     case ShaderSlotKind::DepthOrColor2D:
@@ -105,6 +114,20 @@ template <typename Push>
 [[nodiscard]] consteval ShaderSlotSpec<Push> optionalDepthSlot(
     std::uint32_t Push::* member, std::string_view name, bool allowMultiMip = true) noexcept {
     return depthSlot<Push>(member, name, false, allowMultiMip);
+}
+
+template <typename Push>
+[[nodiscard]] consteval ShaderSlotSpec<Push> optionalDepthOrArraySlot(
+    std::uint32_t Push::* member, std::string_view name, bool allowMultiMip = true) noexcept {
+    return ShaderSlotSpec<Push>{
+        .member = member,
+        .name = name,
+        .kind = ShaderSlotKind::Depth2DOrArray,
+        .required = false,
+        .format = rhi::Format::D32Sfloat,
+        .elementBytes = 0u,
+        .allowMultiMip = allowMultiMip,
+    };
 }
 
 template <typename Push>

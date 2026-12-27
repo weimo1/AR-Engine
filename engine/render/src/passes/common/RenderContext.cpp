@@ -28,7 +28,17 @@ bool rangesOverlap(
     const std::uint32_t writeEnd = writeRange.levelCount == rhi::kRemainingMipLevels
                                        ? 0xFFFFu
                                        : (writeRange.baseMipLevel + writeRange.levelCount);
-    return readRange.baseMipLevel < writeEnd && writeRange.baseMipLevel < readEnd;
+    const bool mipOverlap = readRange.baseMipLevel < writeEnd && writeRange.baseMipLevel < readEnd;
+    if (!mipOverlap) {
+        return false;
+    }
+    const std::uint32_t readLayerEnd = readRange.layerCount == rhi::kRemainingArrayLayers
+                                           ? 0xFFFFu
+                                           : (readRange.baseArrayLayer + readRange.layerCount);
+    const std::uint32_t writeLayerEnd = writeRange.layerCount == rhi::kRemainingArrayLayers
+                                            ? 0xFFFFu
+                                            : (writeRange.baseArrayLayer + writeRange.layerCount);
+    return readRange.baseArrayLayer < writeLayerEnd && writeRange.baseArrayLayer < readLayerEnd;
 }
 
 std::string_view formatMipLabel(
@@ -156,6 +166,48 @@ std::optional<core::Error> validateRawBindings(
             auto desc = requireColorCube(graph, diagName, fieldName, entry.texture);
             if (!desc) {
                 return std::move(desc.error());
+            }
+            break;
+        }
+        case TextureBindKind::Depth2DArray: {
+            auto desc = requireDepth2DArray(
+                graph,
+                diagName,
+                fieldName,
+                entry.texture,
+                entry.minArrayLayers,
+                entry.req.extent,
+                entry.req.requireSingleMip);
+            if (!desc) {
+                return std::move(desc.error());
+            }
+            if (rangesOverlap(entry.texture, entry.range, targetRg, targetRange)) {
+                return makeContractError(
+                    diagName,
+                    fieldName,
+                    "non-overlapping read/write subresource",
+                    "same depth array target");
+            }
+            break;
+        }
+        case TextureBindKind::Depth2DLayer: {
+            auto desc = requireDepth2DArray(
+                graph,
+                diagName,
+                fieldName,
+                entry.texture,
+                entry.range.baseArrayLayer + 1u,
+                entry.req.extent,
+                entry.req.requireSingleMip);
+            if (!desc) {
+                return std::move(desc.error());
+            }
+            if (rangesOverlap(entry.texture, entry.range, targetRg, targetRange)) {
+                return makeContractError(
+                    diagName,
+                    fieldName,
+                    "non-overlapping read/write subresource",
+                    "same depth layer target");
             }
             break;
         }
@@ -494,7 +546,7 @@ TextureTarget RenderContext::createTexture(const TextureCreateDesc& desc) {
     rgDesc.width = desc.extent.width;
     rgDesc.height = desc.extent.height;
     rgDesc.mipLevels = std::max(1u, desc.mipLevels);
-    rgDesc.arrayLayers = 1u;
+    rgDesc.arrayLayers = std::max(1u, desc.arrayLayers);
     rgDesc.samples = rhi::SampleCount::Count1;
     const RgTexture handle = m_graph.createTexture(desc.name, rgDesc);
     if (m_graph.hasSetupError()) {

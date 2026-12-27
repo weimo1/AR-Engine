@@ -92,7 +92,21 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
         const double ms = *pass.gpuMs;
         if (name == "CullClear" || name == "GpuCull" || name == "SceneGpuCull") {
             accumulate(out.cullMs, ms);
+        } else if (name.starts_with("CullCascade") || name.starts_with("CullMaskCascade")) {
+            const std::size_t digitPos =
+                name.starts_with("CullMaskCascade") ? std::size_t{15u} : std::size_t{11u};
+            if (digitPos < name.size() && name[digitPos] >= '0' && name[digitPos] <= '3') {
+                const auto idx = static_cast<std::size_t>(name[digitPos] - '0');
+                accumulate(out.shadowCascadeCullMs[idx], ms);
+            }
+            accumulate(out.cullMs, ms);
         } else if (name == "Shadow" || name == "DirectionalShadow") {
+            accumulate(out.shadowMs, ms);
+        } else if (name.starts_with("ShadowCascade")) {
+            if (name.size() >= 14u && name[13] >= '0' && name[13] <= '3') {
+                const auto idx = static_cast<std::size_t>(name[13] - '0');
+                accumulate(out.shadowCascadeDrawMs[idx], ms);
+            }
             accumulate(out.shadowMs, ms);
         } else if (name == "GBuffer" || name == "GBufferMotion") {
             accumulate(out.geometryMs, ms);

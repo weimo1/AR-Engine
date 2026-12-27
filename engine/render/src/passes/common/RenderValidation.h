@@ -27,6 +27,8 @@ enum class TextureBindKind : std::uint8_t {
     Color2D = 0u,
     Depth2D = 1u,
     ColorCube = 2u,
+    Depth2DArray = 3u,
+    Depth2DLayer = 4u,
 };
 
 struct RawTextureBinding {
@@ -38,6 +40,7 @@ struct RawTextureBinding {
     std::string_view field{}; // Stable contract Shader member name
     std::string_view alias{}; // Optional arena-interned caller diagnostic alias
     std::uint32_t singleMipLevel = 0u;
+    std::uint32_t minArrayLayers = 1u;
     bool isSingleMip = false;
 
     [[nodiscard]] constexpr std::string_view diagField() const noexcept {

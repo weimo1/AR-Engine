@@ -83,8 +83,27 @@ Texture DeferredLightingPass::render(
             "localLights");
     }
     if (inputs.shadow) {
-        draw.bindDepth(&LightPush::shadowSlot, ctx.texture(*inputs.shadow), std::nullopt, "shadow");
-        params.flags |= 1u;
+        if (inputs.shadowCascades.has_value()) {
+            draw.bindDepthArray(
+                &LightPush::shadowSlot,
+                ctx.texture(*inputs.shadow),
+                inputs.shadowCascadeCount,
+                std::nullopt,
+                "shadowCascadesArray");
+            draw.bindBuffer(
+                &LightPush::shadowCascadeSlot,
+                ctx.buffer(*inputs.shadowCascades),
+                1u,
+                "shadowCascades");
+            params.flags |= gpu::kShadowFlagEnabled | gpu::kShadowFlagCsm;
+            if (inputs.visualizeCascades) {
+                params.flags |= gpu::kShadowFlagVisualizeCascades;
+            }
+        } else {
+            draw.bindDepth(
+                &LightPush::shadowSlot, ctx.texture(*inputs.shadow), std::nullopt, "shadow");
+            params.flags |= gpu::kShadowFlagEnabled;
+        }
     }
     if (inputs.environment) {
         draw.bindCube(
@@ -242,6 +261,11 @@ std::expected<RgTexture, core::Error> DeferredLightingPass::addToGraph(
     inputs.localLightCount = bb.localLightCount;
     if (bb.shadow.directionalDepth.valid()) {
         inputs.shadow = bb.shadow.directionalDepth;
+        if (bb.shadow.isCsm && bb.shadow.cascadeBuffer.valid()) {
+            inputs.shadowCascades = bb.shadow.cascadeBuffer;
+            inputs.shadowCascadeCount = bb.shadow.cascadeCount;
+            inputs.visualizeCascades = bb.shadow.visualizeCascades;
+        }
     }
     if (bb.post.screenSpaceAo.valid()) {
         inputs.screenSpaceAo = bb.post.screenSpaceAo;

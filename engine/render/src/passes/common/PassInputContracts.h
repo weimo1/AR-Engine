@@ -36,6 +36,15 @@ requireNonNegativeFinite(std::string_view passName, std::string_view fieldName, 
     std::optional<rhi::Extent2D> expectedExtent = std::nullopt,
     bool requireSingleMip = true);
 
+[[nodiscard]] std::expected<RgTextureDesc, core::Error> requireDepth2DArray(
+    const RenderGraph& graph,
+    std::string_view passName,
+    std::string_view fieldName,
+    RgTexture texture,
+    std::uint32_t minArrayLayers = 1u,
+    std::optional<rhi::Extent2D> expectedExtent = std::nullopt,
+    bool requireSingleMip = true);
+
 [[nodiscard]] std::expected<RgTextureDesc, core::Error> requireColor2D(
     const RenderGraph& graph,
     std::string_view passName,

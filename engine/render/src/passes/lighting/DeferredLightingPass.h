@@ -9,6 +9,7 @@
 
 #include "FrameGpu.h"
 #include "LightGpu.h"
+#include "ShadowCascadeGpu.h"
 #include "core/Error.h"
 #include "params/LightingParams.h"
 #include "passes/common/RenderContext.h"
@@ -24,7 +25,7 @@ template <> struct ShaderPushContract<gpu::RenderLightingPushParams> {
     using P = gpu::RenderLightingPushParams;
     static constexpr std::string_view kDefaultLabel = "DeferredLighting";
     static constexpr FullscreenWriteMode kDefaultWriteMode = FullscreenWriteMode::Clear;
-    static constexpr std::array<ShaderSlotSpec<P>, 15> kSlots = {{
+    static constexpr std::array<ShaderSlotSpec<P>, 16> kSlots = {{
         colorSlot(&P::baseSlot, "baseSlot", rhi::Format::Rgba8Unorm, false),
         colorSlot(&P::normalSlot, "normalSlot", rhi::Format::Rgba16Float, false),
         colorSlot(&P::materialSlot, "materialSlot", rhi::Format::Rg8Unorm, false),
@@ -35,7 +36,8 @@ template <> struct ShaderPushContract<gpu::RenderLightingPushParams> {
         samplerSlot(&P::linearSampler, "linearSampler"),
         samplerSlot(&P::shadowSampler, "shadowSampler"),
         optionalBufferSlot<gpu::LocalLightGpu>(&P::localLightsSlot, "localLightsSlot"),
-        optionalDepthSlot(&P::shadowSlot, "shadowSlot", true),
+        optionalDepthOrArraySlot(&P::shadowSlot, "shadowSlot", true),
+        optionalBufferSlot<gpu::ShadowCascadeGpu>(&P::shadowCascadeSlot, "shadowCascadeSlot"),
         optionalCubeSlot(&P::irradianceSlot, "irradianceSlot"),
         optionalCubeSlot(&P::specularSlot, "specularSlot"),
         optionalColorSlot(&P::brdfSlot, "brdfSlot", rhi::Format::Undefined, true),
@@ -56,6 +58,9 @@ struct DeferredLightingInputs {
     RgBuffer localLights{};
     std::uint32_t localLightCount = 0u;
     std::optional<RgTexture> shadow{};
+    std::optional<RgBuffer> shadowCascades{};
+    std::uint32_t shadowCascadeCount = 1u;
+    bool visualizeCascades = false;
     std::optional<LightingEnvironmentInputs> environment{};
     std::optional<RgTexture> screenSpaceAo{};
     float receiverDepthBias = .0005F;

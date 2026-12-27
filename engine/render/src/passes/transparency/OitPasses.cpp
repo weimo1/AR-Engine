@@ -227,6 +227,9 @@ OitAccumulationPass::addToGraph(RenderGraph& graph, const OitAccumInputs& inputs
         inputs.localLights,
         inputs.localLightCount,
         inputs.shadow,
+        inputs.shadowCascades,
+        inputs.shadowCascadeCount,
+        inputs.visualizeCascades,
         inputs.environment,
         inputs.receiverDepthBias,
         inputs.pcfRadiusTexels};
@@ -335,6 +338,11 @@ std::expected<OitAccumOutputs, core::Error> OitAccumulationPass::addToGraph(
     inputs.localLightCount = bb.localLightCount;
     if (bb.shadow.directionalDepth.valid()) {
         inputs.shadow = bb.shadow.directionalDepth;
+        if (bb.shadow.isCsm && bb.shadow.cascadeBuffer.valid()) {
+            inputs.shadowCascades = bb.shadow.cascadeBuffer;
+            inputs.shadowCascadeCount = bb.shadow.cascadeCount;
+            inputs.visualizeCascades = bb.shadow.visualizeCascades;
+        }
     }
     inputs.environment = environment;
     inputs.receiverDepthBias = receiverDepthBias;

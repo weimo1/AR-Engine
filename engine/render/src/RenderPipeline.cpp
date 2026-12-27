@@ -372,7 +372,11 @@ struct RenderPipeline::Impl::ViewBuilder {
 
     using Status = std::expected<void, core::Error>;
 
-    Status cullIfEnabled(SceneGeometryInputs& batch, RgBuffer camera, const char* message) {
+    Status cullIfEnabled(
+        SceneGeometryInputs& batch,
+        RgBuffer camera,
+        const char* message,
+        std::string_view labelPrefix = {}) {
         if (!view.config.enableGpuCull || !passes.indirect) {
             return {};
         }
@@ -384,7 +388,7 @@ struct RenderPipeline::Impl::ViewBuilder {
         }
         batch.indirectDrawCount.reset();
         auto culled = passes.cull.addToGraph(
-            graph, {batch.instances, camera, batch.instanceCount, batch.capacity});
+            graph, {batch.instances, camera, batch.instanceCount, batch.capacity, labelPrefix});
         if (!culled) {
             return std::unexpected(culled.error());
         }
@@ -409,7 +413,69 @@ struct RenderPipeline::Impl::ViewBuilder {
         }
         result.visible = geometry.indirect;
         result.gpuCulled = view.config.enableGpuCull && passes.indirect;
-        if (view.config.enableShadows) {
+        const DirectionalShadowMode shadowMode = view.config.effectiveShadowMode();
+        if (shadowMode == DirectionalShadowMode::Csm) {
+            const auto& csm = *inputs.shadowCascades;
+            const std::uint32_t count = csm.cascadeCount;
+            constexpr std::array<std::string_view, kMaxShadowCascades> kCullLabels{
+                "CullCascade0", "CullCascade1", "CullCascade2", "CullCascade3"};
+            constexpr std::array<std::string_view, kMaxShadowCascades> kMaskCullLabels{
+                "CullMaskCascade0", "CullMaskCascade1", "CullMaskCascade2", "CullMaskCascade3"};
+
+            std::array<SceneGeometryInputs, kMaxShadowCascades> cascadeCasters{};
+            std::array<std::optional<SceneGeometryInputs>, kMaxShadowCascades> cascadeMaskCasters{};
+            for (std::uint32_t c = 0u; c < count; ++c) {
+                cascadeCasters[c] = inputs.shadowCascadeCasters[c].has_value()
+                                        ? *inputs.shadowCascadeCasters[c]
+                                        : *inputs.shadowCasters;
+                if (auto ok = cullIfEnabled(
+                        cascadeCasters[c],
+                        inputs.shadowCascadeFrames[c],
+                        "RenderPipeline cascade shadow GPU-cull capacity exceeds device "
+                        "maxDrawIndirectCount",
+                        kCullLabels[c]);
+                    !ok) {
+                    return ok;
+                }
+                result.shadowCascadeVisible[c] = cascadeCasters[c].indirect;
+
+                const std::optional<SceneGeometryInputs>& srcMask =
+                    inputs.shadowCascadeMaskCasters[c].has_value()
+                        ? inputs.shadowCascadeMaskCasters[c]
+                        : inputs.shadowMaskCasters;
+                if (srcMask.has_value() && srcMask->instanceCount != 0u) {
+                    cascadeMaskCasters[c] = *srcMask;
+                    if (auto ok = cullIfEnabled(
+                            *cascadeMaskCasters[c],
+                            inputs.shadowCascadeFrames[c],
+                            "RenderPipeline mask cascade shadow GPU-cull capacity exceeds device "
+                            "maxDrawIndirectCount",
+                            kMaskCullLabels[c]);
+                        !ok) {
+                        return ok;
+                    }
+                    result.shadowCascadeMaskVisible[c] = cascadeMaskCasters[c]->indirect;
+                }
+            }
+
+            auto depthArray = passes.shadow.addCascadesToGraph(
+                graph,
+                csm,
+                std::span<const SceneGeometryInputs>{cascadeCasters.data(), count},
+                std::span<const std::optional<SceneGeometryInputs>>{
+                    cascadeMaskCasters.data(), count});
+            if (!depthArray) {
+                return std::unexpected(depthArray.error());
+            }
+            result.shadow = *depthArray;
+            result.ranCsm = true;
+            result.shadowCascadeCount = count;
+            bb.shadow.directionalDepth = *depthArray;
+            bb.shadow.cascadeBuffer = inputs.shadowCascadeBuffer;
+            bb.shadow.isCsm = true;
+            bb.shadow.cascadeCount = count;
+            bb.shadow.visualizeCascades = view.config.shadow.visualizeCascades;
+        } else if (shadowMode == DirectionalShadowMode::Single) {
             auto casters = *inputs.shadowCasters;
             if (auto ok = cullIfEnabled(
                     casters,
@@ -437,7 +503,12 @@ struct RenderPipeline::Impl::ViewBuilder {
                 return std::unexpected(depth.error());
             }
             result.shadow = *depth;
+            result.ranCsm = false;
+            result.shadowCascadeCount = 1u;
             bb.shadow.directionalDepth = *depth;
+            bb.shadow.isCsm = false;
+            bb.shadow.cascadeCount = 1u;
+            bb.shadow.visualizeCascades = false;
         }
 
         // Opaque G-Buffer geometry pass.
@@ -769,8 +840,21 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         view.renderExtent.height == 0u) {
         return invalidArg("RenderPipeline output or render extent mismatch");
     }
-    if (view.config.enableShadows && !inputs.shadowCasters) {
+    const DirectionalShadowMode shadowMode = view.config.effectiveShadowMode();
+    if (shadowMode != DirectionalShadowMode::Off && !inputs.shadowCasters) {
         return invalidArg("RenderPipeline requires separate shadow casters");
+    }
+    if (shadowMode == DirectionalShadowMode::Csm) {
+        if (!inputs.shadowCascades.has_value() || inputs.shadowCascades->cascadeCount < 1u ||
+            inputs.shadowCascades->cascadeCount > kMaxShadowCascades ||
+            !inputs.shadowCascadeBuffer.valid()) {
+            return invalidArg("RenderPipeline CSM requires valid CascadeShadowSet and GPU buffer");
+        }
+        for (std::uint32_t c = 0u; c < inputs.shadowCascades->cascadeCount; ++c) {
+            if (!inputs.shadowCascadeFrames[c].valid()) {
+                return invalidArg("RenderPipeline CSM requires per-cascade shadow FrameGpu buffer");
+            }
+        }
     }
     if (view.config.enableIbl && !inputs.environment) {
         return invalidArg("RenderPipeline requires IBL inputs");

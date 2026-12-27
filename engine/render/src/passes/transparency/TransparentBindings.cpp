@@ -6,6 +6,7 @@
 #include "FrameGpu.h"
 #include "LightGpu.h"
 #include "MaterialGpu.h"
+#include "ShadowCascadeGpu.h"
 #include "passes/common/PassInputContracts.h"
 #include "render/scene/StaticSceneDrawData.h"
 
@@ -100,16 +101,35 @@ std::expected<void, core::Error> validateTransparent(
     }
 
     if (source.shadow) {
-        if (const auto ok = requireImage2D(
-                graph,
-                passName,
-                "shadow",
-                *source.shadow,
-                rhi::Format::D32Sfloat,
-                std::nullopt,
-                false);
-            !ok) {
-            return std::unexpected(ok.error());
+        if (source.shadowCascades) {
+            if (const auto ok = requireDepth2DArray(
+                    graph,
+                    passName,
+                    "shadow",
+                    *source.shadow,
+                    source.shadowCascadeCount,
+                    std::nullopt,
+                    false);
+                !ok) {
+                return std::unexpected(ok.error());
+            }
+            if (const auto ok = requireBufferElements<gpu::ShadowCascadeGpu>(
+                    graph, passName, "shadowCascades", *source.shadowCascades);
+                !ok) {
+                return std::unexpected(ok.error());
+            }
+        } else {
+            if (const auto ok = requireImage2D(
+                    graph,
+                    passName,
+                    "shadow",
+                    *source.shadow,
+                    rhi::Format::D32Sfloat,
+                    std::nullopt,
+                    false);
+                !ok) {
+                return std::unexpected(ok.error());
+            }
         }
     }
 
@@ -156,6 +176,9 @@ declareTransparent(RasterPassBuilder& builder, const TransparentSource& source) 
     out.constants.receiverDepthBias = source.receiverDepthBias;
     out.constants.pcfRadiusTexels = source.pcfRadiusTexels;
     out.constants.hasShadow = source.shadow.has_value();
+    out.constants.hasShadowCascades =
+        source.shadow.has_value() && source.shadowCascades.has_value();
+    out.constants.visualizeCascades = out.constants.hasShadowCascades && source.visualizeCascades;
     out.constants.hasEnvironment = source.environment.has_value();
     out.constants.environmentRotation =
         source.environment.has_value() ? source.environment->rotationRadians : 0.F;
@@ -165,6 +188,10 @@ declareTransparent(RasterPassBuilder& builder, const TransparentSource& source) 
     }
     if (source.shadow) {
         out.shadow = builder.readTexture(*source.shadow, rhi::ImageAspect::Depth);
+        if (source.shadowCascades) {
+            out.shadowCascades =
+                builder.readBuffer(*source.shadowCascades, rhi::ShaderStage::Fragment);
+        }
     }
     if (source.environment) {
         out.ibl = TransparentEnvironmentTokens{
@@ -194,8 +221,15 @@ gpu::RenderTransparentPushParams resolveTransparent(
     push.depthBias = bindings.constants.receiverDepthBias;
     push.pcfRadius = bindings.constants.pcfRadiusTexels;
     if (bindings.constants.hasShadow && bindings.shadow.has_value()) {
-        push.flags |= 1u;
+        push.flags |= gpu::kShadowFlagEnabled;
         push.shadowSlot = ctx.sampledSlot(*bindings.shadow);
+        if (bindings.constants.hasShadowCascades && bindings.shadowCascades.has_value()) {
+            push.flags |= gpu::kShadowFlagCsm;
+            push.shadowCascadeSlot = ctx.bufferSlot(*bindings.shadowCascades);
+            if (bindings.constants.visualizeCascades) {
+                push.flags |= gpu::kShadowFlagVisualizeCascades;
+            }
+        }
     }
     if (bindings.constants.hasEnvironment && bindings.ibl.has_value()) {
         push.flags |= 2u;
@@ -235,8 +269,14 @@ void emitTransparentBindingTrace(
             ctx.inspectBufferBinding(*bindings.localLights, "localLightsSlot", "ReadBuffer"));
     }
     if (bindings.constants.hasShadow && bindings.shadow.has_value()) {
-        snap.bindings.push_back(
-            ctx.inspectSampledBinding(*bindings.shadow, "shadowSlot", "Depth2D"));
+        snap.bindings.push_back(ctx.inspectSampledBinding(
+            *bindings.shadow,
+            "shadowSlot",
+            bindings.constants.hasShadowCascades ? "Depth2DArray" : "Depth2D"));
+        if (bindings.constants.hasShadowCascades && bindings.shadowCascades.has_value()) {
+            snap.bindings.push_back(ctx.inspectBufferBinding(
+                *bindings.shadowCascades, "shadowCascadeSlot", "ReadBuffer"));
+        }
     }
     if (bindings.constants.hasEnvironment && bindings.ibl.has_value()) {
         snap.bindings.push_back(

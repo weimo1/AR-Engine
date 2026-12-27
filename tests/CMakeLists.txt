@@ -734,6 +734,9 @@ add_test(NAME render-deferred-input-validation COMMAND ar_render_tests "[render-
 add_test(NAME render-deferred-lighting-parity COMMAND ar_render_tests "[render-deferred-lighting-parity]")
 set_tests_properties(render-deferred-lighting-parity PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+add_test(NAME render-csm-parity COMMAND ar_render_tests "[render-csm-parity]")
+set_tests_properties(render-csm-parity PROPERTIES LABELS gpu TIMEOUT 120
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 add_test(NAME render-local-lights-parity COMMAND ar_render_tests "[render-local-lights-parity]")
 set_tests_properties(render-local-lights-parity PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")

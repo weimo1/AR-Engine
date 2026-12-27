@@ -7,11 +7,13 @@
 //   - Optional : shadowSlot (flags bit 0), irradianceSlot/specularSlot/brdfSlot (flags bit 1),
 //                gtaoSlot (flags bit 2; debug vis = flags bit 3)
 // Samplers: linearSampler (LinearMipClamp), shadowSampler (comparison)
-// Buffers : frameSlot -> FrameGpu, lightSlot -> LightGpu, localLightsSlot -> LocalLightGpu[]
+// Buffers : frameSlot -> FrameGpu, lightSlot -> LightGpu, localLightsSlot -> LocalLightGpu[],
+//           shadowCascadeSlot -> ShadowCascadeGpu (optional, flags bit 4)
 #include "common/depth.glsl"
 #include "common/lighting.glsl"
 #include "shared/FrameGpu.h"
 #include "shared/LightGpu.h"
+#include "shared/ShadowCascadeGpu.h"
 #include "shared/params/LightingParams.h"
 layout(set = 0, binding = 2, std430) readonly buffer Frames {
     FrameGpu value;
@@ -25,6 +27,10 @@ layout(set = 0, binding = 2, std430) readonly buffer LocalLights {
     LocalLightGpu values[];
 }
 localLightBuffers[];
+layout(set = 0, binding = 2, std430) readonly buffer ShadowCascades {
+    ShadowCascadeGpu value;
+}
+shadowCascadeBuffers[];
 layout(push_constant) uniform Push {
     RenderLightingPushParams params;
 }
@@ -90,7 +96,23 @@ void main() {
     }
 
     float visibility = 1.0;
-    if ((pc.params.flags & 1u) != 0u) {
+    ArShadowEvalResult csmResult;
+    csmResult.visibility = 1.0;
+    csmResult.cascadeIndex = -1;
+    csmResult.blendFactor = 0.0;
+    const bool useCsm = (pc.params.flags & kShadowFlagCsm) != 0u;
+    if (useCsm) {
+        ShadowCascadeGpu csm = shadowCascadeBuffers[nonuniformEXT(pc.params.shadowCascadeSlot)].value;
+        float viewDepth = max(-viewPos.z, 0.0);
+        csmResult = arEvaluateCascadeShadowVisibility(
+            surface.worldPos,
+            surface.worldNormal,
+            viewDepth,
+            csm,
+            pc.params.shadowSlot,
+            pc.params.shadowSampler);
+        visibility = csmResult.visibility;
+    } else if ((pc.params.flags & kShadowFlagEnabled) != 0u) {
         visibility = arEvaluateDirectionalShadowVisibility(
             surface.worldPos,
             surface.worldNormal,
@@ -99,6 +121,7 @@ void main() {
             pc.params.shadowSampler,
             pc.params.depthBias,
             pc.params.pcfRadius);
+        csmResult.visibility = visibility;
     }
     total += arEvaluateDirectionalLight(surface, light, visibility);
 
@@ -109,5 +132,9 @@ void main() {
         total += arEvaluateLocalLight(surface, localLight);
     }
 
-    hdrColor.rgb = min(max(total + max(surface.emissive, vec3(0.0)), vec3(0.0)), vec3(65504.0));
+    vec3 outRgb = min(max(total + max(surface.emissive, vec3(0.0)), vec3(0.0)), vec3(65504.0));
+    if (useCsm && (pc.params.flags & kShadowFlagVisualizeCascades) != 0u) {
+        outRgb = arApplyCascadeDebugTint(outRgb, csmResult);
+    }
+    hdrColor.rgb = outRgb;
 }

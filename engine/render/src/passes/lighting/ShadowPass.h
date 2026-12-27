@@ -40,6 +40,16 @@ public:
         const SceneGeometryInputs& casters,
         const DirectionalShadowView& light,
         std::optional<SceneGeometryInputs> maskCasters = std::nullopt) const;
+    [[nodiscard]] Texture renderCascades(
+        RenderContext& ctx,
+        const CascadeShadowSet& cascades,
+        std::span<const SceneGeometryInputs> cascadeCasters,
+        std::span<const std::optional<SceneGeometryInputs>> cascadeMaskCasters = {}) const;
+    [[nodiscard]] std::expected<RgTexture, core::Error> addCascadesToGraph(
+        RenderGraph& graph,
+        const CascadeShadowSet& cascades,
+        std::span<const SceneGeometryInputs> cascadeCasters,
+        std::span<const std::optional<SceneGeometryInputs>> cascadeMaskCasters = {}) const;
     void release(rhi::BindingSystem& binding) noexcept;
 
 private:

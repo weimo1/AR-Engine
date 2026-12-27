@@ -23,6 +23,10 @@
 #include "render/RenderPipeline.h"
 #include "render/Renderer.h"
 #include "render/RenderWorld.h"
+#include "render/frame/RenderFrame.h"
+#include "render/frame/TemporalCamera.h"
+#include "render/frame/ViewPreparation.h"
+#include "render/graph/BindingTrace.h"
 #include "assets/StaticAssetCache.h"
 #include "core/Memory.h"
 #include "core/Uuid.h"
@@ -1126,6 +1130,605 @@ TEST_CASE(
         REQUIRE(dev.images().destroy(*outputImage));
         REQUIRE(dev.buffers().destroy(*lightBuf));
         REQUIRE(dev.buffers().destroy(*rb));
+        h.closeAndVerifyClean();
+    }
+}
+
+TEST_CASE(
+    "E4b 4-cascade CSM produces 2DArray depth, per-cascade cull, off-screen/mask/transparent "
+    "shadows, BindingTrace, and Heap/Set parity",
+    "[render-csm-parity]") {
+    const auto makeBoxMesh = [](float hx,
+                                float hy,
+                                float hz,
+                                std::uint32_t texW,
+                                std::uint32_t texH,
+                                std::vector<std::uint8_t> rgba,
+                                ar::assets::AlphaMode alphaMode,
+                                bool doubleSided = false) {
+        auto mesh = std::make_shared<ar::assets::StaticMesh>();
+        struct Face {
+            std::array<float, 3> n;
+            std::array<std::array<float, 3>, 4> p;
+        };
+        const std::array<Face, 6> faces{{
+            {{0, 1, 0}, {{{-hx, hy, hz}, {hx, hy, hz}, {hx, hy, -hz}, {-hx, hy, -hz}}}},
+            {{0, -1, 0}, {{{-hx, -hy, -hz}, {hx, -hy, -hz}, {hx, -hy, hz}, {-hx, -hy, hz}}}},
+            {{0, 0, 1}, {{{-hx, -hy, hz}, {hx, -hy, hz}, {hx, hy, hz}, {-hx, hy, hz}}}},
+            {{0, 0, -1}, {{{hx, -hy, -hz}, {-hx, -hy, -hz}, {-hx, hy, -hz}, {hx, hy, -hz}}}},
+            {{1, 0, 0}, {{{hx, -hy, hz}, {hx, -hy, -hz}, {hx, hy, -hz}, {hx, hy, hz}}}},
+            {{-1, 0, 0}, {{{-hx, -hy, -hz}, {-hx, -hy, hz}, {-hx, hy, hz}, {-hx, hy, -hz}}}},
+        }};
+        constexpr std::array<std::array<float, 2>, 4> kUvs{{
+            {0.F, 0.F},
+            {1.F, 0.F},
+            {1.F, 1.F},
+            {0.F, 1.F},
+        }};
+        for (const auto& f : faces) {
+            const auto base = static_cast<std::uint32_t>(mesh->vertices.size());
+            for (std::size_t i = 0u; i < 4u; ++i) {
+                ar::assets::StaticVertex v{};
+                v.position = f.p[i];
+                v.uv = kUvs[i];
+                mesh->vertices.push_back(v);
+                mesh->normals.push_back(f.n);
+                mesh->tangents.push_back({1.F, 0.F, 0.F, 1.F});
+            }
+            mesh->indices.insert(
+                mesh->indices.end(), {base, base + 1u, base + 2u, base, base + 2u, base + 3u});
+        }
+        mesh->width = texW;
+        mesh->height = texH;
+        mesh->rgba = std::move(rgba);
+        mesh->material.baseColorFactor = {1.F, 1.F, 1.F, 1.F};
+        mesh->material.metallicFactor = 0.F;
+        mesh->material.roughnessFactor = 0.9F;
+        mesh->material.alphaMode = alphaMode;
+        mesh->material.alphaCutoff = 0.5F;
+        mesh->material.doubleSided = doubleSided;
+        return mesh;
+    };
+
+    const auto makeTransform = [](float tx, float ty, float tz) {
+        return std::array<float, 16>{
+            1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, tx, ty, tz, 1.F};
+    };
+
+    const auto makeSolidRgba = [](std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a) {
+        std::vector<std::uint8_t> rgba(4u * 4u * 4u);
+        for (std::size_t i = 0u; i < 16u; ++i) {
+            rgba[i * 4u + 0u] = r;
+            rgba[i * 4u + 1u] = g;
+            rgba[i * 4u + 2u] = b;
+            rgba[i * 4u + 3u] = a;
+        }
+        return rgba;
+    };
+
+    // 16x16 cutout texture: transparent hole in central [4..11]^2, opaque border elsewhere.
+    std::vector<std::uint8_t> maskRgba(16u * 16u * 4u);
+    for (std::uint32_t y = 0u; y < 16u; ++y) {
+        for (std::uint32_t x = 0u; x < 16u; ++x) {
+            const bool hole = (x >= 4u && x < 12u && y >= 4u && y < 12u);
+            const std::size_t off = (static_cast<std::size_t>(y) * 16u + x) * 4u;
+            maskRgba[off + 0u] = 220u;
+            maskRgba[off + 1u] = 220u;
+            maskRgba[off + 2u] = 220u;
+            maskRgba[off + 3u] = hole ? 0u : 255u;
+        }
+    }
+
+    const auto whiteRgba = makeSolidRgba(220u, 220u, 220u, 255u);
+    const auto blendRgba = makeSolidRgba(200u, 220u, 240u, 150u);
+
+    render::StaticRenderInput scene{};
+    // 1. Large ground plane covering Cascades 0..3 and beyond maxShadowDistance=45m (z in [-80,
+    // 0]).
+    scene.draws.push_back(
+        {1u,
+         makeTransform(0.F, -0.5F, -40.F),
+         makeBoxMesh(40.F, 0.5F, 40.F, 4u, 4u, whiteRgba, ar::assets::AlphaMode::Opaque),
+         true});
+    // 2. Off-screen upstream caster strictly BEHIND camera (z in [0.7, 4.3] > 0) at (-2, 6.5, 2.5).
+    // Casts shadow onto both floor at (-2, 0, -5) (z in [-6.3, -1.7]) and transparent strip at (-2,
+    // 0.8, -5).
+    scene.draws.push_back(
+        {2u,
+         makeTransform(-2.F, 6.5F, 2.5F),
+         makeBoxMesh(1.2F, 0.5F, 1.8F, 4u, 4u, whiteRgba, ar::assets::AlphaMode::Opaque),
+         true});
+    // 3. Opaque caster in Cascade 2 at (x=-8, y=4, z=-26) -> shadow at (-8, 0, -30) in C2.
+    scene.draws.push_back(
+        {3u,
+         makeTransform(-8.F, 4.F, -26.F),
+         makeBoxMesh(2.0F, 1.0F, 2.0F, 4u, 4u, whiteRgba, ar::assets::AlphaMode::Opaque),
+         true});
+    // 4. Alpha Mask cutout caster at (x=0, y=2, z=-3) -> shadow at (0, 0, -5) with lit center hole.
+    scene.draws.push_back(
+        {4u,
+         makeTransform(0.F, 2.F, -3.F),
+         makeBoxMesh(1.5F, 0.05F, 1.5F, 16u, 16u, maskRgba, ar::assets::AlphaMode::Mask, true),
+         true});
+    // 5. Far caster past maxShadowDistance=45 at (-12, 4, -56) -> shadow would land at (-12, 0,
+    // -60).
+    scene.draws.push_back(
+        {5u,
+         makeTransform(-12.F, 4.F, -56.F),
+         makeBoxMesh(2.5F, 1.0F, 2.5F, 4u, 4u, whiteRgba, ar::assets::AlphaMode::Opaque),
+         true});
+    // 6. Blend transparent non-caster at (+3, 2, -3) -> floor at (+3, 0, -5) must stay sunlit.
+    scene.draws.push_back(
+        {6u,
+         makeTransform(3.F, 2.F, -3.F),
+         makeBoxMesh(0.8F, 0.05F, 0.8F, 4u, 4u, blendRgba, ar::assets::AlphaMode::Blend, true),
+         true});
+    // 7. Blend transparent receiver strip at z=-5 spanning shadowed x=-2 and sunlit x=+2.
+    scene.draws.push_back(
+        {7u,
+         makeTransform(0.F, 0.8F, -5.0F),
+         makeBoxMesh(2.8F, 0.45F, 0.05F, 4u, 4u, blendRgba, ar::assets::AlphaMode::Blend, true),
+         true});
+
+    const auto sceneBounds = render::computeSceneWorldBounds(scene);
+    REQUIRE(sceneBounds.has_value());
+
+    render::DirectionalLight dirLight{};
+    dirLight.direction = {0.F, -0.7071068F, -0.7071068F};
+    dirLight.color = {1.F, 1.F, 1.F};
+    dirLight.intensity = 6.0F;
+    dirLight.castShadows = true;
+    const auto singleShadowView = render::buildDirectionalShadowView(*sceneBounds, dirLight);
+    REQUIRE(singleShadowView.has_value());
+
+    render::StaticCamera sc{};
+    sc.position = {0.F, 4.F, 0.F};
+    sc.orientation = {0.F, 0.F, 0.F, 1.F};
+    sc.verticalFovRadians = 1.5707963F; // 90 deg -> tan(fov/2) = 1.0
+    sc.nearPlane = 0.5F;
+    sc.farPlane = 200.F;
+
+    constexpr std::uint32_t kSize = 128u;
+    const auto baseCamera = render::buildCameraData(sc, {kSize, kSize});
+    REQUIRE(baseCamera.has_value());
+
+    std::vector<std::uint8_t> heapCsmPixels;
+    std::vector<std::uint8_t> heapTintPixels;
+
+    for (auto backend :
+         {rhi::BindingBackendPreference::Auto, rhi::BindingBackendPreference::DescriptorSet13}) {
+        auto h = RgGpuHarness::open(
+            backend == rhi::BindingBackendPreference::Auto ? "csm-heap" : "csm-set", backend);
+        auto& dev = *h.device;
+
+        auto renderer = render::Renderer::create(dev, fs::path(AR_TEST_SHADER_DIR));
+        REQUIRE(renderer);
+        REQUIRE((*renderer)->prepareOutput(rhi::Format::Rgba8Unorm));
+        auto world = render::RenderWorld::create(dev, scene);
+        REQUIRE(world);
+
+        auto makeOutImage = [&](std::uint32_t w, std::uint32_t hPx) {
+            rhi::ImageDesc d{};
+            d.format = rhi::Format::Rgba8Unorm;
+            d.width = w;
+            d.height = hPx;
+            d.usage = rhi::ImageUsage::ColorAttachment | rhi::ImageUsage::Sampled |
+                      rhi::ImageUsage::TransferSrc;
+            auto img = dev.images().create(d);
+            REQUIRE(img);
+            return *img;
+        };
+        auto outImg = makeOutImage(kSize, kSize);
+        auto readback = dev.buffers().create(
+            {static_cast<std::uint64_t>(kSize) * kSize * 4u,
+             rhi::BufferUsage::TransferDst,
+             rhi::MemoryDomain::GpuToCpu});
+        REQUIRE(readback);
+
+        const auto renderFrame = [&](render::DirectionalShadowMode mode,
+                                     bool useGpuCull,
+                                     render::TransparencyMode transMode,
+                                     bool visualizeCascades,
+                                     render::DebugViewMode debugView,
+                                     std::uint32_t debugLayer,
+                                     float blendFraction,
+                                     bool applyJitter,
+                                     render::BindingTraceSession* trace,
+                                     render::RenderPipelineOutputs* outPipe = nullptr,
+                                     std::vector<std::string>* outPassNames = nullptr) {
+            render::ViewWorkInput input{};
+            input.camera = *baseCamera;
+            if (applyJitter) {
+                input.camera = render::applyCameraJitter(
+                    *baseCamera, {kSize, kSize}, render::halton23JitterPixels(3u, 8u));
+            }
+            input.lighting.legacyViewSpace = false;
+            input.lighting.directionWorld = dirLight.direction;
+            input.lighting.color = dirLight.color;
+            input.lighting.intensity = dirLight.intensity;
+            input.lighting.shadowEnabled = (mode != render::DirectionalShadowMode::Off);
+            input.lighting.lightViewProj = singleShadowView->lightViewProj;
+            input.lighting.normalBias = 0.02F;
+            input.lighting.depthBias = 0.0005F;
+            input.lighting.pcfRadiusTexels = 1.0F;
+            input.transparencyMode = transMode;
+            input.useGpuCull = useGpuCull;
+            input.shadowsPipelineEnabled = (mode != render::DirectionalShadowMode::Off);
+            input.shadowResolution = 512u;
+            input.shadowSettings.mode = mode;
+            input.shadowSettings.resolution = 512u;
+            input.shadowSettings.cascadeCount = 4u;
+            input.shadowSettings.maxDistance = 45.0F;
+            input.shadowSettings.splitLambda = 0.75F;
+            input.shadowSettings.cascadeBlendFraction = blendFraction;
+            input.shadowSettings.farFadeFraction = 0.15F;
+            input.shadowSettings.csmNormalBiasTexels = 1.5F;
+            input.shadowSettings.depthBias = 0.0005F;
+            input.shadowSettings.pcfRadiusTexels = 1.0F;
+            input.shadowSettings.visualizeCascades = visualizeCascades;
+            input.shadowSettings.debugLayer = debugLayer;
+            input.sceneBounds = *sceneBounds;
+            input.indirectCapacity = 128u;
+            input.renderExtent = {kSize, kSize};
+            input.exposureEV = 0.0F;
+            input.debugView = debugView;
+
+            auto rf = render::RenderFrame::begin(**renderer);
+            REQUIRE(rf);
+            if (trace != nullptr) {
+                (*renderer)->graph().setBindingTrace(trace);
+            }
+            REQUIRE(rf->prepareWorld(**world, input));
+            auto pv = rf->prepareView(input);
+            REQUIRE(pv);
+
+            render::RenderOutputTarget target{};
+            target.image = outImg;
+            target.format = rhi::Format::Rgba8Unorm;
+            target.extent = {kSize, kSize};
+            target.finalLayout = rhi::ImageLayout::TransferSrc;
+            target.isSrgbFormat = false;
+            auto pipeOut = rf->appendSceneView(target, *pv);
+            REQUIRE(pipeOut);
+            if (outPipe != nullptr) {
+                *outPipe = *pipeOut;
+            }
+
+            // Append readback copy in the same graph.
+            auto& graph = (*renderer)->graph();
+            const render::RgBufferSyncState hostRead{
+                rhi::PipelineStage::Host, rhi::AccessFlags::HostRead};
+            auto dstBuf = graph.importBuffer("CsmReadback", dev.buffers(), *readback, {}, hostRead);
+            struct CopyData {
+                render::RgTransferTexture src{};
+                render::RgTransferBuffer dst{};
+            };
+            graph.addTransferPass<CopyData>(
+                "CsmCopyOut",
+                [&](render::TransferPassBuilder& b, CopyData& d) {
+                    d.src = b.readTexture(pipeOut->color);
+                    d.dst = b.writeBuffer(dstBuf).token;
+                },
+                [](render::TransferContext& ctx, const CopyData& d) {
+                    const rhi::BufferImageCopyRegion region{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Color,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kSize, kSize, 1u}};
+                    ctx.copyImageToBuffer(d.src, d.dst, std::span{&region, 1u});
+                },
+                render::RgPassFlags::SideEffect);
+
+            auto sp = rf->submit();
+            REQUIRE(sp);
+            if (outPassNames != nullptr && trace != nullptr) {
+                outPassNames->clear();
+                if (const auto s = trace->latestSnapshot(); s.has_value()) {
+                    for (const auto& p : s->passes) {
+                        outPassNames->push_back(p.passName);
+                    }
+                }
+            }
+            if (trace != nullptr) {
+                (*renderer)->graph().setBindingTrace(nullptr);
+            }
+            REQUIRE(dev.queues().wait(*sp));
+
+            std::vector<std::uint8_t> pixels(static_cast<std::size_t>(kSize) * kSize * 4u);
+            REQUIRE(dev.buffers().read(*readback, 0u, std::as_writable_bytes(std::span{pixels})));
+            return pixels;
+        };
+
+        const auto pixelLuma =
+            [](const std::vector<std::uint8_t>& px, std::uint32_t x, std::uint32_t y) {
+                const std::size_t off = (static_cast<std::size_t>(y) * kSize + x) * 4u;
+                return (0.299F * px[off] + 0.587F * px[off + 1u] + 0.114F * px[off + 2u]) / 255.0F;
+            };
+        const auto pixelRgb =
+            [](const std::vector<std::uint8_t>& px, std::uint32_t x, std::uint32_t y) {
+                const std::size_t off = (static_cast<std::size_t>(y) * kSize + x) * 4u;
+                return std::array<std::uint8_t, 3>{px[off], px[off + 1u], px[off + 2u]};
+            };
+
+        // 1. CSM GPU Cull + BindingTrace + SortedAlpha.
+        render::BindingTraceSession trace{};
+        render::BindingTraceFilter traceFilter{};
+        traceFilter.enabled = true;
+        trace.setFilter(traceFilter);
+        render::RenderPipelineOutputs csmOut{};
+        std::vector<std::string> csmPasses;
+        const auto csmGpuPx = renderFrame(
+            render::DirectionalShadowMode::Csm,
+            true,
+            render::TransparencyMode::SortedAlpha,
+            false,
+            render::DebugViewMode::Final,
+            0u,
+            0.15F,
+            false,
+            &trace,
+            &csmOut,
+            &csmPasses);
+        CHECK(csmOut.ranCsm);
+        CHECK(csmOut.shadowCascadeCount == 4u);
+
+        // Verify BindingTrace captured all 4 shadow cascades + DeferredLighting Depth2DArray/SSBO +
+        // TransparentForward.
+        const auto snap = trace.latestSnapshot();
+        REQUIRE(snap.has_value());
+        CHECK(snap->commitState == render::BindingTraceCommitState::Submitted);
+        for (const char* name :
+             {"ShadowCascade0", "ShadowCascade1", "ShadowCascade2", "ShadowCascade3"}) {
+            CHECK(snap->findPassByVariant(name, "SHADOW_OPAQUE") != nullptr);
+            CHECK(snap->findPassByVariant(name, "SHADOW_MASK") != nullptr);
+        }
+        const auto* dlPass = snap->findPass("DeferredLighting");
+        REQUIRE(dlPass != nullptr);
+        const auto* dlShadowBind = dlPass->findBinding("shadowSlot");
+        REQUIRE(dlShadowBind != nullptr);
+        CHECK(dlShadowBind->resourceUsage == "Depth2DArray");
+        const auto* dlCsmBufBind = dlPass->findBinding("shadowCascadeSlot");
+        REQUIRE(dlCsmBufBind != nullptr);
+        CHECK(dlCsmBufBind->resourceUsage == "ReadBuffer");
+        const auto* tfPass = snap->findPass("TransparentForward");
+        REQUIRE(tfPass != nullptr);
+        CHECK(tfPass->findBinding("shadowCascadeSlot") != nullptr);
+
+        // Probe 1: Off-screen caster behind camera shadows floor at (-2, 0, -5) (px=38, py=115),
+        // while (+2, 0, -5) (px=90, py=115) is sunlit.
+        const float offscreenShadowed = pixelLuma(csmGpuPx, 38u, 115u);
+        const float c0Sunlit = pixelLuma(csmGpuPx, 90u, 115u);
+        CHECK(c0Sunlit > offscreenShadowed + 0.25F);
+
+        // Probe 2: Cascade 2 opaque pillar shadows (-8, 0, -30) (px=47, py=72) vs sunlit (+8, 0,
+        // -30) (px=81, py=72).
+        const float c2Shadowed = pixelLuma(csmGpuPx, 47u, 72u);
+        const float c2Sunlit = pixelLuma(csmGpuPx, 81u, 72u);
+        CHECK(c2Sunlit > c2Shadowed + 0.25F);
+
+        // Probe 3: Alpha Mask cutout hole at (0, 0, -5) (px=64, py=115) is sunlit while solid
+        // border (px=78, py=115) is shadowed.
+        const float maskHoleLit = pixelLuma(csmGpuPx, 64u, 115u);
+        const float maskBorderShadowed = pixelLuma(csmGpuPx, 78u, 115u);
+        CHECK(maskHoleLit > maskBorderShadowed + 0.25F);
+
+        // Probe 4: Far caster past maxShadowDistance=45 at (-12, 0, -60) (px=51, py=68) fades out
+        // to match sunlit (+12, 0, -60) (px=77, py=68).
+        const float farFadeLeft = pixelLuma(csmGpuPx, 51u, 68u);
+        const float farFadeRight = pixelLuma(csmGpuPx, 77u, 68u);
+        CHECK(std::abs(farFadeLeft - farFadeRight) < 0.05F);
+
+        // Probe 5: Blend non-caster at (+3, 2, -3) does NOT shadow floor at (+3, 0, -5) (px=102,
+        // py=115).
+        const float underBlendLuma = pixelLuma(csmGpuPx, 102u, 115u);
+        CHECK(std::abs(underBlendLuma - c0Sunlit) < 0.06F);
+
+        // Probe 6: Transparent receiver strip at z=-5 (y=0.8 -> v=0.5 + 0.5*(3.2/5) = 0.82 ->
+        // py=105) is darker on shadowed left (px=38) than sunlit right (px=90).
+        const float transShadowed = pixelLuma(csmGpuPx, 38u, 105u);
+        const float transSunlit = pixelLuma(csmGpuPx, 90u, 105u);
+        CHECK(transSunlit > transShadowed + 0.15F);
+
+        // 2. Direct / CPU Cull parity with GPU Indirect Cull.
+        const auto csmCpuPx = renderFrame(
+            render::DirectionalShadowMode::Csm,
+            false,
+            render::TransparencyMode::SortedAlpha,
+            false,
+            render::DebugViewMode::Final,
+            0u,
+            0.15F,
+            false,
+            nullptr);
+        std::uint32_t cpuGpuMaxDiff = 0u;
+        for (std::size_t i = 0u; i < csmGpuPx.size(); ++i) {
+            const auto diff = static_cast<std::uint32_t>(
+                std::abs(static_cast<int>(csmGpuPx[i]) - static_cast<int>(csmCpuPx[i])));
+            cpuGpuMaxDiff = std::max(cpuGpuMaxDiff, diff);
+        }
+        CHECK(cpuGpuMaxDiff <= 1u);
+
+        // 3. Weighted Blended OIT consumes the exact same CSM shadow buffer & 2D array.
+        const auto csmOitPx = renderFrame(
+            render::DirectionalShadowMode::Csm,
+            true,
+            render::TransparencyMode::WeightedBlendedOIT,
+            false,
+            render::DebugViewMode::Final,
+            0u,
+            0.15F,
+            false,
+            nullptr);
+        CHECK(pixelLuma(csmOitPx, 90u, 105u) > pixelLuma(csmOitPx, 38u, 105u) + 0.15F);
+
+        // 4. Cascade Tint Visualization tints Cascade 0 green vs Cascade 2/3 warm orange/red.
+        const auto csmTintPx = renderFrame(
+            render::DirectionalShadowMode::Csm,
+            true,
+            render::TransparencyMode::SortedAlpha,
+            true,
+            render::DebugViewMode::Final,
+            0u,
+            0.15F,
+            false,
+            nullptr);
+        const auto nearRgb = pixelRgb(csmTintPx, 90u, 115u);
+        const auto farRgb = pixelRgb(csmTintPx, 81u, 72u);
+        CHECK(nearRgb[1] > nearRgb[0]); // Cascade 0 green dominant
+        CHECK(farRgb[0] > farRgb[2]);   // Cascade 2/3 warm red/orange dominant
+
+        // 5. Per-layer ShadowDepth debug view (layer 0 vs layer 2 produce distinct non-empty
+        // outputs).
+        const auto layer0Vis = renderFrame(
+            render::DirectionalShadowMode::Csm,
+            true,
+            render::TransparencyMode::SortedAlpha,
+            false,
+            render::DebugViewMode::ShadowDepth,
+            0u,
+            0.15F,
+            false,
+            nullptr);
+        const auto layer2Vis = renderFrame(
+            render::DirectionalShadowMode::Csm,
+            true,
+            render::TransparencyMode::SortedAlpha,
+            false,
+            render::DebugViewMode::ShadowDepth,
+            2u,
+            0.15F,
+            false,
+            nullptr);
+        CHECK(layer0Vis != layer2Vis);
+
+        // 6. Shadow Off prunes ALL shadow cull & depth passes cleanly.
+        render::BindingTraceSession offTrace{};
+        offTrace.setFilter(traceFilter);
+        std::vector<std::string> offPasses;
+        render::RenderPipelineOutputs offOut{};
+        const auto offPx = renderFrame(
+            render::DirectionalShadowMode::Off,
+            true,
+            render::TransparencyMode::SortedAlpha,
+            false,
+            render::DebugViewMode::Final,
+            0u,
+            0.15F,
+            false,
+            &offTrace,
+            &offOut,
+            &offPasses);
+        CHECK_FALSE(offOut.ranCsm);
+        CHECK(offOut.shadowCascadeCount == 0u);
+        CHECK_FALSE(offOut.shadow.valid());
+        for (const auto& name : offPasses) {
+            CHECK(name.find("Shadow") == std::string::npos);
+            CHECK(name.find("CullCascade") == std::string::npos);
+        }
+        // Without shadows, previously shadowed floor becomes sunlit.
+        CHECK(pixelLuma(offPx, 38u, 115u) > offscreenShadowed + 0.25F);
+
+        // 7. Single Shadow baseline still works alongside CSM.
+        render::RenderPipelineOutputs singleOut{};
+        const auto singlePx = renderFrame(
+            render::DirectionalShadowMode::Single,
+            true,
+            render::TransparencyMode::SortedAlpha,
+            false,
+            render::DebugViewMode::Final,
+            0u,
+            0.15F,
+            false,
+            nullptr,
+            &singleOut);
+        CHECK_FALSE(singleOut.ranCsm);
+        CHECK(singleOut.shadowCascadeCount == 1u);
+        CHECK(pixelLuma(singlePx, 90u, 115u) > pixelLuma(singlePx, 38u, 115u) + 0.20F);
+
+        // 8. TAA Jitter compatibility in CSM mode (executes cleanly without validation errors).
+        const auto jitterPx = renderFrame(
+            render::DirectionalShadowMode::Csm,
+            true,
+            render::TransparencyMode::SortedAlpha,
+            false,
+            render::DebugViewMode::Final,
+            0u,
+            0.15F,
+            true,
+            nullptr);
+        CHECK(pixelLuma(jitterPx, 90u, 115u) > pixelLuma(jitterPx, 38u, 115u) + 0.20F);
+
+        // 9. Dual-backend Heap 1.4 vs Set 1.3 pixel parity.
+        if (heapCsmPixels.empty()) {
+            heapCsmPixels = csmGpuPx;
+            heapTintPixels = csmTintPx;
+        } else {
+            std::uint32_t maxDiff = 0u;
+            for (std::size_t i = 0u; i < csmGpuPx.size(); ++i) {
+                const auto d = static_cast<std::uint32_t>(
+                    std::abs(static_cast<int>(csmGpuPx[i]) - static_cast<int>(heapCsmPixels[i])));
+                maxDiff = std::max(maxDiff, d);
+            }
+            CHECK(maxDiff <= 1u);
+            CHECK(csmTintPx == heapTintPixels);
+        }
+
+        // 10. Dynamic viewport resize (128x128 -> 96x64) keeps CSM transient depth array valid.
+        {
+            constexpr std::uint32_t kSmallW = 96u;
+            constexpr std::uint32_t kSmallH = 64u;
+            auto smallOutImg = makeOutImage(kSmallW, kSmallH);
+            const auto smallCam = render::buildCameraData(sc, {kSmallW, kSmallH});
+            REQUIRE(smallCam.has_value());
+            render::ViewWorkInput resizeIn{};
+            resizeIn.camera = *smallCam;
+            resizeIn.lighting.legacyViewSpace = false;
+            resizeIn.lighting.directionWorld = dirLight.direction;
+            resizeIn.lighting.color = dirLight.color;
+            resizeIn.lighting.intensity = dirLight.intensity;
+            resizeIn.lighting.shadowEnabled = true;
+            resizeIn.lighting.lightViewProj = singleShadowView->lightViewProj;
+            resizeIn.shadowsPipelineEnabled = true;
+            resizeIn.shadowResolution = 512u;
+            resizeIn.shadowSettings.mode = render::DirectionalShadowMode::Csm;
+            resizeIn.shadowSettings.resolution = 512u;
+            resizeIn.shadowSettings.maxDistance = 45.0F;
+            resizeIn.sceneBounds = *sceneBounds;
+            resizeIn.useGpuCull = true;
+            resizeIn.indirectCapacity = 128u;
+            resizeIn.renderExtent = {kSmallW, kSmallH};
+
+            auto rf = render::RenderFrame::begin(**renderer);
+            REQUIRE(rf);
+            REQUIRE(rf->prepareWorld(**world, resizeIn));
+            auto pv = rf->prepareView(resizeIn);
+            REQUIRE(pv);
+            render::RenderOutputTarget target{};
+            target.image = smallOutImg;
+            target.format = rhi::Format::Rgba8Unorm;
+            target.extent = {kSmallW, kSmallH};
+            target.finalLayout = rhi::ImageLayout::TransferSrc;
+            target.isSrgbFormat = false;
+            auto out = rf->appendSceneView(target, *pv);
+            REQUIRE(out);
+            CHECK(out->ranCsm);
+            CHECK(out->shadowCascadeCount == 4u);
+            auto sp = rf->submit();
+            REQUIRE(sp);
+            REQUIRE(dev.queues().wait(*sp));
+            REQUIRE(dev.images().destroy(smallOutImg));
+        }
+
+        REQUIRE((*renderer)->close());
+        renderer->reset();
+        world->reset();
+        REQUIRE(dev.images().destroy(outImg));
+        REQUIRE(dev.buffers().destroy(*readback));
         h.closeAndVerifyClean();
     }
 }

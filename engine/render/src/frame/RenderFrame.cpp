@@ -149,6 +149,13 @@ RenderFrame::prepareView(const ViewWorkInput& input) const {
                 "Views sharing a WorldFrame must use compatible packed lighting"});
     }
     ViewWorkInput effectiveInput = input;
+    if (!effectiveInput.shadowSettings.valid()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "View preparation received invalid DirectionalShadowSettings"});
+    }
     if ((effectiveInput.postProcess.temporal.jitterEnabled ||
          effectiveInput.postProcess.usesTaa()) &&
         effectiveInput.debugView == DebugViewMode::Final) {
@@ -160,6 +167,36 @@ RenderFrame::prepareView(const ViewWorkInput& input) const {
         effectiveInput.camera.cullViewProj = cullProj * effectiveInput.camera.view;
         effectiveInput.camera.frustum =
             core::Frustum::fromViewProjectionReverseZ(effectiveInput.camera.cullViewProj);
+    }
+    if (effectiveInput.effectiveShadowMode() == DirectionalShadowMode::Csm &&
+        !effectiveInput.shadowCascades.has_value()) {
+        const auto& s = effectiveInput.shadowSettings;
+        CascadeShadowConfig csmCfg{};
+        csmCfg.cascadeCount = s.cascadeCount;
+        csmCfg.resolution = s.resolution;
+        csmCfg.maxShadowDistance = s.maxDistance;
+        csmCfg.splitLambda = s.splitLambda;
+        csmCfg.cascadeBlendFraction = s.cascadeBlendFraction;
+        csmCfg.farFadeFraction = s.farFadeFraction;
+        csmCfg.normalBiasTexels = s.csmNormalBiasTexels;
+        csmCfg.depthBias = s.depthBias;
+        csmCfg.pcfRadiusTexels = s.pcfRadiusTexels;
+
+        DirectionalLight dirLight{};
+        dirLight.direction = effectiveInput.lighting.directionWorld;
+        dirLight.color = effectiveInput.lighting.color;
+        dirLight.intensity = effectiveInput.lighting.intensity;
+        dirLight.castShadows = true;
+
+        const CameraData& shadowCamera = effectiveInput.frozenShadowCamera.has_value()
+                                             ? *effectiveInput.frozenShadowCamera
+                                             : effectiveInput.camera;
+        auto built =
+            CascadeBuilder::build(shadowCamera, dirLight, csmCfg, effectiveInput.sceneBounds);
+        if (!built) {
+            return std::unexpected(std::move(built.error()));
+        }
+        effectiveInput.shadowCascades = *built;
     }
     auto view = prepareCpuView(*m_world, effectiveInput);
     view.m_generation = m_generation;
@@ -236,7 +273,30 @@ std::expected<RenderPipelineOutputs, core::Error> RenderFrame::appendSceneView(
         pipeInputs.transparentGeometry = importedGeom.transparent;
         pipeInputs.transparentDraws = draws.transparentDraws;
     }
-    if (view.config.enableShadows) {
+    if (view.config.effectiveShadowMode() == DirectionalShadowMode::Csm &&
+        input.shadowCascades.has_value()) {
+        pipeInputs.shadowCasters = importedGeom.casters;
+        if (importedGeom.maskCasters.instanceCount != 0u) {
+            pipeInputs.shadowMaskCasters = importedGeom.maskCasters;
+        }
+        pipeInputs.shadowCascades = input.shadowCascades;
+        const std::uint32_t count =
+            (std::min)(input.shadowCascades->cascadeCount, kMaxShadowCascades);
+        for (std::uint32_t c = 0u; c < count; ++c) {
+            SceneGeometryInputs casterC = importedGeom.casters;
+            casterC.directDraws = draws.shadowCascadeCpuDraws[c];
+            pipeInputs.shadowCascadeCasters[c] = casterC;
+            if (importedGeom.maskCasters.instanceCount != 0u) {
+                SceneGeometryInputs maskC = importedGeom.maskCasters;
+                maskC.directDraws = draws.shadowMaskCascadeCpuDraws[c];
+                pipeInputs.shadowCascadeMaskCasters[c] = maskC;
+            }
+        }
+        pipeInputs.shadowView.resolution = input.shadowSettings.resolution;
+        pipeInputs.shadowView.normalBias = input.shadowSettings.normalBias;
+        pipeInputs.shadowView.depthBias = input.shadowSettings.depthBias;
+        pipeInputs.shadowView.pcfRadiusTexels = input.shadowSettings.pcfRadiusTexels;
+    } else if (view.config.effectiveShadowMode() == DirectionalShadowMode::Single) {
         pipeInputs.shadowCasters = importedGeom.casters;
         if (importedGeom.maskCasters.instanceCount != 0u) {
             pipeInputs.shadowMaskCasters = importedGeom.maskCasters;

@@ -13,6 +13,7 @@
 
 #include "FrameGpu.h"
 #include "RenderTestHooks.h"
+#include "ShadowCascadeGpu.h"
 #include "core/Memory.h"
 #include "core/Profile.h"
 #include "frame/TemporalViewPreparation.h"
@@ -138,21 +139,42 @@ struct Renderer::Impl {
 
     struct ViewBuffers {
         rhi::Device& device;
-        rhi::BufferHandle frame{}, shadow{};
+        rhi::BufferHandle frame{}, shadow{}, shadowCascadeData{};
+        std::array<rhi::BufferHandle, kMaxShadowCascades> shadowCascadeFrames{};
         TemporalViewGpuBuffers temporal;
         CpuIndirectBuffers mainIndirect;
         CpuIndirectBuffers shadowIndirect;
         CpuIndirectBuffers shadowMaskIndirect;
+        std::array<CpuIndirectBuffers, kMaxShadowCascades> shadowCascadeIndirect;
+        std::array<CpuIndirectBuffers, kMaxShadowCascades> shadowCascadeMaskIndirect;
 
         explicit ViewBuffers(rhi::Device& owner)
             : device(owner), temporal(owner), mainIndirect(owner), shadowIndirect(owner),
-              shadowMaskIndirect(owner) {}
+              shadowMaskIndirect(owner),
+              shadowCascadeIndirect{
+                  CpuIndirectBuffers(owner),
+                  CpuIndirectBuffers(owner),
+                  CpuIndirectBuffers(owner),
+                  CpuIndirectBuffers(owner)},
+              shadowCascadeMaskIndirect{
+                  CpuIndirectBuffers(owner),
+                  CpuIndirectBuffers(owner),
+                  CpuIndirectBuffers(owner),
+                  CpuIndirectBuffers(owner)} {}
         ~ViewBuffers() {
             if (frame.valid()) {
                 static_cast<void>(device.buffers().destroy(frame));
             }
             if (shadow.valid()) {
                 static_cast<void>(device.buffers().destroy(shadow));
+            }
+            if (shadowCascadeData.valid()) {
+                static_cast<void>(device.buffers().destroy(shadowCascadeData));
+            }
+            for (auto& h : shadowCascadeFrames) {
+                if (h.valid()) {
+                    static_cast<void>(device.buffers().destroy(h));
+                }
             }
         }
     };
@@ -293,6 +315,24 @@ std::expected<RgBuffer, core::Error> Renderer::prepareViewFrame(const ViewDesc& 
             return std::unexpected(shadow.error());
         }
         buffers->shadow = *shadow;
+        auto cascadeData = m_impl->device.buffers().create(
+            {sizeof(gpu::ShadowCascadeGpu),
+             rhi::BufferUsage::StorageBuffer,
+             rhi::MemoryDomain::CpuToGpu});
+        if (!cascadeData) {
+            return std::unexpected(cascadeData.error());
+        }
+        buffers->shadowCascadeData = *cascadeData;
+        for (std::uint32_t c = 0u; c < kMaxShadowCascades; ++c) {
+            auto cFrame = m_impl->device.buffers().create(
+                {sizeof(gpu::FrameGpu),
+                 rhi::BufferUsage::StorageBuffer,
+                 rhi::MemoryDomain::CpuToGpu});
+            if (!cFrame) {
+                return std::unexpected(cFrame.error());
+            }
+            buffers->shadowCascadeFrames[c] = *cFrame;
+        }
         slot.views.push_back(std::move(buffers));
     }
     auto& buffers = *slot.views[slot.usedViews++];
@@ -412,7 +452,109 @@ std::expected<RenderPipelineOutputs, core::Error> Renderer::renderView(
         return std::unexpected(ok.error());
     }
 
-    if (view.config.enableShadows) {
+    const DirectionalShadowMode effectiveShadow = effectiveView.config.effectiveShadowMode();
+    if (effectiveShadow == DirectionalShadowMode::Csm) {
+        if (!inputs.shadowCascades.has_value() || inputs.shadowCascades->cascadeCount < 1u ||
+            inputs.shadowCascades->cascadeCount > kMaxShadowCascades) {
+            return argError("Renderer CSM mode requires valid CascadeShadowSet inputs");
+        }
+        const auto& csm = *inputs.shadowCascades;
+        gpu::ShadowCascadeGpu gpuCsm{};
+        gpuCsm.meta = {
+            csm.cascadeCount,
+            effectiveView.config.shadow.visualizeCascades
+                ? (gpu::kShadowFlagEnabled | gpu::kShadowFlagCsm |
+                   gpu::kShadowFlagVisualizeCascades)
+                : (gpu::kShadowFlagEnabled | gpu::kShadowFlagCsm),
+            csm.resolution,
+            0u};
+        gpuCsm.params = {
+            csm.maxShadowDistance, csm.farFadeStart, csm.pcfRadiusTexels, csm.cascadeBlendFraction};
+        const float invRes =
+            csm.resolution > 0u ? (1.0F / static_cast<float>(csm.resolution)) : 0.0F;
+
+        constexpr std::array<const char*, kMaxShadowCascades> kCascadeViewNames{
+            "ShadowCascadeView0", "ShadowCascadeView1", "ShadowCascadeView2", "ShadowCascadeView3"};
+        constexpr std::array<const char*, kMaxShadowCascades> kCascadeCmdNames{
+            "CpuCascadeCmds0", "CpuCascadeCmds1", "CpuCascadeCmds2", "CpuCascadeCmds3"};
+        constexpr std::array<const char*, kMaxShadowCascades> kCascadeCntNames{
+            "CpuCascadeCnts0", "CpuCascadeCnts1", "CpuCascadeCnts2", "CpuCascadeCnts3"};
+        constexpr std::array<const char*, kMaxShadowCascades> kMaskCmdNames{
+            "CpuMaskCascadeCmds0",
+            "CpuMaskCascadeCmds1",
+            "CpuMaskCascadeCmds2",
+            "CpuMaskCascadeCmds3"};
+        constexpr std::array<const char*, kMaxShadowCascades> kMaskCntNames{
+            "CpuMaskCascadeCnts0",
+            "CpuMaskCascadeCnts1",
+            "CpuMaskCascadeCnts2",
+            "CpuMaskCascadeCnts3"};
+
+        for (std::uint32_t c = 0u; c < csm.cascadeCount; ++c) {
+            const auto& cascade = csm.cascades[c];
+            std::memcpy(&gpuCsm.lightViewProj[c], cascade.lightViewProj.data(), sizeof(glm::mat4));
+            gpuCsm.splitAndBias[c] = {
+                cascade.splitNear, cascade.splitFar, cascade.normalBiasWorld, cascade.depthBias};
+            gpuCsm.texelAndBlend[c] = {
+                cascade.worldTexelSize,
+                invRes,
+                cascade.blendWidth,
+                std::max(cascade.zFar - cascade.zNear, 1e-3F)};
+
+            gpu::FrameGpu lightFrame{};
+            std::memcpy(&lightFrame.view, cascade.lightView.data(), sizeof(lightFrame.view));
+            std::memcpy(&lightFrame.proj, cascade.lightProj.data(), sizeof(lightFrame.proj));
+            std::memcpy(
+                &lightFrame.viewProj, cascade.lightViewProj.data(), sizeof(lightFrame.viewProj));
+            if (auto written = m_impl->device.buffers().write(
+                    buffers.shadowCascadeFrames[c], 0u, std::as_bytes(std::span{&lightFrame, 1u}));
+                !written) {
+                return std::unexpected(written.error());
+            }
+            inputs.shadowCascadeFrames[c] = m_impl->graph.importBuffer(
+                kCascadeViewNames[c],
+                m_impl->device.buffers(),
+                buffers.shadowCascadeFrames[c],
+                host);
+
+            if (!inputs.shadowCascadeCasters[c].has_value() && inputs.shadowCasters.has_value()) {
+                inputs.shadowCascadeCasters[c] = *inputs.shadowCasters;
+            }
+            if (inputs.shadowCascadeCasters[c].has_value()) {
+                if (auto ok = uploadCpuIndirect(
+                        *inputs.shadowCascadeCasters[c],
+                        buffers.shadowCascadeIndirect[c],
+                        kCascadeCmdNames[c],
+                        kCascadeCntNames[c]);
+                    !ok) {
+                    return std::unexpected(ok.error());
+                }
+            }
+            if (!inputs.shadowCascadeMaskCasters[c].has_value() &&
+                inputs.shadowMaskCasters.has_value() &&
+                inputs.shadowMaskCasters->instanceCount != 0u) {
+                inputs.shadowCascadeMaskCasters[c] = *inputs.shadowMaskCasters;
+            }
+            if (inputs.shadowCascadeMaskCasters[c].has_value() &&
+                inputs.shadowCascadeMaskCasters[c]->instanceCount != 0u) {
+                if (auto ok = uploadCpuIndirect(
+                        *inputs.shadowCascadeMaskCasters[c],
+                        buffers.shadowCascadeMaskIndirect[c],
+                        kMaskCmdNames[c],
+                        kMaskCntNames[c]);
+                    !ok) {
+                    return std::unexpected(ok.error());
+                }
+            }
+        }
+        if (auto written = m_impl->device.buffers().write(
+                buffers.shadowCascadeData, 0u, std::as_bytes(std::span{&gpuCsm, 1u}));
+            !written) {
+            return std::unexpected(written.error());
+        }
+        inputs.shadowCascadeBuffer = m_impl->graph.importBuffer(
+            "ShadowCascadeGpu", m_impl->device.buffers(), buffers.shadowCascadeData, host);
+    } else if (effectiveShadow == DirectionalShadowMode::Single) {
         gpu::FrameGpu lightFrame{};
         std::memcpy(
             &lightFrame.viewProj,

@@ -216,6 +216,9 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
         inputs.localLights,
         inputs.localLightCount,
         inputs.shadow,
+        inputs.shadowCascades,
+        inputs.shadowCascadeCount,
+        inputs.visualizeCascades,
         inputs.environment,
         inputs.receiverDepthBias,
         inputs.pcfRadiusTexels};
@@ -349,6 +352,11 @@ std::expected<RgTexture, core::Error> TransparentForwardPass::addToGraph(
     inputs.localLightCount = bb.localLightCount;
     if (bb.shadow.directionalDepth.valid()) {
         inputs.shadow = bb.shadow.directionalDepth;
+        if (bb.shadow.isCsm && bb.shadow.cascadeBuffer.valid()) {
+            inputs.shadowCascades = bb.shadow.cascadeBuffer;
+            inputs.shadowCascadeCount = bb.shadow.cascadeCount;
+            inputs.visualizeCascades = bb.shadow.visualizeCascades;
+        }
     }
     inputs.environment = environment;
     inputs.receiverDepthBias = receiverDepthBias;

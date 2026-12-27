@@ -21,6 +21,8 @@ struct TransparentConstants {
     float pcfRadiusTexels = 1.F;
     float environmentRotation = 0.F;
     bool hasShadow = false;
+    bool hasShadowCascades = false;
+    bool visualizeCascades = false;
     bool hasEnvironment = false;
 };
 
@@ -37,6 +39,9 @@ struct TransparentSource {
     RgBuffer localLights{};
     std::uint32_t localLightCount = 0u;
     std::optional<RgTexture> shadow{};
+    std::optional<RgBuffer> shadowCascades{};
+    std::uint32_t shadowCascadeCount = 1u;
+    bool visualizeCascades = false;
     std::optional<LightingEnvironmentInputs> environment{};
     float receiverDepthBias = 0.0005F;
     float pcfRadiusTexels = 1.F;
@@ -57,6 +62,7 @@ struct TransparentBindings {
     RgBufferRead light{};
     std::optional<RgBufferRead> localLights{};
     std::optional<RgSampledTexture> shadow{};
+    std::optional<RgBufferRead> shadowCascades{};
     std::optional<TransparentEnvironmentTokens> ibl{};
     TransparentConstants constants{};
 };

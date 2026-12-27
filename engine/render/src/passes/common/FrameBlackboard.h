@@ -13,7 +13,11 @@ struct FrameBlackboard {
     GBufferOutputs gbuffer{};
 
     struct Shadow {
-        RgTexture directionalDepth{}; // Directional light shadow depth map.
+        RgTexture directionalDepth{}; // Directional light shadow depth map (2D or 4-layer 2DArray).
+        RgBuffer cascadeBuffer{};     // Optional ShadowCascadeGpu SSBO when isCsm is true.
+        bool isCsm = false;
+        std::uint32_t cascadeCount = 1u;
+        bool visualizeCascades = false;
     } shadow;
 
     struct History {

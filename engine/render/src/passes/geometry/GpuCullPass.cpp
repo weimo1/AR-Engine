@@ -24,10 +24,21 @@ CullOutput GpuCullPass::render(RenderContext& ctx, const CullInput& input) const
 
     auto commands = ctx.createBuffer<SceneDrawCommand>("CullCommands", input.commandCapacity);
     auto counts = ctx.createBuffer<CullCounts>("CullCounts", 1u);
-    ctx.clear(counts, 0u, "CullClear");
+    std::string clearLabel;
+    if (!input.labelPrefix.empty()) {
+        clearLabel.assign(input.labelPrefix);
+        clearLabel.append("Clear");
+    }
+    ctx.clear(
+        counts,
+        0u,
+        clearLabel.empty() ? std::string_view{"CullClear"} : std::string_view{clearLabel});
 
     using CullPush = gpu::RenderCullPushParams;
     auto cull = ctx.compute(m_cull);
+    if (!input.labelPrefix.empty()) {
+        cull.label(input.labelPrefix);
+    }
     CullPush params{};
     params.instanceCount = input.instanceCount;
     params.capacity = input.commandCapacity;
@@ -73,6 +84,7 @@ GpuCullPass::addToGraph(RenderGraph& graph, const GpuCullInputs& inputs) const {
                 .camera = ctx.buffer(inputs.frame),
                 .instanceCount = inputs.instanceCount,
                 .commandCapacity = inputs.capacity,
+                .labelPrefix = inputs.labelPrefix,
             });
     });
     if (!result) {

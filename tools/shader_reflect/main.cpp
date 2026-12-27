@@ -23,6 +23,7 @@
 #include "LightGpu.h"
 #include "MaterialGpu.h"
 #include "PushConstants.h"
+#include "ShadowCascadeGpu.h"
 #include "core/Hash.h"
 
 namespace {
@@ -128,6 +129,17 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
             AR_FIELD(LocalLightGpu, pad0),
         }};
 
+    reg["ShadowCascadeGpu"] = ExpectedDto{
+        "ShadowCascadeGpu",
+        static_cast<std::uint32_t>(sizeof(ShadowCascadeGpu)),
+        {
+            AR_FIELD(ShadowCascadeGpu, meta),
+            AR_FIELD(ShadowCascadeGpu, params),
+            AR_MAT4_FIELD(ShadowCascadeGpu, lightViewProj),
+            AR_FIELD(ShadowCascadeGpu, splitAndBias),
+            AR_FIELD(ShadowCascadeGpu, texelAndBlend),
+        }};
+
     reg["DisplayPushParams"] = ExpectedDto{
         "DisplayPushParams",
         static_cast<std::uint32_t>(sizeof(DisplayPushParams)),
@@ -187,7 +199,11 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderLightingPushParams, depthBias),
          AR_FIELD(RenderLightingPushParams, pcfRadius),
          AR_FIELD(RenderLightingPushParams, environmentRotation),
-         AR_FIELD(RenderLightingPushParams, gtaoSlot)}};
+         AR_FIELD(RenderLightingPushParams, gtaoSlot),
+         AR_FIELD(RenderLightingPushParams, shadowCascadeSlot),
+         AR_FIELD(RenderLightingPushParams, pad0),
+         AR_FIELD(RenderLightingPushParams, pad1),
+         AR_FIELD(RenderLightingPushParams, pad2)}};
     reg["RenderSkyboxPushParams"] = ExpectedDto{
         "RenderSkyboxPushParams",
         static_cast<std::uint32_t>(sizeof(RenderSkyboxPushParams)),
@@ -226,7 +242,7 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderTransparentPushParams, depthBias),
          AR_FIELD(RenderTransparentPushParams, pcfRadius),
          AR_FIELD(RenderTransparentPushParams, environmentRotation),
-         AR_FIELD(RenderTransparentPushParams, pad0),
+         AR_FIELD(RenderTransparentPushParams, shadowCascadeSlot),
          AR_FIELD(RenderTransparentPushParams, pad1),
          AR_FIELD(RenderTransparentPushParams, pad2)}};
     reg["RenderOitCompositePushParams"] = ExpectedDto{

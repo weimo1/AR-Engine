@@ -262,7 +262,7 @@ public:
 
     DepthWriteIntent(DepthWriteIntent&& other) noexcept
         : m_cursor(other.m_cursor), m_desc(other.m_desc), m_policy(other.m_policy),
-          m_consumed(other.m_consumed) {
+          m_arrayLayer(other.m_arrayLayer), m_consumed(other.m_consumed) {
         other.m_cursor = nullptr;
         other.m_consumed = true;
     }
@@ -277,6 +277,12 @@ public:
     [[nodiscard]] DepthWritePolicy policy() const noexcept {
         return m_policy;
     }
+    [[nodiscard]] std::uint32_t arrayLayer() const noexcept {
+        return m_arrayLayer;
+    }
+    [[nodiscard]] RgSubresourceRange range() const noexcept {
+        return RgSubresourceRange::mip(0u, m_arrayLayer, 1u, rhi::ImageAspect::Depth);
+    }
     [[nodiscard]] float clearDepthValue() const noexcept {
         return m_policy == DepthWritePolicy::ClearReverseZ ? 0.0F : 1.0F;
     }
@@ -290,12 +296,17 @@ public:
 private:
     friend class TextureTarget;
 
-    DepthWriteIntent(RgTexture* cursor, const RgTextureDesc* desc, DepthWritePolicy policy) noexcept
-        : m_cursor(cursor), m_desc(desc), m_policy(policy) {}
+    DepthWriteIntent(
+        RgTexture* cursor,
+        const RgTextureDesc* desc,
+        DepthWritePolicy policy,
+        std::uint32_t arrayLayer = 0u) noexcept
+        : m_cursor(cursor), m_desc(desc), m_policy(policy), m_arrayLayer(arrayLayer) {}
 
     RgTexture* m_cursor = nullptr;
     const RgTextureDesc* m_desc = nullptr;
     DepthWritePolicy m_policy = DepthWritePolicy::ClearReverseZ;
+    std::uint32_t m_arrayLayer = 0u;
     mutable bool m_consumed = false;
 };
 
@@ -410,7 +421,11 @@ public:
         return DepthWriteIntent{&m_handle, &m_desc, DepthWritePolicy::ClearReverseZ};
     }
     [[nodiscard]] DepthWriteIntent clearStandardDepth() noexcept {
-        return DepthWriteIntent{&m_handle, &m_desc, DepthWritePolicy::ClearStandardDepth};
+        return DepthWriteIntent{&m_handle, &m_desc, DepthWritePolicy::ClearStandardDepth, 0u};
+    }
+    [[nodiscard]] DepthWriteIntent clearStandardDepthLayer(std::uint32_t arrayLayer) noexcept {
+        return DepthWriteIntent{
+            &m_handle, &m_desc, DepthWritePolicy::ClearStandardDepth, arrayLayer};
     }
 
 private:
@@ -539,6 +554,7 @@ struct TextureCreateDesc {
     rhi::Format format = rhi::Format::Undefined;
     rhi::Extent2D extent{};
     std::uint32_t mipLevels = 1u;
+    std::uint32_t arrayLayers = 1u;
 };
 
 struct MipChainCreateDesc {

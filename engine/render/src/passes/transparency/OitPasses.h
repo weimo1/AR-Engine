@@ -47,6 +47,9 @@ struct OitAccumInputs {
     RgBuffer localLights{};
     std::uint32_t localLightCount = 0u;
     std::optional<RgTexture> shadow{};
+    std::optional<RgBuffer> shadowCascades{};
+    std::uint32_t shadowCascadeCount = 1u;
+    bool visualizeCascades = false;
     std::optional<LightingEnvironmentInputs> environment{};
     float receiverDepthBias = 0.0005F;
     float pcfRadiusTexels = 1.F;

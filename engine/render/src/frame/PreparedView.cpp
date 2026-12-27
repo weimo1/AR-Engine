@@ -38,7 +38,33 @@ void buildViewDrawLists(
             });
         }
 
-        if (enableShadows) {
+        const DirectionalShadowMode shadowMode = input.effectiveShadowMode();
+        if (shadowMode == DirectionalShadowMode::Csm && input.shadowCascades.has_value()) {
+            const auto& csm = *input.shadowCascades;
+            const std::uint32_t count = (std::min)(csm.cascadeCount, kMaxShadowCascades);
+            for (std::uint32_t c = 0u; c < count; ++c) {
+                glm::mat4 lightVp{1.F};
+                std::memcpy(&lightVp, csm.cascades[c].lightViewProj.data(), sizeof(lightVp));
+                const std::uint32_t casterCap =
+                    (std::min)(input.indirectCapacity,
+                               static_cast<std::uint32_t>(sources.shadowCasters.size()));
+                auto shadowResult = cpuCullReference(sources.shadowCasters, lightVp, casterCap);
+                outStats.shadowCascadeVisibleCounts[c] = shadowResult.visibleCount;
+                outStats.shadowCascadeDrawCounts[c] =
+                    static_cast<std::uint32_t>(shadowResult.commands.size());
+                outDraws.shadowCascadeCpuDraws[c] = std::move(shadowResult.commands);
+                if (!sources.shadowMaskCasters.empty()) {
+                    const std::uint32_t maskCap =
+                        (std::min)(input.indirectCapacity,
+                                   static_cast<std::uint32_t>(sources.shadowMaskCasters.size()));
+                    auto maskResult = cpuCullReference(sources.shadowMaskCasters, lightVp, maskCap);
+                    outStats.shadowCascadeVisibleCounts[c] += maskResult.visibleCount;
+                    outStats.shadowCascadeDrawCounts[c] +=
+                        static_cast<std::uint32_t>(maskResult.commands.size());
+                    outDraws.shadowMaskCascadeCpuDraws[c] = std::move(maskResult.commands);
+                }
+            }
+        } else if (enableShadows) {
             glm::mat4 lightVp{1.F};
             std::memcpy(&lightVp, input.lighting.lightViewProj.data(), sizeof(lightVp));
             const std::uint32_t casterCap =
@@ -109,6 +135,7 @@ ViewDesc PreparedView::describe(RenderOutputTarget target) const noexcept {
     view.config.debugView = m_input.debugView;
     view.config.postProcess = m_input.postProcess;
     view.config.transparencyMode = m_input.transparencyMode;
+    view.config.shadow = m_input.shadowSettings;
     view.config.enableShadows = m_input.shadowsEnabled();
     view.config.enableGpuCull = m_input.useGpuCull;
     return view;

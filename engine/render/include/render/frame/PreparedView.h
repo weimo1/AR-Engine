@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -8,6 +9,7 @@
 #include "InstanceGpu.h"
 #include "MaterialGpu.h"
 #include "render/frame/RenderPipelineTypes.h"
+#include "render/lighting/DirectionalShadow.h"
 #include "render/scene/StaticSceneDraw.h"
 #include "render/View.h"
 
@@ -26,12 +28,20 @@ struct ViewDrawLists {
     std::vector<SceneDrawCommand> mainCpuDraws;
     std::vector<SceneDrawCommand> shadowCpuDraws;
     std::vector<SceneDrawCommand> shadowMaskCpuDraws;
+    std::array<std::vector<SceneDrawCommand>, kMaxShadowCascades> shadowCascadeCpuDraws{};
+    std::array<std::vector<SceneDrawCommand>, kMaxShadowCascades> shadowMaskCascadeCpuDraws{};
     std::vector<TransparentDraw> transparentDraws;
 
     void clear() noexcept {
         mainCpuDraws.clear();
         shadowCpuDraws.clear();
         shadowMaskCpuDraws.clear();
+        for (auto& list : shadowCascadeCpuDraws) {
+            list.clear();
+        }
+        for (auto& list : shadowMaskCascadeCpuDraws) {
+            list.clear();
+        }
         transparentDraws.clear();
     }
 };
@@ -42,6 +52,8 @@ struct ViewCpuStats {
     std::optional<std::uint32_t> visibleCount;
     std::optional<std::uint32_t> drawCount;
     bool overflowed = false;
+    std::array<std::uint32_t, kMaxShadowCascades> shadowCascadeVisibleCounts{};
+    std::array<std::uint32_t, kMaxShadowCascades> shadowCascadeDrawCounts{};
     std::optional<double> transparentCullMs;
     // Populated only when TransparencyMode::SortedAlpha runs CPU sorting; nullopt in OIT mode.
     std::optional<double> transparentSortMs;
@@ -70,6 +82,10 @@ struct ViewWorkInput {
     bool useGpuCull = true;
     bool shadowsPipelineEnabled = false;
     std::uint32_t shadowResolution = 2048u;
+    DirectionalShadowSettings shadowSettings{};
+    std::optional<SceneWorldBounds> sceneBounds{};
+    std::optional<CameraData> frozenShadowCamera{};
+    std::optional<CascadeShadowSet> shadowCascades{};
     std::uint32_t indirectCapacity = 0u;
     bool sortMainDrawsByObjectId = false;
     std::uint32_t viewId = 0u;
@@ -82,7 +98,12 @@ struct ViewWorkInput {
     PostProcessSettings postProcess{};
 
     [[nodiscard]] bool shadowsEnabled() const noexcept {
-        return shadowsPipelineEnabled && lighting.shadowEnabled && !lighting.legacyViewSpace;
+        return shadowsPipelineEnabled && lighting.shadowEnabled && !lighting.legacyViewSpace &&
+               shadowSettings.mode != DirectionalShadowMode::Off;
+    }
+
+    [[nodiscard]] DirectionalShadowMode effectiveShadowMode() const noexcept {
+        return shadowsEnabled() ? shadowSettings.mode : DirectionalShadowMode::Off;
     }
 };
 

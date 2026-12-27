@@ -107,6 +107,12 @@ struct RenderPipelineInputs {
     std::span<const TransparentDraw> transparentDraws{};
     RgBuffer shadowFrame{};
     DirectionalShadowView shadowView{};
+    // Optional E4b 4-cascade CSM inputs (active when view.config.effectiveShadowMode() == Csm).
+    std::optional<CascadeShadowSet> shadowCascades{};
+    std::array<RgBuffer, kMaxShadowCascades> shadowCascadeFrames{};
+    RgBuffer shadowCascadeBuffer{};
+    std::array<std::optional<SceneGeometryInputs>, kMaxShadowCascades> shadowCascadeCasters{};
+    std::array<std::optional<SceneGeometryInputs>, kMaxShadowCascades> shadowCascadeMaskCasters{};
     std::optional<LightingEnvironmentInputs> environment{};
     std::optional<RgTexture> skybox{};
     float environmentIntensity = 1.F;
@@ -133,6 +139,8 @@ struct RenderPipelineOutputs {
     std::optional<GpuCullOutputs> visible{};
     std::optional<GpuCullOutputs> shadowVisible{};
     std::optional<GpuCullOutputs> shadowMaskVisible{};
+    std::array<std::optional<GpuCullOutputs>, kMaxShadowCascades> shadowCascadeVisible{};
+    std::array<std::optional<GpuCullOutputs>, kMaxShadowCascades> shadowCascadeMaskVisible{};
     std::uint32_t transparentInstanceCount = 0u;
     std::uint32_t transparentDrawCount = 0u;
     TransparencyMode usedTransparencyMode = TransparencyMode::SortedAlpha;
@@ -141,6 +149,8 @@ struct RenderPipelineOutputs {
     bool ranTaaPass = false;
     bool ranSharpenPass = false;
     bool ranGtaoTemporalPass = false;
+    bool ranCsm = false;
+    std::uint32_t shadowCascadeCount = 0u;
     bool gpuCulled = false;
     bool wroteMotionVectors = false;
     bool wroteHistoryImages = false;

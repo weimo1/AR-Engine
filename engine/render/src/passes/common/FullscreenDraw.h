@@ -223,6 +223,95 @@ public:
         return *this;
     }
 
+    FullscreenDraw& bindDepthArray(
+        std::uint32_t Push::* slotMember,
+        Texture depthArray,
+        std::uint32_t minLayers = 1u,
+        std::optional<rhi::Extent2D> expectedExtent = std::nullopt,
+        std::string_view debugAlias = {}) {
+        const auto* spec =
+            resolveAndValidateSlot(slotMember, ShaderSlotKind::Depth2DArray, debugAlias);
+        if (spec == nullptr) {
+            return *this;
+        }
+        const std::string_view diagField = debugAlias.empty() ? spec->name : debugAlias;
+        if (m_textureCount >= kMaxSampledBindings) {
+            recordBindError(makeContractError(
+                diagName(),
+                diagField,
+                "<= 12 sampled texture bindings",
+                "binding capacity overflow"));
+            return *this;
+        }
+        const std::string_view internedAlias = (!debugAlias.empty() && debugAlias != spec->name)
+                                                   ? internText(debugAlias)
+                                                   : std::string_view{};
+        m_textures[m_textureCount] = detail::RawTextureBinding{
+            .texture = depthArray.rg(),
+            .range = RgSubresourceRange::all(rhi::ImageAspect::Depth),
+            .aspect = rhi::ImageAspect::Depth,
+            .kind = detail::TextureBindKind::Depth2DArray,
+            .req =
+                Image2DRequirement{
+                    .format = rhi::Format::D32Sfloat,
+                    .extent = expectedExtent,
+                    .requireSingleMip = !spec->allowMultiMip},
+            .field = spec->name,
+            .alias = internedAlias,
+            .singleMipLevel = 0u,
+            .minArrayLayers = std::max(1u, minLayers),
+            .isSingleMip = false,
+        };
+        m_textureMembers[m_textureCount] = slotMember;
+        m_textureKinds[m_textureCount] = ShaderSlotKind::Depth2DArray;
+        ++m_textureCount;
+        return *this;
+    }
+
+    FullscreenDraw& bindDepthLayer(
+        std::uint32_t Push::* slotMember,
+        Texture depthTexture,
+        std::uint32_t arrayLayer,
+        std::optional<rhi::Extent2D> expectedExtent = std::nullopt,
+        std::string_view debugAlias = {}) {
+        const auto* spec = resolveAndValidateSlot(slotMember, ShaderSlotKind::Depth2D, debugAlias);
+        if (spec == nullptr) {
+            return *this;
+        }
+        const std::string_view diagField = debugAlias.empty() ? spec->name : debugAlias;
+        if (m_textureCount >= kMaxSampledBindings) {
+            recordBindError(makeContractError(
+                diagName(),
+                diagField,
+                "<= 12 sampled texture bindings",
+                "binding capacity overflow"));
+            return *this;
+        }
+        const std::string_view internedAlias = (!debugAlias.empty() && debugAlias != spec->name)
+                                                   ? internText(debugAlias)
+                                                   : std::string_view{};
+        m_textures[m_textureCount] = detail::RawTextureBinding{
+            .texture = depthTexture.rg(),
+            .range = RgSubresourceRange::mip(0u, arrayLayer, 1u, rhi::ImageAspect::Depth),
+            .aspect = rhi::ImageAspect::Depth,
+            .kind = detail::TextureBindKind::Depth2DLayer,
+            .req =
+                Image2DRequirement{
+                    .format = rhi::Format::D32Sfloat,
+                    .extent = expectedExtent,
+                    .requireSingleMip = !spec->allowMultiMip},
+            .field = spec->name,
+            .alias = internedAlias,
+            .singleMipLevel = 0u,
+            .minArrayLayers = arrayLayer + 1u,
+            .isSingleMip = false,
+        };
+        m_textureMembers[m_textureCount] = slotMember;
+        m_textureKinds[m_textureCount] = ShaderSlotKind::Depth2D;
+        ++m_textureCount;
+        return *this;
+    }
+
     FullscreenDraw& bindTexture(
         std::uint32_t Push::* slotMember,
         TextureMip source,

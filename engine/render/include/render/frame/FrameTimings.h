@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -29,6 +30,8 @@ struct GpuFrameTimings {
     bool available = false;
     std::string unavailableReason;
     std::optional<double> shadowMs;
+    std::array<std::optional<double>, 4> shadowCascadeCullMs{};
+    std::array<std::optional<double>, 4> shadowCascadeDrawMs{};
     std::optional<double> cullMs;
     std::optional<double> geometryMs;
     std::optional<double> lightingMs;

@@ -6,6 +6,7 @@
 #extension GL_EXT_samplerless_texture_functions : require
 
 layout(set = 0, binding = 0) uniform texture2D gBindlessTex2D[];
+layout(set = 0, binding = 0) uniform texture2DArray gBindlessTex2DArray[];
 layout(set = 0, binding = 0) uniform textureCube gBindlessTexCube[];
 layout(set = 0, binding = 4) uniform sampler gBindlessSamplers[];
 layout(set = 0, binding = 4) uniform samplerShadow gBindlessShadowSamplers[];
@@ -42,6 +43,19 @@ float arSampleShadow2D(uint depthSlot, uint compareSamplerSlot, vec2 uv, float r
             gBindlessTex2D[nonuniformEXT(depthSlot)],
             gBindlessShadowSamplers[nonuniformEXT(compareSamplerSlot)]),
         vec3(uv, refDepth));
+}
+
+float arSampleShadow2DArray(
+    uint depthArraySlot, uint compareSamplerSlot, vec2 uv, float layer, float refDepth) {
+    return texture(
+        sampler2DArrayShadow(
+            gBindlessTex2DArray[nonuniformEXT(depthArraySlot)],
+            gBindlessShadowSamplers[nonuniformEXT(compareSamplerSlot)]),
+        vec4(uv, layer, refDepth));
+}
+
+ivec3 arTexSize2DArray(uint texArraySlot, int lod) {
+    return textureSize(gBindlessTex2DArray[nonuniformEXT(texArraySlot)], lod);
 }
 
 vec4 arFetch2D(uint texSlot, ivec2 pixel, int lod) {

@@ -130,7 +130,14 @@ Texture DisplayPass::render(
             bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
             break;
         case DebugViewMode::ShadowDepth:
-            bindOptionalDepth("shadowDepth", inputs.shadowDepth, &DispPush::sourceImageSlot);
+            if (inputs.shadowDepth.valid()) {
+                const Texture tex = ctx.texture(inputs.shadowDepth);
+                const std::uint32_t maxLayer =
+                    tex.desc().arrayLayers > 0u ? (tex.desc().arrayLayers - 1u) : 0u;
+                const std::uint32_t layer = std::min(view.config.shadow.debugLayer, maxLayer);
+                draw.bindDepthLayer(
+                    &DispPush::sourceImageSlot, tex, layer, std::nullopt, "shadowDepth");
+            }
             break;
         case DebugViewMode::Emissive:
         case DebugViewMode::AmbientOcclusion:

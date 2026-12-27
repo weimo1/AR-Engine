@@ -7,6 +7,7 @@
 #include "common/lighting.glsl"
 #include "common/material_alpha.glsl"
 #include "shared/FrameGpu.h"
+#include "shared/ShadowCascadeGpu.h"
 #include "shared/params/TransparencyParams.h"
 
 layout(set = 0, binding = 2, std430) readonly buffer Materials {
@@ -25,6 +26,10 @@ layout(set = 0, binding = 2, std430) readonly buffer LocalLights {
     LocalLightGpu values[];
 }
 localLightBuffers[];
+layout(set = 0, binding = 2, std430) readonly buffer ShadowCascades {
+    ShadowCascadeGpu value;
+}
+shadowCascadeBuffers[];
 
 struct ArTransparentSurface {
     vec3 radiance;
@@ -126,7 +131,22 @@ ArTransparentSurface arEvaluateTransparentSurface(
     }
 
     float visibility = 1.0;
-    if ((params.flags & 1u) != 0u) {
+    ArShadowEvalResult csmResult;
+    csmResult.visibility = 1.0;
+    csmResult.cascadeIndex = -1;
+    csmResult.blendFactor = 0.0;
+    const bool useCsm = (params.flags & kShadowFlagCsm) != 0u;
+    if (useCsm) {
+        ShadowCascadeGpu csm = shadowCascadeBuffers[nonuniformEXT(params.shadowCascadeSlot)].value;
+        csmResult = arEvaluateCascadeShadowVisibility(
+            surface.worldPos,
+            surface.worldNormal,
+            viewDepth,
+            csm,
+            params.shadowSlot,
+            params.shadowSampler);
+        visibility = csmResult.visibility;
+    } else if ((params.flags & kShadowFlagEnabled) != 0u) {
         visibility = arEvaluateDirectionalShadowVisibility(
             surface.worldPos,
             surface.worldNormal,
@@ -135,6 +155,7 @@ ArTransparentSurface arEvaluateTransparentSurface(
             params.shadowSampler,
             params.depthBias,
             params.pcfRadius);
+        csmResult.visibility = visibility;
     }
     total += arEvaluateDirectionalLight(surface, light, visibility);
 
@@ -146,6 +167,9 @@ ArTransparentSurface arEvaluateTransparentSurface(
     }
 
     vec3 radiance = min(max(total + max(surface.emissive, vec3(0.0)), vec3(0.0)), vec3(65504.0));
+    if (useCsm && (params.flags & kShadowFlagVisualizeCascades) != 0u) {
+        radiance = arApplyCascadeDebugTint(radiance, csmResult);
+    }
     return ArTransparentSurface(radiance, alpha, viewDepth);
 }
 
