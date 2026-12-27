@@ -2,11 +2,31 @@
 
 ## 使用
 
-启动 ar_engine.exe，在 View → Demo Scenes 选择 Lake Showcase、Sponza Atrium、Sculpture Studio 或 GI Test Room。先结束拖动并按 Ctrl+S 保存修改。固定帧数的自动测试不提供菜单。没有安装的场景显示 Not installed。
+启动 ar_engine.exe，在 View → Demo Scenes 选择 Lake Showcase、Feature Test、Sponza Atrium、Sculpture Studio 或 GI Test Room。先结束拖动并按 Ctrl+S 保存修改。固定帧数的自动测试不提供菜单。没有安装的场景显示 Not installed。
 
-菜单只检查文件与目录。选择后由 EditorApp 结束当前工作区和 RuntimeSession，再在同一进程打开目标资产根。窗口会重建，旧场景的选择与撤销历史不会跨场景带入。目标启动失败时尝试重新打开上个磁盘场景一次。没有同时常驻四份世界，也不保证驱动立即释放所有缓存。
+菜单只检查文件与目录。选择后由 EditorApp 结束当前工作区和 RuntimeSession，再在同一进程打开目标资产根。窗口会重建，旧场景的选择与撤销历史不会跨场景带入。目标启动失败时尝试重新打开上个磁盘场景一次。没有同时常驻多份世界，也不保证驱动立即释放所有缓存。
 
 湖景保留原来的 HDR。三个本机测试场景默认使用中性环境光，避免方向调试色遮盖材质。Bunny、Buddha 和 Dragon 各自是一个场景节点，可整体选中和变换。Sponza 按材质保留子网格，仅导入旧版 OBJ 的基础色与遮罩，不导入旧 MTL 的高度图和镜面参数。
+
+## Feature Test
+
+从 View → Demo Scenes → Feature Test 打开。它与 Lake Showcase 共用程序生成的几何和贴图，各自使用独立的场景文件。Feature Test 使用中性常量环境，不自动载入湖景 HDR。菜单按场景文件标记当前选择，切换沿用现有保存保护和退出流程。安装包内的 `content/showcase/LICENSE.txt` 说明资产来源。
+
+在 Render Settings → Camera & Preset 中填写 `feature_overview.json` 或 `feature_contact.json` 并点击 Load Preset，分别恢复全景或左侧接触阴影近景。相机预设只控制观察条件。检查 AO 时看箱底及墙角，检查时域抗锯齿时横移观察中间细杆和镂空边缘，检查透明响应时看右侧玻璃后方的网格。亮条用于观察 Bloom 以及锐化过冲。
+
+### 固定相机路径截图
+
+从仓库根目录运行。四组均为 Heap 1280×720、方向光、固定曝光、Bloom 和 16 样本 GTAO。相邻两组依次启用 TAA、Temporal GTAO（包含 24 相位采样）、CAS 0.5。每组预热 24 帧，在相同横移路径的第 15、30、45 帧截取最终画面。
+
+~~~powershell
+$bin = (Resolve-Path 'build/RelWithDebInfo/editor/RelWithDebInfo').Path
+foreach ($name in 'reference','taa','temporal','cas') {
+    & "$bin/ar_engine.exe" --benchmark "$bin/benchmark/feature_$name.json"
+    if ($LASTEXITCODE) { throw "Feature Test failed ($name)" }
+}
+~~~
+
+输出位于用户输出目录的 `benchmark/feature-*/captures/`。这些配置只抓图，不进行计时。定量性能实验应关闭抓图，并另行记录设备、构建身份和采样条件。
 
 ## 可选资产安装
 

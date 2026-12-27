@@ -46,13 +46,14 @@ struct EditorFontBuildResult {
 
 struct DemoScene {
     const char* title;
-    const char* folder;
+    const char* sceneRef;
 };
 inline constexpr DemoScene demoScenes[] = {
-    {"Lake Showcase", "showcase"},
-    {"Sponza Atrium", "demos/sponza"},
-    {"Sculpture Studio", "demos/sculptures"},
-    {"GI Test Room", "demos/room"}};
+    {"Lake Showcase", "showcase/scene.json"},
+    {"Feature Test", "showcase/feature_test.json"},
+    {"Sponza Atrium", "demos/sponza/scene.json"},
+    {"Sculpture Studio", "demos/sculptures/scene.json"},
+    {"GI Test Room", "demos/room/scene.json"}};
 
 struct EditorFrameInput {
     std::filesystem::path sceneLibraryRoot;

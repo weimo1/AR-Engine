@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "name": "feature-reference",
+  "preset_version": "feature-v1",
+  "seed": 133,
+  "scene": "../content/showcase/feature_test.json",
+  "asset_root": "../content/showcase/assets",
+  "binding": "descriptor_heap",
+  "cull": "gpu",
+  "present_mode": "immediate",
+  "environment": "constant",
+  "camera_path": "strafe",
+  "camera_path_amplitude": 0.65,
+  "width": 1280,
+  "height": 720,
+  "shadows": true,
+  "shadow_resolution": 2048,
+  "exposure_ev": 0.0,
+  "post_process": {
+    "aa_mode": "off",
+    "gtao": {
+      "enabled": true,
+      "temporal_enabled": false,
+      "temporal_sampling": false,
+      "sampling": "radial16"
+    },
+    "sharpen": {
+      "mode": "off",
+      "strength": 0.5
+    },
+    "bloom": {
+      "enabled": true
+    }
+  },
+  "warmup_frames": 24,
+  "sample_frames": 60,
+  "repeats": 1,
+  "hidden": true,
+  "capture_frames": [
+    15,
+    30,
+    45
+  ],
+  "capture_modes": [
+    "final"
+  ],
+  "output_dir": "$USER_OUTPUT/benchmark/feature-reference"
+}

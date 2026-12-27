@@ -163,6 +163,13 @@ def verify_installed_layout(prefix: Path, build_dir: Path, configuration: str) -
             )
 
     for rel in [
+        "content/showcase/feature_test.json",
+        "presets/feature_overview.json",
+        "presets/feature_contact.json",
+        "benchmark/feature_reference.json",
+        "benchmark/feature_taa.json",
+        "benchmark/feature_temporal.json",
+        "benchmark/feature_cas.json",
         "content/showroom/scene.json",
         "content/showroom/LICENSE.txt",
         "content/showroom/assets/unit_box.bin",

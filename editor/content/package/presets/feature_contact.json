@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "name": "Feature contact",
+  "scene_ref": "showcase/feature_test.json",
+  "camera": {
+    "position": [
+      -3.8,
+      1.55,
+      3.5
+    ],
+    "orientation": [
+      -0.09485717,
+      0,
+      0,
+      0.99549089
+    ],
+    "fov_y": 0.7853982,
+    "near": 0.1,
+    "far": 80.0
+  },
+  "exposure_ev": 0.0,
+  "directional_light": {
+    "direction": [
+      -0.42,
+      -0.8,
+      -0.43
+    ],
+    "color": [
+      1.0,
+      0.95,
+      0.88
+    ],
+    "intensity": 4.2,
+    "cast_shadows": true
+  },
+  "view_mode": "final"
+}

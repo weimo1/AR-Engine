@@ -173,16 +173,17 @@ void EditorWorkbench::drawDockHostAndMenuBar(
                     ImGui::TextDisabled("Finish edits and save (Ctrl+S) before switching.");
                 }
                 for (const auto& entry : demoScenes) {
-                    const auto dir = input.sceneLibraryRoot / entry.folder;
+                    const auto scene = input.sceneLibraryRoot / entry.sceneRef;
                     std::error_code ec;
-                    const bool ready = std::filesystem::is_regular_file(dir / "scene.json", ec) &&
-                                       std::filesystem::is_directory(dir / "assets", ec);
+                    const bool ready =
+                        std::filesystem::is_regular_file(scene, ec) &&
+                        std::filesystem::is_directory(scene.parent_path() / "assets", ec);
                     if (ImGui::MenuItem(
                             entry.title,
                             ready ? nullptr : "Not installed",
-                            dir / "assets" == input.assetRoot,
+                            input.sceneRef == entry.sceneRef,
                             ready && !busy)) {
-                        actions.openScene = dir / "scene.json";
+                        actions.openScene = scene;
                     }
                 }
                 ImGui::EndMenu();

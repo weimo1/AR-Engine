@@ -81,6 +81,7 @@ set(editor_showcase_deploy_dir "${editor_runtime_dir}/content/showcase")
 set(editor_showcase_text_files
     LICENSE.txt
     scene.json
+    feature_test.json
     assets/sky_lake_mountains.hdr
 )
 foreach(relative_file IN LISTS editor_showcase_text_files)
@@ -137,11 +138,17 @@ add_custom_command(OUTPUT ${editor_showcase_generated_assets}
     VERBATIM)
 list(APPEND editor_showroom_outputs ${editor_showcase_generated_assets})
 set(ar_engine_package_source_dir "${PROJECT_SOURCE_DIR}/editor/content/package")
-set(ar_engine_package_presets
+set(ar_engine_package_configs
+    presets/feature_overview.json
+    presets/feature_contact.json
+    benchmark/feature_reference.json
+    benchmark/feature_taa.json
+    benchmark/feature_temporal.json
+    benchmark/feature_cas.json
     presets/showroom_default.json
     presets/showroom_closeup_metallic.json
 )
-foreach(relative_file IN LISTS ar_engine_package_presets)
+foreach(relative_file IN LISTS ar_engine_package_configs)
     set(source_file "${ar_engine_package_source_dir}/${relative_file}")
     set(deployed_file "${editor_runtime_dir}/${relative_file}")
     get_filename_component(deployed_parent "${deployed_file}" DIRECTORY)

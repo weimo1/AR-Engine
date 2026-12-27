@@ -444,6 +444,19 @@ TEST_CASE(
         }
     }
 
+    SECTION("Feature Test opens from the shared Showcase asset root with its own presets") {
+        const auto dir = fs::path(AR_SHOWROOM_DEPLOYED_DIR).parent_path() / "showcase";
+        ar::runtime::StaticSceneSession feature(dir / "assets", true);
+        REQUIRE(feature.open(dir / "feature_test.json").has_value());
+        REQUIRE(feature.input());
+        CHECK(feature.input()->draws.size() >= 20u);
+        for (const auto* name : {"feature_overview.json", "feature_contact.json"}) {
+            REQUIRE(ar::runtime::loadObservationSettings(
+                        fs::path(AR_PACKAGE_PRESETS_DIR) / name, "showcase/feature_test.json")
+                        .has_value());
+        }
+    }
+
     SECTION(
         "N2 resolveEditorStartup preserves CLI precedence, showcase policy, and RuntimeConfig "
         "modes without side effects") {
