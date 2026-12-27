@@ -15,11 +15,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from validation import build_validation as p0
+from validation.build_budget import BuildBudget
 
 
 def build_commands(table: dict) -> list[str]:
     commands = {command['id']: command for command in table['commands']}
-    pending = [name for name, command in commands.items() if '--build' in command['argv']]
+    # The clean compiler-log commands are alternate builds, not prerequisites.
+    pending = [name for name, command in commands.items()
+               if command['parser_id'] == 'msbuild-log' and '--build' in command['argv']]
     if not pending:
         raise ValueError('No build commands declared in the command table')
     selected = set()
@@ -65,42 +68,6 @@ def without_gpu(table: dict) -> None:
                                          if name not in skipped]
 
 
-def default_parallelism(no_gpu: bool, cpu_count: int | None = None) -> tuple[int, int]:
-    """Choose safe default (build_jobs, test_jobs) for this machine."""
-    cores = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 4))
-    # Each MSBuild project may also spawn parallel compiler processes.
-    # Keep the default aligned with dev.py; larger runners can use --jobs.
-    build_jobs = min(cores, 2)
-    test_jobs = min(cores, 8 if no_gpu else 4)
-    return build_jobs, test_jobs
-
-
-def apply_parallelism(table: dict, build_jobs: int, test_jobs: int) -> None:
-    """Scale CMake build and CTest parallelism without modifying the checked-in command table."""
-    if build_jobs < 1 or test_jobs < 1:
-        raise ValueError('Parallel job counts must be >= 1')
-    for command in table['commands']:
-        argv = list(command['argv'])
-        if '--build' in argv:
-            if '--parallel' in argv:
-                index = argv.index('--parallel')
-                if index + 1 < len(argv) and not argv[index + 1].startswith('-'):
-                    argv[index + 1] = str(build_jobs)
-                else:
-                    argv.insert(index + 1, str(build_jobs))
-            else:
-                if '--' in argv:
-                    argv.insert(argv.index('--'), '--parallel')
-                    argv.insert(argv.index('--'), str(build_jobs))
-                else:
-                    argv.extend(['--parallel', str(build_jobs)])
-            command['argv'] = argv
-        elif command['parser_id'] == 'ctest-junit' and test_jobs > 1:
-            if '-j' not in argv and '--parallel' not in argv:
-                argv.extend(['-j', str(test_jobs)])
-                command['argv'] = argv
-
-
 def load_local_paths(repo_root: Path) -> None:
     """Take VCPKG_ROOT / AR_P0_DEPS from the ignored CMakeUserPresets.json when unset."""
     presets = repo_root / 'CMakeUserPresets.json'
@@ -118,18 +85,18 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--output-root", default=None,
                         help="root for ${OUT} (default: <repo>/build)")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--phase', choices=('build', 'test'), help='build only, or build and run required tests')
+    mode.add_argument('--phase', choices=('build', 'test'), help='incremental builds only, or clean builds and required tests')
     mode.add_argument('--fast', action='store_true',
                       help='inner loop: incremental Debug build and CTest only')
     mode.add_argument("--only", nargs="+", default=None, help="run only the named command ids")
     parser.add_argument('--test-file', action='append', type=Path, default=[],
-                        help='affected test source under tests/ (repeat for multiple files)')
+                        help='validate a source path under tests/; does not filter the required suite')
     parser.add_argument('--no-gpu', action='store_true',
                         help='skip the CTest cases labelled gpu (no Vulkan loader or device here)')
     parser.add_argument('--jobs', type=int, default=None,
-                        help='MSBuild project parallelism (default: min(cpu_count, 2))')
+                        help='upper limit on MSVC workers (automatic memory budget, max 8)')
     parser.add_argument('--test-jobs', type=int, default=None,
-                        help='CTest parallelism (default: min(cpu_count, 4) or 8 with --no-gpu)')
+                        help='upper limit on CTest jobs (default cap 2 or 8 with --no-gpu)')
     args = parser.parse_args(argv)
     if args.phase == 'test' and not args.test_file:
         parser.error('--phase test requires at least one --test-file')
@@ -152,12 +119,7 @@ def main(argv: list[str]) -> int:
             use_clean_builds(table)
         if args.no_gpu:
             without_gpu(table)
-        default_build_jobs, default_test_jobs = default_parallelism(args.no_gpu)
-        apply_parallelism(
-            table,
-            args.jobs if args.jobs is not None else default_build_jobs,
-            args.test_jobs if args.test_jobs is not None else default_test_jobs,
-        )
+        budget = BuildBudget(args.jobs, args.test_jobs, args.no_gpu)
         only = build_commands(table) if args.phase == 'build' else args.only
         if args.fast:
             only = fast_commands(table)
@@ -166,7 +128,7 @@ def main(argv: list[str]) -> int:
             for command in table['commands']
         ):
             raise ValueError('No required CTest cases declared in the command table')
-        results = p0.run_table(table, repo_root, output_root, p0.sanitized_environment(), only)
+        results = p0.run_table(table, repo_root, output_root, p0.sanitized_environment(), only, budget=budget)
     except (p0.TableError, ValueError, OSError) as error:
         print(f"build_checks: {error}", file=sys.stderr)
         return 1

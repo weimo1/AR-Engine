@@ -741,7 +741,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--reflector", default=None)
     parser.add_argument("--binding-limits", type=Path, default=None)
     parser.add_argument("--deploy-dir", type=Path, default=None)
-    parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
+    parser.add_argument("--jobs", type=int, default=os.environ.get("AR_BUILD_WORKERS", min(8, os.cpu_count() or 4)))
     args = parser.parse_args(argv)
     try:
         if args.list_entries:

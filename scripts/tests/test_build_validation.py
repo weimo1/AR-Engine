@@ -513,56 +513,75 @@ class PreflightTests(unittest.TestCase):
 
 
 class BuildChecksParallelismTests(unittest.TestCase):
-    def test_default_parallelism_caps_build_and_gpu_tests(self):
-        import build_checks
+    def test_memory_and_cpu_limits(self):
+        from validation.build_budget import worker_limit
 
-        self.assertEqual(build_checks.default_parallelism(no_gpu=False, cpu_count=32), (2, 4))
-        self.assertEqual(build_checks.default_parallelism(no_gpu=True, cpu_count=32), (2, 8))
-        self.assertEqual(build_checks.default_parallelism(no_gpu=False, cpu_count=2), (2, 2))
+        self.assertEqual(worker_limit(32, None), 1)
+        self.assertEqual(worker_limit(32, 1200), 1)
+        self.assertEqual(worker_limit(32, 6144), 2)
+        self.assertEqual(worker_limit(32, 9216), 4)
+        self.assertEqual(worker_limit(32, 65536), 8)
+        self.assertEqual(worker_limit(2, 65536), 1)
 
-    def test_apply_parallelism_updates_build_and_ctest_commands(self):
-        import build_checks
+    def test_build_preserves_native_args_and_rechecks_available_memory(self):
+        from unittest.mock import patch
+        from validation.build_budget import BuildBudget
 
-        table = {
-            "commands": [
-                {
-                    "id": "clcmd-Debug",
-                    "parser_id": "msbuild-cl",
-                    "argv": ["cmake", "--build", "b", "--config", "Debug", "--parallel", "2", "--", "/v:n"],
-                },
-                {
-                    "id": "build-no-flag",
-                    "parser_id": "msbuild-log",
-                    "argv": ["cmake", "--build", "b", "--", "/v:m"],
-                },
-                {
-                    "id": "ctest-Debug",
-                    "parser_id": "ctest-junit",
-                    "argv": ["ctest", "--test-dir", "b", "--output-junit", "x.xml"],
-                },
-            ]
-        }
-        build_checks.apply_parallelism(table, build_jobs=8, test_jobs=4)
-        self.assertEqual(
-            table["commands"][0]["argv"],
-            ["cmake", "--build", "b", "--config", "Debug", "--parallel", "8", "--", "/v:n"],
-        )
-        self.assertEqual(
-            table["commands"][1]["argv"],
-            ["cmake", "--build", "b", "--parallel", "8", "--", "/v:m"],
-        )
-        self.assertEqual(
-            table["commands"][2]["argv"],
-            ["ctest", "--test-dir", "b", "--output-junit", "x.xml", "-j", "4"],
-        )
+        argv = ["cmake", "--build", "b", "--parallel", "2", "--clean-first", "--", "/v:n"]
+        env = {}
+        budget = BuildBudget(jobs=3)
+        with patch("validation.build_budget.available_mib", side_effect=[9216, 1500]), \
+                patch("validation.build_budget.os.cpu_count", return_value=32):
+            self.assertEqual(budget.build(argv, env), [
+                "cmake", "--build", "b", "--parallel", "1", "--clean-first", "--",
+                "/v:n", "/p:CL_MPCount=3", "/p:MultiProcMaxCount=3"])
+            self.assertEqual(env["AR_BUILD_WORKERS"], "3")
+            self.assertIn("/p:CL_MPCount=1", budget.build(argv, env))
+            self.assertEqual(env["AR_BUILD_WORKERS"], "1")
+        self.assertEqual(argv[-1], "/v:n")
 
-    def test_apply_parallelism_rejects_non_positive_jobs(self):
-        import build_checks
+    def test_serial_limit_and_invalid_overrides(self):
+        from validation.build_budget import BuildBudget
 
+        budget = BuildBudget(jobs=1, test_jobs=1)
+        self.assertIn("/p:CL_MPCount=1", budget.build(["cmake", "--build", "b"], {}))
+        self.assertEqual(budget.test(["ctest", "-j", "8"]), ["ctest", "-j", "1"])
         with self.assertRaises(ValueError):
-            build_checks.apply_parallelism({"commands": []}, build_jobs=0, test_jobs=4)
+            BuildBudget(jobs=0)
         with self.assertRaises(ValueError):
-            build_checks.apply_parallelism({"commands": []}, build_jobs=4, test_jobs=0)
+            BuildBudget(test_jobs=-2)
+
+    def test_gpu_test_default_and_manual_caps(self):
+        from unittest.mock import patch
+        from validation.build_budget import BuildBudget
+
+        with patch("validation.build_budget.available_mib", return_value=32768), \
+                patch("validation.build_budget.os.cpu_count", return_value=32):
+            self.assertEqual(BuildBudget().test(["ctest"]), ["ctest", "-j", "2"])
+            self.assertEqual(BuildBudget(no_gpu=True).test(["ctest"]), ["ctest", "-j", "8"])
+            self.assertEqual(BuildBudget(test_jobs=3).test(["ctest"]), ["ctest", "-j", "3"])
+
+    def test_build_phase_runs_one_incremental_build_per_configuration(self):
+        from unittest.mock import patch
+        import build_checks
+
+        with patch.object(p0, "run_table", return_value={"commands": [], "results_path": "mock"}) as run:
+            self.assertEqual(build_checks.main(["--phase", "build"]), 0)
+        table, _, _, _, selected = run.call_args.args
+        self.assertEqual([c["id"] for c in table["commands"]
+                          if c["id"] in selected and "--build" in c["argv"]],
+                         ["build-Debug", "build-RelWithDebInfo"])
+
+    def test_one_build_per_configuration(self):
+        import build_checks
+
+        table = p0.load_table(Path(__file__).resolve().parents[2] / "workflow/build-checks.json")
+        fast = build_checks.fast_commands(table)
+        self.assertEqual([c["id"] for c in table["commands"] if c["id"] in fast
+                          and "--build" in c["argv"]], ["build-Debug"])
+        build_checks.use_clean_builds(table)
+        self.assertEqual([c["id"] for c in table["commands"] if "--build" in c["argv"]],
+                         ["clcmd-Debug", "clcmd-RelWithDebInfo"])
 
 
 if __name__ == "__main__":

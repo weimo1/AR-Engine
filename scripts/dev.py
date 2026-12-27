@@ -22,6 +22,7 @@ from pathlib import Path
 
 from validation import build_validation as p0
 from build_checks import load_local_paths
+from validation.build_budget import BUILD_PRIORITY, BuildBudget
 
 REPO = Path(__file__).resolve().parent.parent
 OUT = REPO / 'build'
@@ -31,7 +32,8 @@ SHADER_TARGET = 'ar_engine_shaders'
 
 def run(argv: list[str], env: dict[str, str]) -> None:
     print(f'\n> {" ".join(argv)}', flush=True)
-    if subprocess.run(argv, cwd=REPO, env=env).returncode != 0:
+    priority = BUILD_PRIORITY if "--build" in argv else 0
+    if subprocess.run(argv, cwd=REPO, env=env, creationflags=priority).returncode != 0:
         raise SystemExit(f'dev: failed: {argv[0]} {argv[1] if len(argv) > 1 else ""}')
 
 
@@ -58,18 +60,20 @@ def stale_tree(config: str) -> bool:
     return True
 
 
-def build(config: str, env: dict[str, str], jobs: int, *extra: str) -> None:
+def build(config: str, env: dict[str, str], budget: BuildBudget, *extra: str) -> None:
     if (OUT / config / 'CMakeCache.txt').is_file() and stale_tree(config):
         print(f'\nbuild/{config} was configured for another source path; regenerating it', flush=True)
         remove(OUT / config)
     if not (OUT / config / 'CMakeCache.txt').is_file():
         configure(config, env)
-    run(['cmake', '--build', str(OUT / config), '--config', config, '--parallel', str(jobs), *extra], env)
+    child_env = env.copy()
+    argv = ['cmake', '--build', str(OUT / config), '--config', config, *extra]
+    run(budget.build(argv, child_env), child_env)
 
 
-def test(config: str, env: dict[str, str], no_gpu: bool) -> None:
+def test(config: str, env: dict[str, str], budget: BuildBudget) -> None:
     argv = ['ctest', '--test-dir', str(OUT / config), '-C', config, '--output-on-failure']
-    run(argv + (['-LE', 'gpu'] if no_gpu else []), env)
+    run(budget.test(argv + (['-LE', 'gpu'] if budget.no_gpu else [])), env)
 
 
 def remove(path: Path) -> None:
@@ -82,7 +86,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=('build', 'rebuild', 'fresh', 'shaders', 'clean'))
     parser.add_argument('-c', '--config', choices=tuple(CONFIGS), default='debug')
-    parser.add_argument('-j', '--jobs', type=int, default=2, help='MSBuild parallelism (default 2)')
+    parser.add_argument('-j', '--jobs', type=int, help='upper limit on MSVC workers (auto, max 8)')
     parser.add_argument('--test', action='store_true', help='run CTest after building')
     parser.add_argument('--no-gpu', action='store_true', help='with --test, skip cases labelled gpu')
     args = parser.parse_args(argv)
@@ -91,6 +95,7 @@ def main(argv: list[str]) -> int:
     env = p0.sanitized_environment()
     started = time.monotonic()
     try:
+        budget = BuildBudget(jobs=args.jobs, no_gpu=args.no_gpu, test_jobs=1)
         for config in CONFIGS[args.config]:
             print(f'\n==== {args.action} {config} ====', flush=True)
             if args.action == 'clean':
@@ -98,14 +103,14 @@ def main(argv: list[str]) -> int:
                 continue
             if args.action == 'shaders':
                 remove(OUT / config / 'shaders')
-                build(config, env, args.jobs, '--target', SHADER_TARGET)
+                build(config, env, budget, '--target', SHADER_TARGET)
                 continue
             if args.action == 'fresh':
                 remove(OUT / config)
-            build(config, env, args.jobs, *(['--clean-first'] if args.action == 'rebuild' else []))
+            build(config, env, budget, *(['--clean-first'] if args.action == 'rebuild' else []))
             if args.test:
-                test(config, env, args.no_gpu)
-    except (p0.TableError, OSError) as error:
+                test(config, env, budget)
+    except (p0.TableError, OSError, ValueError) as error:
         print(f'dev: {error}', file=sys.stderr)
         return 1
     print(f'\n==== done in {time.monotonic() - started:.0f}s ====')

@@ -102,15 +102,32 @@ cmake --build --preset win-vs2026-relwithdebinfo
 ### Run Tests & Quality Gates
 
 ```powershell
+# Daily work: one incremental Debug build, no tests
+python scripts/dev.py build
+
 # Fast incremental Debug build + CTest
 python scripts/build_checks.py --fast
 
-# Full dual-config (Debug + RelWithDebInfo) clean build, zero-warning gate & 166/166 CTest
+# One incremental build per configuration, without tests
+python scripts/build_checks.py --phase build
+
+# Full dual-config (Debug + RelWithDebInfo) clean build, zero-warning gate & CTest
 python scripts/build_checks.py
 
 # Static C++ formatting & unidirectional module dependency checks
 python scripts/check_cpp_quality.py --worktree
 ```
+
+The Windows scripts sample available physical memory before each build. They budget
+3 GiB for other apps and 1.5 GiB per worker, with at least one worker and at most
+eight or half the logical CPUs. MSBuild runs one project at a time at below-normal
+priority. MSVC and the shader compiler share the same worker limit. Use `--jobs 1`
+for serial compilation. This option now caps compiler workers rather than projects.
+
+The gate samples memory again before CTest. The default test cap is two with GPU
+tests and eight with `--no-gpu`. Use `--test-jobs 1` to run tests serially.
+These estimates cannot prevent paging if memory is already low or demand rises
+during a build. The full gate builds each configuration once and reuses it for tests.
 
 ---
 

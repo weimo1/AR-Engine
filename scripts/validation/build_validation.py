@@ -28,6 +28,8 @@ import time
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
+from .build_budget import BUILD_PRIORITY, BuildBudget
+
 SCHEMA_VERSION = 1
 PLACEHOLDERS = ("REPO", "OUT", "VCPKG_ROOT", "DEPS")
 PARSERS = (
@@ -587,7 +589,7 @@ PARSER_FUNCTIONS = {
 
 
 def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict[str, str],
-              only: list[str] | None = None) -> dict:
+              only: list[str] | None = None, *, budget: BuildBudget | None = None) -> dict:
     """Execute the table and return the evidence the runners persist."""
     values = substitutions(repo_root, output_root, environment)
     log_dir = output_root / "logs" / "validation"
@@ -615,6 +617,14 @@ def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict
     for command in commands:
         command_id = command["id"]
         argv = [expand(str(item), values) for item in command["argv"]]
+        child_env = child_environment
+        priority = 0
+        if budget and command["parser_id"] in ("msbuild-cl", "msbuild-log"):
+            child_env = child_environment.copy()
+            argv = budget.build(argv, child_env)
+            priority = BUILD_PRIORITY
+        elif budget and command["parser_id"] == "ctest-junit":
+            argv = budget.test(argv)
         cwd = expand(str(command.get("cwd", "${REPO}")), values)
         cwd_path = Path(cwd)
         if not cwd_path.is_dir():
@@ -627,7 +637,8 @@ def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict
         output = stderr = ""
         try:
             completed = subprocess.run(
-                argv, cwd=cwd, env=child_environment, capture_output=True, text=False,
+                argv, cwd=cwd, env=child_env, capture_output=True, text=False,
+                creationflags=priority,
                 timeout=float(command["timeout_seconds"]), check=False)
             output = decode_output(completed.stdout)
             stderr = decode_output(completed.stderr)
