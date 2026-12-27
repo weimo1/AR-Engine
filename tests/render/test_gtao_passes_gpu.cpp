@@ -545,6 +545,39 @@ TEST_CASE(
                 }
             }
 
+            if (!withIbl && enableGtao && experiment.depthMips &&
+                experiment.depthBackend == render::GtaoDepthBackend::Compute &&
+                !experiment.grayscale) {
+                // Upload -> depth pyramid -> evaluate -> bilateral filter -> lighting -> readback.
+                const auto order = graph.alivePassOrder();
+                REQUIRE(order.size() == 6u);
+                std::uint32_t sampledMips = 0;
+                for (const auto& b : graph.passImageBarriers(order[2])) {
+                    if (!core::hasAny(b.srcAccess, rhi::AccessFlags::ShaderStorageWrite)) {
+                        continue;
+                    }
+                    CHECK(core::hasAny(b.srcStage, rhi::PipelineStage::ComputeShader));
+                    CHECK(core::hasAny(b.dstStage, rhi::PipelineStage::FragmentShader));
+                    CHECK(core::hasAny(b.dstAccess, rhi::AccessFlags::ShaderSampledRead));
+                    CHECK(b.newLayout == rhi::ImageLayout::ShaderReadOnly);
+                    CHECK_FALSE(b.discardContents);
+                    REQUIRE(b.range.baseMipLevel + b.range.levelCount <= 5u);
+                    sampledMips |= ((1u << b.range.levelCount) - 1u) << b.range.baseMipLevel;
+                }
+                CHECK(sampledMips == 0x1fu);
+                bool lightingReadsAo = false;
+                for (const auto& b : graph.passImageBarriers(order[4])) {
+                    if (b.textureId == aoTex->id) {
+                        CHECK(core::hasAny(b.srcAccess, rhi::AccessFlags::ColorAttachmentWrite));
+                        CHECK(core::hasAny(b.dstAccess, rhi::AccessFlags::ShaderSampledRead));
+                        CHECK(core::hasAny(b.dstStage, rhi::PipelineStage::FragmentShader));
+                        CHECK_FALSE(b.discardContents);
+                        lightingReadsAo = true;
+                    }
+                }
+                CHECK(lightingReadsAo);
+            }
+
             auto sp = graph.executeAndSubmit(device, **command, cache);
             REQUIRE(sp.has_value());
             if (!withIbl) {
@@ -605,9 +638,9 @@ TEST_CASE(
         renderPreview({.grayscale = true, .raw = true});
         REQUIRE(previewAo.size() == 64u * 64u);
         CHECK(previewAo[64u + 10u] == 255u);
-        CHECK(previewAo != aoOn);
+        CHECK_FALSE(std::ranges::equal(previewAo, aoOn));
         renderPreview({.raw = true});
-        CHECK(previewAo == aoOn);
+        CHECK(std::ranges::equal(previewAo, aoOn));
 
         auto aoAt = [&](const std::vector<std::uint8_t>& buf,
                         std::uint32_t w,
@@ -652,7 +685,7 @@ TEST_CASE(
             CHECK(std::abs(flatMip - flatBase) <= 1.0F / 255.0F);
             CHECK(aoAt(ao, 65u, 31u, 18u) < 0.95F);
             if (budget == Sampling::Baseline32) {
-                CHECK(ao != aoOdd);
+                CHECK_FALSE(std::ranges::equal(ao, aoOdd));
             }
             // Same scene and budget, only the depth LOD transition changes.
             std::vector<std::uint8_t> smooth;
@@ -662,10 +695,10 @@ TEST_CASE(
             CHECK(std::abs(aoAt(smooth, 65u, 4u, 18u) - flatBase) <= 1.0F / 255.0F);
             CHECK(aoAt(smooth, 65u, 31u, 18u) < 0.95F);
             if (budget == Sampling::Baseline32) {
-                CHECK(smooth != ao);
+                CHECK_FALSE(std::ranges::equal(smooth, ao));
                 std::vector<std::uint8_t> noPyramid;
                 renderCrease(noPyramid, {.smoothLod = true});
-                CHECK(noPyramid == lodZero);
+                CHECK(std::ranges::equal(noPyramid, lodZero));
             }
             const auto compareBackend = [](auto& reference, const auto& pixels) {
                 if (reference.empty()) {

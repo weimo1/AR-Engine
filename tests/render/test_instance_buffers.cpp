@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <array>
 #include <vector>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include "world/InstanceBuffers.h"
@@ -1044,45 +1046,50 @@ TEST_CASE(
     }
 }
 
+namespace {
+auto editDrawFactory() {
+    auto mesh = std::make_shared<assets::StaticMesh>();
+    mesh->vertices = {
+        assets::StaticVertex{{-0.5F, -0.5F, 0.F}, {0.F, 0.F}},
+        assets::StaticVertex{{0.5F, -0.5F, 0.F}, {1.F, 0.F}},
+        assets::StaticVertex{{0.F, 0.5F, 0.F}, {0.5F, 1.F}},
+    };
+    mesh->indices = {0u, 1u, 2u};
+    mesh->normals = {{0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}};
+    mesh->tangents = {{1.F, 0.F, 0.F, 1.F}, {1.F, 0.F, 0.F, 1.F}, {1.F, 0.F, 0.F, 1.F}};
+    mesh->width = 1u;
+    mesh->height = 1u;
+    mesh->rgba = {200u, 200u, 200u, 255u};
+
+    return [mesh](
+               std::uint64_t id,
+               float x,
+               bool castShadow,
+               std::uint32_t matId,
+               render::AlphaMode mode,
+               float rough = 0.5F) {
+        render::StaticDraw d{};
+        d.objectId = id;
+        d.modelMatrix = {
+            1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, x, 0.F, 0.F, 1.F};
+        d.mesh = mesh;
+        d.castShadows = castShadow;
+        d.materialId = matId;
+        render::MaterialOverride ov{};
+        ov.roughnessFactor = rough;
+        ov.alphaMode = mode;
+        d.materialOverride = ov;
+        return d;
+    };
+}
+} // namespace
 TEST_CASE(
     "N5 RenderWorld edit cost instrumentation measures idle, single-drag, subtree, shared "
     "material, and transparency reclassification accurately",
     "[render-world-dirty-slot-partial-upload][render-world-multiframe-no-hazard]") {
     Harness h(rhi::BindingBackendPreference::Auto, "n5-edit-cost");
     {
-        auto mesh = std::make_shared<assets::StaticMesh>();
-        mesh->vertices = {
-            assets::StaticVertex{{-0.5F, -0.5F, 0.F}, {0.F, 0.F}},
-            assets::StaticVertex{{0.5F, -0.5F, 0.F}, {1.F, 0.F}},
-            assets::StaticVertex{{0.F, 0.5F, 0.F}, {0.5F, 1.F}},
-        };
-        mesh->indices = {0u, 1u, 2u};
-        mesh->normals = {{0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}, {0.F, 0.F, 1.F}};
-        mesh->tangents = {{1.F, 0.F, 0.F, 1.F}, {1.F, 0.F, 0.F, 1.F}, {1.F, 0.F, 0.F, 1.F}};
-        mesh->width = 1u;
-        mesh->height = 1u;
-        mesh->rgba = {200u, 200u, 200u, 255u};
-
-        auto makeDraw = [&](std::uint64_t id,
-                            float x,
-                            bool castShadow,
-                            std::uint32_t matId,
-                            render::AlphaMode mode,
-                            float rough = 0.5F) {
-            render::StaticDraw d{};
-            d.objectId = id;
-            d.modelMatrix = {
-                1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 0.F, x, 0.F, 0.F, 1.F};
-            d.mesh = mesh;
-            d.castShadows = castShadow;
-            d.materialId = matId;
-            render::MaterialOverride ov{};
-            ov.roughnessFactor = rough;
-            ov.alphaMode = mode;
-            d.materialOverride = ov;
-            return d;
-        };
-
+        auto makeDraw = editDrawFactory();
         render::StaticRenderInput input{};
         input.camera.position = {0.F, 1.F, 6.F};
         input.camera.orientation = {0.F, 0.F, 0.F, 1.F};
@@ -1207,6 +1214,66 @@ TEST_CASE(
         CHECK(reclassCost.forkedMaterials);
         CHECK((*world)->transparentInstances().size() == 20u);
         CHECK((*world)->instances(false).size() == 4u);
+    }
+    h.close();
+}
+
+TEST_CASE("T134 single caster edit wall time", "[.t134][gpu]") {
+    Harness h(rhi::BindingBackendPreference::Auto, "t134-edit");
+    auto makeDraw = editDrawFactory();
+    for (const unsigned count : {24u, 1024u, 4096u}) {
+        render::StaticRenderInput input{};
+        input.camera.position = {0.F, 1.F, 6.F};
+        input.camera.orientation = {0.F, 0.F, 0.F, 1.F};
+        input.camera.verticalFovRadians = 0.7853982F;
+        input.camera.nearPlane = 0.1F;
+        input.camera.farPlane = 100.F;
+
+        for (unsigned i = 1; i <= count; ++i) {
+            input.draws.push_back(makeDraw(i, float(i), true, 1u, render::AlphaMode::Opaque));
+        }
+        auto world = render::RenderWorld::create(*h.device, input);
+        REQUIRE(world);
+        auto upload = [&] {
+            auto done = h.device->queues().refreshCompletedValues();
+            REQUIRE(done);
+            auto frame = (*world)->prepareFrame(0u, render::PackedLightGpu{}, *done);
+            REQUIRE(frame);
+            (*world)->onSubmitted(frame->ready);
+            REQUIRE((*world)->waitForSlot(0u));
+            return frame->uploaded;
+        };
+        (void)upload();
+        const auto frozen = (*world)->snapshot();
+        std::array<double, 100> samples{};
+        using Clock = std::chrono::steady_clock;
+        constexpr std::size_t warm = 10;
+        for (std::size_t i = 0; i < warm + samples.size(); ++i) {
+            render::StaticSceneDelta delta{};
+            delta.upserts = {
+                makeDraw(1u, 2.F + 0.01F * float(i), true, 1u, render::AlphaMode::Opaque)};
+            const auto start = Clock::now();
+            auto result = (*world)->applyDelta(delta);
+            const auto elapsed = Clock::now() - start;
+            REQUIRE(result);
+            if (i >= warm) {
+                samples[i - warm] = std::chrono::duration<double, std::micro>(elapsed).count();
+            }
+        }
+        REQUIRE(frozen->instances(false)[0].modelMatrix[3].x == 1.F);
+        const auto cost = (*world)->lastEditCost();
+        const auto bytes = upload();
+        REQUIRE(bytes.mainInstanceBytes == sizeof(gpu::InstanceGpu));
+        REQUIRE(bytes.shadowInstanceBytes == sizeof(gpu::InstanceGpu));
+        std::ranges::sort(samples);
+        std::printf(
+            "rows=%u median_us=%.2f p95_us=%.2f tables=%llu snapshot=%llu upload=%llu\n",
+            count,
+            (samples[49] + samples[50]) * 0.5,
+            samples[94],
+            static_cast<unsigned long long>(cost.candidateTableCopyBytes),
+            static_cast<unsigned long long>(cost.frozenSnapshotAllocatedBytes),
+            static_cast<unsigned long long>(bytes.mainInstanceBytes + bytes.shadowInstanceBytes));
     }
     h.close();
 }

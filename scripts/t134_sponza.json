@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "preset_version": "t134-v1",
+  "seed": 20261226,
+  "binding": "descriptor_heap",
+  "cull": "gpu",
+  "present_mode": "immediate",
+  "environment": "directional",
+  "camera_path": "strafe",
+  "camera_path_amplitude": 1.2,
+  "width": 1920,
+  "height": 1080,
+  "shadows": true,
+  "shadow_resolution": 2048,
+  "exposure_ev": 0.0,
+  "post_process": {
+    "gtao": {
+      "enabled": true,
+      "sampling": "radial16",
+      "depth_mips": true,
+      "depth_backend": "compute",
+      "eval_backend": "fragment",
+      "blur_backend": "fragment",
+      "smooth_depth_lod": true,
+      "radius_meters": 0.75,
+      "strength": 1.0,
+      "falloff": 0.65,
+      "temporal_sampling": true,
+      "temporal_enabled": true,
+      "temporal_adaptive_weight": true,
+      "temporal_history_weight": 0.88,
+      "temporal_min_history_weight": 0.05,
+      "temporal_variance_gamma": 1.25,
+      "temporal_depth_abs_tol": 0.08,
+      "temporal_depth_rel_tol": 0.03,
+      "temporal_velocity_reject_scale": 0.06
+    },
+    "bloom": {
+      "enabled": false
+    },
+    "tone_mapping": {
+      "mode": "aces"
+    },
+    "aa_mode": "taa",
+    "taa": {
+      "clip_mode": "variance",
+      "velocity_dilation": "cross5",
+      "history_filter": "catmull_rom",
+      "current_filter": "blackman_harris",
+      "adaptive_weight": true,
+      "karis_weighting": true,
+      "sky_rotation_reprojection": true,
+      "depth_disocclusion": true,
+      "base_history_weight": 0.9,
+      "min_history_weight": 0.05,
+      "variance_gamma": 1.25,
+      "depth_abs_tolerance": 0.08,
+      "depth_rel_tolerance": 0.03,
+      "velocity_rejection_scale": 0.04,
+      "reactive_strength": 0.85
+    },
+    "sharpen": {
+      "mode": "off",
+      "strength": 0.5
+    }
+  },
+  "warmup_frames": 32,
+  "sample_frames": 120,
+  "repeats": 1,
+  "hidden": true
+}

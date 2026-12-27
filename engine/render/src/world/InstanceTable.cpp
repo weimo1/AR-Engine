@@ -60,14 +60,24 @@ struct InstanceTable::Impl {
     core::ThreadOwnerGuard thread;
     core::Uuid identity = core::Uuid::generate();
     core::DenseSlotMap<Meta, RenderInstanceTag> identities;
-    std::unordered_map<std::uint64_t, RenderInstanceHandle> byId;
+    using IdIndex = std::unordered_map<std::uint64_t, RenderInstanceHandle>;
+    std::shared_ptr<IdIndex> byId;
     std::vector<glm::mat4> models;
     std::vector<Normals> normals;
     std::vector<Bounds> bounds;
     std::vector<Draw> draws;
     std::vector<std::uint64_t> committed;
     std::uint64_t revision = 0;
-    explicit Impl(std::uint32_t slots) : committed(slots, 0) {}
+    explicit Impl(std::uint32_t slots, std::shared_ptr<IdIndex> index = std::make_shared<IdIndex>())
+        : byId(std::move(index)), committed(slots, 0) {}
+
+    // Forks stay on the owner thread. Moving an instance changes rows, never its ID mapping.
+    IdIndex& writableIndex() {
+        if (byId.use_count() != 1) {
+            byId = std::make_shared<IdIndex>(*byId);
+        }
+        return *byId;
+    }
     void store(std::size_t i, const gpu::InstanceGpu& v) {
         models[i] = v.modelMatrix;
         normals[i] = {{v.normalColumn0, v.normalColumn1, v.normalColumn2}};
@@ -128,9 +138,8 @@ InstanceTable::~InstanceTable() = default;
 std::unique_ptr<InstanceTable> InstanceTable::fork() const {
     const auto& s = *m_impl;
     s.thread.assertOwnerThread();
-    auto p = std::make_unique<Impl>(frameSlots());
+    auto p = std::make_unique<Impl>(frameSlots(), s.byId);
     p->identities = s.identities;
-    p->byId = s.byId;
     p->models = s.models;
     p->normals = s.normals;
     p->bounds = s.bounds;
@@ -154,8 +163,8 @@ InstanceTable::upsert(std::uint64_t id, const gpu::InstanceGpu& value) {
         return invalid(
             "InstanceTable requires a nonzero object ID, finite data and ordered bounds");
     }
-    const auto found = s.byId.find(id);
-    if (found != s.byId.end()) {
+    const auto found = s.byId->find(id);
+    if (found != s.byId->end()) {
         const auto index = *s.identities.indexOf(found->second);
         const auto prior = s.pack(index);
         if (std::memcmp(&prior, &value, sizeof(value)) == 0) {
@@ -172,16 +181,17 @@ InstanceTable::upsert(std::uint64_t id, const gpu::InstanceGpu& value) {
         return invalid("InstanceTable revision exhausted", core::ErrorCategory::InvalidState);
     }
     s.reserveRow();
-    auto entry = s.byId.emplace(id, RenderInstanceHandle{}).first;
+    auto& ids = s.writableIndex();
+    auto entry = ids.emplace(id, RenderInstanceHandle{}).first;
     RenderInstanceHandle handle{};
     try {
         handle = s.identities.create(Impl::Meta{id, s.revision + 1});
     } catch (...) {
-        s.byId.erase(entry);
+        ids.erase(entry);
         throw;
     }
     if (!handle.valid()) {
-        s.byId.erase(entry);
+        ids.erase(entry);
         return invalid(
             "InstanceTable handle capacity exhausted", core::ErrorCategory::InvalidState);
     }
@@ -205,6 +215,7 @@ std::expected<void, core::Error> InstanceTable::erase(RenderInstanceHandle handl
     if (s.revision == std::numeric_limits<std::uint64_t>::max()) {
         return invalid("InstanceTable revision exhausted", core::ErrorCategory::InvalidState);
     }
+    auto& ids = s.writableIndex();
     const auto id = s.identities.values()[*index].id;
     const auto last = s.models.size() - 1;
     if (*index != last) {
@@ -214,7 +225,7 @@ std::expected<void, core::Error> InstanceTable::erase(RenderInstanceHandle handl
         s.draws[*index] = s.draws[last];
     }
     (void)s.identities.destroy(handle);
-    s.byId.erase(id);
+    ids.erase(id);
     s.pop();
     ++s.revision;
     if (*index != last) {
@@ -231,8 +242,12 @@ std::expected<void, core::Error> InstanceTable::clear() {
     if (s.revision == std::numeric_limits<std::uint64_t>::max()) {
         return invalid("InstanceTable revision exhausted", core::ErrorCategory::InvalidState);
     }
+    if (s.byId.use_count() == 1) {
+        s.byId->clear();
+    } else {
+        s.byId = std::make_shared<Impl::IdIndex>();
+    }
     s.identities.clear();
-    s.byId.clear();
     s.models.clear();
     s.normals.clear();
     s.bounds.clear();
@@ -243,8 +258,8 @@ std::expected<void, core::Error> InstanceTable::clear() {
 std::optional<RenderInstanceHandle> InstanceTable::find(std::uint64_t id) const {
     const auto& s = *m_impl;
     s.thread.assertOwnerThread();
-    const auto it = s.byId.find(id);
-    return it == s.byId.end() ? std::nullopt : std::optional{it->second};
+    const auto it = s.byId->find(id);
+    return it == s.byId->end() ? std::nullopt : std::optional{it->second};
 }
 std::optional<std::uint32_t> InstanceTable::indexOf(RenderInstanceHandle handle) const {
     const auto& s = *m_impl;

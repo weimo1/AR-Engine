@@ -216,3 +216,31 @@ TEST_CASE(
     CHECK_FALSE(t.read(*foreignHandle));
     CHECK_FALSE(t.erase(*foreignHandle));
 }
+
+TEST_CASE(
+    "Instance table forks isolate ID changes in either branch", "[render-world-instance-table]") {
+    auto made = render::InstanceTable::create(2);
+    REQUIRE(made);
+    auto& source = **made;
+    const auto original = source.upsert(10, instance());
+    REQUIRE(original);
+    REQUIRE(source.upsert(20, instance(2)));
+    auto moved = source.fork();
+    auto emptied = source.fork();
+    const auto updated = moved->upsert(10, instance(3));
+    REQUIRE(updated);
+    CHECK(*updated == *original);
+    CHECK(source.read(*original)->modelMatrix[3].x == 0.F);
+    REQUIRE(source.erase(*original));
+    CHECK_FALSE(source.find(10));
+    CHECK(moved->find(10) == *original);
+    REQUIRE(source.upsert(10, instance(4)));
+    CHECK(source.find(10) != moved->find(10));
+    REQUIRE(emptied->clear());
+    CHECK_FALSE(emptied->find(20));
+    auto sibling = moved->fork();
+    REQUIRE(moved->upsert(30, instance(5)));
+    CHECK_FALSE(sibling->find(30));
+    CHECK(sibling->find(10) == *original);
+    CHECK(sibling->find(20));
+}
