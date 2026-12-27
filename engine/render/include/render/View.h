@@ -537,6 +537,51 @@ struct CameraData {
     }
 };
 
+inline constexpr std::uint32_t kMaxShadowCascades = 4u;
+
+enum class DirectionalShadowMode : std::uint8_t {
+    Off = 0u,
+    Single = 1u,
+    Csm = 2u,
+};
+
+inline constexpr std::uint32_t kDirectionalShadowModeCount = 3u;
+
+struct DirectionalShadowSettings {
+    DirectionalShadowMode mode = DirectionalShadowMode::Single;
+    std::uint32_t resolution = 2048u;
+    std::uint32_t cascadeCount = kMaxShadowCascades;
+    float maxDistance = 80.0F;
+    float splitLambda = 0.75F;
+    float cascadeBlendFraction = 0.12F;
+    float farFadeFraction = 0.10F;
+    float normalBias = 0.02F;         // Single shadow normal bias (world meters)
+    float csmNormalBiasTexels = 1.5F; // CSM per-cascade normal bias (shadow texels)
+    float depthBias = 0.0005F;
+    float pcfRadiusTexels = 1.0F;
+    bool visualizeCascades = false;
+    std::uint32_t debugLayer = 0u;
+    bool freezeFrustum = false;
+
+    bool operator==(const DirectionalShadowSettings&) const = default;
+
+    [[nodiscard]] bool valid() const noexcept {
+        return static_cast<std::uint32_t>(mode) < kDirectionalShadowModeCount &&
+               resolution >= 64u && resolution <= 4096u && cascadeCount >= 1u &&
+               cascadeCount <= kMaxShadowCascades && std::isfinite(maxDistance) &&
+               maxDistance > 0.0F && maxDistance <= 10000.0F && std::isfinite(splitLambda) &&
+               splitLambda >= 0.0F && splitLambda <= 1.0F && std::isfinite(cascadeBlendFraction) &&
+               cascadeBlendFraction >= 0.0F && cascadeBlendFraction <= 0.5F &&
+               std::isfinite(farFadeFraction) && farFadeFraction >= 0.0F &&
+               farFadeFraction <= 0.5F && std::isfinite(normalBias) && normalBias >= 0.0F &&
+               normalBias <= 1.0F && std::isfinite(csmNormalBiasTexels) &&
+               csmNormalBiasTexels >= 0.0F && csmNormalBiasTexels <= 16.0F &&
+               std::isfinite(depthBias) && depthBias >= 0.0F && depthBias <= 0.05F &&
+               std::isfinite(pcfRadiusTexels) && pcfRadiusTexels >= 0.0F &&
+               pcfRadiusTexels <= 8.0F && debugLayer < kMaxShadowCascades;
+    }
+};
+
 struct RenderPipelineConfig {
     bool enableShadows = true;
     bool enableIbl = true;
@@ -546,7 +591,15 @@ struct RenderPipelineConfig {
     float exposureEV = 0.0F;
     DebugViewMode debugView = DebugViewMode::Final;
     TransparencyMode transparencyMode = TransparencyMode::SortedAlpha;
+    DirectionalShadowSettings shadow{};
     PostProcessSettings postProcess{};
+
+    [[nodiscard]] DirectionalShadowMode effectiveShadowMode() const noexcept {
+        if (!enableShadows) {
+            return DirectionalShadowMode::Off;
+        }
+        return shadow.mode;
+    }
 };
 
 struct RenderOutputTarget {

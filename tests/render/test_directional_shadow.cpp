@@ -14,6 +14,8 @@
 #include <utility>
 
 #include "assets/StaticAssetCache.h"
+#include "render/frame/TemporalCamera.h"
+#include "render/frame/ViewPreparation.h"
 #include "render/lighting/DirectionalShadow.h"
 #include "support/render/StaticSceneRenderer.h"
 #include "scene/StaticScene.h"
@@ -353,5 +355,220 @@ TEST_CASE(
             REQUIRE_FALSE(bad.has_value());
             CHECK(bad.error().stage == ar::scene::FileStage::Validate);
         }
+    }
+}
+
+TEST_CASE(
+    "T135 CascadeBuilder computes stable practical splits, texel-snapped cascades, and off-screen "
+    "caster bounds",
+    "[render-directional-shadow]") {
+    using namespace ar::render;
+
+    const auto makeCamera = [](std::array<float, 3> pos,
+                               std::array<float, 4> orient,
+                               float nearP = 0.1F,
+                               float farP = 200.0F,
+                               ar::rhi::Extent2D extent = {1920u, 1080u}) {
+        StaticCamera sc{};
+        sc.position = pos;
+        sc.orientation = orient;
+        sc.nearPlane = nearP;
+        sc.farPlane = farP;
+        sc.verticalFovRadians = 0.9F;
+        auto cam = buildCameraData(sc, extent);
+        REQUIRE(cam.has_value());
+        return *cam;
+    };
+
+    SECTION("Practical split formula matches exact mix(uniform, log, lambda) and stays monotonic") {
+        const float nearZ = 0.1F;
+        const float farZ = 200.0F;
+        const float maxDist = 80.0F;
+        for (float lambda : {0.0F, 0.5F, 0.75F, 1.0F}) {
+            const auto splits =
+                CascadeBuilder::computePracticalSplits(nearZ, farZ, maxDist, lambda, 4u);
+            REQUIRE(splits.has_value());
+            float prev = nearZ;
+            for (std::uint32_t i = 0u; i < 4u; ++i) {
+                const double p = static_cast<double>(i + 1u) / 4.0;
+                const double u = nearZ + (maxDist - nearZ) * p;
+                const double l = nearZ * std::pow(maxDist / nearZ, p);
+                const float expected = static_cast<float>(u + lambda * (l - u));
+                CHECK((*splits)[i] == Catch::Approx(expected).margin(1e-4F));
+                CHECK((*splits)[i] > prev);
+                prev = (*splits)[i];
+            }
+            CHECK((*splits)[3] == Catch::Approx(maxDist).margin(1e-4F));
+        }
+
+        // maxShadowDistance > cameraFar clamps safely to cameraFar.
+        const auto clamped = CascadeBuilder::computePracticalSplits(0.1F, 50.0F, 200.0F, 0.75F, 4u);
+        REQUIRE(clamped.has_value());
+        CHECK((*clamped)[3] == Catch::Approx(50.0F).margin(1e-4F));
+    }
+
+    SECTION("TAA Halton jitter produces bit-exact identical cascade matrices") {
+        const auto baseCam = makeCamera({2.0F, 1.8F, 6.0F}, {0.F, 0.F, 0.F, 1.F});
+        const auto light = defaultDirectionalLight();
+        const SceneWorldBounds bounds{{-30.F, -5.F, -30.F}, {30.F, 25.F, 30.F}};
+        const CascadeShadowConfig cfg{};
+
+        const auto baseline = CascadeBuilder::build(baseCam, light, cfg, bounds);
+        REQUIRE(baseline.has_value());
+        REQUIRE(baseline->cascadeCount == 4u);
+
+        for (std::uint32_t phase = 0u; phase < 8u; ++phase) {
+            const auto jitter = halton23JitterPixels(phase, 8u);
+            const CameraData jittered = applyCameraJitter(baseCam, {1920u, 1080u}, jitter);
+            CHECK(jittered.proj != baseCam.proj);
+
+            const auto result = CascadeBuilder::build(jittered, light, cfg, bounds);
+            REQUIRE(result.has_value());
+            CHECK(*result == *baseline);
+        }
+    }
+
+    SECTION("Bounding sphere radius stays constant and texel snapping eliminates sub-texel crawl") {
+        const auto light = defaultDirectionalLight();
+        const SceneWorldBounds bounds{{-60.F, -10.F, -60.F}, {60.F, 40.F, 60.F}};
+        CascadeShadowConfig cfg{};
+        cfg.resolution = 1024u;
+        cfg.maxShadowDistance = 80.0F;
+
+        const auto cam0 = makeCamera({0.0F, 2.0F, 0.0F}, {0.F, 0.F, 0.F, 1.F});
+        const auto csm0 = CascadeBuilder::build(cam0, light, cfg, bounds);
+        REQUIRE(csm0.has_value());
+
+        // Static reference world point inside cascade 0..3.
+        const std::array<float, 4> staticWorldPoint{1.25F, 0.75F, -4.5F, 1.0F};
+        std::array<std::array<double, 2>, 4> refTexelCoords{};
+        for (std::uint32_t c = 0u; c < 4u; ++c) {
+            const auto clip = mulMat4Vec4(csm0->cascades[c].lightViewProj, staticWorldPoint);
+            const double u = (static_cast<double>(clip[0]) * 0.5 + 0.5) * cfg.resolution;
+            const double v = (static_cast<double>(clip[1]) * 0.5 + 0.5) * cfg.resolution;
+            refTexelCoords[c] = {u, v};
+        }
+
+        // Translate and rotate main camera smoothly across 12 poses.
+        for (int step = 1; step <= 12; ++step) {
+            const float yaw = static_cast<float>(step) * 0.13F;
+            const float pitch = static_cast<float>(step % 3 - 1) * 0.08F;
+            const float cy = std::cos(yaw * 0.5F);
+            const float sy = std::sin(yaw * 0.5F);
+            const float cp = std::cos(pitch * 0.5F);
+            const float sp = std::sin(pitch * 0.5F);
+            const std::array<float, 4> orient{sp * cy, cp * sy, -sp * sy, cp * cy};
+            const auto cam = makeCamera(
+                {static_cast<float>(step) * 0.37F,
+                 2.0F + static_cast<float>(step) * 0.09F,
+                 -static_cast<float>(step) * 0.23F},
+                orient);
+            const auto csm = CascadeBuilder::build(cam, light, cfg, bounds);
+            REQUIRE(csm.has_value());
+
+            for (std::uint32_t c = 0u; c < 4u; ++c) {
+                // Rotation-invariant sphere radius & worldTexelSize remain exact.
+                CHECK(csm->cascades[c].sphereRadius == csm0->cascades[c].sphereRadius);
+                CHECK(csm->cascades[c].worldTexelSize == csm0->cascades[c].worldTexelSize);
+                if (c > 0u) {
+                    CHECK(csm->cascades[c].worldTexelSize > csm->cascades[c - 1u].worldTexelSize);
+                    CHECK(csm->cascades[c].normalBiasWorld > csm->cascades[c - 1u].normalBiasWorld);
+                }
+
+                // Static world point moves strictly by INTEGER shadow texels (zero sub-texel
+                // crawl).
+                const auto clip = mulMat4Vec4(csm->cascades[c].lightViewProj, staticWorldPoint);
+                const double u = (static_cast<double>(clip[0]) * 0.5 + 0.5) * cfg.resolution;
+                const double v = (static_cast<double>(clip[1]) * 0.5 + 0.5) * cfg.resolution;
+                const double du = u - refTexelCoords[c][0];
+                const double dv = v - refTexelCoords[c][1];
+                const double fracErrU = std::abs(du - std::round(du));
+                const double fracErrV = std::abs(dv - std::round(dv));
+                CHECK(fracErrU < 1e-3);
+                CHECK(fracErrV < 1e-3);
+            }
+        }
+    }
+
+    SECTION(
+        "Off-screen upstream casters outside main camera frustum stay inside Standard-Z [0, 1]") {
+        // Camera looks along -Z from origin; light shines along +Z/-Y (from behind the camera!).
+        const auto cam = makeCamera({0.0F, 1.5F, 0.0F}, {0.F, 0.F, 0.F, 1.F});
+        DirectionalLight light{};
+        light.direction = {0.0F, -0.7071068F, -0.7071068F}; // light comes from +Y/+Z behind camera
+        // Off-screen tower at (0, 20, +18) is BEHIND camera (z = +18 > 0) and casts onto z = -2.
+        const SceneWorldBounds bounds{{-25.F, 0.F, -40.F}, {25.F, 25.F, 25.F}};
+        const auto csm = CascadeBuilder::build(cam, light, {}, bounds);
+        REQUIRE(csm.has_value());
+
+        const std::array<float, 4> offscreenCaster{0.0F, 20.0F, 18.0F, 1.0F};
+        const std::array<float, 4> receiverInFront{0.0F, 0.0F, -2.0F, 1.0F};
+        const auto casterClip = mulMat4Vec4(csm->cascades[0].lightViewProj, offscreenCaster);
+        const auto recvClip = mulMat4Vec4(csm->cascades[0].lightViewProj, receiverInFront);
+        CHECK(casterClip[2] >= 0.0F);
+        CHECK(casterClip[2] <= 1.0F);
+        CHECK(recvClip[2] >= 0.0F);
+        CHECK(recvClip[2] <= 1.0F);
+        // Upstream caster must have smaller Standard-Z depth than downstream receiver.
+        CHECK(casterClip[2] < recvClip[2]);
+    }
+
+    SECTION("Edge cases: collinear up light, empty/no bounds, near/far changes, invalid configs") {
+        const auto cam = makeCamera({0.F, 2.F, 5.F}, {0.F, 0.F, 0.F, 1.F}, 0.05F, 500.0F);
+        // Light nearly collinear with +Y / -Y.
+        for (const auto& dir : std::array<std::array<float, 3>, 3>{
+                 {{0.F, -1.F, 0.F}, {0.F, 1.F, 0.F}, {1e-4F, -1.F, 0.F}}}) {
+            DirectionalLight l{};
+            l.direction = dir;
+            const auto res = CascadeBuilder::build(cam, l, {}, std::nullopt);
+            REQUIRE(res.has_value());
+            CHECK(res->cascadeCount == 4u);
+            CHECK(res->farFadeStart < res->maxShadowDistance);
+            for (std::uint32_t c = 0u; c < 4u; ++c) {
+                CHECK(res->cascades[c].zNear >= 0.1F);
+                CHECK(res->cascades[c].zFar > res->cascades[c].zNear);
+                CHECK(res->cascades[c].worldTexelSize > 0.F);
+            }
+        }
+
+        // Zero depthBias produces exact zero cascade depthBias.
+        CascadeShadowConfig zeroBiasCfg{};
+        zeroBiasCfg.depthBias = 0.0F;
+        const auto zeroBias = CascadeBuilder::build(cam, defaultDirectionalLight(), zeroBiasCfg);
+        REQUIRE(zeroBias.has_value());
+        for (std::uint32_t c = 0u; c < 4u; ++c) {
+            CHECK(zeroBias->cascades[c].depthBias == 0.0F);
+        }
+
+        // Invalid config / camera / light rejections.
+        const auto validLight = defaultDirectionalLight();
+        CascadeShadowConfig badCount{};
+        badCount.cascadeCount = 5u;
+        CHECK_FALSE(CascadeBuilder::build(cam, validLight, badCount).has_value());
+
+        CascadeShadowConfig badLambda{};
+        badLambda.splitLambda = 1.2F;
+        CHECK_FALSE(CascadeBuilder::build(cam, validLight, badLambda).has_value());
+
+        CascadeShadowConfig badBlend{};
+        badBlend.cascadeBlendFraction = 0.75F;
+        CHECK_FALSE(CascadeBuilder::build(cam, validLight, badBlend).has_value());
+
+        CascadeShadowConfig badDist{};
+        badDist.maxShadowDistance = 0.0F;
+        CHECK_FALSE(CascadeBuilder::build(cam, validLight, badDist).has_value());
+
+        CameraData badCam = cam;
+        badCam.unjitteredProj = glm::mat4(0.0F);
+        badCam.proj = glm::mat4(0.0F);
+        CHECK_FALSE(CascadeBuilder::build(badCam, validLight).has_value());
+
+        CameraData nanCam = cam;
+        nanCam.view[0][0] = std::numeric_limits<float>::quiet_NaN();
+        CHECK_FALSE(CascadeBuilder::build(nanCam, validLight).has_value());
+
+        DirectionalLight zeroLight = validLight;
+        zeroLight.direction = {0.F, 0.F, 0.F};
+        CHECK_FALSE(CascadeBuilder::build(cam, zeroLight).has_value());
     }
 }
