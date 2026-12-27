@@ -1,5 +1,7 @@
 #include "editor/app/config/RenderConfigSchema.h"
 
+#include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 
@@ -175,6 +177,102 @@ const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount> kDescriptors 
      3,
      0.0F,
      0.0F},
+    {"r.shadow.mode",
+     "Shadow",
+     "Directional shadow mode (0 = Off, 1 = Single, 2 = 4-Cascade CSM).",
+     false,
+     true,
+     false,
+     false,
+     true,
+     0,
+     2,
+     0.0F,
+     0.0F},
+    {"r.shadow.resolution",
+     "Shadow",
+     "Directional shadow map resolution per layer in texels (int, [64, 4096]).",
+     false,
+     true,
+     false,
+     false,
+     true,
+     64,
+     4096,
+     0.0F,
+     0.0F},
+    {"r.shadow.distance",
+     "Shadow",
+     "Maximum CSM shadow coverage distance in world meters (float, (0, 10000]).",
+     false,
+     false,
+     true,
+     true,
+     true,
+     0,
+     0,
+     0.0F,
+     10000.0F},
+    {"r.shadow.splitLambda",
+     "Shadow",
+     "CSM practical split blend factor between uniform and logarithmic (float, [0, 1]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.0F,
+     1.0F},
+    {"r.shadow.cascadeBlend",
+     "Shadow",
+     "CSM inter-cascade transition blend fraction (float, [0, 0.5]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.0F,
+     0.5F},
+    {"r.shadow.normalBias",
+     "Shadow",
+     "CSM per-cascade normal offset bias in shadow texels (float, [0, 16]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.0F,
+     16.0F},
+    {"r.shadow.depthBias",
+     "Shadow",
+     "Directional shadow receiver depth bias (float, [0, 0.05]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.0F,
+     0.05F},
+    {"r.shadow.pcfRadius",
+     "Shadow",
+     "Directional shadow 3x3 PCF filter radius in texels (float, [0, 8]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.0F,
+     8.0F},
 }};
 
 } // namespace
@@ -209,6 +307,10 @@ const RenderConfigKeyDescriptor* findRenderConfigDescriptor(std::string_view key
     return nullptr;
 }
 
+bool isManagedShadowKey(std::string_view key) noexcept {
+    return key.starts_with("r.shadow.");
+}
+
 render::PostProcessSettings sceneBaselinePostProcess(RenderConfigBaseline baseline) noexcept {
     render::PostProcessSettings pp{};
     if (baseline == RenderConfigBaseline::Showcase) {
@@ -221,6 +323,10 @@ render::PostProcessSettings sceneBaselinePostProcess(RenderConfigBaseline baseli
         pp.toneMapping.mode = render::ToneMapMode::ACES;
     }
     return pp;
+}
+
+render::DirectionalShadowSettings sceneBaselineShadow(RenderConfigBaseline /*baseline*/) noexcept {
+    return render::DirectionalShadowSettings{};
 }
 
 core::CVarValue
@@ -302,6 +408,53 @@ void writeManagedPostProcessField(
     }
 }
 
+core::CVarValue
+readManagedShadowField(const render::DirectionalShadowSettings& shadow, std::string_view key) {
+    if (key == "r.shadow.mode") {
+        return static_cast<std::int32_t>(shadow.mode);
+    }
+    if (key == "r.shadow.resolution") {
+        return static_cast<std::int32_t>(shadow.resolution);
+    }
+    if (key == "r.shadow.distance") {
+        return shadow.maxDistance;
+    }
+    if (key == "r.shadow.splitLambda") {
+        return shadow.splitLambda;
+    }
+    if (key == "r.shadow.cascadeBlend") {
+        return shadow.cascadeBlendFraction;
+    }
+    if (key == "r.shadow.normalBias") {
+        return shadow.csmNormalBiasTexels;
+    }
+    if (key == "r.shadow.depthBias") {
+        return shadow.depthBias;
+    }
+    return shadow.pcfRadiusTexels;
+}
+
+void writeManagedShadowField(
+    render::DirectionalShadowSettings& shadow, std::string_view key, const core::CVarValue& value) {
+    if (key == "r.shadow.mode") {
+        shadow.mode = static_cast<render::DirectionalShadowMode>(std::get<std::int32_t>(value));
+    } else if (key == "r.shadow.resolution") {
+        shadow.resolution = static_cast<std::uint32_t>(std::get<std::int32_t>(value));
+    } else if (key == "r.shadow.distance") {
+        shadow.maxDistance = std::get<float>(value);
+    } else if (key == "r.shadow.splitLambda") {
+        shadow.splitLambda = std::get<float>(value);
+    } else if (key == "r.shadow.cascadeBlend") {
+        shadow.cascadeBlendFraction = std::get<float>(value);
+    } else if (key == "r.shadow.normalBias") {
+        shadow.csmNormalBiasTexels = std::get<float>(value);
+    } else if (key == "r.shadow.depthBias") {
+        shadow.depthBias = std::get<float>(value);
+    } else if (key == "r.shadow.pcfRadius") {
+        shadow.pcfRadiusTexels = std::get<float>(value);
+    }
+}
+
 bool cvarValuesEqual(const core::CVarValue& a, const core::CVarValue& b) noexcept {
     if (a.index() != b.index()) {
         return false;
@@ -360,6 +513,22 @@ parseRenderConfigValue(const RenderConfigKeyDescriptor& desc, std::string_view t
         return std::unexpected("boolean must be 'true' or 'false'");
     }
     if (desc.isInt) {
+        if (desc.key == "r.shadow.mode") {
+            std::string lower;
+            lower.reserve(text.size());
+            for (unsigned char c : text) {
+                lower.push_back(static_cast<char>(std::tolower(c)));
+            }
+            if (lower == "off") {
+                return core::CVarValue{static_cast<std::int32_t>(0)};
+            }
+            if (lower == "single") {
+                return core::CVarValue{static_cast<std::int32_t>(1)};
+            }
+            if (lower == "csm") {
+                return core::CVarValue{static_cast<std::int32_t>(2)};
+            }
+        }
         std::int32_t parsed = 0;
         const char* begin = text.data();
         const char* end = text.data() + text.size();

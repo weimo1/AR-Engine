@@ -123,6 +123,15 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
         params.cameraCut = m_pendingCameraCut;
         params.camera = scenes.published().camera;
         params.lighting = scenes.published().lighting;
+        params.shadow = m_settings.shadow;
+        params.sceneBounds = scenes.published().bounds;
+        if (m_settings.shadow.freezeFrustum) {
+            if (!m_settings.frozenShadowCamera.has_value() &&
+                scenes.published().camera.has_value()) {
+                m_settings.frozenShadowCamera = scenes.published().camera;
+            }
+            params.frozenShadowCamera = m_settings.frozenShadowCamera;
+        }
         params.exposureEV = m_settings.exposureEV;
         params.postProcess = m_settings.postProcess;
         params.transparencyMode = m_settings.transparencyMode;

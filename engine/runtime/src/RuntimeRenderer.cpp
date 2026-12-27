@@ -385,11 +385,19 @@ struct RuntimeRenderer::Impl {
             if (!cam) {
                 return std::unexpected(cam.error());
             }
+            std::optional<render::CameraData> frozenCam;
+            if (params.frozenShadowCamera.has_value()) {
+                auto builtFrozen =
+                    render::buildCameraData(*params.frozenShadowCamera, work.preSceneExtent);
+                if (builtFrozen) {
+                    frozenCam = *builtFrozen;
+                }
+            }
             const auto debugView = toRenderDebugView(params.debugView);
             if (!debugView) {
                 return std::unexpected(debugView.error());
             }
-            work.viewInput = makeViewWorkInput(params, *cam);
+            work.viewInput = makeViewWorkInput(params, *cam, frozenCam);
             work.viewInput.renderExtent = work.preSceneExtent;
             work.viewInput.exposureEV = params.exposureEV;
             work.viewInput.postProcess = params.postProcess;
@@ -398,18 +406,34 @@ struct RuntimeRenderer::Impl {
         return std::optional<render::PresentStatus>{std::nullopt};
     }
 
-    [[nodiscard]] render::ViewWorkInput
-    makeViewWorkInput(const FrameParams& params, const render::CameraData& camData) const noexcept {
+    [[nodiscard]] render::ViewWorkInput makeViewWorkInput(
+        const FrameParams& params,
+        const render::CameraData& camData,
+        const std::optional<render::CameraData>& frozenShadowCamera) const noexcept {
         render::ViewWorkInput input{};
         input.camera = camData;
         input.lighting = params.lighting;
+        input.lighting.normalBias = params.shadow.normalBias;
+        input.lighting.depthBias = params.shadow.depthBias;
+        input.lighting.pcfRadiusTexels = params.shadow.pcfRadiusTexels;
         input.sky.renderSkybox = params.sky.renderSkybox;
         input.sky.intensity = params.sky.intensity;
         input.sky.rotationRadians = params.sky.rotationRadians;
         input.transparencyMode = params.transparencyMode;
         input.useGpuCull = (cullMode == render::StaticCullMode::GpuCompute);
-        input.shadowsPipelineEnabled = shadowsEnabled;
-        input.shadowResolution = shadowResolution;
+        input.shadowSettings = params.shadow;
+        const std::uint32_t resolvedShadowRes =
+            params.shadow.resolution > 0u ? params.shadow.resolution : shadowResolution;
+        input.shadowSettings.resolution = resolvedShadowRes;
+        input.shadowResolution = resolvedShadowRes;
+        input.shadowsPipelineEnabled =
+            shadowsEnabled && (params.shadow.mode != render::DirectionalShadowMode::Off);
+        if (!input.shadowsPipelineEnabled) {
+            input.shadowSettings.mode = render::DirectionalShadowMode::Off;
+            input.lighting.shadowEnabled = false;
+        }
+        input.sceneBounds = params.sceneBounds;
+        input.frozenShadowCamera = frozenShadowCamera;
         input.indirectCapacity = indirectCapacity;
         input.sortMainDrawsByObjectId = (!query.enableGBuffer && query.enableStaticScene);
         input.viewId = mainViewHistoryKey.viewId;

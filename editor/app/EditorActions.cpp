@@ -102,14 +102,34 @@ void applyRenderSettingsActions(
             }
         }
     }
-    if (actions.requestResetRenderKeyToInherited) {
-        const auto currentPp = session.activePostProcess();
-        auto staged = renderConfig.stageClearUserOverride(
-            *actions.requestResetRenderKeyToInherited, currentPp);
+    if (actions.requestedShadowSettings) {
+        const auto currentShadow = session.activeShadowSettings();
+        auto staged = renderConfig.stageShadowEdit(currentShadow, *actions.requestedShadowSettings);
         if (!staged) {
             shell.setStatus(false, staged.error());
         } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
-            if (auto ok = session.setPostProcess(staged->candidate); !ok) {
+            if (auto ok = session.setShadowSettings(staged->candidateShadow); !ok) {
+                shell.setStatus(false, ok.error().message);
+            } else {
+                renderConfig.commitStagedEdit(*staged);
+            }
+        }
+    }
+    if (actions.requestResetRenderKeyToInherited) {
+        const auto currentPp = session.activePostProcess();
+        const auto currentShadow = session.activeShadowSettings();
+        auto staged = renderConfig.stageClearUserOverride(
+            *actions.requestResetRenderKeyToInherited, currentPp, currentShadow);
+        if (!staged) {
+            shell.setStatus(false, staged.error());
+        } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
+            std::expected<void, core::Error> ok{};
+            if (staged->affectsShadow) {
+                ok = session.setShadowSettings(staged->candidateShadow);
+            } else {
+                ok = session.setPostProcess(staged->candidate);
+            }
+            if (!ok) {
                 shell.setStatus(false, ok.error().message);
             } else {
                 renderConfig.commitStagedEdit(*staged);
@@ -122,12 +142,19 @@ void applyRenderSettingsActions(
     }
     if (actions.requestResetRenderKeyToFactory) {
         const auto currentPp = session.activePostProcess();
-        auto staged =
-            renderConfig.stageResetToFactory(*actions.requestResetRenderKeyToFactory, currentPp);
+        const auto currentShadow = session.activeShadowSettings();
+        auto staged = renderConfig.stageResetToFactory(
+            *actions.requestResetRenderKeyToFactory, currentPp, currentShadow);
         if (!staged) {
             shell.setStatus(false, staged.error());
         } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
-            if (auto ok = session.setPostProcess(staged->candidate); !ok) {
+            std::expected<void, core::Error> ok{};
+            if (staged->affectsShadow) {
+                ok = session.setShadowSettings(staged->candidateShadow);
+            } else {
+                ok = session.setPostProcess(staged->candidate);
+            }
+            if (!ok) {
                 shell.setStatus(false, ok.error().message);
             } else {
                 renderConfig.commitStagedEdit(*staged);

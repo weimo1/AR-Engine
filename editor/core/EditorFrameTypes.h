@@ -83,6 +83,7 @@ struct EditorFrameInput {
     render::SharpenSupport sharpenSupport{};
     render::DirectionalLight activeLight{};
     std::optional<render::DirectionalLight> activeSceneLightOverride;
+    render::DirectionalShadowSettings activeShadowSettings{};
     bool shadowsSupported = false;
     runtime::DebugViewMode activeViewMode = runtime::DebugViewMode::Final;
     runtime::SkySettings activeSkySettings{};
@@ -136,6 +137,7 @@ struct EditorFrameActions {
     std::optional<render::PostProcessSettings> requestedPostProcess;
     std::optional<render::TransparencyMode> requestedTransparencyMode;
     std::optional<render::DirectionalLight> requestedLight;
+    std::optional<render::DirectionalShadowSettings> requestedShadowSettings;
     std::optional<runtime::DebugViewMode> requestedViewMode;
     std::optional<runtime::SkySettings> requestedSkySettings;
     std::optional<runtime::EnvironmentRequest> requestedEnvironment;

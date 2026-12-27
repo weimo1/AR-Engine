@@ -518,4 +518,80 @@ TEST_CASE(
         CHECK_FALSE(badAa.resolved.bloom.enabled);
         CHECK_FALSE(badAa.resolved.usesTaa());
     }
+
+    // E4b T138: [Shadow] CSM config persistence, string alias parsing, clear/factory reset,
+    // and atomic rejection of invalid shadow parameters.
+    {
+        fs::remove(userIni);
+        fs::remove(projectIni);
+
+        ar::app::RenderConfigStore shadowStore;
+        const auto init = shadowStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(init.errors.empty());
+        CHECK(init.resolvedShadow == ar::render::DirectionalShadowSettings{});
+
+        auto editedShadow = init.resolvedShadow;
+        editedShadow.mode = ar::render::DirectionalShadowMode::Csm;
+        editedShadow.resolution = 1024u;
+        editedShadow.maxDistance = 120.0F;
+        editedShadow.splitLambda = 0.65F;
+        editedShadow.cascadeBlendFraction = 0.20F;
+        editedShadow.csmNormalBiasTexels = 2.0F;
+        editedShadow.depthBias = 0.001F;
+        editedShadow.pcfRadiusTexels = 1.5F;
+        editedShadow.visualizeCascades = true; // unmanaged debug field must not dirty INI
+
+        const auto stagedShadow = shadowStore.stageShadowEdit(init.resolvedShadow, editedShadow);
+        REQUIRE(stagedShadow.has_value());
+        CHECK(stagedShadow->affectsShadow);
+        CHECK_FALSE(stagedShadow->affectsPostProcess);
+        CHECK(stagedShadow->anyManagedChange);
+        shadowStore.commitStagedEdit(*stagedShadow);
+        REQUIRE(shadowStore.saveUserIni().has_value());
+        const std::string savedShadowText = readText(userIni);
+        CHECK(savedShadowText.find("[Shadow]") != std::string::npos);
+        CHECK(savedShadowText.find("r.shadow.mode=2") != std::string::npos);
+        CHECK(savedShadowText.find("r.shadow.resolution=1024") != std::string::npos);
+
+        // Reload roundtrip.
+        ar::app::RenderConfigStore reloadShadow;
+        const auto reloaded = reloadShadow.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(reloaded.errors.empty());
+        CHECK(reloaded.resolvedShadow.mode == ar::render::DirectionalShadowMode::Csm);
+        CHECK(reloaded.resolvedShadow.resolution == 1024u);
+        CHECK(reloaded.resolvedShadow.maxDistance == Catch::Approx(120.0F));
+        CHECK(reloaded.resolvedShadow.splitLambda == Catch::Approx(0.65F));
+        CHECK(reloaded.resolvedShadow.cascadeBlendFraction == Catch::Approx(0.20F));
+        CHECK(reloaded.resolvedShadow.csmNormalBiasTexels == Catch::Approx(2.0F));
+        CHECK(reloaded.resolvedShadow.depthBias == Catch::Approx(0.001F));
+        CHECK(reloaded.resolvedShadow.pcfRadiusTexels == Catch::Approx(1.5F));
+
+        // Reset r.shadow.mode to factory default (Single).
+        const auto reset = reloadShadow.stageResetToFactory(
+            "r.shadow.mode", reloaded.resolved, reloaded.resolvedShadow);
+        REQUIRE(reset.has_value());
+        CHECK(reset->affectsShadow);
+        CHECK(reset->candidateShadow.mode == ar::render::DirectionalShadowMode::Single);
+
+        // Friendly string aliases (off / single / csm) parse cleanly.
+        writeBinary(userIni, "[Shadow]\nr.shadow.mode=csm\nr.shadow.splitLambda=0.8\n");
+        ar::app::RenderConfigStore aliasStore;
+        const auto aliasLoaded = aliasStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(aliasLoaded.errors.empty());
+        CHECK(aliasLoaded.resolvedShadow.mode == ar::render::DirectionalShadowMode::Csm);
+        CHECK(aliasLoaded.resolvedShadow.splitLambda == Catch::Approx(0.8F));
+
+        // Out-of-range r.shadow.splitLambda=1.5 rejects user.ini atomically.
+        writeBinary(userIni, "[Shadow]\nr.shadow.mode=2\nr.shadow.splitLambda=1.5\n");
+        ar::app::RenderConfigStore badShadowStore;
+        const auto badShadow = badShadowStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(badShadow.errors.size() == 1u);
+        CHECK(badShadow.errors[0].key == "r.shadow.splitLambda");
+        CHECK(badShadow.userIniCorrupted);
+        CHECK(badShadow.resolvedShadow.mode == ar::render::DirectionalShadowMode::Single);
+    }
 }

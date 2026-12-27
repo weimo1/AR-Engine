@@ -110,6 +110,16 @@ void RendererInfoPanel::onDraw(
                 *input.gpuTimings.totalGpuMs);
             if (input.gpuTimings.shadowMs) {
                 ImGui::Text("  Shadow:   %.3f ms", *input.gpuTimings.shadowMs);
+                for (std::uint32_t ci = 0u; ci < 4u; ++ci) {
+                    if (input.gpuTimings.shadowCascadeCullMs[ci] ||
+                        input.gpuTimings.shadowCascadeDrawMs[ci]) {
+                        ImGui::Text(
+                            "    C%u: cull %.3f | draw %.3f ms",
+                            ci,
+                            input.gpuTimings.shadowCascadeCullMs[ci].value_or(0.0),
+                            input.gpuTimings.shadowCascadeDrawMs[ci].value_or(0.0));
+                    }
+                }
             }
             if (input.gpuTimings.cullMs) {
                 ImGui::Text("  Cull:     %.3f ms", *input.gpuTimings.cullMs);

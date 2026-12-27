@@ -42,7 +42,7 @@ struct RenderConfigKeyDescriptor {
     float maxFloat = 0.0F;
 };
 
-inline constexpr std::size_t kRenderConfigKeyCount = 14u;
+inline constexpr std::size_t kRenderConfigKeyCount = 22u;
 
 [[nodiscard]] const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount>&
 renderConfigKeyDescriptors() noexcept;
@@ -50,14 +50,25 @@ renderConfigKeyDescriptors() noexcept;
 [[nodiscard]] const RenderConfigKeyDescriptor*
 findRenderConfigDescriptor(std::string_view key) noexcept;
 
+[[nodiscard]] bool isManagedShadowKey(std::string_view key) noexcept;
+
 [[nodiscard]] render::PostProcessSettings
 sceneBaselinePostProcess(RenderConfigBaseline baseline) noexcept;
+
+[[nodiscard]] render::DirectionalShadowSettings
+sceneBaselineShadow(RenderConfigBaseline baseline) noexcept;
 
 [[nodiscard]] core::CVarValue
 readManagedPostProcessField(const render::PostProcessSettings& pp, std::string_view key);
 
 void writeManagedPostProcessField(
     render::PostProcessSettings& pp, std::string_view key, const core::CVarValue& value);
+
+[[nodiscard]] core::CVarValue
+readManagedShadowField(const render::DirectionalShadowSettings& shadow, std::string_view key);
+
+void writeManagedShadowField(
+    render::DirectionalShadowSettings& shadow, std::string_view key, const core::CVarValue& value);
 
 [[nodiscard]] bool cvarValuesEqual(const core::CVarValue& a, const core::CVarValue& b) noexcept;
 

@@ -14,6 +14,7 @@
 #include "render/View.h"
 #include "render/scene/WorldUploadStats.h"
 #include "rhi/Capabilities.h"
+#include "render/lighting/DirectionalShadow.h"
 #include "render/lighting/EnvironmentUpload.h"
 #include "render/frame/FrameOutput.h"
 #include "render/frame/FrameTimings.h"
@@ -35,6 +36,9 @@ struct FrameParams {
     bool cameraCut = false;
     std::optional<render::StaticCamera> camera{};
     render::DirectionalLightingState lighting{};
+    render::DirectionalShadowSettings shadow{};
+    std::optional<render::SceneWorldBounds> sceneBounds{};
+    std::optional<render::StaticCamera> frozenShadowCamera{};
     float exposureEV = 0.F;
     render::PostProcessSettings postProcess{};
     render::TransparencyMode transparencyMode = render::TransparencyMode::SortedAlpha;

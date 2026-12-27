@@ -51,6 +51,7 @@ struct BenchmarkConfig {
     std::uint32_t height = 720u;
     bool shadows = true;
     std::uint32_t shadowResolution = 2048u;
+    render::DirectionalShadowSettings shadowSettings{};
     float exposureEV = 0.F;
     render::EnvironmentPreset environment = render::EnvironmentPreset::Directional;
     render::PostProcessSettings postProcess{};
@@ -97,6 +98,8 @@ struct BenchmarkFrameRecord {
     std::string gpuUnavailableReason;
     std::optional<double> gpuCullMs;
     std::optional<double> gpuShadowMs;
+    std::array<std::optional<double>, render::kMaxShadowCascades> gpuShadowCascadeCullMs{};
+    std::array<std::optional<double>, render::kMaxShadowCascades> gpuShadowCascadeDrawMs{};
     std::optional<double> gpuGeometryMs;
     std::optional<double> gpuLightingMs;
     std::optional<double> gpuGtaoDepthMs;
@@ -129,6 +132,7 @@ struct BenchmarkSummaryMetadata {
     std::uint64_t depthHistoryVramBytes = 0u;
     std::uint64_t aoHistoryVramBytes = 0u;
     std::uint64_t totalHistoryVramBytes = 0u;
+    std::uint64_t shadowVramBytes = 0u;
 };
 
 [[nodiscard]] std::expected<BenchmarkConfig, std::string>

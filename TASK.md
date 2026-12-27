@@ -207,10 +207,10 @@ S10 交接后按[技术方案与验收表](docs/架构重塑/引擎应用层与�
   - [x] T134.1 跟踪一次 GTAO 深度写入到采样、AO 合成及资源退役，附一帧依赖图、同步证据与关闭时裁剪结果。
   - [x] T134.2 整理 GTAO GPU 对照与 RenderWorld 单节点编辑 CPU 成本，记录快照复制、上传字节、帧时间及一次优化前后对照。
   - [x] T134.3 首版作品集交付。提供 60–90 秒演示、同机位对照图、架构图、可复跑命令和测量结论。按[开发路线](docs/开发路线.md)决定是否提前试验 Hi-Z，结论不阻塞 T135。
-- [ ] T135（E4b）[稳定四级 CSM](docs/第二阶段/E4b稳定四级CSM技术方案.md)（OpenSpec [e4b-stable-csm](openspec/changes/e4b-stable-csm/proposal.md)）：纯 CPU 级联分割、旋转不变包围球、纹素对齐与离屏光源视锥计算。
-- [ ] T136（E4b）稳定四级 CSM：4 层 `D32Sfloat` 2D Array Shadow Depth 生产与逐级独立阴影剔除（保留 Single 基线与 Off 裁剪）。
-- [ ] T137（E4b）稳定四级 CSM：416 B `ShadowCascadeGpu` DTO、共享 `common/shadow.glsl`（正视深选级、PCF、跨级混合、远端淡出）接入延迟光照及透明前向/OIT。
-- [ ] T138（E4b）稳定四级 CSM：编辑器控件与诊断（模式/参数/级联着色/逐层深度/冻结视锥/逐级耗时）、INI 持久化、多场景对照基准与 Set/Heap 回归。
+- [ ] T135（E4b）[稳定四级 CSM](docs/第二阶段/E4b稳定四级CSM技术方案.md)（OpenSpec [e4b-stable-csm](openspec/changes/e4b-stable-csm/proposal.md)）：纯 CPU 级联分割、旋转不变包围球、纹素对齐与离屏光源视锥计算。（工程实现与 `render-directional-shadow` / `public-headers` 增量回归通过，本地提交 `0acda4d`；待全量双配置 `build_checks.py` 与统一 DSH 评审。）
+- [ ] T136（E4b）稳定四级 CSM：4 层 `D32Sfloat` 2D Array Shadow Depth 生产与逐级独立阴影剔除（保留 Single 基线与 Off 裁剪）。（工程实现与 `render-csm-parity` 含 `VK_VALIDATION_VALIDATE_SYNC=1`、CPU/GPU Cull 及 Heap/Set 双后端回归通过，本地提交 `c81b4f2`；待全量双配置 `build_checks.py` 与统一 DSH 评审。）
+- [ ] T137（E4b）稳定四级 CSM：416 B `ShadowCascadeGpu` DTO、共享 `common/shadow.glsl`（正视深选级、PCF、跨级混合、远端淡出）接入延迟光照及透明前向/OIT。（工程实现与 `shader-build-pipeline`、Deferred/SortedAlpha/OIT/`BindingTrace` 双后端 GPU 回归通过，本地提交 `c81b4f2`；待全量双配置 `build_checks.py` 与统一 DSH 评审。）
+- [ ] T138（E4b）稳定四级 CSM：编辑器控件与诊断（模式/参数/级联着色/逐层深度/冻结视锥/逐级耗时）、INI 持久化、多场景对照基准与 Set/Heap 回归。（Runtime/Editor/INI/Benchmark 工程实现、受影响增量 CTest 与 Sponza/Feature Test/Lake Showcase 1080p 实测及 Sponza Heap/Set 字节级抓帧核验已完成；待正式双配置 `build_checks.py` 刷新构建身份、统一 DSH 独立评审及人工视觉验收。）
 
 ## 2026-12-06 编辑器整体审查：收口前修复
 

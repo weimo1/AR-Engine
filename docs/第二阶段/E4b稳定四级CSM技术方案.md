@@ -181,4 +181,32 @@ Push Constants 增量：
 
 ## 7. 实测数据与对比结论
 
-（待 T138 实测完成后回填真实测量结果、构建身份与结论。）
+### 测试环境与方法
+
+- **设备**：`NVIDIA GeForce RTX 4060 Laptop GPU`（Vulkan `1.4.357`，Driver `2604679168`）
+- **配置**：`RelWithDebInfo` 增量构建（无 Validation Layer；内嵌 `build_identity` 仍沿用上次正式门禁 `52eb6e5e...`，**正式双配置 clean-first `python scripts/build_checks.py` 与最终构建身份刷新待用户执行**）
+- **基准条件**：计时与抓帧严格分离；Timing 统一为 `1920×1080`、GPU Cull、Immediate、`warmup_frames = 32`、`sample_frames = 120`（全部 `120/120` 非溢出正式样本）、GTAO/Bloom 关闭以隔离阴影与光照成本；Sponza 另增 `TAA On` 与 `Vulkan 1.3 Descriptor Set` 对照组。原始 CSV/JSON/PNG 保存在 `build/benchmarks/e4b-csm/`（不入库）。
+
+### 多场景 1080p GPU / CPU / 显存对照（中位数 / P95）
+
+| 场景（实例 / 路径） | 模式 / 后端 | Shadow VRAM | Shadow GPU (ms) | C0..C3 Draw (ms) | C0..C3 Cull (ms) | Lighting GPU (ms) | GPU Total Med / P95 (ms) | CPU Total Med / P95 (ms) |
+| --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: |
+| Sponza (`25` / `strafe`) | Shadow Off (Heap 1.4) | 0.0 MiB | 0.000 (pruned) | — | — | 0.228 | 1.726 / 3.543 | 3.653 / 5.034 |
+| Sponza (`25` / `strafe`) | Single 2048 (Heap 1.4) | 16.0 MiB | 0.216 | — | — | 0.302 | 2.132 / 4.135 | 4.550 / 5.704 |
+| Sponza (`25` / `strafe`) | **4-CSM 2048 (Heap 1.4)** | 64.0 MiB | **0.845** | 0.239 / 0.306 / 0.201 / 0.086 | 0.025 / 0.021 / 0.021 / 0.021 | 0.349 | 3.298 / 4.523 | 5.417 / 6.389 |
+| Sponza (`25` / `strafe`) | 4-CSM 1024 (Heap 1.4) | 16.0 MiB | 0.472 | 0.109 / 0.152 / 0.115 / 0.092 | 0.026 / 0.021 / 0.021 / 0.021 | 0.351 | 2.874 / 4.262 | 5.028 / 5.920 |
+| Sponza (`25` / `strafe`) | 4-CSM 2048 (Set 1.3) | 64.0 MiB | 0.819 | 0.232 / 0.296 / 0.194 / 0.083 | 0.020 / 0.019 / 0.018 / 0.018 | 0.353 | 2.680 / 4.472 | 4.807 / 6.408 |
+| Sponza (`25` / `strafe`) | 4-CSM 2048 + TAA (Heap 1.4) | 64.0 MiB | 1.098 | 0.264 / 0.345 / 0.224 / 0.095 | 0.026 / 0.023 / 0.022 / 0.022 | 0.388 | 5.678 / 6.680 | 7.608 / 8.723 |
+| Feature Test (`30` / `sweep`) | Shadow Off (Heap 1.4) | 0.0 MiB | 0.000 (pruned) | — | — | 0.146 | 0.558 / 1.329 | 2.028 / 3.101 |
+| Feature Test (`30` / `sweep`) | Single 2048 (Heap 1.4) | 16.0 MiB | 0.028 | — | — | 0.201 | 0.660 / 1.724 | 2.227 / 3.658 |
+| Feature Test (`30` / `sweep`) | **4-CSM 2048 (Heap 1.4)** | 64.0 MiB | **0.073** | 0.015 / 0.033 / 0.014 / 0.010 | 0.022 / 0.019 / 0.018 / 0.019 | 0.268 | 0.841 / 1.903 | 2.786 / 3.820 |
+| Lake Showcase (`28` / `sweep`) | Shadow Off (Heap 1.4) | 0.0 MiB | 0.000 (pruned) | — | — | 0.247 | 0.712 / 2.152 | 2.344 / 3.711 |
+| Lake Showcase (`28` / `sweep`) | Single 2048 (Heap 1.4) | 16.0 MiB | 0.034 | — | — | 0.289 | 0.780 / 1.824 | 2.352 / 3.733 |
+| Lake Showcase (`28` / `sweep`) | **4-CSM 2048 (Heap 1.4)** | 64.0 MiB | **0.073** | 0.035 / 0.021 / 0.010 / 0.007 | 0.022 / 0.019 / 0.018 / 0.018 | 0.321 | 0.926 / 2.330 | 2.592 / 4.122 |
+
+### 关键实测结论
+
+1. **双后端一致性**：Sponza `1280×720` 独立抓帧（`frame 0` 与 `frame 5`，每张 `3,687,468 B` PNG）在 Vulkan 1.4 Descriptor Heap 与 Vulkan 1.3 Descriptor Set 下达到 **100% 字节级一致**（`exact_byte_equal = True`）；`render-csm-parity` 合成 GPU 回归亦验证两后端逐像素差异 `<= 1/255` 且开启 `VK_VALIDATION_VALIDATE_SYNC=1` 零告警。
+2. **显存与死 Pass 裁剪**：`Shadow Off` 准确释放全部阴影 Pass 与瞬态深度数组（`0.0 MiB`、`shadowMs = N/A`）；`4-CSM 1024` 仅占用 `16.0 MiB`（与 `Single 2048` 显存持平）即可将 Sponza 阴影绘制控制在 `0.472 ms`，适合显存受限或轻负载档位；`4-CSM 2048` 占用 `64.0 MiB`，Sponza 阴影绘制 `0.845 ms`（约 `Single 2048` 的 `3.9×`，光照 Pass 仅增加 `0.047 ms`）。
+3. **逐级独立剔除表现**：Sponza 与 Lake Showcase 的四级 Draw 耗时呈现清晰的空间尺度衰减（如 Showcase `C0 0.035 -> C1 0.021 -> C2 0.010 -> C3 0.007 ms`），逐级 Compute Cull 单级仅 `0.018–0.026 ms`。
+4. **产品默认基线**：为保持既有回归测试与展示基线零破坏，出厂默认维持 `DirectionalShadowMode::Single`（2048），用户可在 Editor `Render Settings -> Directional Shadows (CSM)` 或 `user.ini` (`r.shadow.mode=2` / `csm`) 中一键切换 4-Cascade CSM 并持久化。

@@ -48,6 +48,7 @@ struct RenderConfigSnapshot {
 
 struct RenderConfigLoadReport {
     render::PostProcessSettings resolved{};
+    render::DirectionalShadowSettings resolvedShadow{};
     std::vector<ConfigIssue> warnings;
     std::vector<ConfigIssue> errors;
     bool projectIniLoaded = false;
@@ -57,6 +58,9 @@ struct RenderConfigLoadReport {
 
 struct StagedRenderConfigEdit {
     render::PostProcessSettings candidate{};
+    render::DirectionalShadowSettings candidateShadow{};
+    bool affectsPostProcess = false;
+    bool affectsShadow = false;
     bool anyManagedChange = false;
     bool anyEffectiveValueChange = false;
     bool anySourceChange = false;
@@ -66,6 +70,7 @@ struct StagedRenderConfigEdit {
         DiffPostProcess = 1u,
         ClearUserOverride = 2u,
         ResetToFactory = 3u,
+        DiffShadow = 4u,
     };
     Kind kind = Kind::None;
     std::string targetKey;
@@ -93,17 +98,26 @@ public:
         const std::filesystem::path& projectIniPath,
         const std::filesystem::path& userIniPath,
         const std::filesystem::path& defaultExportPath = {},
-        const render::PostProcessSettings& preserveUnmanaged = {});
+        const render::PostProcessSettings& preserveUnmanaged = {},
+        const render::DirectionalShadowSettings& preserveUnmanagedShadow = {});
 
     [[nodiscard]] std::expected<StagedRenderConfigEdit, std::string> stagePostProcessEdit(
         const render::PostProcessSettings& currentActive,
         const render::PostProcessSettings& requested) const;
 
+    [[nodiscard]] std::expected<StagedRenderConfigEdit, std::string> stageShadowEdit(
+        const render::DirectionalShadowSettings& currentActive,
+        const render::DirectionalShadowSettings& requested) const;
+
     [[nodiscard]] std::expected<StagedRenderConfigEdit, std::string> stageClearUserOverride(
-        std::string_view key, const render::PostProcessSettings& currentActive) const;
+        std::string_view key,
+        const render::PostProcessSettings& currentActive,
+        const render::DirectionalShadowSettings& currentActiveShadow = {}) const;
 
     [[nodiscard]] std::expected<StagedRenderConfigEdit, std::string> stageResetToFactory(
-        std::string_view key, const render::PostProcessSettings& currentActive) const;
+        std::string_view key,
+        const render::PostProcessSettings& currentActive,
+        const render::DirectionalShadowSettings& currentActiveShadow = {}) const;
 
     void commitStagedEdit(const StagedRenderConfigEdit& staged);
 
@@ -136,11 +150,17 @@ private:
         const render::PostProcessSettings& preserveUnmanaged,
         const std::vector<std::pair<std::string, core::CVarValue>>& sessionOv,
         const std::vector<std::string>& sessionClr) const;
+    [[nodiscard]] render::DirectionalShadowSettings resolveShadowWithMaps(
+        const render::DirectionalShadowSettings& preserveUnmanaged,
+        const std::vector<std::pair<std::string, core::CVarValue>>& sessionOv,
+        const std::vector<std::string>& sessionClr) const;
     [[nodiscard]] ConfigValueSource sourceForKey(
         std::string_view key,
         const std::vector<std::pair<std::string, core::CVarValue>>& sessionOv,
         const std::vector<std::string>& sessionClr) const noexcept;
-    void syncRegistry(const render::PostProcessSettings& effective);
+    void syncRegistry(
+        const render::PostProcessSettings& effective,
+        const render::DirectionalShadowSettings& effectiveShadow);
     void rebuildCachedSnapshot();
 
     core::CVarRegistry m_registry;
@@ -158,6 +178,7 @@ private:
     bool m_userIniCorrupted = false;
     std::uint64_t m_effectiveRevision = 0u;
     render::PostProcessSettings m_lastCommittedManaged{};
+    render::DirectionalShadowSettings m_lastCommittedShadow{};
     RenderConfigSnapshot m_cachedSnapshot{};
 };
 

@@ -14,6 +14,8 @@ struct FrameBackend {
 };
 struct FrameSettings {
     float exposureEV = 0;
+    render::DirectionalShadowSettings shadow{};
+    std::optional<render::StaticCamera> frozenShadowCamera{};
     render::PostProcessSettings postProcess{};
     render::TransparencyMode transparencyMode = render::TransparencyMode::SortedAlpha;
     render::DebugViewMode debugView = render::DebugViewMode::Final;
@@ -67,6 +69,21 @@ public:
     }
     void acceptExposure(float ev) noexcept {
         m_settings.exposureEV = ev;
+    }
+    void acceptShadowSettings(
+        const render::DirectionalShadowSettings& settings,
+        const std::optional<render::StaticCamera>& activeCamera = std::nullopt) noexcept {
+        const bool wasFrozen = m_settings.shadow.freezeFrustum;
+        m_settings.shadow = settings;
+        if (!settings.freezeFrustum) {
+            m_settings.frozenShadowCamera.reset();
+        } else if (!wasFrozen || !m_settings.frozenShadowCamera.has_value()) {
+            m_settings.frozenShadowCamera = activeCamera;
+        }
+    }
+    void clearFrozenShadowFrustum() noexcept {
+        m_settings.shadow.freezeFrustum = false;
+        m_settings.frozenShadowCamera.reset();
     }
     void acceptPostProcess(const render::PostProcessSettings& settings) noexcept {
         m_settings.postProcess = settings;

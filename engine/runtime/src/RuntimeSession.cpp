@@ -355,6 +355,17 @@ RuntimeSession::start(const RuntimeConfig& config) {
         initialLighting.depthBias = query.deferredLighting->shadow->depthBias;
         initialLighting.pcfRadiusTexels = query.deferredLighting->shadow->pcfRadiusTexels;
         session->scenes.initializeLighting(initialLighting);
+        render::DirectionalShadowSettings initialShadow{};
+        initialShadow.mode = render::DirectionalShadowMode::Single;
+        initialShadow.resolution = query.deferredLighting->shadow->resolution;
+        initialShadow.normalBias = query.deferredLighting->shadow->normalBias;
+        initialShadow.depthBias = query.deferredLighting->shadow->depthBias;
+        initialShadow.pcfRadiusTexels = query.deferredLighting->shadow->pcfRadiusTexels;
+        session->frames.acceptShadowSettings(initialShadow);
+    } else {
+        render::DirectionalShadowSettings disabledShadow{};
+        disabledShadow.mode = render::DirectionalShadowMode::Off;
+        session->frames.acceptShadowSettings(disabledShadow);
     }
     if (query.staticIndirect &&
         query.staticIndirect->cullMode == render::StaticCullMode::CpuFrustum &&
@@ -591,6 +602,7 @@ std::expected<bool, core::Error> RuntimeSession::pollStaticSceneUpdates() {
         return false;
     }
     m_impl->assets.scenePublished(m_impl->scenes.generation());
+    m_impl->frames.clearFrozenShadowFrustum();
     if (m_impl->diagnostics) {
         static_cast<void>(m_impl->diagnostics->emit(
             {core::LogLevel::Info,
@@ -892,7 +904,46 @@ RuntimeSession::sceneDirectionalLightOverride() const noexcept {
 
 bool RuntimeSession::shadowsAvailable() const noexcept {
     return !m_impl->closed && m_impl->backendShadowsEnabled() && m_impl->scenes.published().light &&
-           m_impl->scenes.published().light->castShadows;
+           m_impl->scenes.published().light->castShadows &&
+           m_impl->frames.settings().shadow.mode != render::DirectionalShadowMode::Off;
+}
+
+std::expected<void, core::Error>
+RuntimeSession::setShadowSettings(const render::DirectionalShadowSettings& settings) {
+    if (m_impl->closed || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render session"));
+    }
+    if (!m_impl->modern || !m_impl->config.query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "directional shadows require deferred lighting"));
+    }
+    if (!settings.valid()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "invalid directional shadow settings"));
+    }
+    if (settings.mode != render::DirectionalShadowMode::Off && !m_impl->backendShadowsEnabled()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "directional shadows were disabled at session startup"));
+    }
+    m_impl->frames.acceptShadowSettings(settings, m_impl->scenes.published().camera);
+    if (settings.mode == render::DirectionalShadowMode::Off &&
+        m_impl->frames.settings().debugView == render::DebugViewMode::ShadowDepth) {
+        m_impl->frames.acceptDebugView(render::DebugViewMode::Final);
+    }
+    return {};
+}
+
+render::DirectionalShadowSettings RuntimeSession::activeShadowSettings() const noexcept {
+    return m_impl->frames.settings().shadow;
 }
 
 std::expected<void, core::Error> RuntimeSession::setExposureEV(float exposureEV) {

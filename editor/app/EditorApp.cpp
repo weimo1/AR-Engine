@@ -211,6 +211,7 @@ ar::app::EditorFrameInput buildEditorFrameInput(
     editorInput.activeLight =
         session.activeDirectionalLight().value_or(ar::render::defaultDirectionalLight());
     editorInput.activeSceneLightOverride = session.sceneDirectionalLightOverride();
+    editorInput.activeShadowSettings = session.activeShadowSettings();
     editorInput.shadowsSupported = true;
     editorInput.activeViewMode = session.activeDebugView();
     editorInput.activeSkySettings = session.activeSkySettings();
@@ -545,7 +546,8 @@ int ar::app::EditorApp::runScene(
         paths->config / "rendering.ini",
         configDir / "user.ini",
         configDir / "default.ini",
-        (*session)->activePostProcess());
+        (*session)->activePostProcess(),
+        (*session)->activeShadowSettings());
     for (const auto& warn : configReport.warnings) {
         std::fprintf(
             stderr,
@@ -567,6 +569,10 @@ int ar::app::EditorApp::runScene(
     if (auto ppOk = (*session)->setPostProcess(configReport.resolved); !ppOk) {
         std::fprintf(
             stderr, "render config post-process setup failed: %s\n", ppOk.error().message.c_str());
+    }
+    if (auto shOk = (*session)->setShadowSettings(configReport.resolvedShadow); !shOk) {
+        std::fprintf(
+            stderr, "render config shadow setup failed: %s\n", shOk.error().message.c_str());
     }
 
     const std::string& sceneRef = startup->sceneRef;

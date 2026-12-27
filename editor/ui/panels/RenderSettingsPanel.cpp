@@ -161,27 +161,28 @@ void RenderSettingsPanel::onDraw(
             }
         }
 
+        const auto drawKeyControls = [&](std::string_view key) {
+            const auto* ksnap = input.renderConfig ? input.renderConfig->findKey(key) : nullptr;
+            if (!ksnap) {
+                return;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("[%s]", configValueSourceLabel(ksnap->source));
+            if (ksnap->hasUserOverride || ksnap->hasSessionChange) {
+                ImGui::SameLine();
+                const std::string inheritId = "Inherit##" + ksnap->key;
+                if (ImGui::SmallButton(inheritId.c_str())) {
+                    actions.requestResetRenderKeyToInherited = ksnap->key;
+                }
+            }
+            ImGui::SameLine();
+            const std::string factoryId = "Factory##" + ksnap->key;
+            if (ImGui::SmallButton(factoryId.c_str())) {
+                actions.requestResetRenderKeyToFactory = ksnap->key;
+            }
+        };
+
         if (ImGui::CollapsingHeader("Post-Processing", ImGuiTreeNodeFlags_DefaultOpen)) {
-            const auto drawKeyControls = [&](std::string_view key) {
-                const auto* ksnap = input.renderConfig ? input.renderConfig->findKey(key) : nullptr;
-                if (!ksnap) {
-                    return;
-                }
-                ImGui::SameLine();
-                ImGui::TextDisabled("[%s]", configValueSourceLabel(ksnap->source));
-                if (ksnap->hasUserOverride || ksnap->hasSessionChange) {
-                    ImGui::SameLine();
-                    const std::string inheritId = "Inherit##" + ksnap->key;
-                    if (ImGui::SmallButton(inheritId.c_str())) {
-                        actions.requestResetRenderKeyToInherited = ksnap->key;
-                    }
-                }
-                ImGui::SameLine();
-                const std::string factoryId = "Factory##" + ksnap->key;
-                if (ImGui::SmallButton(factoryId.c_str())) {
-                    actions.requestResetRenderKeyToFactory = ksnap->key;
-                }
-            };
 
             if (input.renderConfig && input.renderConfig->userIniCorrupted) {
                 ImGui::TextColored(
@@ -742,7 +743,9 @@ void RenderSettingsPanel::onDraw(
             "Emissive (ACES HDR)",
             "Ambient Occlusion",
         };
-        const bool shadowViewAvailable = input.shadowsSupported && input.activeLight.castShadows;
+        const bool shadowViewAvailable =
+            input.shadowsSupported && input.activeLight.castShadows &&
+            input.activeShadowSettings.mode != render::DirectionalShadowMode::Off;
         const int currentMode = static_cast<int>(input.activeViewMode);
         for (int i = 0; i < static_cast<int>(kViewLabels.size()); ++i) {
             const bool isShadowView = (i == static_cast<int>(runtime::DebugViewMode::ShadowDepth));
@@ -863,6 +866,121 @@ void RenderSettingsPanel::onDraw(
             m_hasDragInitialLight = false;
             m_dragInitialLightOverride.reset();
             m_activeLightPreviewKey.clear();
+        }
+
+        if (ImGui::CollapsingHeader("Directional Shadows (CSM)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            render::DirectionalShadowSettings sh = input.activeShadowSettings;
+            bool shChanged = false;
+            constexpr std::array<const char*, render::kDirectionalShadowModeCount> kShadowModes{
+                "Off", "Single (1-Layer)", "4-Cascade CSM"};
+            int shModeIdx = static_cast<int>(sh.mode);
+            if (ImGui::Combo(
+                    "Shadow Mode",
+                    &shModeIdx,
+                    kShadowModes.data(),
+                    static_cast<int>(kShadowModes.size()))) {
+                sh.mode = static_cast<render::DirectionalShadowMode>(shModeIdx);
+                shChanged = true;
+            }
+            drawKeyControls("r.shadow.mode");
+
+            if (sh.mode != render::DirectionalShadowMode::Off) {
+                constexpr std::array<std::uint32_t, 4u> kResOptions{512u, 1024u, 2048u, 4096u};
+                constexpr std::array<const char*, 4u> kResLabels{
+                    "512 x 512", "1024 x 1024", "2048 x 2048", "4096 x 4096"};
+                int resIdx = 2;
+                for (int i = 0; i < 4; ++i) {
+                    if (kResOptions[static_cast<std::size_t>(i)] == sh.resolution) {
+                        resIdx = i;
+                        break;
+                    }
+                }
+                if (ImGui::Combo(
+                        "Shadow Resolution",
+                        &resIdx,
+                        kResLabels.data(),
+                        static_cast<int>(kResLabels.size()))) {
+                    sh.resolution = kResOptions[static_cast<std::size_t>(resIdx)];
+                    shChanged = true;
+                }
+                drawKeyControls("r.shadow.resolution");
+
+                if (sh.mode == render::DirectionalShadowMode::Csm) {
+                    shChanged |= ImGui::SliderFloat(
+                        "Shadow Distance (m)", &sh.maxDistance, 10.0F, 500.0F, "%.1f m");
+                    drawKeyControls("r.shadow.distance");
+                    shChanged |=
+                        ImGui::SliderFloat("Split Lambda", &sh.splitLambda, 0.0F, 1.0F, "%.2f");
+                    drawKeyControls("r.shadow.splitLambda");
+                    shChanged |= ImGui::SliderFloat(
+                        "Cascade Blend", &sh.cascadeBlendFraction, 0.0F, 0.40F, "%.2f");
+                    drawKeyControls("r.shadow.cascadeBlend");
+                    shChanged |=
+                        ImGui::SliderFloat("Far Fade", &sh.farFadeFraction, 0.0F, 0.40F, "%.2f");
+                    shChanged |= ImGui::SliderFloat(
+                        "Normal Bias (texels)", &sh.csmNormalBiasTexels, 0.0F, 8.0F, "%.2f");
+                    drawKeyControls("r.shadow.normalBias");
+                } else {
+                    shChanged |= ImGui::SliderFloat(
+                        "Single Normal Bias (m)", &sh.normalBias, 0.0F, 0.25F, "%.4f m");
+                }
+
+                shChanged |= ImGui::SliderFloat("Depth Bias", &sh.depthBias, 0.0F, 0.01F, "%.5f");
+                drawKeyControls("r.shadow.depthBias");
+                shChanged |= ImGui::SliderFloat(
+                    "PCF Radius (texels)", &sh.pcfRadiusTexels, 0.0F, 4.0F, "%.2f");
+                drawKeyControls("r.shadow.pcfRadius");
+
+                if (sh.mode == render::DirectionalShadowMode::Csm) {
+                    shChanged |=
+                        ImGui::Checkbox("Visualize Cascades (Tint)", &sh.visualizeCascades);
+                    shChanged |= ImGui::Checkbox("Freeze Shadow Frustum", &sh.freezeFrustum);
+                    constexpr std::array<const char*, 4u> kLayerLabels{
+                        "Cascade 0 (Near)", "Cascade 1", "Cascade 2", "Cascade 3 (Far)"};
+                    int layerIdx = static_cast<int>(sh.debugLayer < 4u ? sh.debugLayer : 0u);
+                    if (ImGui::Combo(
+                            "ShadowDepth Layer",
+                            &layerIdx,
+                            kLayerLabels.data(),
+                            static_cast<int>(kLayerLabels.size()))) {
+                        sh.debugLayer = static_cast<std::uint32_t>(layerIdx);
+                        shChanged = true;
+                    }
+                }
+
+                const std::uint32_t layers =
+                    (sh.mode == render::DirectionalShadowMode::Csm) ? sh.cascadeCount : 1u;
+                const double shadowVramMiB = static_cast<double>(sh.resolution) *
+                                             static_cast<double>(sh.resolution) * 4.0 *
+                                             static_cast<double>(layers) / (1024.0 * 1024.0);
+                ImGui::TextDisabled(
+                    "Shadow Map VRAM: %.2f MiB (%ux%u x %u D32F)",
+                    shadowVramMiB,
+                    sh.resolution,
+                    sh.resolution,
+                    layers);
+                if (input.gpuTimings.shadowMs) {
+                    ImGui::TextDisabled("Shadow GPU Total: %.3f ms", *input.gpuTimings.shadowMs);
+                    if (sh.mode == render::DirectionalShadowMode::Csm) {
+                        for (std::uint32_t ci = 0u; ci < 4u; ++ci) {
+                            const auto& cCull = input.gpuTimings.shadowCascadeCullMs[ci];
+                            const auto& cDraw = input.gpuTimings.shadowCascadeDrawMs[ci];
+                            if (cCull || cDraw) {
+                                ImGui::TextDisabled(
+                                    "  C%u: cull %.3f ms | draw %.3f ms",
+                                    ci,
+                                    cCull.value_or(0.0),
+                                    cDraw.value_or(0.0));
+                            }
+                        }
+                    }
+                }
+            } else {
+                ImGui::TextDisabled("Shadow Map VRAM: 0.00 MiB (pruned)");
+            }
+            if (shChanged) {
+                actions.requestedShadowSettings = sh;
+            }
         }
 
         ImGui::SeparatorText("Camera & Preset");

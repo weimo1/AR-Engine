@@ -173,6 +173,18 @@ std::string_view toneMapModeName(render::ToneMapMode mode) noexcept {
     return "aces";
 }
 
+std::string_view shadowModeName(render::DirectionalShadowMode mode) noexcept {
+    switch (mode) {
+    case render::DirectionalShadowMode::Off:
+        return "off";
+    case render::DirectionalShadowMode::Single:
+        return "single";
+    case render::DirectionalShadowMode::Csm:
+        return "csm";
+    }
+    return "single";
+}
+
 std::array<float, 3>
 rotateByQuat(const std::array<float, 4>& q, const std::array<float, 3>& v) noexcept {
     // q = [x, y, z, w]
@@ -503,8 +515,54 @@ loadBenchmarkConfig(const fs::path& specPath, const AppPaths& paths) {
         }
         cfg.shadows = doc.value("shadows", true);
         cfg.shadowResolution = doc.value("shadow_resolution", 2048u);
+        cfg.shadowSettings.mode = cfg.shadows ? render::DirectionalShadowMode::Single
+                                              : render::DirectionalShadowMode::Off;
+        if (doc.contains("shadow_mode")) {
+            const std::string modeStr = doc.at("shadow_mode").get<std::string>();
+            if (modeStr == "off") {
+                cfg.shadowSettings.mode = render::DirectionalShadowMode::Off;
+                cfg.shadows = false;
+            } else if (modeStr == "single") {
+                cfg.shadowSettings.mode = render::DirectionalShadowMode::Single;
+                cfg.shadows = true;
+            } else if (modeStr == "csm") {
+                cfg.shadowSettings.mode = render::DirectionalShadowMode::Csm;
+                cfg.shadows = true;
+            } else {
+                return std::unexpected(
+                    "benchmark spec 'shadow_mode' must be 'off', 'single', or 'csm'");
+            }
+        }
         if (cfg.shadows && (cfg.shadowResolution < 64u || cfg.shadowResolution > 4096u)) {
             return std::unexpected("benchmark spec 'shadow_resolution' must be in [64, 4096]");
+        }
+        cfg.shadowSettings.resolution = cfg.shadowResolution;
+        if (doc.contains("shadow_max_distance")) {
+            cfg.shadowSettings.maxDistance = doc.at("shadow_max_distance").get<float>();
+        }
+        if (doc.contains("shadow_split_lambda")) {
+            cfg.shadowSettings.splitLambda = doc.at("shadow_split_lambda").get<float>();
+        }
+        if (doc.contains("shadow_cascade_blend")) {
+            cfg.shadowSettings.cascadeBlendFraction = doc.at("shadow_cascade_blend").get<float>();
+        }
+        if (doc.contains("shadow_far_fade")) {
+            cfg.shadowSettings.farFadeFraction = doc.at("shadow_far_fade").get<float>();
+        }
+        if (doc.contains("shadow_normal_bias")) {
+            cfg.shadowSettings.csmNormalBiasTexels = doc.at("shadow_normal_bias").get<float>();
+        }
+        if (doc.contains("shadow_depth_bias")) {
+            cfg.shadowSettings.depthBias = doc.at("shadow_depth_bias").get<float>();
+        }
+        if (doc.contains("shadow_pcf_radius")) {
+            cfg.shadowSettings.pcfRadiusTexels = doc.at("shadow_pcf_radius").get<float>();
+        }
+        if (doc.contains("shadow_visualize_cascades")) {
+            cfg.shadowSettings.visualizeCascades = doc.at("shadow_visualize_cascades").get<bool>();
+        }
+        if (!cfg.shadowSettings.valid()) {
+            return std::unexpected("benchmark spec shadow settings are out of valid range");
         }
         cfg.exposureEV = doc.value("exposure_ev", 0.F);
         if (!std::isfinite(cfg.exposureEV) || std::abs(cfg.exposureEV) > 16.F) {
@@ -1096,6 +1154,8 @@ std::vector<BenchmarkFrameRecord> joinBenchmarkSamples(
             rec.gpuUnavailableReason = gpu.unavailableReason;
             rec.gpuCullMs = gpu.cullMs;
             rec.gpuShadowMs = gpu.shadowMs;
+            rec.gpuShadowCascadeCullMs = gpu.shadowCascadeCullMs;
+            rec.gpuShadowCascadeDrawMs = gpu.shadowCascadeDrawMs;
             rec.gpuGeometryMs = gpu.geometryMs;
             rec.gpuLightingMs = gpu.lightingMs;
             rec.gpuGtaoDepthMs = gpu.gtaoDepthMs;
@@ -1204,6 +1264,10 @@ std::expected<void, std::string> writeBenchmarkOutputs(
     // samples explicitly.
     std::vector<double> cpuCull, cpuRecordSubmit, cpuTotal;
     std::vector<double> gpuCull, gpuShadow, gpuGeometry, gpuLighting, gpuDisplay, gpuTotal;
+    std::array<std::vector<double>, render::kMaxShadowCascades> gpuShadowCascadeCull{};
+    std::array<std::vector<double>, render::kMaxShadowCascades> gpuShadowCascadeDraw{};
+    std::array<std::size_t, render::kMaxShadowCascades> gpuShadowCascadeCullMissing{};
+    std::array<std::size_t, render::kMaxShadowCascades> gpuShadowCascadeDrawMissing{};
     std::vector<double> gpuGtaoDepth, gpuGtaoMain, gpuGtaoBlur, gpuGtaoTemporal, gpuGtaoTotal;
     std::vector<double> gpuBloom, gpuTaa, gpuSharpen, gpuFxaa;
     std::vector<double> visSamples;
@@ -1247,6 +1311,16 @@ std::expected<void, std::string> writeBenchmarkOutputs(
             };
         collectGpu(r.gpuCullMs, gpuCull, gpuCullMissing);
         collectGpu(r.gpuShadowMs, gpuShadow, gpuShadowMissing);
+        for (std::size_t ci = 0u; ci < render::kMaxShadowCascades; ++ci) {
+            collectGpu(
+                r.gpuShadowCascadeCullMs[ci],
+                gpuShadowCascadeCull[ci],
+                gpuShadowCascadeCullMissing[ci]);
+            collectGpu(
+                r.gpuShadowCascadeDrawMs[ci],
+                gpuShadowCascadeDraw[ci],
+                gpuShadowCascadeDrawMissing[ci]);
+        }
         collectGpu(r.gpuGeometryMs, gpuGeometry, gpuGeomMissing);
         collectGpu(r.gpuLightingMs, gpuLighting, gpuLightMissing);
         collectGpu(r.gpuGtaoDepthMs, gpuGtaoDepth, gpuGtaoDepthMissing);
@@ -1281,7 +1355,27 @@ std::expected<void, std::string> writeBenchmarkOutputs(
         {"active_present_mode", std::string(presentModeName(metadata.activePresentMode))},
         {"resolution", Json::array({config.width, config.height})},
         {"shadows", config.shadows},
+        {"shadow_mode", std::string(shadowModeName(config.shadowSettings.mode))},
         {"shadow_resolution", config.shadows ? config.shadowResolution : 0u},
+        {"shadow_vram_bytes", metadata.shadowVramBytes},
+        {"shadow",
+         {
+             {"mode", std::string(shadowModeName(config.shadowSettings.mode))},
+             {"resolution", config.shadowSettings.resolution},
+             {"cascade_count",
+              config.shadowSettings.mode == render::DirectionalShadowMode::Csm
+                  ? config.shadowSettings.cascadeCount
+                  : (config.shadowSettings.mode == render::DirectionalShadowMode::Single ? 1u
+                                                                                         : 0u)},
+             {"max_distance", config.shadowSettings.maxDistance},
+             {"split_lambda", config.shadowSettings.splitLambda},
+             {"cascade_blend", config.shadowSettings.cascadeBlendFraction},
+             {"far_fade", config.shadowSettings.farFadeFraction},
+             {"normal_bias_texels", config.shadowSettings.csmNormalBiasTexels},
+             {"depth_bias", config.shadowSettings.depthBias},
+             {"pcf_radius_texels", config.shadowSettings.pcfRadiusTexels},
+             {"visualize_cascades", config.shadowSettings.visualizeCascades},
+         }},
         {"exposure_ev", config.exposureEV},
         {"gtao",
          {
@@ -1381,6 +1475,38 @@ std::expected<void, std::string> writeBenchmarkOutputs(
              {"gpu_cull_ms", metricToJson(computeMetricStats(gpuCull, gpuCullMissing), gpuReasons)},
              {"gpu_shadow_ms",
               metricToJson(computeMetricStats(gpuShadow, gpuShadowMissing), gpuReasons)},
+             {"gpu_shadow_cascade_0_cull_ms",
+              metricToJson(
+                  computeMetricStats(gpuShadowCascadeCull[0], gpuShadowCascadeCullMissing[0]),
+                  gpuReasons)},
+             {"gpu_shadow_cascade_1_cull_ms",
+              metricToJson(
+                  computeMetricStats(gpuShadowCascadeCull[1], gpuShadowCascadeCullMissing[1]),
+                  gpuReasons)},
+             {"gpu_shadow_cascade_2_cull_ms",
+              metricToJson(
+                  computeMetricStats(gpuShadowCascadeCull[2], gpuShadowCascadeCullMissing[2]),
+                  gpuReasons)},
+             {"gpu_shadow_cascade_3_cull_ms",
+              metricToJson(
+                  computeMetricStats(gpuShadowCascadeCull[3], gpuShadowCascadeCullMissing[3]),
+                  gpuReasons)},
+             {"gpu_shadow_cascade_0_draw_ms",
+              metricToJson(
+                  computeMetricStats(gpuShadowCascadeDraw[0], gpuShadowCascadeDrawMissing[0]),
+                  gpuReasons)},
+             {"gpu_shadow_cascade_1_draw_ms",
+              metricToJson(
+                  computeMetricStats(gpuShadowCascadeDraw[1], gpuShadowCascadeDrawMissing[1]),
+                  gpuReasons)},
+             {"gpu_shadow_cascade_2_draw_ms",
+              metricToJson(
+                  computeMetricStats(gpuShadowCascadeDraw[2], gpuShadowCascadeDrawMissing[2]),
+                  gpuReasons)},
+             {"gpu_shadow_cascade_3_draw_ms",
+              metricToJson(
+                  computeMetricStats(gpuShadowCascadeDraw[3], gpuShadowCascadeDrawMissing[3]),
+                  gpuReasons)},
              {"gpu_geometry_ms",
               metricToJson(computeMetricStats(gpuGeometry, gpuGeomMissing), gpuReasons)},
              {"gpu_lighting_ms",
@@ -1541,6 +1667,21 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
         std::fprintf(stderr, "benchmark setPostProcess failed: %s\n", ppOk.error().message.c_str());
         static_cast<void>((*session)->close());
         return 1;
+    }
+    if (auto shOk = (*session)->setShadowSettings(config.shadowSettings); !shOk) {
+        std::fprintf(
+            stderr, "benchmark setShadowSettings failed: %s\n", shOk.error().message.c_str());
+        static_cast<void>((*session)->close());
+        return 1;
+    }
+    {
+        const std::uint64_t layers =
+            config.shadowSettings.mode == render::DirectionalShadowMode::Csm
+                ? static_cast<std::uint64_t>(config.shadowSettings.cascadeCount)
+                : (config.shadowSettings.mode == render::DirectionalShadowMode::Single ? 1u : 0u);
+        meta.shadowVramBytes = static_cast<std::uint64_t>(config.shadowSettings.resolution) *
+                               static_cast<std::uint64_t>(config.shadowSettings.resolution) * 4u *
+                               layers;
     }
 
     const auto sceneCamera = (*session)->activeCamera();
