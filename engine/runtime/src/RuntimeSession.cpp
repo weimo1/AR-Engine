@@ -987,6 +987,27 @@ RuntimeSession::setPostProcess(const render::PostProcessSettings& settings) {
                                        : support.reason));
         }
     }
+    if (settings.gtao.usesTemporalAccumulation()) {
+        const render::GtaoComputeSupport support = m_impl->modern->gtaoTemporalSupport();
+        if (!support.supported) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty() ? std::string("Temporal GTAO is unsupported on this device")
+                                       : support.reason));
+        }
+    }
+    if (settings.sharpen.active()) {
+        const render::SharpenSupport support = m_impl->modern->sharpenSupport();
+        if (!support.supported) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty()
+                    ? std::string("Adaptive Sharpen is unsupported on this device")
+                    : support.reason));
+        }
+    }
     m_impl->frames.acceptPostProcess(settings);
     return {};
 }
@@ -1016,6 +1037,13 @@ render::GtaoComputeSupport RuntimeSession::gtaoComputeSupport() const noexcept {
     return m_impl->modern->gtaoComputeSupport();
 }
 
+render::GtaoComputeSupport RuntimeSession::gtaoTemporalSupport() const noexcept {
+    if (m_impl->closed || !m_impl->modern) {
+        return render::GtaoComputeSupport{false, "no active render session"};
+    }
+    return m_impl->modern->gtaoTemporalSupport();
+}
+
 render::MotionVectorSupport RuntimeSession::motionVectorSupport() const noexcept {
     if (m_impl->closed || !m_impl->modern) {
         return render::MotionVectorSupport{false, 0u, "no active render session"};
@@ -1028,6 +1056,13 @@ render::TaaSupport RuntimeSession::taaSupport() const noexcept {
         return render::TaaSupport{false, "no active render session"};
     }
     return m_impl->modern->taaSupport();
+}
+
+render::SharpenSupport RuntimeSession::sharpenSupport() const noexcept {
+    if (m_impl->closed || !m_impl->modern) {
+        return render::SharpenSupport{false, "no active render session"};
+    }
+    return m_impl->modern->sharpenSupport();
 }
 
 std::expected<void, core::Error>

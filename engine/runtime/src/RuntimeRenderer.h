@@ -62,8 +62,9 @@ public:
 
     [[nodiscard]] const rhi::CapabilityReport& report() const noexcept;
 
+    // Scene history commits on submit, independently of presentation and capture errors.
     [[nodiscard]] std::expected<render::PresentStatus, core::Error>
-    presentFrame(const FrameParams& params);
+    presentFrame(const FrameParams& params, bool* sceneSubmitted = nullptr);
 
     [[nodiscard]] std::expected<void, core::Error>
     replaceStaticScene(const render::StaticRenderInput& input, bool verifyRollback = false);
@@ -92,8 +93,10 @@ public:
     [[nodiscard]] render::OitSupport oitSupport() const noexcept;
     [[nodiscard]] render::GtaoDepthComputeSupport gtaoDepthComputeSupport() const noexcept;
     [[nodiscard]] render::GtaoComputeSupport gtaoComputeSupport() const noexcept;
+    [[nodiscard]] render::GtaoComputeSupport gtaoTemporalSupport() const noexcept;
     [[nodiscard]] render::MotionVectorSupport motionVectorSupport() const noexcept;
     [[nodiscard]] render::TaaSupport taaSupport() const noexcept;
+    [[nodiscard]] render::SharpenSupport sharpenSupport() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error>

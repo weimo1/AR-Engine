@@ -5293,6 +5293,22 @@ TEST_CASE(
         CHECK((*session)->mainViewHistoryStats().historyAge == 11u);
         CHECK(
             (*session)->mainViewHistoryStats().lastResetReason == render::HistoryResetReason::None);
+
+        // A cut belongs to the submitted view, even if presentation requests a retry.
+        (*session)->notifyCameraCut();
+        runtime::detail::injectNextPresentFaultForTesting(
+            runtime::detail::PresentFaultInjection::PostSubmitOutOfDate);
+        auto cutRetry = (*session)->presentFrame();
+        REQUIRE(cutRetry.has_value());
+        REQUIRE(*cutRetry == runtime::FrameStatus::Paused);
+        CHECK((*session)->mainViewHistoryStats().historyAge == 1u);
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason ==
+            render::HistoryResetReason::CameraCut);
+        presentOne();
+        CHECK((*session)->mainViewHistoryStats().historyAge == 2u);
+        CHECK(
+            (*session)->mainViewHistoryStats().lastResetReason == render::HistoryResetReason::None);
 #endif
 
         // 7. Failed candidate scene open MUST NOT alter active sceneGeneration or reset history.
@@ -5561,6 +5577,51 @@ TEST_CASE(
         CHECK(reenabledStats.hasReadableColorHistory);
         CHECK(reenabledStats.historyAge == 1u);
         CHECK(reenabledStats.lastResetReason == render::HistoryResetReason::Disabled);
+
+        // 6. TA-09 Adaptive Sharpen + TA-10 Temporal GTAO runtime integration & independent VRAM.
+        REQUIRE((*session)->sharpenSupport().supported);
+        REQUIRE((*session)->gtaoTemporalSupport().supported);
+        pp.sharpen.mode = render::SharpenMode::Cas;
+        pp.sharpen.strength = 0.5F;
+        pp.gtao.enabled = true;
+        pp.gtao.temporalEnabled = true;
+        REQUIRE((*session)->setPostProcess(pp));
+        presentOne();
+        presentOne();
+        const auto bothHist = (*session)->mainViewHistoryStats();
+        CHECK(bothHist.hasReadableColorHistory);
+        CHECK(bothHist.hasReadableDepthHistory);
+        CHECK(bothHist.hasReadableAoHistory);
+        CHECK(bothHist.colorHistoryVramBytes > 0u);
+        CHECK(bothHist.depthHistoryVramBytes > 0u);
+        CHECK(bothHist.aoHistoryVramBytes > 0u);
+        const auto drainedBoth = (*session)->drainCompletedGpuTimings();
+        REQUIRE(drainedBoth.has_value());
+        bool sawSharpenTiming = false;
+        bool sawGtaoTemporalTiming = false;
+        for (const auto& t : *drainedBoth) {
+            if (t.sharpenMs.has_value()) {
+                sawSharpenTiming = true;
+            }
+            if (t.gtaoTemporalMs.has_value()) {
+                sawGtaoTemporalTiming = true;
+            }
+        }
+        if ((*session)->latestGpuTimings().available) {
+            CHECK(sawSharpenTiming);
+            CHECK(sawGtaoTemporalTiming);
+        }
+
+        // Disable TAA while keeping Temporal GTAO on -> Color History drops to 0 B, AO stays alive.
+        pp.aaMode = render::AntiAliasingMode::Off;
+        pp.sharpen.mode = render::SharpenMode::Off;
+        REQUIRE((*session)->setPostProcess(pp));
+        presentOne();
+        const auto aoOnlyHist = (*session)->mainViewHistoryStats();
+        CHECK(aoOnlyHist.colorHistoryVramBytes == 0u);
+        CHECK(aoOnlyHist.depthHistoryVramBytes > 0u);
+        CHECK(aoOnlyHist.aoHistoryVramBytes > 0u);
+        CHECK(aoOnlyHist.hasReadableAoHistory);
 
         const auto closed = (*session)->close();
         REQUIRE(closed.result == core::ResultKind::Success);

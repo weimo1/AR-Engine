@@ -6,18 +6,19 @@
 //   - currentDepthSlot  : Current Reverse-Z D32 scene depth
 //   - motionSlot        : GBuffer 5th attachment RGBA16F (motionUV, expectedPrevViewZ, validCode)
 //   - prevHdrSlot       : Previous committed fixed-grid HDR history (0 on first/reset frame)
-//   - prevDepthSlot     : Previous committed fixed-grid linear view depth (0 on first/reset frame)
+//   - prevDepthSlot     : Previous committed raster-grid linear view depth (0 on first/reset frame)
 //   - reactiveSlot      : Optional Sorted R8 coverage or OIT R16F revealage (0 if no transparency)
 //   - frameSlot         : FrameGpu buffer (view, invViewProj)
 //   - temporalViewSlot  : TemporalViewGpu buffer (jitter, skyReproject, historyAge)
 //   - linearSamplerSlot : LinearClamp sampler
 // Outputs:
 //   - outHdrSlot        : Resolved linear HDR (written directly to NextHistoryHdr; unsharpened)
-//   - outDepthSlot      : Representative linear positive view depth on fixed grid (0 = sky)
+//   - outDepthSlot      : Center pixel linear positive view depth on raster grid (0 = sky)
 //   - outDebugSlot      : Optional RGBA16F diagnostic output (0 when debugView == None)
 #include "common/bindless_access.glsl"
 #include "common/depth.glsl"
 #include "common/taa_core.glsl"
+#include "common/temporal_history.glsl"
 #include "shared/FrameGpu.h"
 #include "shared/TemporalGpu.h"
 #include "shared/params/TemporalParams.h"
@@ -40,7 +41,7 @@ layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D hdrStorageImages
 layout(set = 0, binding = 1, r32f) writeonly uniform image2D depthStorageImages[];
 
 // 8x8 workgroup + 1px halo = 10x10 tile cache (1.6 KB LDS).
-// Eliminates redundant global texture fetches across Blackman-Harris 3x3, Cross5/Box3x3 depth
+// Eliminates redundant global texture fetches across Gaussian 3x3, Cross5/Box3x3 depth
 // dilation, and 3x3 neighborhood clipping/variance statistics while staying bit-exact with direct
 // fetches (including odd/tiny extents such as 1x1 and 17x9).
 shared vec3 sTileHdr[100];
@@ -79,7 +80,7 @@ struct TaaMode {
     uint clipMode;
     uint velocityDilation;
     bool catmullRomHistory;
-    bool blackmanHarrisCurrent;
+    bool gaussianCurrent;
     bool adaptiveWeight;
     bool karisWeighting;
     bool skyRotationReprojection;
@@ -92,7 +93,7 @@ struct TaaMode {
 struct CurrentSample {
     vec3 color;
     float centerDeviceDepth;
-    float repViewDepth;
+    float centerViewDepth;
     float reactive;
 };
 
@@ -108,7 +109,6 @@ struct MotionSample {
 
 struct HistorySample {
     vec3 color;
-    float storedPrevViewDepth;
     float depthDiff;
     bool accepted;
     uint rejectReason;
@@ -128,7 +128,7 @@ TaaMode unpackMode(uint flags) {
     m.clipMode = flags & 7u;
     m.velocityDilation = (flags >> 3u) & 3u;
     m.catmullRomHistory = ((flags >> 5u) & 1u) != 0u;
-    m.blackmanHarrisCurrent = ((flags >> 6u) & 1u) != 0u;
+    m.gaussianCurrent = ((flags >> 6u) & 1u) != 0u;
     m.adaptiveWeight = ((flags >> 7u) & 1u) != 0u;
     m.karisWeighting = ((flags >> 8u) & 1u) != 0u;
     m.skyRotationReprojection = ((flags >> 9u) & 1u) != 0u;
@@ -162,7 +162,7 @@ CurrentSample reconstructCurrentPixel(
     mat4 viewInvVP) {
     CurrentSample cur;
     cur.centerDeviceDepth = sTileDepth[tileIndex(localPx, 0, 0)];
-    cur.repViewDepth = reconstructLinearViewDepth(pixel, extent, cur.centerDeviceDepth, viewInvVP);
+    cur.centerViewDepth = reconstructLinearViewDepth(pixel, extent, cur.centerDeviceDepth, viewInvVP);
 
     // Transparency reactive mask (Sorted R8 coverage or OIT 1 - revealage). Never reads HDR alpha.
     cur.reactive = 0.0;
@@ -172,7 +172,7 @@ CurrentSample reconstructCurrentPixel(
         cur.reactive = mode.reactiveIsRevealage ? clamp(1.0 - raw, 0.0, 1.0) : raw;
     }
 
-    if (!mode.blackmanHarrisCurrent) {
+    if (!mode.gaussianCurrent) {
         // TA-04 baseline: bilinear reconstruction at outputUV + jitter / extent.
         vec2 currentSampleUv =
             clamp(outputUv + jitterPx * invSize, 0.5 * invSize, 1.0 - 0.5 * invSize);
@@ -181,7 +181,7 @@ CurrentSample reconstructCurrentPixel(
         return cur;
     }
 
-    // 3x3 normalized jitter-centered Blackman-Harris / Gaussian reconstruction kernel.
+    // 3x3 normalized jitter-centered Gaussian reconstruction kernel.
     // Input texel (pixel + off) lies at unjittered coordinate (pixel + off - jitterPx), so its
     // distance to the fixed output pixel center is `d = off - jitterPx`.
     vec3 accum = vec3(0.0);
@@ -219,12 +219,13 @@ MotionSample resolveMotion(
     vec2 outputUv,
     TaaMode mode,
     TemporalViewGpu tv,
-    inout CurrentSample cur,
-    mat4 viewInvVP) {
+    CurrentSample cur) {
     ivec2 bestPixel = pixel;
     float bestDepth = cur.centerDeviceDepth;
 
-    if (mode.velocityDilation == 1u) {
+    // A sky pixel has no object velocity. Only reproject it by camera rotation.
+    bool sky = arIsBackgroundDepth(cur.centerDeviceDepth);
+    if (!sky && mode.velocityDilation == 1u) {
         // TA-07: Cross-5 diagonal neighborhood (Karis 2014).
         const ivec2 kCross[4] = ivec2[4](ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1));
         for (int i = 0; i < 4; ++i) {
@@ -235,7 +236,7 @@ MotionSample resolveMotion(
                 bestPixel = clamp(pixel + off, ivec2(0), extent - ivec2(1));
             }
         }
-    } else if (mode.velocityDilation == 2u) {
+    } else if (!sky && mode.velocityDilation == 2u) {
         // TA-07: Full 3x3 neighborhood closest Reverse-Z depth.
         for (int dy = -1; dy <= 1; ++dy) {
             for (int dx = -1; dx <= 1; ++dx) {
@@ -251,18 +252,12 @@ MotionSample resolveMotion(
         }
     }
 
-    // Keep reference depth aligned with the chosen representative surface when center is sky or
-    // dilated foreground wins cleanly on the silhouette.
-    if (bestPixel != pixel && !arIsBackgroundDepth(bestDepth)) {
-        cur.repViewDepth = reconstructLinearViewDepth(bestPixel, extent, bestDepth, viewInvVP);
-    }
-
     MotionSample m;
     m.motionUv = vec2(0.0);
     m.historyUv = outputUv;
     m.expectedPrevViewDepth = 0.0;
     m.validCode = 0.0;
-    m.isSky = arIsBackgroundDepth(bestDepth);
+    m.isSky = sky;
     m.historyReachable = false;
     m.rejectReason = kRejectAccepted;
 
@@ -321,10 +316,9 @@ MotionSample resolveMotion(
 // Step 3 + TA-07 Disocclusion: Sample history ONLY when motion & bounds are valid (never sample
 // uninitialized history and multiply by zero). Verify expected vs stored previous view depth.
 HistorySample reprojectHistory(
-    MotionSample motion, vec2 texSize, vec2 invSize, TaaMode mode, vec3 fallbackCurrent) {
+    MotionSample motion, vec2 texSize, vec2 invSize, vec2 prevJitterPx, TaaMode mode, vec3 fallbackCurrent) {
     HistorySample h;
     h.color = fallbackCurrent;
-    h.storedPrevViewDepth = 0.0;
     h.depthDiff = 0.0;
     h.accepted = false;
     h.rejectReason = motion.rejectReason;
@@ -333,54 +327,42 @@ HistorySample reprojectHistory(
         return h;
     }
 
-    // TA-07: Check previous reference view depth with point taps around historyUv to prevent
-    // bilinear smearing across depth discontinuities from masking a true disocclusion.
-    ivec2 extentI = ivec2(pc.params.outputWidth, pc.params.outputHeight);
-    vec2 histCoord = motion.historyUv * texSize - vec2(0.5);
-    ivec2 basePx = clamp(ivec2(floor(histCoord)), ivec2(0), extentI - ivec2(1));
-    ivec2 maxPx = extentI - ivec2(1);
-
-    float d00 = arFetch2D(pc.params.prevDepthSlot, basePx, 0).r;
-    float d10 = arFetch2D(pc.params.prevDepthSlot, clamp(basePx + ivec2(1, 0), ivec2(0), maxPx), 0).r;
-    float d01 = arFetch2D(pc.params.prevDepthSlot, clamp(basePx + ivec2(0, 1), ivec2(0), maxPx), 0).r;
-    float d11 = arFetch2D(pc.params.prevDepthSlot, clamp(basePx + ivec2(1, 1), ivec2(0), maxPx), 0).r;
-
-    if (motion.isSky) {
-        // Sky pixel must match previous sky (storedPrevZ == 0); if geometry previously occupied
-        // that pixel, reject to avoid foreground leaking onto newly revealed sky.
-        if (mode.depthDisocclusion && d00 > 0.0 && d10 > 0.0 && d01 > 0.0 && d11 > 0.0) {
-            h.storedPrevViewDepth = d00;
-            h.depthDiff = d00;
+    vec2 clampedHistUv = clamp(motion.historyUv, 0.5 * invSize, 1.0 - 0.5 * invSize);
+    bool useCubic = mode.catmullRomHistory;
+    if (mode.depthDisocclusion) {
+        float expected = motion.expectedPrevViewDepth;
+        float tolerance = pc.params.depthAbsTolerance + pc.params.depthRelTolerance * expected;
+        HistoryFootprint footprint = validateHistoryFootprint(
+            pc.params.prevDepthSlot, clampedHistUv, ivec2(texSize), expected, tolerance,
+            motion.isSky, useCubic);
+        h.depthDiff = footprint.depthDiff;
+        if (!footprint.accepted) {
             h.rejectReason = kRejectDisoccluded;
             return h;
         }
-    } else if (mode.depthDisocclusion) {
-        float expZ = motion.expectedPrevViewDepth;
-        float bestStored = d00;
-        float bestDiff = (d00 > 0.0) ? abs(d00 - expZ) : 1e9;
-        float cands[3] = float[3](d10, d01, d11);
-        for (int i = 0; i < 3; ++i) {
-            if (cands[i] > 0.0) {
-                float diff = abs(cands[i] - expZ);
-                if (diff < bestDiff) {
-                    bestDiff = diff;
-                    bestStored = cands[i];
-                }
+        // Each fixed HDR tap has its nearest raster representative at the
+        // same integer index (Halton offsets are strictly below half a pixel).
+        // The continuous reprojected point can cross a silhouette, however.
+        // Check that surface too, without shifting the HDR filter or fallback.
+        vec2 rasterUv = previousRasterUv(motion.historyUv, prevJitterPx, invSize);
+        ivec2 last = ivec2(texSize) - 1;
+        ivec2 rasterPixel = clamp(ivec2(floor(rasterUv * texSize)), ivec2(0), last);
+        if (rasterPixel != footprint.nearest) {
+            float z = historyDepth(pc.params.prevDepthSlot, rasterPixel, last);
+            h.depthDiff = max(h.depthDiff, abs(z - expected));
+            if (!matchesSurface(z, expected, tolerance, motion.isSky)) {
+                h.rejectReason = kRejectDisoccluded;
+                return h;
             }
         }
-        h.storedPrevViewDepth = bestStored;
-        h.depthDiff = (bestDiff < 1e8) ? bestDiff : expZ;
-        float tol = pc.params.depthAbsTolerance + pc.params.depthRelTolerance * expZ;
-        if (!(bestStored > 0.0) || bestDiff > tol) {
-            h.rejectReason = kRejectDisoccluded;
+        if (!footprint.bilinear) {
+            h.color = arTaaSanitizeHdr(arFetch2D(pc.params.prevHdrSlot, footprint.nearest, 0).rgb);
+            h.accepted = true;
             return h;
         }
-    } else {
-        h.storedPrevViewDepth = d00;
+        useCubic = footprint.cubic;
     }
-
-    vec2 clampedHistUv = clamp(motion.historyUv, 0.5 * invSize, 1.0 - 0.5 * invSize);
-    if (mode.catmullRomHistory) {
+    if (useCubic) {
         h.color = arSampleHistoryCatmullRom5Tap(
             pc.params.prevHdrSlot, pc.params.linearSamplerSlot, clampedHistUv, texSize, invSize);
     } else {
@@ -520,9 +502,11 @@ vec3 blendTemporal(vec3 currentRgb, vec3 clippedHistoryRgb, float historyWeight,
         return currentRgb;
     }
     if (mode.karisWeighting) {
-        vec3 cw = arTaaKarisCompress(currentRgb);
-        vec3 hw = arTaaKarisCompress(clippedHistoryRgb);
-        return arTaaKarisDecompress(mix(cw, hw, historyWeight));
+        // Equivalent to decompress(mix(compress(C), compress(H), h)), without
+        // subtracting two nearly equal floats when the input is very bright.
+        float cw = (1.0 - historyWeight) / (1.0 + arTaaLuminance(currentRgb));
+        float hw = historyWeight / (1.0 + arTaaLuminance(clippedHistoryRgb));
+        return arTaaSanitizeHdr((cw * currentRgb + hw * clippedHistoryRgb) / (cw + hw));
     }
     return arTaaSanitizeHdr(mix(currentRgb, clippedHistoryRgb, historyWeight));
 }
@@ -620,9 +604,10 @@ void main() {
         reconstructCurrentPixel(pixel, localPx, extent, outputUv, invSize, jitterPx, mode, viewInvVP);
 
     MotionSample motion =
-        resolveMotion(pixel, localPx, extent, outputUv, mode, tv, current, viewInvVP);
+        resolveMotion(pixel, localPx, extent, outputUv, mode, tv, current);
 
-    HistorySample history = reprojectHistory(motion, texSize, invSize, mode, current.color);
+    HistorySample history = reprojectHistory(
+        motion, texSize, invSize, tv.jitterAndPrevJitterPixels.zw, mode, current.color);
 
     vec3 clippedHistory = history.color;
     float clipMagnitude = 0.0;
@@ -637,12 +622,13 @@ void main() {
 
     vec3 resolvedColor = blendTemporal(current.color, clippedHistory, historyWeight, mode);
 
-    // Store clean, unsharpened fixed-grid HDR history and representative linear depth.
+    // Store clean, unsharpened fixed-grid HDR history and the center's own depth.
+    // Velocity dilation borrows motion and expected previous Z only.
     imageStore(hdrStorageImages[nonuniformEXT(pc.params.outHdrSlot)], pixel, vec4(resolvedColor, 1.0));
     imageStore(
         depthStorageImages[nonuniformEXT(pc.params.outDepthSlot)],
         pixel,
-        vec4(current.repViewDepth, 0.0, 0.0, 0.0));
+        vec4(current.centerViewDepth, 0.0, 0.0, 0.0));
 
     // Optional diagnostic visualization is written to a separate transient image so history stays clean.
     if (mode.debugView != 0u && pc.params.outDebugSlot != 0u) {

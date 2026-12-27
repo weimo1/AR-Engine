@@ -78,9 +78,9 @@ AR_GPU_PUSH_STRUCT(RenderGtaoPushParams) {
     ar_float
         thicknessHeuristic; // [author] offset 60: Decay [0,1] (Flower) or Z-scale [0,4] (XeGTAO)
     ar_uint outAoSlot;      // [system] offset 64: Writeonly R8Unorm storage image (Compute backend)
-    ar_uint pad0;           // [system] offset 68: 16-byte alignment padding
-    ar_uint pad1;           // [system] offset 72: 16-byte alignment padding
-    ar_uint pad2;           // [system] offset 76: 16-byte alignment padding
+    ar_uint temporalPhase; // [author] offset 68: AO-05 24-phase index (6 rot x 4 radial) in [0, 23]
+    ar_uint temporalFlags; // [author] offset 72: bit0=enable 24-phase spatiotemporal IGN jitter
+    ar_uint pad2;          // [system] offset 76: 16-byte alignment padding
 };
 #if defined(__cplusplus)
 AR_GPU_STATIC_ASSERT(
@@ -115,6 +115,48 @@ AR_GPU_STATIC_ASSERT(sizeof(RenderGtaoBlurPushParams) == 32u, "RenderGtaoBlurPus
 AR_GPU_STATIC_ASSERT(
     offsetof(RenderGtaoBlurPushParams, frameSlot) == 12u,
     "RenderGtaoBlurPushParams frameSlot offset");
+#endif
+
+// Temporal GTAO reprojection and accumulation push parameters (96 bytes, TA-10 / AO-06).
+// Consumed by shaders/lighting/render_gtao_temporal.comp (GtaoPass Temporal stage).
+AR_GPU_PUSH_STRUCT(RenderGtaoTemporalPushParams) {
+    ar_uint currentAoSlot;    // [system] offset 0:  Current spatially filtered R8Unorm AO
+    ar_uint currentDepthSlot; // [system] offset 4:  Current Reverse-Z D32 depth
+    ar_uint motionSlot;       // [system] offset 8:  GBuffer 5th RGBA16F motion attachment
+    ar_uint prevAoSlot;       // [system] offset 12: Previous committed R8Unorm AO history (0=none)
+    ar_uint prevDepthSlot;    // [system] offset 16: Shared previous raster-grid R32F linear view depth (0=none)
+    ar_uint frameSlot;        // [system] offset 20: FrameGpu SSBO slot
+    ar_uint temporalViewSlot; // [system] offset 24: TemporalViewGpu SSBO slot
+    ar_uint linearSamplerSlot; // [system] offset 28: LinearClamp sampler slot
+    ar_uint outAoSlot;         // [system] offset 32: Output R8Unorm storage image (NextAoHistory)
+    ar_uint outRefDepthSlot; // [system] offset 36: Optional R32F shared ref depth write (0 if TAA)
+    ar_uint outDebugSlot;    // [system] offset 40: Optional RGBA16F diagnostic storage image
+    ar_uint outputWidth;     // [system] offset 44: Output width in pixels (>= 1)
+    ar_uint outputHeight;    // [system] offset 48: Output height in pixels (>= 1)
+    ar_uint modeFlags;       // [author] offset 52: bit0=hasHist, bit1=adaptive, bits4..7=debug
+    ar_uint historyAge;      // [system] offset 56: Consecutive valid AO history frames
+    ar_float baseHistoryWeight;   // [author] offset 60: Max steady-state AO history blend [0, 0.96]
+    ar_float minHistoryWeight;    // [author] offset 64: Min adaptive AO history blend [0, base]
+    ar_float varianceGamma;       // [author] offset 68: 3x3 AO neighborhood variance multiplier
+    ar_float depthAbsTolerance;   // [author] offset 72: Absolute view-depth disocclusion tol (m)
+    ar_float depthRelTolerance;   // [author] offset 76: Relative view-depth disocclusion tol
+    ar_float velocityRejectScale; // [author] offset 80: Pixel-speed rejection decay scale
+    ar_uint pad0;                 // [system] offset 84: Padding
+    ar_uint pad1;                 // [system] offset 88: Padding
+    ar_uint pad2;                 // [system] offset 92: Padding
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(
+    std::is_trivially_copyable_v<RenderGtaoTemporalPushParams>,
+    "RenderGtaoTemporalPushParams must be trivially copyable");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderGtaoTemporalPushParams) == 96u, "RenderGtaoTemporalPushParams size");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderGtaoTemporalPushParams) <= kMaxPushConstantsBytes,
+    "RenderGtaoTemporalPushParams budget");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderGtaoTemporalPushParams, baseHistoryWeight) == 60u,
+    "RenderGtaoTemporalPushParams baseHistoryWeight offset");
 #endif
 
 AR_SHARED_NAMESPACE_END

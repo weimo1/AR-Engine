@@ -81,8 +81,32 @@ std::string_view captureModeName(BenchmarkCaptureMode mode) noexcept {
         return "ao_filtered";
     case BenchmarkCaptureMode::AoRaw:
         return "ao_raw";
+    case BenchmarkCaptureMode::AoTemporal:
+        return "ao_temporal";
+    case BenchmarkCaptureMode::AoHistoryWeight:
+        return "ao_history_weight";
+    case BenchmarkCaptureMode::AoRejectReason:
+        return "ao_reject_reason";
+    case BenchmarkCaptureMode::SharpenDelta:
+        return "sharpen_delta";
+    case BenchmarkCaptureMode::SharpenContrast:
+        return "sharpen_contrast";
     }
     return "final";
+}
+
+std::string_view sharpenModeName(render::SharpenMode mode) noexcept {
+    switch (mode) {
+    case render::SharpenMode::Off:
+        return "off";
+    case render::SharpenMode::UnsharpMask:
+        return "unsharp";
+    case render::SharpenMode::Cas:
+        return "cas";
+    case render::SharpenMode::Rcas:
+        return "rcas";
+    }
+    return "off";
 }
 
 std::string_view environmentPresetName(render::EnvironmentPreset preset) noexcept {
@@ -640,6 +664,28 @@ loadBenchmarkConfig(const fs::path& specPath, const AppPaths& paths) {
                 }
                 g.thicknessHeuristic = gtaoDoc.value("thickness_heuristic", g.thicknessHeuristic);
                 g.maxScreenRadiusPx = gtaoDoc.value("max_screen_radius_px", g.maxScreenRadiusPx);
+                g.temporalSampling = gtaoDoc.value("temporal_sampling", g.temporalSampling);
+                g.temporalPhasePaused =
+                    gtaoDoc.value("temporal_phase_paused", g.temporalPhasePaused);
+                if (gtaoDoc.contains("fixed_temporal_phase") &&
+                    !gtaoDoc.at("fixed_temporal_phase").is_null()) {
+                    g.fixedTemporalPhase = gtaoDoc.at("fixed_temporal_phase").get<std::uint32_t>();
+                }
+                g.temporalEnabled = gtaoDoc.value("temporal_enabled", g.temporalEnabled);
+                g.temporalAdaptiveWeight =
+                    gtaoDoc.value("temporal_adaptive_weight", g.temporalAdaptiveWeight);
+                g.temporalHistoryWeight =
+                    gtaoDoc.value("temporal_history_weight", g.temporalHistoryWeight);
+                g.temporalMinHistoryWeight =
+                    gtaoDoc.value("temporal_min_history_weight", g.temporalMinHistoryWeight);
+                g.temporalVarianceGamma =
+                    gtaoDoc.value("temporal_variance_gamma", g.temporalVarianceGamma);
+                g.temporalDepthAbsTol =
+                    gtaoDoc.value("temporal_depth_abs_tol", g.temporalDepthAbsTol);
+                g.temporalDepthRelTol =
+                    gtaoDoc.value("temporal_depth_rel_tol", g.temporalDepthRelTol);
+                g.temporalVelocityRejectScale =
+                    gtaoDoc.value("temporal_velocity_reject_scale", g.temporalVelocityRejectScale);
             }
             if (ppDoc.contains("bloom")) {
                 const auto& bloomDoc = ppDoc.at("bloom");
@@ -751,8 +797,8 @@ loadBenchmarkConfig(const fs::path& specPath, const AppPaths& paths) {
                     const std::string s = taaDoc.at("current_filter").get<std::string>();
                     if (s == "bilinear") {
                         t.currentFilter = render::TaaCurrentFilter::Bilinear;
-                    } else if (s == "blackman_harris") {
-                        t.currentFilter = render::TaaCurrentFilter::BlackmanHarris3x3;
+                    } else if (s == "gaussian" || s == "blackman_harris") {
+                        t.currentFilter = render::TaaCurrentFilter::Gaussian3x3;
                     } else {
                         return std::unexpected("invalid 'post_process.taa.current_filter'");
                     }
@@ -770,6 +816,31 @@ loadBenchmarkConfig(const fs::path& specPath, const AppPaths& paths) {
                 t.velocityRejectionScale =
                     taaDoc.value("velocity_rejection_scale", t.velocityRejectionScale);
                 t.reactiveStrength = taaDoc.value("reactive_strength", t.reactiveStrength);
+            }
+            if (ppDoc.contains("sharpen")) {
+                const auto& sharpDoc = ppDoc.at("sharpen");
+                if (!sharpDoc.is_object()) {
+                    return std::unexpected(
+                        "benchmark spec 'post_process.sharpen' must be an object");
+                }
+                auto& s = cfg.postProcess.sharpen;
+                if (sharpDoc.contains("mode")) {
+                    const std::string m = sharpDoc.at("mode").get<std::string>();
+                    if (m == "off") {
+                        s.mode = render::SharpenMode::Off;
+                    } else if (m == "unsharp" || m == "unsharp_mask") {
+                        s.mode = render::SharpenMode::UnsharpMask;
+                    } else if (m == "cas") {
+                        s.mode = render::SharpenMode::Cas;
+                    } else if (m == "rcas") {
+                        s.mode = render::SharpenMode::Rcas;
+                    } else {
+                        return std::unexpected(
+                            "benchmark spec 'post_process.sharpen.mode' must be "
+                            "'off'/'unsharp'/'cas'/'rcas'");
+                    }
+                }
+                s.strength = sharpDoc.value("strength", s.strength);
             }
             if (!render::isValidPostProcessSettings(cfg.postProcess)) {
                 return std::unexpected(
@@ -811,10 +882,21 @@ loadBenchmarkConfig(const fs::path& specPath, const AppPaths& paths) {
                     cfg.captureModes.push_back(BenchmarkCaptureMode::AoFiltered);
                 } else if (m == "ao_raw") {
                     cfg.captureModes.push_back(BenchmarkCaptureMode::AoRaw);
+                } else if (m == "ao_temporal") {
+                    cfg.captureModes.push_back(BenchmarkCaptureMode::AoTemporal);
+                } else if (m == "ao_history_weight") {
+                    cfg.captureModes.push_back(BenchmarkCaptureMode::AoHistoryWeight);
+                } else if (m == "ao_reject_reason") {
+                    cfg.captureModes.push_back(BenchmarkCaptureMode::AoRejectReason);
+                } else if (m == "sharpen_delta") {
+                    cfg.captureModes.push_back(BenchmarkCaptureMode::SharpenDelta);
+                } else if (m == "sharpen_contrast") {
+                    cfg.captureModes.push_back(BenchmarkCaptureMode::SharpenContrast);
                 } else {
                     return std::unexpected(
-                        "benchmark spec 'capture_modes' items must be 'final', 'ao_filtered', or "
-                        "'ao_raw'");
+                        "benchmark spec 'capture_modes' items must be 'final', 'ao_filtered', "
+                        "'ao_raw', 'ao_temporal', 'ao_history_weight', 'ao_reject_reason', "
+                        "'sharpen_delta', or 'sharpen_contrast'");
                 }
             }
         }
@@ -1019,9 +1101,11 @@ std::vector<BenchmarkFrameRecord> joinBenchmarkSamples(
             rec.gpuGtaoDepthMs = gpu.gtaoDepthMs;
             rec.gpuGtaoMainMs = gpu.gtaoMainMs;
             rec.gpuGtaoBlurMs = gpu.gtaoBlurMs;
+            rec.gpuGtaoTemporalMs = gpu.gtaoTemporalMs;
             rec.gpuGtaoTotalMs = gpu.gtaoTotalMs;
             rec.gpuBloomMs = gpu.bloomMs;
             rec.gpuTaaMs = gpu.taaMs;
+            rec.gpuSharpenMs = gpu.sharpenMs;
             rec.gpuFxaaMs = gpu.fxaaMs;
             rec.gpuDisplayMs = gpu.displayMs;
             rec.gpuTotalMs = gpu.totalGpuMs;
@@ -1046,8 +1130,8 @@ std::expected<void, std::string> writeBenchmarkOutputs(
     csv << "repeat,sample_index,frame_number,visible_count,draw_count,overflowed,"
            "cpu_cull_ms,cpu_record_submit_ms,cpu_total_ms,"
            "gpu_available,gpu_cull_ms,gpu_shadow_ms,gpu_geometry_ms,gpu_lighting_ms,"
-           "gpu_gtao_depth_ms,gpu_gtao_main_ms,gpu_gtao_blur_ms,gpu_gtao_total_ms,"
-           "gpu_bloom_ms,gpu_taa_ms,gpu_fxaa_ms,"
+           "gpu_gtao_depth_ms,gpu_gtao_main_ms,gpu_gtao_blur_ms,gpu_gtao_temporal_ms,"
+           "gpu_gtao_total_ms,gpu_bloom_ms,gpu_taa_ms,gpu_sharpen_ms,gpu_fxaa_ms,"
            "gpu_display_ms,gpu_total_ms,gpu_unavailable_reason\n";
     const auto optDouble = [&](const std::optional<double>& v) {
         if (v) {
@@ -1082,11 +1166,15 @@ std::expected<void, std::string> writeBenchmarkOutputs(
         csv << ',';
         optDouble(r.gpuGtaoBlurMs);
         csv << ',';
+        optDouble(r.gpuGtaoTemporalMs);
+        csv << ',';
         optDouble(r.gpuGtaoTotalMs);
         csv << ',';
         optDouble(r.gpuBloomMs);
         csv << ',';
         optDouble(r.gpuTaaMs);
+        csv << ',';
+        optDouble(r.gpuSharpenMs);
         csv << ',';
         optDouble(r.gpuFxaaMs);
         csv << ',';
@@ -1116,14 +1204,15 @@ std::expected<void, std::string> writeBenchmarkOutputs(
     // samples explicitly.
     std::vector<double> cpuCull, cpuRecordSubmit, cpuTotal;
     std::vector<double> gpuCull, gpuShadow, gpuGeometry, gpuLighting, gpuDisplay, gpuTotal;
-    std::vector<double> gpuGtaoDepth, gpuGtaoMain, gpuGtaoBlur, gpuGtaoTotal;
-    std::vector<double> gpuBloom, gpuTaa, gpuFxaa;
+    std::vector<double> gpuGtaoDepth, gpuGtaoMain, gpuGtaoBlur, gpuGtaoTemporal, gpuGtaoTotal;
+    std::vector<double> gpuBloom, gpuTaa, gpuSharpen, gpuFxaa;
     std::vector<double> visSamples;
     std::size_t cpuCullMissing = 0u, gpuCullMissing = 0u, gpuShadowMissing = 0u;
     std::size_t gpuGeomMissing = 0u, gpuLightMissing = 0u, gpuDispMissing = 0u, gpuTotMissing = 0u;
     std::size_t gpuGtaoDepthMissing = 0u, gpuGtaoMainMissing = 0u;
-    std::size_t gpuGtaoBlurMissing = 0u, gpuGtaoTotalMissing = 0u;
-    std::size_t gpuBloomMissing = 0u, gpuTaaMissing = 0u, gpuFxaaMissing = 0u;
+    std::size_t gpuGtaoBlurMissing = 0u, gpuGtaoTemporalMissing = 0u, gpuGtaoTotalMissing = 0u;
+    std::size_t gpuBloomMissing = 0u, gpuTaaMissing = 0u, gpuSharpenMissing = 0u,
+                gpuFxaaMissing = 0u;
     std::size_t overflowCount = 0u;
     std::size_t formalNonOverflowCount = 0u;
     std::set<std::string> gpuReasons;
@@ -1163,9 +1252,11 @@ std::expected<void, std::string> writeBenchmarkOutputs(
         collectGpu(r.gpuGtaoDepthMs, gpuGtaoDepth, gpuGtaoDepthMissing);
         collectGpu(r.gpuGtaoMainMs, gpuGtaoMain, gpuGtaoMainMissing);
         collectGpu(r.gpuGtaoBlurMs, gpuGtaoBlur, gpuGtaoBlurMissing);
+        collectGpu(r.gpuGtaoTemporalMs, gpuGtaoTemporal, gpuGtaoTemporalMissing);
         collectGpu(r.gpuGtaoTotalMs, gpuGtaoTotal, gpuGtaoTotalMissing);
         collectGpu(r.gpuBloomMs, gpuBloom, gpuBloomMissing);
         collectGpu(r.gpuTaaMs, gpuTaa, gpuTaaMissing);
+        collectGpu(r.gpuSharpenMs, gpuSharpen, gpuSharpenMissing);
         collectGpu(r.gpuFxaaMs, gpuFxaa, gpuFxaaMissing);
         collectGpu(r.gpuDisplayMs, gpuDisplay, gpuDispMissing);
         collectGpu(r.gpuTotalMs, gpuTotal, gpuTotMissing);
@@ -1213,6 +1304,12 @@ std::expected<void, std::string> writeBenchmarkOutputs(
               std::string(gtaoThicknessModeName(config.postProcess.gtao.thicknessMode))},
              {"thickness_heuristic", config.postProcess.gtao.thicknessHeuristic},
              {"max_screen_radius_px", config.postProcess.gtao.maxScreenRadiusPx},
+             {"temporal_sampling", config.postProcess.gtao.temporalSampling},
+             {"temporal_enabled", config.postProcess.gtao.temporalEnabled},
+             {"temporal_adaptive_weight", config.postProcess.gtao.temporalAdaptiveWeight},
+             {"temporal_history_weight", config.postProcess.gtao.temporalHistoryWeight},
+             {"temporal_min_history_weight", config.postProcess.gtao.temporalMinHistoryWeight},
+             {"temporal_variance_gamma", config.postProcess.gtao.temporalVarianceGamma},
          }},
         {"post_process",
          {
@@ -1242,6 +1339,16 @@ std::expected<void, std::string> writeBenchmarkOutputs(
                {"adaptive_weight", config.postProcess.taa.adaptiveWeight},
                {"variance_gamma", config.postProcess.taa.varianceGamma},
                {"base_history_weight", config.postProcess.taa.baseHistoryWeight}}},
+             {"sharpen",
+              {{"mode", std::string(sharpenModeName(config.postProcess.sharpen.mode))},
+               {"strength", config.postProcess.sharpen.strength}}},
+         }},
+        {"history_vram_bytes",
+         {
+             {"color", metadata.colorHistoryVramBytes},
+             {"depth", metadata.depthHistoryVramBytes},
+             {"ao", metadata.aoHistoryVramBytes},
+             {"total", metadata.totalHistoryVramBytes},
          }},
         {"instance_count", metadata.instanceCount},
         {"capacity", config.capacity == UINT32_MAX ? 0u : config.capacity},
@@ -1284,11 +1391,16 @@ std::expected<void, std::string> writeBenchmarkOutputs(
               metricToJson(computeMetricStats(gpuGtaoMain, gpuGtaoMainMissing), gpuReasons)},
              {"gpu_gtao_blur_ms",
               metricToJson(computeMetricStats(gpuGtaoBlur, gpuGtaoBlurMissing), gpuReasons)},
+             {"gpu_gtao_temporal_ms",
+              metricToJson(
+                  computeMetricStats(gpuGtaoTemporal, gpuGtaoTemporalMissing), gpuReasons)},
              {"gpu_gtao_total_ms",
               metricToJson(computeMetricStats(gpuGtaoTotal, gpuGtaoTotalMissing), gpuReasons)},
              {"gpu_bloom_ms",
               metricToJson(computeMetricStats(gpuBloom, gpuBloomMissing), gpuReasons)},
              {"gpu_taa_ms", metricToJson(computeMetricStats(gpuTaa, gpuTaaMissing), gpuReasons)},
+             {"gpu_sharpen_ms",
+              metricToJson(computeMetricStats(gpuSharpen, gpuSharpenMissing), gpuReasons)},
              {"gpu_fxaa_ms", metricToJson(computeMetricStats(gpuFxaa, gpuFxaaMissing), gpuReasons)},
              {"gpu_display_ms",
               metricToJson(computeMetricStats(gpuDisplay, gpuDispMissing), gpuReasons)},
@@ -1448,20 +1560,63 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
 
     if (!config.captureFrames.empty()) {
         const fs::path captureDir = config.outputDir / "captures";
+        const auto presentCaptureStep = [&](const render::StaticCamera& cam,
+                                            runtime::FrameScreenshot* shot) -> bool {
+            if (auto ok = (*session)->setCamera(cam); !ok) {
+                std::fprintf(
+                    stderr, "benchmark capture setCamera failed: %s\n", ok.error().message.c_str());
+                return false;
+            }
+            while (true) {
+                const auto status = (*session)->presentFrame(
+                    runtime::PresentFrameRequest{
+                        .screenshot = shot,
+                        .overlay = nullptr,
+                        .pollPolicy = runtime::EventPollPolicy::PollAtEntry,
+                    });
+                if (!status || *status == runtime::FrameStatus::Closed) {
+                    std::fputs("benchmark capture presentFrame failed\n", stderr);
+                    return false;
+                }
+                if (*status == runtime::FrameStatus::Presented) {
+                    return true;
+                }
+            }
+        };
+
         for (const auto mode : config.captureModes) {
             render::PostProcessSettings modePp = config.postProcess;
+            modePp.gtao.debugVisualize = false;
+            modePp.gtao.debugRaw = false;
+            modePp.gtao.debugView = render::GtaoDebugView::None;
+            modePp.sharpen.debugView = render::SharpenDebugView::None;
             switch (mode) {
             case BenchmarkCaptureMode::Final:
-                modePp.gtao.debugVisualize = false;
-                modePp.gtao.debugRaw = false;
                 break;
             case BenchmarkCaptureMode::AoFiltered:
                 modePp.gtao.debugVisualize = true;
                 modePp.gtao.debugRaw = false;
+                modePp.gtao.debugView = render::GtaoDebugView::SpatialAo;
                 break;
             case BenchmarkCaptureMode::AoRaw:
                 modePp.gtao.debugVisualize = true;
                 modePp.gtao.debugRaw = true;
+                modePp.gtao.debugView = render::GtaoDebugView::RawAo;
+                break;
+            case BenchmarkCaptureMode::AoTemporal:
+                modePp.gtao.debugView = render::GtaoDebugView::TemporalAo;
+                break;
+            case BenchmarkCaptureMode::AoHistoryWeight:
+                modePp.gtao.debugView = render::GtaoDebugView::HistoryWeight;
+                break;
+            case BenchmarkCaptureMode::AoRejectReason:
+                modePp.gtao.debugView = render::GtaoDebugView::RejectReason;
+                break;
+            case BenchmarkCaptureMode::SharpenDelta:
+                modePp.sharpen.debugView = render::SharpenDebugView::SharpenDelta;
+                break;
+            case BenchmarkCaptureMode::SharpenContrast:
+                modePp.sharpen.debugView = render::SharpenDebugView::LocalContrastAmp;
                 break;
             }
             if (auto ppOk = (*session)->setPostProcess(modePp); !ppOk) {
@@ -1472,60 +1627,94 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
                 static_cast<void>((*session)->close());
                 return 1;
             }
-            for (const std::uint32_t frameIdx : config.captureFrames) {
-                const auto cam = evaluateBenchmarkCamera(
+            const bool isTemporalCapture = modePp.usesTaa() ||
+                                           modePp.gtao.usesTemporalAccumulation() ||
+                                           modePp.gtao.usesTemporalSampling();
+            if (isTemporalCapture) {
+                const std::uint32_t maxFrame = *std::ranges::max_element(config.captureFrames);
+                const std::uint32_t settleWarmup = (std::min)(config.warmupFrames, 32u);
+                const auto cam0 = evaluateBenchmarkCamera(
                     baseCamera,
-                    frameIdx,
+                    0u,
                     config.sampleFrames,
                     config.cameraPath,
                     config.cameraPathAmplitude);
-                if (auto ok = (*session)->setCamera(cam); !ok) {
-                    std::fprintf(
-                        stderr,
-                        "benchmark capture setCamera failed: %s\n",
-                        ok.error().message.c_str());
-                    static_cast<void>((*session)->close());
-                    return 1;
+                for (std::uint32_t w = 0u; w < settleWarmup; ++w) {
+                    if (!presentCaptureStep(cam0, nullptr)) {
+                        static_cast<void>((*session)->close());
+                        return 1;
+                    }
                 }
-                // Present one settle frame, then one captured frame so swapchain & camera state are
-                // exact.
-                runtime::FrameScreenshot shot{};
-                for (int step = 0; step < 2; ++step) {
-                    const bool wantShot = (step == 1);
-                    while (true) {
-                        const auto status = (*session)->presentFrame(
-                            runtime::PresentFrameRequest{
-                                .screenshot = wantShot ? &shot : nullptr,
-                                .overlay = nullptr,
-                                .pollPolicy = runtime::EventPollPolicy::PollAtEntry,
-                            });
-                        if (!status || *status == runtime::FrameStatus::Closed) {
-                            std::fputs("benchmark capture presentFrame failed\n", stderr);
+                for (std::uint32_t f = 0u; f <= maxFrame; ++f) {
+                    const bool wantShot =
+                        std::ranges::find(config.captureFrames, f) != config.captureFrames.end();
+                    const auto cam = evaluateBenchmarkCamera(
+                        baseCamera,
+                        f,
+                        config.sampleFrames,
+                        config.cameraPath,
+                        config.cameraPathAmplitude);
+                    runtime::FrameScreenshot shot{};
+                    if (!presentCaptureStep(cam, wantShot ? &shot : nullptr)) {
+                        static_cast<void>((*session)->close());
+                        return 1;
+                    }
+                    if (wantShot) {
+                        char nameBuf[64]{};
+                        std::snprintf(
+                            nameBuf,
+                            sizeof(nameBuf),
+                            "%.*s_f%04u.png",
+                            static_cast<int>(captureModeName(mode).size()),
+                            captureModeName(mode).data(),
+                            f);
+                        const fs::path pngPath = captureDir / nameBuf;
+                        if (auto wrotePng = writePngAtomic(pngPath, shot); !wrotePng) {
+                            std::fprintf(stderr, "%s\n", wrotePng.error().c_str());
                             static_cast<void>((*session)->close());
                             return 1;
                         }
-                        if (*status == runtime::FrameStatus::Presented) {
-                            break;
-                        }
+                        meta.capturedFiles.push_back(std::string("captures/") + nameBuf);
                     }
                 }
-                char nameBuf[64]{};
-                std::snprintf(
-                    nameBuf,
-                    sizeof(nameBuf),
-                    "%.*s_f%04u.png",
-                    static_cast<int>(captureModeName(mode).size()),
-                    captureModeName(mode).data(),
-                    frameIdx);
-                const fs::path pngPath = captureDir / nameBuf;
-                if (auto wrotePng = writePngAtomic(pngPath, shot); !wrotePng) {
-                    std::fprintf(stderr, "%s\n", wrotePng.error().c_str());
-                    static_cast<void>((*session)->close());
-                    return 1;
+            } else {
+                for (const std::uint32_t frameIdx : config.captureFrames) {
+                    const auto cam = evaluateBenchmarkCamera(
+                        baseCamera,
+                        frameIdx,
+                        config.sampleFrames,
+                        config.cameraPath,
+                        config.cameraPathAmplitude);
+                    runtime::FrameScreenshot shot{};
+                    for (int step = 0; step < 2; ++step) {
+                        if (!presentCaptureStep(cam, step == 1 ? &shot : nullptr)) {
+                            static_cast<void>((*session)->close());
+                            return 1;
+                        }
+                    }
+                    char nameBuf[64]{};
+                    std::snprintf(
+                        nameBuf,
+                        sizeof(nameBuf),
+                        "%.*s_f%04u.png",
+                        static_cast<int>(captureModeName(mode).size()),
+                        captureModeName(mode).data(),
+                        frameIdx);
+                    const fs::path pngPath = captureDir / nameBuf;
+                    if (auto wrotePng = writePngAtomic(pngPath, shot); !wrotePng) {
+                        std::fprintf(stderr, "%s\n", wrotePng.error().c_str());
+                        static_cast<void>((*session)->close());
+                        return 1;
+                    }
+                    meta.capturedFiles.push_back(std::string("captures/") + nameBuf);
                 }
-                meta.capturedFiles.push_back(std::string("captures/") + nameBuf);
             }
         }
+        const auto histStats = (*session)->mainViewHistoryStats();
+        meta.colorHistoryVramBytes = histStats.colorHistoryVramBytes;
+        meta.depthHistoryVramBytes = histStats.depthHistoryVramBytes;
+        meta.aoHistoryVramBytes = histStats.aoHistoryVramBytes;
+        meta.totalHistoryVramBytes = histStats.estimatedVramBytes;
         const core::EndResult closed = (*session)->close();
         if (closed.result != core::ResultKind::Success) {
             std::fputs("benchmark capture session did not close cleanly\n", stderr);
@@ -1626,6 +1815,12 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
         }
         gpuSamples.insert(gpuSamples.end(), tailGpu->begin(), tailGpu->end());
     }
+
+    const auto histStats = (*session)->mainViewHistoryStats();
+    meta.colorHistoryVramBytes = histStats.colorHistoryVramBytes;
+    meta.depthHistoryVramBytes = histStats.depthHistoryVramBytes;
+    meta.aoHistoryVramBytes = histStats.aoHistoryVramBytes;
+    meta.totalHistoryVramBytes = histStats.estimatedVramBytes;
 
     const core::EndResult closed = (*session)->close();
     if (closed.result != core::ResultKind::Success) {

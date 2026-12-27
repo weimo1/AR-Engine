@@ -21,15 +21,19 @@ struct FrameBlackboard {
         RgTexture prevHzbFurthest{}; // Previous-frame furthest HZB pyramid.
         RgTexture prevHzbClosest{};  // Previous-frame closest HZB pyramid.
         RgTexture prevHdrColor{};    // Previous-frame HDR scene color (TAA/SSR).
+        RgTexture prevAo{};          // Previous-frame Temporal GTAO history (R8Unorm).
     } history;
 
     struct Post {
         RgTexture screenSpaceAo{}; // Screen-space AO (GTAO/SSAO) output.
         RgTexture
-            hdrSceneColor{}; // Current linear HDR scene color (lighting -> skybox -> taa -> lab).
-        RgTexture taaDebugVis{};   // Optional TAA diagnostic output (zero pollution of history).
-        RgTexture bloom{};         // Multi-mip bloom contribution.
-        RgTexture ldrTonemapped{}; // Tone-mapped LDR output.
+            gtaoDebugVis{}; // Optional GTAO temporal diagnostic output (zero history pollution).
+        RgTexture hdrSceneColor{};   // Current linear HDR scene color (lighting -> skybox -> taa ->
+                                     // sharpen -> lab).
+        RgTexture taaDebugVis{};     // Optional TAA diagnostic output (zero pollution of history).
+        RgTexture sharpenDebugVis{}; // Optional Sharpen diagnostic output (delta / local contrast).
+        RgTexture bloom{};           // Multi-mip bloom contribution.
+        RgTexture ldrTonemapped{};   // Tone-mapped LDR output.
     } post;
 
     struct Transparent {

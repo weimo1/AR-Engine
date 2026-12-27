@@ -30,6 +30,11 @@ enum class BenchmarkCaptureMode : std::uint8_t {
     Final = 0,
     AoFiltered = 1,
     AoRaw = 2,
+    AoTemporal = 3,
+    AoHistoryWeight = 4,
+    AoRejectReason = 5,
+    SharpenDelta = 6,
+    SharpenContrast = 7,
 };
 
 struct BenchmarkConfig {
@@ -97,9 +102,11 @@ struct BenchmarkFrameRecord {
     std::optional<double> gpuGtaoDepthMs;
     std::optional<double> gpuGtaoMainMs;
     std::optional<double> gpuGtaoBlurMs;
+    std::optional<double> gpuGtaoTemporalMs;
     std::optional<double> gpuGtaoTotalMs;
     std::optional<double> gpuBloomMs;
     std::optional<double> gpuTaaMs;
+    std::optional<double> gpuSharpenMs;
     std::optional<double> gpuFxaaMs;
     std::optional<double> gpuDisplayMs;
     std::optional<double> gpuTotalMs;
@@ -118,6 +125,10 @@ struct BenchmarkSummaryMetadata {
     std::uint32_t instanceCount = 0u;
     runtime::PresentMode activePresentMode = runtime::PresentMode::Fifo;
     std::vector<std::string> capturedFiles{};
+    std::uint64_t colorHistoryVramBytes = 0u;
+    std::uint64_t depthHistoryVramBytes = 0u;
+    std::uint64_t aoHistoryVramBytes = 0u;
+    std::uint64_t totalHistoryVramBytes = 0u;
 };
 
 [[nodiscard]] std::expected<BenchmarkConfig, std::string>

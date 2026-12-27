@@ -40,7 +40,7 @@ packTaaModeFlags(const TaaSettings& settings, bool hasHistory, bool reactiveIsRe
     if (settings.historyFilter == TaaHistoryFilter::CatmullRom5Tap) {
         flags |= (1u << 5u);
     }
-    if (settings.currentFilter == TaaCurrentFilter::BlackmanHarris3x3) {
+    if (settings.currentFilter == TaaCurrentFilter::Gaussian3x3) {
         flags |= (1u << 6u);
     }
     if (settings.adaptiveWeight) {

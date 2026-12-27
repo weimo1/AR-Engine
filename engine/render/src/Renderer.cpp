@@ -551,12 +551,20 @@ const GtaoComputeSupport& Renderer::gtaoComputeSupport() const noexcept {
     return m_impl->pipeline.gtaoComputeSupport();
 }
 
+const GtaoComputeSupport& Renderer::gtaoTemporalSupport() const noexcept {
+    return m_impl->pipeline.gtaoTemporalSupport();
+}
+
 const MotionVectorSupport& Renderer::motionVectorSupport() const noexcept {
     return m_impl->pipeline.motionVectorSupport();
 }
 
 const TaaSupport& Renderer::taaSupport() const noexcept {
     return m_impl->pipeline.taaSupport();
+}
+
+const SharpenSupport& Renderer::sharpenSupport() const noexcept {
+    return m_impl->pipeline.sharpenSupport();
 }
 
 void Renderer::destroyViewHistory(ViewHistoryKey key) noexcept {

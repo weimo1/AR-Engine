@@ -909,7 +909,10 @@ const rhi::CapabilityReport& RuntimeRenderer::report() const noexcept {
 }
 
 std::expected<render::PresentStatus, core::Error>
-RuntimeRenderer::presentFrame(const FrameParams& params) {
+RuntimeRenderer::presentFrame(const FrameParams& params, bool* sceneSubmitted) {
+    if (sceneSubmitted) {
+        *sceneSubmitted = false;
+    }
     AR_PROFILE_SCOPE_N("RuntimeRenderer.PresentFrame");
     if (m_impl->closed || !m_impl->device || !m_impl->swapchain || !m_impl->renderer) {
         return std::unexpected(makeError(
@@ -1012,6 +1015,10 @@ RuntimeRenderer::presentFrame(const FrameParams& params) {
     auto submitted = frame->submit(m_impl->swapchain.get());
     if (!submitted) {
         return failWithRecovery(submitted.error());
+    }
+
+    if (sceneSubmitted) {
+        *sceneSubmitted = work.renderScene;
     }
 
     // Submission succeeded: RenderFrame::submit() already notified RenderWorld::onSubmitted() once.
@@ -1318,6 +1325,16 @@ render::GtaoComputeSupport RuntimeRenderer::gtaoComputeSupport() const noexcept 
     return m_impl->renderer->gtaoComputeSupport();
 }
 
+render::GtaoComputeSupport RuntimeRenderer::gtaoTemporalSupport() const noexcept {
+    if (m_impl->closed || !m_impl->renderer) {
+        return render::GtaoComputeSupport{false, "no active render session"};
+    }
+    if (!m_impl->query.enableGBuffer) {
+        return render::GtaoComputeSupport{false, "Temporal GTAO requires deferred lighting"};
+    }
+    return m_impl->renderer->gtaoTemporalSupport();
+}
+
 render::MotionVectorSupport RuntimeRenderer::motionVectorSupport() const noexcept {
     if (m_impl->closed || !m_impl->renderer) {
         return render::MotionVectorSupport{false, 0u, "no active render session"};
@@ -1337,6 +1354,16 @@ render::TaaSupport RuntimeRenderer::taaSupport() const noexcept {
         return render::TaaSupport{false, "Native TAA requires deferred lighting"};
     }
     return m_impl->renderer->taaSupport();
+}
+
+render::SharpenSupport RuntimeRenderer::sharpenSupport() const noexcept {
+    if (m_impl->closed || !m_impl->renderer) {
+        return render::SharpenSupport{false, "no active render session"};
+    }
+    if (!m_impl->query.enableGBuffer) {
+        return render::SharpenSupport{false, "Adaptive Sharpen requires deferred lighting"};
+    }
+    return m_impl->renderer->sharpenSupport();
 }
 
 std::uint64_t RuntimeRenderer::staticSceneUploadCount() const noexcept {

@@ -511,6 +511,7 @@ add_executable(ar_render_tests
     render/test_gtao_passes_gpu.cpp
     render/test_temporal_foundation.cpp
     render/test_taa_resolve.cpp
+    render/test_sharpen_and_temporal_gtao.cpp
     render/test_render_display_and_overlay.cpp
     render/test_render_scene_passes.cpp
     render/test_static_scene_draw_data.cpp
@@ -750,6 +751,9 @@ set_tests_properties(render-temporal-foundation PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 add_test(NAME render-taa-resolve COMMAND ar_render_tests "[render-taa-resolve]")
 set_tests_properties(render-taa-resolve PROPERTIES LABELS gpu TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
+add_test(NAME render-sharpen-and-temporal-gtao COMMAND ar_render_tests "[render-sharpen-and-temporal-gtao]")
+set_tests_properties(render-sharpen-and-temporal-gtao PROPERTIES LABELS gpu TIMEOUT 90
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1")
 
 add_test(NAME render-skybox-input-validation COMMAND ar_render_tests "[render-skybox-input-validation]")

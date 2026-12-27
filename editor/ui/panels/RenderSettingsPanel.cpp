@@ -392,12 +392,90 @@ void RenderSettingsPanel::onDraw(
                         ppChanged = true;
                     }
                 }
-                ppChanged |=
-                    ImGui::Checkbox("GTAO Debug View (Grayscale)", &pp.gtao.debugVisualize);
-                if (pp.gtao.debugVisualize) {
-                    ppChanged |= ImGui::Checkbox("Raw AO (Before Blur)", &pp.gtao.debugRaw);
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Skip the 5x5 bilateral filter. White means unoccluded.");
+                if (ImGui::TreeNode("Temporal GTAO (AO-05 / AO-06 / TA-10)")) {
+                    if (pp.gtao.temporalEnabled) {
+                        ImGui::TextDisabled("24-Phase Sampling (required by accumulation)");
+                    } else {
+                        ppChanged |= ImGui::Checkbox(
+                            "24-Phase Temporal Sampling (AO-05)", &pp.gtao.temporalSampling);
+                    }
+                    if (pp.gtao.usesTemporalSampling()) {
+                        ppChanged |=
+                            ImGui::Checkbox("Pause AO Phase", &pp.gtao.temporalPhasePaused);
+                        bool hasFixedPhase = pp.gtao.fixedTemporalPhase.has_value();
+                        if (ImGui::Checkbox("Fixed AO Phase", &hasFixedPhase)) {
+                            if (hasFixedPhase) {
+                                pp.gtao.fixedTemporalPhase = 0u;
+                            } else {
+                                pp.gtao.fixedTemporalPhase.reset();
+                            }
+                            ppChanged = true;
+                        }
+                        if (pp.gtao.fixedTemporalPhase.has_value()) {
+                            if (ImGui::Button("Step AO Phase")) {
+                                pp.gtao.fixedTemporalPhase =
+                                    (*pp.gtao.fixedTemporalPhase + 1u) % 24u;
+                                ppChanged = true;
+                            }
+                            int fixed = static_cast<int>(*pp.gtao.fixedTemporalPhase);
+                            if (ImGui::SliderInt("AO Phase [0..23]", &fixed, 0, 23)) {
+                                pp.gtao.fixedTemporalPhase = static_cast<std::uint32_t>(fixed);
+                                ppChanged = true;
+                            }
+                        }
+                    }
+                    const bool temporalDisabled = !input.gtaoTemporalSupport.supported;
+                    if (temporalDisabled) {
+                        ImGui::BeginDisabled();
+                    }
+                    ppChanged |= ImGui::Checkbox(
+                        temporalDisabled ? "Temporal Accumulation (Unavailable)"
+                                         : "Temporal Accumulation (AO-06)",
+                        &pp.gtao.temporalEnabled);
+                    if (temporalDisabled) {
+                        ImGui::EndDisabled();
+                    }
+                    if (pp.gtao.temporalEnabled) {
+                        ppChanged |=
+                            ImGui::Checkbox("Adaptive AO Weight", &pp.gtao.temporalAdaptiveWeight);
+                        ppChanged |= ImGui::SliderFloat(
+                            "AO History Weight",
+                            &pp.gtao.temporalHistoryWeight,
+                            0.0F,
+                            0.96F,
+                            "%.2f");
+                        if (pp.gtao.temporalMinHistoryWeight > pp.gtao.temporalHistoryWeight) {
+                            pp.gtao.temporalMinHistoryWeight = pp.gtao.temporalHistoryWeight;
+                        }
+                        ppChanged |= ImGui::SliderFloat(
+                            "AO Variance Gamma",
+                            &pp.gtao.temporalVarianceGamma,
+                            0.25F,
+                            4.0F,
+                            "%.2f");
+                    }
+                    ImGui::TreePop();
+                }
+                {
+                    constexpr std::array<const char*, render::kGtaoDebugViewCount> kGtaoDbgLabels{
+                        "Off (Lit)",
+                        "Raw AO (Before Blur)",
+                        "Spatial AO (5x5 Bilateral)",
+                        "Temporal AO (Accumulated)",
+                        "AO History Weight",
+                        "AO Reject Reason"};
+                    int dbgIdx = static_cast<int>(pp.gtao.resolvedDebugView());
+                    if (ImGui::Combo(
+                            "GTAO Debug View",
+                            &dbgIdx,
+                            kGtaoDbgLabels.data(),
+                            static_cast<int>(kGtaoDbgLabels.size()))) {
+                        pp.gtao.debugView = static_cast<render::GtaoDebugView>(dbgIdx);
+                        pp.gtao.debugVisualize =
+                            (pp.gtao.debugView == render::GtaoDebugView::RawAo ||
+                             pp.gtao.debugView == render::GtaoDebugView::SpatialAo);
+                        pp.gtao.debugRaw = (pp.gtao.debugView == render::GtaoDebugView::RawAo);
+                        ppChanged = true;
                     }
                 }
             }
@@ -512,6 +590,43 @@ void RenderSettingsPanel::onDraw(
                         static_cast<int>(kTaaDbgLabels.size()))) {
                     pp.taa.debugView = static_cast<render::TaaDebugView>(taaDbgIdx);
                     ppChanged = true;
+                }
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNode("Adaptive Sharpen (TA-09 Display Branch)")) {
+                constexpr std::array<const char*, render::kSharpenModeCount> kSharpenLabels{
+                    "Off (Default)", "Unsharp Mask (Ref)", "AMD CAS", "AMD RCAS"};
+                const bool sharpDisabled = !input.sharpenSupport.supported;
+                if (sharpDisabled) {
+                    ImGui::BeginDisabled();
+                }
+                int sharpIdx = static_cast<int>(pp.sharpen.mode);
+                if (ImGui::Combo(
+                        sharpDisabled ? "Sharpen Mode (Unavailable)" : "Sharpen Mode",
+                        &sharpIdx,
+                        kSharpenLabels.data(),
+                        static_cast<int>(kSharpenLabels.size()))) {
+                    pp.sharpen.mode = static_cast<render::SharpenMode>(sharpIdx);
+                    ppChanged = true;
+                }
+                if (sharpDisabled) {
+                    ImGui::EndDisabled();
+                }
+                if (pp.sharpen.mode != render::SharpenMode::Off) {
+                    ppChanged |= ImGui::SliderFloat(
+                        "Sharpen Strength", &pp.sharpen.strength, 0.0F, 1.0F, "%.2f");
+                    constexpr std::array<const char*, render::kSharpenDebugViewCount>
+                        kSharpDbgLabels{
+                            "Off (Sharpened HDR)", "Sharpen Delta x8", "Local Contrast Amp"};
+                    int sDbgIdx = static_cast<int>(pp.sharpen.debugView);
+                    if (ImGui::Combo(
+                            "Sharpen Debug View",
+                            &sDbgIdx,
+                            kSharpDbgLabels.data(),
+                            static_cast<int>(kSharpDbgLabels.size()))) {
+                        pp.sharpen.debugView = static_cast<render::SharpenDebugView>(sDbgIdx);
+                        ppChanged = true;
+                    }
                 }
                 ImGui::TreePop();
             }

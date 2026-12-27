@@ -1,65 +1,38 @@
 #include "frame/ViewHistoryStore.h"
 
 #include <algorithm>
-#include <atomic>
+#include <array>
 #include <cmath>
-#include <limits>
+#include <string>
 #include <utility>
 
-#include "RenderTestHooks.h"
 #include "render/frame/TemporalCamera.h"
 #include "rhi/Device.h"
 
 namespace ar::render {
 namespace {
 
-#ifdef AR_ENABLE_TEST_HOOKS
-std::atomic<std::uint32_t> gFailHistoryImageCreateCounter{0u};
+constexpr HistoryImagePool::Spec kColorPoolSpec{
+    .format = rhi::Format::Rgba16Float,
+    .bytesPerPixel = 8u,
+    .debugName = "ViewHistory.HdrColor",
+};
 
-[[nodiscard]] bool shouldFailHistoryImageCreateForTesting() noexcept {
-    std::uint32_t current = gFailHistoryImageCreateCounter.load(std::memory_order_acquire);
-    while (current > 0u) {
-        if (gFailHistoryImageCreateCounter.compare_exchange_weak(
-                current, current - 1u, std::memory_order_acq_rel)) {
-            return current == 1u;
-        }
-    }
-    return false;
-}
-#endif
+constexpr HistoryImagePool::Spec kDepthPoolSpec{
+    .format = rhi::Format::R32Float,
+    .bytesPerPixel = 4u,
+    .debugName = "ViewHistory.RefDepth",
+};
+
+constexpr HistoryImagePool::Spec kAoPoolSpec{
+    .format = rhi::Format::R8Unorm,
+    .bytesPerPixel = 1u,
+    .debugName = "ViewHistory.TemporalAo",
+};
 
 [[nodiscard]] core::Error
 makeHistoryError(core::ErrorCategory category, core::ErrorStage stage, std::string message) {
     return core::Error{category, stage, std::move(message), std::nullopt};
-}
-
-[[nodiscard]] bool isSyncComplete(
-    rhi::SyncPoint sp,
-    const std::array<std::uint64_t, rhi::kMaxPhysicalQueues>& completed) noexcept {
-    if (!sp.valid()) {
-        return true;
-    }
-    if (sp.queueId >= rhi::kMaxPhysicalQueues) {
-        return true;
-    }
-    return completed[sp.queueId] >= sp.value;
-}
-
-[[nodiscard]] rhi::SyncPoint latestSync(rhi::SyncPoint a, rhi::SyncPoint b) noexcept {
-    if (!a.valid()) {
-        return b;
-    }
-    if (!b.valid()) {
-        return a;
-    }
-    return (b.value >= a.value) ? b : a;
-}
-
-[[nodiscard]] std::uint64_t estimatePairVramBytes(rhi::Extent2D extent) noexcept {
-    const std::uint64_t pixels =
-        static_cast<std::uint64_t>(extent.width) * static_cast<std::uint64_t>(extent.height);
-    // RGBA16F (8 B/px) + R32F (4 B/px) = 12 B/px.
-    return pixels * 12u;
 }
 
 [[nodiscard]] bool projectionDiscontinuous(const CameraData& prev, const CameraData& cur) noexcept {
@@ -68,11 +41,9 @@ makeHistoryError(core::ErrorCategory category, core::ErrorStage stage, std::stri
     }
     const glm::mat4 prevP = prev.effectiveUnjitteredProj();
     const glm::mat4 curP = cur.effectiveUnjitteredProj();
-    // Perspective vs orthographic switch (proj[3][3] == 0 for perspective, 1 for orthographic).
     if ((std::abs(prevP[3][3]) < 0.5F) != (std::abs(curP[3][3]) < 0.5F)) {
         return true;
     }
-    // Extreme focal-length discontinuity (> 2x jump in a single frame implies lens cut).
     if (std::abs(prevP[1][1]) > 1e-5F && std::abs(curP[1][1]) > 1e-5F) {
         const float ratio = std::abs(curP[1][1]) / std::abs(prevP[1][1]);
         if (ratio > 2.0F || ratio < 0.5F) {
@@ -84,66 +55,23 @@ makeHistoryError(core::ErrorCategory category, core::ErrorStage stage, std::stri
 
 } // namespace
 
-#ifdef AR_ENABLE_TEST_HOOKS
-namespace detail {
-void failNextHistoryImageCreateForTesting(std::uint32_t failOnCallIndex) noexcept {
-    gFailHistoryImageCreateCounter.store(failOnCallIndex, std::memory_order_release);
-}
-} // namespace detail
-#endif
-
 ViewHistoryStore::ViewHistoryStore(rhi::Device& device) noexcept : m_device(device) {}
 
 ViewHistoryStore::~ViewHistoryStore() {
     releaseAll();
 }
 
-void ViewHistoryStore::retireImagePair(HistoryImagePair& pair) noexcept {
-    if (pair.hdrColor.valid()) {
-        static_cast<void>(m_device.images().destroy(pair.hdrColor));
-        pair.hdrColor = {};
-    }
-    if (pair.refDepth.valid()) {
-        static_cast<void>(m_device.images().destroy(pair.refDepth));
-        pair.refDepth = {};
-    }
-    pair.extent = {};
-    pair.lastWriteSync = {};
-    pair.lastReadSync = {};
-    pair.inUseByPendingFrame = false;
-}
-
-void ViewHistoryStore::retireMismatchedImages(ViewState& state, rhi::Extent2D extent) noexcept {
-    for (std::size_t i = 0u; i < state.imagePool.size(); ++i) {
-        auto& pair = state.imagePool[i];
-        if (!pair.valid() || pair.extent == extent) {
-            continue;
-        }
-        retireImagePair(pair);
-        if (state.published.imageSlot == i) {
-            state.published.imageSlot.reset();
-        }
-    }
-}
-
-void ViewHistoryStore::retireAllImages(ViewState& state) noexcept {
-    for (auto& pair : state.imagePool) {
-        retireImagePair(pair);
-    }
-    state.imagePool.clear();
-    state.published.imageSlot.reset();
+void ViewHistoryStore::retireAllPools(ViewState& state) noexcept {
+    state.colorPool.retireAll(m_device);
+    state.depthPool.retireAll(m_device);
+    state.aoPool.retireAll(m_device);
 }
 
 void ViewHistoryStore::discardCandidate(ViewState& state) noexcept {
     PendingCandidate& cand = state.pending;
-    if (cand.reusedWriteSlot.has_value() && *cand.reusedWriteSlot < state.imagePool.size()) {
-        state.imagePool[*cand.reusedWriteSlot].inUseByPendingFrame = false;
-    }
-    if (cand.stagedNewPair.has_value()) {
-        // Staged candidate was never submitted to the GPU; destroy immediately.
-        retireImagePair(*cand.stagedNewPair);
-        cand.stagedNewPair.reset();
-    }
+    state.colorPool.abort(m_device, cand.stagedColor);
+    state.depthPool.abort(m_device, cand.stagedDepth);
+    state.aoPool.abort(m_device, cand.stagedAo);
     cand = {};
 }
 
@@ -152,174 +80,8 @@ void ViewHistoryStore::finalizeDeferredDestroy(ViewHistoryKey key) noexcept {
     if (it == m_views.end()) {
         return;
     }
-    retireAllImages(it->second);
+    retireAllPools(it->second);
     m_views.erase(it);
-}
-
-std::expected<ViewHistoryStore::HistoryImagePair, core::Error>
-ViewHistoryStore::createImagePair(rhi::Extent2D extent) {
-#ifdef AR_ENABLE_TEST_HOOKS
-    if (shouldFailHistoryImageCreateForTesting()) {
-        return std::unexpected(makeHistoryError(
-            core::ErrorCategory::OutputFailed,
-            core::ErrorStage::Output,
-            "Injected ViewHistoryStore HDR image allocation failure"));
-    }
-#endif
-    const auto& caps = m_device.caps();
-    const auto hasStorage = [&](rhi::Format fmt) noexcept {
-        const auto idx = static_cast<std::size_t>(fmt);
-        return idx < caps.formatFeatures.size() &&
-               (caps.formatFeatures[idx] & rhi::FormatFeatures::StorageImage) !=
-                   rhi::FormatFeatures::None;
-    };
-
-    rhi::ImageDesc hdrDesc{};
-    hdrDesc.type = rhi::ImageType::Image2D;
-    hdrDesc.format = rhi::Format::Rgba16Float;
-    hdrDesc.width = extent.width;
-    hdrDesc.height = extent.height;
-    hdrDesc.usage = rhi::ImageUsage::Sampled | rhi::ImageUsage::ColorAttachment |
-                    rhi::ImageUsage::TransferSrc | rhi::ImageUsage::TransferDst;
-    if (hasStorage(rhi::Format::Rgba16Float)) {
-        hdrDesc.usage = hdrDesc.usage | rhi::ImageUsage::Storage;
-    }
-    hdrDesc.debugName = "ViewHistory.HdrColor";
-    auto hdrImg = m_device.images().create(hdrDesc);
-    if (!hdrImg) {
-        return std::unexpected(std::move(hdrImg.error()));
-    }
-
-#ifdef AR_ENABLE_TEST_HOOKS
-    if (shouldFailHistoryImageCreateForTesting()) {
-        static_cast<void>(m_device.images().destroy(*hdrImg));
-        return std::unexpected(makeHistoryError(
-            core::ErrorCategory::OutputFailed,
-            core::ErrorStage::Output,
-            "Injected ViewHistoryStore RefDepth image allocation failure"));
-    }
-#endif
-    rhi::ImageDesc depthDesc{};
-    depthDesc.type = rhi::ImageType::Image2D;
-    depthDesc.format = rhi::Format::R32Float;
-    depthDesc.width = extent.width;
-    depthDesc.height = extent.height;
-    depthDesc.usage = rhi::ImageUsage::Sampled | rhi::ImageUsage::ColorAttachment |
-                      rhi::ImageUsage::TransferSrc | rhi::ImageUsage::TransferDst;
-    if (hasStorage(rhi::Format::R32Float)) {
-        depthDesc.usage = depthDesc.usage | rhi::ImageUsage::Storage;
-    }
-    depthDesc.debugName = "ViewHistory.RefDepth";
-    auto depthImg = m_device.images().create(depthDesc);
-    if (!depthImg) {
-        static_cast<void>(m_device.images().destroy(*hdrImg));
-        return std::unexpected(std::move(depthImg.error()));
-    }
-
-    HistoryImagePair pair{};
-    pair.hdrColor = *hdrImg;
-    pair.refDepth = *depthImg;
-    pair.extent = extent;
-    return pair;
-}
-
-std::expected<ViewHistoryStore::AcquiredWriteTarget, core::Error>
-ViewHistoryStore::prepareWriteImageTarget(const ViewState& state, rhi::Extent2D extent) {
-    auto completed = m_device.queues().refreshCompletedValues();
-    if (!completed) {
-        return std::unexpected(std::move(completed.error()));
-    }
-
-    bool hasMismatchedImages = false;
-    std::size_t liveSameExtentCount = 0u;
-    for (std::size_t i = 0u; i < state.imagePool.size(); ++i) {
-        const auto& pair = state.imagePool[i];
-        if (!pair.valid()) {
-            continue;
-        }
-        if (pair.extent != extent) {
-            hasMismatchedImages = true;
-            continue;
-        }
-        ++liveSameExtentCount;
-    }
-
-    // 1. Prefer an already-allocated same-extent image pair whose last read & write have completed
-    //    on the GPU and which is neither the currently published read source nor pending.
-    for (std::size_t i = 0u; i < state.imagePool.size(); ++i) {
-        if (state.published.imageSlot == i) {
-            continue;
-        }
-        const auto& pair = state.imagePool[i];
-        if (!pair.valid() || pair.inUseByPendingFrame || pair.extent != extent) {
-            continue;
-        }
-        if (isSyncComplete(pair.lastWriteSync, *completed) &&
-            isSyncComplete(pair.lastReadSync, *completed)) {
-            AcquiredWriteTarget out{};
-            out.reusedPoolSlot = i;
-            out.retireMismatchedOnCommit = hasMismatchedImages;
-            out.hdrColor = pair.hdrColor;
-            out.refDepth = pair.refDepth;
-            return out;
-        }
-    }
-
-    // 2. Stage a fresh candidate pair if within per-view same-extent budget (maxFramesInFlight +
-    // 1).
-    //    On resize, liveSameExtentCount == 0 so at most one candidate pair is staged without
-    //    retiring prior published images until commitPendingFrame() succeeds.
-    const std::size_t maxPoolPairs =
-        static_cast<std::size_t>((std::max)(2u, m_device.frameClock().maxFramesInFlight())) + 1u;
-    if (liveSameExtentCount < maxPoolPairs) {
-        auto pair = createImagePair(extent);
-        if (!pair) {
-            return std::unexpected(std::move(pair.error()));
-        }
-        AcquiredWriteTarget out{};
-        out.hdrColor = pair->hdrColor;
-        out.refDepth = pair->refDepth;
-        out.stagedNewPair = *pair;
-        out.retireMismatchedOnCommit = hasMismatchedImages;
-        return out;
-    }
-
-    // 3. Same-extent pool is at budget and all non-published slots are still in flight: wait
-    //    strictly on the earliest-completing candidate SyncPoint (NEVER Device::waitIdle()).
-    std::optional<std::size_t> earliestIdx;
-    rhi::SyncPoint earliestSync{};
-    for (std::size_t i = 0u; i < state.imagePool.size(); ++i) {
-        if (state.published.imageSlot == i) {
-            continue;
-        }
-        const auto& pair = state.imagePool[i];
-        if (!pair.valid() || pair.inUseByPendingFrame || pair.extent != extent) {
-            continue;
-        }
-        const rhi::SyncPoint busyUntil = latestSync(pair.lastWriteSync, pair.lastReadSync);
-        if (!earliestIdx.has_value() || busyUntil.value < earliestSync.value) {
-            earliestIdx = i;
-            earliestSync = busyUntil;
-        }
-    }
-    if (!earliestIdx.has_value()) {
-        return std::unexpected(makeHistoryError(
-            core::ErrorCategory::InvalidState,
-            core::ErrorStage::Output,
-            "ViewHistoryStore has no available image slot for pending write"));
-    }
-    if (earliestSync.valid()) {
-        if (auto waited = m_device.queues().wait(earliestSync); !waited) {
-            return std::unexpected(std::move(waited.error()));
-        }
-    }
-    const auto& reused = state.imagePool[*earliestIdx];
-    AcquiredWriteTarget out{};
-    out.reusedPoolSlot = *earliestIdx;
-    out.retireMismatchedOnCommit = hasMismatchedImages;
-    out.hdrColor = reused.hdrColor;
-    out.refDepth = reused.refDepth;
-    return out;
 }
 
 std::expected<bool, core::Error> ViewHistoryStore::stageViewDisabled(ViewHistoryKey key) {
@@ -338,20 +100,26 @@ std::expected<bool, core::Error> ViewHistoryStore::stageViewDisabled(ViewHistory
             "ViewHistoryStore rejects duplicate registration for the same ViewHistoryKey within "
             "one frame"));
     }
+    const bool hasAnyImage = state.colorPool.hasLiveImages() || state.depthPool.hasLiveImages() ||
+                             state.aoPool.hasLiveImages();
     const bool hasAnythingToClear = state.published.hasCamera ||
-                                    state.published.hasObjectTransforms || !state.imagePool.empty();
+                                    state.published.hasObjectTransforms ||
+                                    state.published.hadAoHistory || hasAnyImage;
     if (!hasAnythingToClear) {
         return false;
     }
 
-    // Pre-reserve m_pendingKeys before arming candidate so commit/abort remain noexcept.
     m_pendingKeys.reserve(m_pendingKeys.size() + 1u);
     PendingCandidate cand{};
     cand.active = true;
     cand.disableOnly = true;
     cand.resetOccurred = true;
     cand.resetReason = HistoryResetReason::Disabled;
-    cand.retireAllImagesOnCommit = !state.imagePool.empty();
+    cand.aoResetOccurred = true;
+    cand.aoResetReason = HistoryResetReason::Disabled;
+    cand.stagedColor = state.colorPool.stageRetireAll();
+    cand.stagedDepth = state.depthPool.stageRetireAll();
+    cand.stagedAo = state.aoPool.stageRetireAll();
     state.pending = std::move(cand);
     m_pendingKeys.push_back(key);
     return true;
@@ -366,10 +134,16 @@ std::expected<ViewHistoryLease, core::Error> ViewHistoryStore::beginView(
     if (!request.key.valid()) {
         ViewHistoryLease lease{};
         lease.resetReason = HistoryResetReason::FirstFrame;
+        lease.aoResetReason = HistoryResetReason::FirstFrame;
         if (request.needsJitter) {
-            const std::uint32_t phase = request.settings.fixedJitterPhase.value_or(0u);
+            const std::uint32_t period =
+                std::clamp(request.settings.jitterPeriod, 1u, kMaxJitterPeriod);
+            const std::uint32_t phase = request.settings.fixedJitterPhase.value_or(0u) % period;
             lease.activeJitterPhase = phase;
-            lease.activeJitterPixels = halton23JitterPixels(phase, request.settings.jitterPeriod);
+            lease.activeJitterPixels = halton23JitterPixels(phase, period);
+        }
+        if (request.needsAoPhase) {
+            lease.activeAoPhase = request.fixedAoPhase.value_or(0u) % kAoPhasePeriod;
         }
         if (request.needsObjectHistory) {
             const std::size_t count = request.currentInstances.size();
@@ -403,52 +177,82 @@ std::expected<ViewHistoryLease, core::Error> ViewHistoryStore::beginView(
         !pub.hasCamera && !pub.wasDisabled && prevIncIt != m_latestIncarnationByViewId.end() &&
         prevIncIt->second.hasCommitted && prevIncIt->second.committed != request.key.incarnation;
 
-    // Determine continuity vs explicit reset reason.
-    HistoryResetReason resetReason = HistoryResetReason::None;
+    // 1. Shared geometric / camera continuity check (invalidates ALL consumers when broken).
+    HistoryResetReason globalReset = HistoryResetReason::None;
     if (!pub.hasCamera) {
         if (pub.wasDisabled) {
-            resetReason = HistoryResetReason::Disabled;
+            globalReset = HistoryResetReason::Disabled;
         } else {
-            resetReason =
+            globalReset =
                 recreatedView ? HistoryResetReason::ViewRecreated : HistoryResetReason::FirstFrame;
         }
     } else if (request.cameraCut) {
-        resetReason = HistoryResetReason::CameraCut;
+        globalReset = HistoryResetReason::CameraCut;
     } else if (pub.sceneGeneration != request.sceneGeneration) {
-        resetReason = HistoryResetReason::SceneChanged;
+        globalReset = HistoryResetReason::SceneChanged;
     } else if (pub.extent != request.extent) {
-        resetReason = HistoryResetReason::Resize;
+        globalReset = HistoryResetReason::Resize;
     } else if (projectionDiscontinuous(pub.unjitteredCamera, request.unjitteredCamera)) {
-        resetReason = HistoryResetReason::ProjectionDiscontinuity;
-    } else if (pub.aaModeTag != request.aaModeTag) {
-        resetReason = HistoryResetReason::AaModeChanged;
+        globalReset = HistoryResetReason::ProjectionDiscontinuity;
     }
 
-    const bool canReadPreviousCamera = pub.hasCamera && (resetReason == HistoryResetReason::None);
+    // 2. Consumer-specific resets (independent: AA mode change resets Color only, NOT AO;
+    //    GTAO mode change resets AO only, NOT Color).
+    HistoryResetReason colorReset = globalReset;
+    if (colorReset == HistoryResetReason::None && pub.aaModeTag != request.aaModeTag) {
+        colorReset = HistoryResetReason::AaModeChanged;
+    }
+
+    HistoryResetReason aoReset = globalReset;
+    if (aoReset == HistoryResetReason::None) {
+        if (!request.needsAoHistory) {
+            aoReset = HistoryResetReason::Disabled;
+        } else if (!pub.hadAoHistory) {
+            aoReset = HistoryResetReason::FirstFrame;
+        } else if (pub.gtaoModeTag != request.gtaoModeTag) {
+            aoReset = HistoryResetReason::Disabled;
+        }
+    }
+
+    // Shared camera / object motion history depends strictly on geometric continuity (globalReset),
+    // so toggling a consumer (e.g. TAA <-> Off or TemporalDebugView) never wipes valid motion
+    // vectors for other consumers or motion diagnostics.
+    const bool canReadPreviousCamera = pub.hasCamera && (globalReset == HistoryResetReason::None);
     const bool canReadPreviousTransforms = canReadPreviousCamera && pub.hasObjectTransforms;
+    const bool canReadColorHistory =
+        pub.hasCamera && (colorReset == HistoryResetReason::None) && request.needsColorHistory;
+    const bool canReadDepthHistory = canReadPreviousCamera && request.needsDepthHistory;
+    const bool canReadAoHistory =
+        pub.hasCamera && (aoReset == HistoryResetReason::None) && request.needsAoHistory;
 
     ViewHistoryLease lease{};
     lease.hasPreviousCamera = canReadPreviousCamera;
     lease.hasPreviousObjectTransforms = canReadPreviousTransforms;
-    lease.resetReason = resetReason;
+    lease.resetReason = colorReset;
+    lease.aoResetReason = aoReset;
     if (canReadPreviousCamera) {
         lease.previousCamera = pub.unjitteredCamera;
         lease.previousJitterPixels = pub.jitterPixels;
-        lease.historyAge =
-            static_cast<std::uint32_t>((std::min)(pub.historyAge, std::uint64_t{0xFFFFFFFFu}));
     } else {
         lease.previousCamera = request.unjitteredCamera;
         lease.previousJitterPixels = {0.0F, 0.0F};
-        lease.historyAge = 0u;
     }
+    lease.historyAge =
+        (colorReset == HistoryResetReason::None && pub.hasCamera)
+            ? static_cast<std::uint32_t>((std::min)(pub.historyAge, std::uint64_t{0xFFFFFFFFu}))
+            : 0u;
+    lease.aoHistoryAge =
+        (canReadAoHistory)
+            ? static_cast<std::uint32_t>((std::min)(pub.aoHistoryAge, std::uint64_t{0xFFFFFFFFu}))
+            : 0u;
 
-    // Resolve jitter phase & pixel offset (only active when explicitly requested).
+    // Resolve camera jitter phase (TAA / manual jitter).
     const std::uint32_t period = std::clamp(request.settings.jitterPeriod, 1u, kMaxJitterPeriod);
     std::uint32_t activePhase = 0u;
     if (request.needsJitter) {
         if (request.settings.fixedJitterPhase.has_value()) {
             activePhase = *request.settings.fixedJitterPhase % period;
-        } else if (resetReason != HistoryResetReason::None) {
+        } else if (colorReset != HistoryResetReason::None) {
             activePhase = 0u;
         } else {
             activePhase = pub.nextJitterPhase % period;
@@ -457,7 +261,22 @@ std::expected<ViewHistoryLease, core::Error> ViewHistoryStore::beginView(
         lease.activeJitterPixels = halton23JitterPixels(activePhase, period);
     }
 
-    // Stage candidate completely BEFORE touching m_views or any published state.
+    // Resolve AO-05 24-phase temporal sampling sequence (6 rotations x 4 radial offsets).
+    std::uint32_t activeAoPhase = 0u;
+    if (request.needsAoPhase) {
+        if (request.fixedAoPhase.has_value()) {
+            activeAoPhase = *request.fixedAoPhase % kAoPhasePeriod;
+        } else if (
+            globalReset != HistoryResetReason::None ||
+            (request.needsAoHistory && aoReset != HistoryResetReason::None)) {
+            activeAoPhase = 0u;
+        } else {
+            activeAoPhase = pub.nextAoPhase % kAoPhasePeriod;
+        }
+        lease.activeAoPhase = activeAoPhase;
+    }
+
+    // Stage candidate completely BEFORE mutating m_views or published state.
     PendingCandidate cand{};
     cand.active = true;
     cand.willPublishCamera =
@@ -465,66 +284,120 @@ std::expected<ViewHistoryLease, core::Error> ViewHistoryStore::beginView(
     cand.willPublishTransforms = cand.willPublishCamera && request.needsObjectHistory;
     cand.advanceJitter = request.needsJitter && !request.settings.jitterPaused &&
                          !request.settings.fixedJitterPhase.has_value();
-    cand.resetOccurred = (resetReason != HistoryResetReason::None);
-    cand.resetReason = resetReason;
+    cand.resetOccurred = (colorReset != HistoryResetReason::None);
+    cand.resetReason = colorReset;
+
+    cand.willPublishAoState =
+        request.isFinalView && (request.needsAoPhase || request.needsAoHistory);
+    cand.willHaveAoHistory = request.isFinalView && request.needsAoHistory;
+    cand.aoResetOccurred = (aoReset != HistoryResetReason::None);
+    cand.aoResetReason = aoReset;
+    cand.advanceAoPhase =
+        request.needsAoPhase && !request.aoPhasePaused && !request.fixedAoPhase.has_value();
+    // A cut resets the cursor even when playback is paused or a fixed sample is displayed.
+    // Fixed samples never advance the automatic sequence.
+    const bool resetAoPhase =
+        globalReset != HistoryResetReason::None || (request.needsAoHistory && cand.aoResetOccurred);
+    cand.nextAoPhase = cand.advanceAoPhase ? (activeAoPhase + 1u) % kAoPhasePeriod
+                                           : (resetAoPhase ? 0u : pub.nextAoPhase);
+    cand.gtaoModeTag = request.gtaoModeTag;
+
     cand.sceneGeneration = request.sceneGeneration;
     cand.extent = request.extent;
     cand.aaModeTag = request.aaModeTag;
-    cand.nextJitterPhase = cand.advanceJitter ? ((activePhase + 1u) % period) : pub.nextJitterPhase;
+    cand.nextJitterPhase = cand.advanceJitter ? (activePhase + 1u) % period
+                                              : (cand.resetOccurred ? 0u : pub.nextJitterPhase);
     cand.unjitteredCamera = request.unjitteredCamera;
     cand.jitterPixels = lease.activeJitterPixels;
 
-    // RAII guard ensures any staged GPU image pair is destroyed if a subsequent allocation throws
-    // or returns an error before insertion completes.
-    struct StagedPairGuard {
-        ViewHistoryStore& store;
-        std::optional<HistoryImagePair>& pair;
+    // RAII guard ensures any newly staged GPU images across all 3 pools are destroyed immediately
+    // if a subsequent allocation fails or throws before preparation commits.
+    struct StagedImagesGuard {
+        rhi::Device& device;
+        PendingCandidate& cand;
         bool armed = true;
-        ~StagedPairGuard() {
-            if (armed && pair.has_value()) {
-                store.retireImagePair(*pair);
-                pair.reset();
+        ~StagedImagesGuard() {
+            if (armed) {
+                HistoryImagePool::destroyStagedImage(device, cand.stagedColor);
+                HistoryImagePool::destroyStagedImage(device, cand.stagedDepth);
+                HistoryImagePool::destroyStagedImage(device, cand.stagedAo);
             }
         }
-    } stagedPairGuard{*this, cand.stagedNewPair, true};
+    } stagedGuard{m_device, cand, true};
 
-    // Prepare physical HDR/Depth history targets without mutating existing published images.
-    if (request.needsHistoryImages() && request.extent.width > 0u && request.extent.height > 0u) {
-        if (canReadPreviousCamera && existingState != nullptr && pub.imageSlot.has_value() &&
-            *pub.imageSlot < existingState->imagePool.size()) {
-            const auto& pubPair = existingState->imagePool[*pub.imageSlot];
-            if (pubPair.valid() && pubPair.extent == request.extent) {
-                cand.readImageSlot = pub.imageSlot;
-                if (request.needsColorHistory) {
-                    lease.readHdrHistory = pubPair.hdrColor;
-                    lease.hasReadableColorHistory = true;
-                }
-                if (request.needsDepthHistory) {
-                    lease.readDepthHistory = pubPair.refDepth;
-                    lease.hasReadableDepthHistory = true;
-                }
-            }
-        }
+    const HistoryImagePool emptyPool{};
+    const HistoryImagePool& curColorPool =
+        (existingState != nullptr) ? existingState->colorPool : emptyPool;
+    const HistoryImagePool& curDepthPool =
+        (existingState != nullptr) ? existingState->depthPool : emptyPool;
+    const HistoryImagePool& curAoPool =
+        (existingState != nullptr) ? existingState->aoPool : emptyPool;
 
-        const ViewState emptyViewState{};
-        auto target = prepareWriteImageTarget(
-            existingState != nullptr ? *existingState : emptyViewState, request.extent);
-        if (!target) {
-            return std::unexpected(std::move(target.error()));
+    std::array<std::uint64_t, rhi::kMaxPhysicalQueues> completedCache{};
+    bool hasCompletedCache = false;
+    const bool validExtent = request.extent.width > 0u && request.extent.height > 0u;
+
+    // 1. Color History Pool (Rgba16Float, TAA / captureHistory only; 0 B when unused).
+    if (request.needsColorHistory && validExtent) {
+        auto staged = curColorPool.stageReadAndWrite(
+            m_device,
+            kColorPoolSpec,
+            request.extent,
+            canReadColorHistory,
+            completedCache,
+            hasCompletedCache);
+        if (!staged) {
+            return std::unexpected(std::move(staged.error()));
         }
-        cand.reusedWriteSlot = target->reusedPoolSlot;
-        cand.stagedNewPair = target->stagedNewPair;
-        cand.retireMismatchedImagesOnCommit = target->retireMismatchedOnCommit;
-        lease.writeHdrHistory = target->hdrColor;
-        lease.writeDepthHistory = target->refDepth;
-    } else if (
-        !request.needsHistoryImages() && existingState != nullptr &&
-        !existingState->imagePool.empty()) {
-        // Defer image retirement strictly to commitPendingFrame() so abort preserves prior images.
-        cand.retireAllImagesOnCommit = true;
+        cand.stagedColor = std::move(*staged);
+        lease.readHdrHistory = cand.stagedColor.readImage;
+        lease.hasReadableColorHistory = cand.stagedColor.readImage.valid();
+        lease.writeHdrHistory = cand.stagedColor.writeImage;
+    } else if (curColorPool.hasLiveImages()) {
+        cand.stagedColor = curColorPool.stageRetireAll();
     }
 
-    // Only traverse instances & build object transform history when a consumer actually needs it.
+    // 2. Shared Geometry History Pool (R32Float RefDepth, shared by TAA & Temporal GTAO).
+    if (request.needsDepthHistory && validExtent) {
+        auto staged = curDepthPool.stageReadAndWrite(
+            m_device,
+            kDepthPoolSpec,
+            request.extent,
+            canReadDepthHistory,
+            completedCache,
+            hasCompletedCache);
+        if (!staged) {
+            return std::unexpected(std::move(staged.error()));
+        }
+        cand.stagedDepth = std::move(*staged);
+        lease.readDepthHistory = cand.stagedDepth.readImage;
+        lease.hasReadableDepthHistory = cand.stagedDepth.readImage.valid();
+        lease.writeDepthHistory = cand.stagedDepth.writeImage;
+    } else if (curDepthPool.hasLiveImages()) {
+        cand.stagedDepth = curDepthPool.stageRetireAll();
+    }
+
+    // 3. Independent AO History Pool (R8Unorm, Temporal GTAO only; 0 B when unused).
+    if (request.needsAoHistory && validExtent) {
+        auto staged = curAoPool.stageReadAndWrite(
+            m_device,
+            kAoPoolSpec,
+            request.extent,
+            canReadAoHistory,
+            completedCache,
+            hasCompletedCache);
+        if (!staged) {
+            return std::unexpected(std::move(staged.error()));
+        }
+        cand.stagedAo = std::move(*staged);
+        lease.readAoHistory = cand.stagedAo.readImage;
+        lease.hasReadableAoHistory = cand.stagedAo.readImage.valid();
+        lease.writeAoHistory = cand.stagedAo.writeImage;
+    } else if (curAoPool.hasLiveImages()) {
+        cand.stagedAo = curAoPool.stageRetireAll();
+    }
+
+    // Only traverse instances & build object transform history when a consumer needs motion.
     const std::size_t count = request.currentInstances.size();
     const bool hasIds = request.currentObjectIds.size() == count;
     if (request.needsObjectHistory) {
@@ -559,7 +432,7 @@ std::expected<ViewHistoryLease, core::Error> ViewHistoryStore::beginView(
         }
     }
 
-    // Pre-allocate all nodes needed by noexcept commitPendingFrame() BEFORE arming state.
+    // Pre-allocate all nodes & pool capacities needed by noexcept commitPendingFrame().
     m_pendingKeys.reserve(m_pendingKeys.size() + 1u);
     auto [incIt, insertedIncEntry] =
         m_latestIncarnationByViewId.emplace(request.key.viewId, IncarnationRecord{});
@@ -587,7 +460,6 @@ std::expected<ViewHistoryLease, core::Error> ViewHistoryStore::beginView(
         insertedNewEntry = inserted;
     }
 
-    // Rollback newly created m_views entry if reserving imagePool throws.
     struct EntryGuard {
         std::unordered_map<ViewHistoryKey, ViewState, KeyHash>& views;
         ViewHistoryKey key;
@@ -599,18 +471,18 @@ std::expected<ViewHistoryLease, core::Error> ViewHistoryStore::beginView(
         }
     } entryGuard{m_views, request.key, insertedNewEntry};
 
-    if (cand.stagedNewPair.has_value()) {
-        statePtr->imagePool.reserve(statePtr->imagePool.size() + 1u);
-    }
+    statePtr->colorPool.reserveForCommit(cand.stagedColor);
+    statePtr->depthPool.reserveForCommit(cand.stagedDepth);
+    statePtr->aoPool.reserveForCommit(cand.stagedAo);
 
     // Commit point of preparation (no more throwing operations below this line).
     cand.createdEntry = insertedNewEntry;
     cand.createdIncarnationEntry = insertedIncEntry;
-    if (cand.reusedWriteSlot.has_value()) {
-        statePtr->imagePool[*cand.reusedWriteSlot].inUseByPendingFrame = true;
-    }
+    statePtr->colorPool.armPending(cand.stagedColor);
+    statePtr->depthPool.armPending(cand.stagedDepth);
+    statePtr->aoPool.armPending(cand.stagedAo);
     m_totalObjectHistoryCopies += cand.preparedObjectCount;
-    stagedPairGuard.armed = false;
+    stagedGuard.armed = false;
     entryGuard.removeOnExit = false;
     incGuard.removeOnExit = false;
     statePtr->pending = std::move(cand);
@@ -631,9 +503,9 @@ void ViewHistoryStore::commitPendingFrame(rhi::SyncPoint submitted) noexcept {
         }
 
         if (cand.disableOnly) {
-            if (cand.retireAllImagesOnCommit) {
-                retireAllImages(state);
-            }
+            state.colorPool.commit(m_device, cand.stagedColor, submitted);
+            state.depthPool.commit(m_device, cand.stagedDepth, submitted);
+            state.aoPool.commit(m_device, cand.stagedAo, submitted);
             state.published.hasCamera = false;
             state.published.hasObjectTransforms = false;
             state.published.wasDisabled = true;
@@ -641,6 +513,10 @@ void ViewHistoryStore::commitPendingFrame(rhi::SyncPoint submitted) noexcept {
             state.published.historyAge = 0u;
             state.published.nextJitterPhase = 0u;
             state.published.lastResetReason = HistoryResetReason::Disabled;
+            state.published.hadAoHistory = false;
+            state.published.aoHistoryAge = 0u;
+            state.published.nextAoPhase = 0u;
+            state.published.aoLastResetReason = HistoryResetReason::Disabled;
             state.published.lastPreparedObjectCount = 0u;
             cand = {};
             if (state.destroyDeferred) {
@@ -649,51 +525,15 @@ void ViewHistoryStore::commitPendingFrame(rhi::SyncPoint submitted) noexcept {
             continue;
         }
 
-        // Record committed incarnation strictly in pre-allocated node (zero allocation, noexcept).
         if (auto incIt = m_latestIncarnationByViewId.find(key.viewId);
             incIt != m_latestIncarnationByViewId.end()) {
             incIt->second.committed = key.incarnation;
             incIt->second.hasCommitted = true;
         }
 
-        if (cand.readImageSlot.has_value() && *cand.readImageSlot < state.imagePool.size()) {
-            auto& rPair = state.imagePool[*cand.readImageSlot];
-            rPair.lastReadSync = latestSync(rPair.lastReadSync, submitted);
-        }
-
-        if (cand.retireAllImagesOnCommit) {
-            retireAllImages(state);
-        } else if (cand.retireMismatchedImagesOnCommit) {
-            retireMismatchedImages(state, cand.extent);
-        }
-
-        if (cand.reusedWriteSlot.has_value() && *cand.reusedWriteSlot < state.imagePool.size()) {
-            auto& wPair = state.imagePool[*cand.reusedWriteSlot];
-            wPair.lastWriteSync = latestSync(wPair.lastWriteSync, submitted);
-            wPair.inUseByPendingFrame = false;
-            state.published.imageSlot = cand.reusedWriteSlot;
-        } else if (cand.stagedNewPair.has_value()) {
-            HistoryImagePair committedPair = *cand.stagedNewPair;
-            committedPair.lastWriteSync = latestSync(committedPair.lastWriteSync, submitted);
-            committedPair.inUseByPendingFrame = false;
-            cand.stagedNewPair.reset();
-
-            std::optional<std::size_t> emptyIdx;
-            for (std::size_t i = 0u; i < state.imagePool.size(); ++i) {
-                if (!state.imagePool[i].valid()) {
-                    emptyIdx = i;
-                    break;
-                }
-            }
-            if (emptyIdx.has_value()) {
-                state.imagePool[*emptyIdx] = committedPair;
-                state.published.imageSlot = *emptyIdx;
-            } else {
-                // Capacity was pre-reserved in beginView() so push_back is non-allocating.
-                state.imagePool.push_back(committedPair);
-                state.published.imageSlot = state.imagePool.size() - 1u;
-            }
-        }
+        state.colorPool.commit(m_device, cand.stagedColor, submitted);
+        state.depthPool.commit(m_device, cand.stagedDepth, submitted);
+        state.aoPool.commit(m_device, cand.stagedAo, submitted);
 
         if (cand.willPublishCamera) {
             state.published.hasCamera = true;
@@ -718,8 +558,28 @@ void ViewHistoryStore::commitPendingFrame(rhi::SyncPoint submitted) noexcept {
             }
         }
 
+        if (cand.willPublishAoState) {
+            state.published.gtaoModeTag = cand.gtaoModeTag;
+            state.published.nextAoPhase = cand.nextAoPhase;
+            state.published.aoLastResetReason = cand.aoResetReason;
+            if (cand.willHaveAoHistory) {
+                state.published.hadAoHistory = true;
+                state.published.aoHistoryAge =
+                    cand.aoResetOccurred ? 1u : (state.published.aoHistoryAge + 1u);
+            } else {
+                state.published.hadAoHistory = false;
+                state.published.aoHistoryAge = 0u;
+            }
+        } else if (cand.willPublishCamera) {
+            state.published.hadAoHistory = false;
+            state.published.aoHistoryAge = 0u;
+            state.published.aoLastResetReason = HistoryResetReason::Disabled;
+        }
+
+        const bool anyPoolLive = state.colorPool.hasLiveImages() ||
+                                 state.depthPool.hasLiveImages() || state.aoPool.hasLiveImages();
         const bool removeEmptyEntry =
-            cand.createdEntry && !state.published.hasCamera && state.imagePool.empty();
+            cand.createdEntry && !state.published.hasCamera && !anyPoolLive;
         cand = {};
         if (state.destroyDeferred) {
             finalizeDeferredDestroy(key);
@@ -787,19 +647,17 @@ void ViewHistoryStore::destroyView(ViewHistoryKey key) noexcept {
         return;
     }
     if (it->second.pending.active) {
-        // View images are currently imported into the active RenderGraph. Defer retirement and
-        // entry erasure until the active frame commits or aborts.
         it->second.destroyDeferred = true;
         return;
     }
-    retireAllImages(it->second);
+    retireAllPools(it->second);
     m_views.erase(it);
 }
 
 void ViewHistoryStore::releaseAll() noexcept {
     abortPendingFrame();
     for (auto& [key, state] : m_views) {
-        retireAllImages(state);
+        retireAllPools(state);
     }
     m_views.clear();
     m_latestIncarnationByViewId.clear();
@@ -818,35 +676,35 @@ ViewHistoryStats ViewHistoryStore::stats(ViewHistoryKey key) const noexcept {
     out.hasPreviousObjectTransforms = pub.hasObjectTransforms;
     out.hasValidHistory = pub.hasCamera;
     out.destroyDeferred = state.destroyDeferred;
-    if (pub.imageSlot.has_value() && *pub.imageSlot < state.imagePool.size()) {
-        const auto& pair = state.imagePool[*pub.imageSlot];
-        if (pair.valid() && pair.extent == pub.extent) {
-            out.hasReadableColorHistory = pair.hdrColor.valid();
-            out.hasReadableDepthHistory = pair.refDepth.valid();
-        }
-    }
+    out.hasReadableColorHistory = state.colorPool.hasReadablePublished(pub.extent);
+    out.hasReadableDepthHistory = state.depthPool.hasReadablePublished(pub.extent);
+    out.hasReadableAoHistory = state.aoPool.hasReadablePublished(pub.extent);
     out.historyAge = pub.historyAge;
+    out.aoHistoryAge = pub.aoHistoryAge;
     out.nextJitterPhase = pub.nextJitterPhase;
+    out.nextAoPhase = pub.nextAoPhase;
     out.lastResetReason = pub.lastResetReason;
+    out.aoLastResetReason = pub.aoLastResetReason;
     out.lastPreparedObjectCount = pub.lastPreparedObjectCount;
     out.totalObjectHistoryCopies = pub.totalObjectHistoryCopies;
-    for (const auto& pair : state.imagePool) {
-        if (pair.valid()) {
-            ++out.liveImagePairCount;
-            out.estimatedVramBytes += estimatePairVramBytes(pair.extent);
-        }
-    }
+    out.colorHistoryVramBytes = state.colorPool.estimatedVramBytes(kColorPoolSpec.bytesPerPixel);
+    out.depthHistoryVramBytes = state.depthPool.estimatedVramBytes(kDepthPoolSpec.bytesPerPixel);
+    out.aoHistoryVramBytes = state.aoPool.estimatedVramBytes(kAoPoolSpec.bytesPerPixel);
+    out.estimatedVramBytes =
+        out.colorHistoryVramBytes + out.depthHistoryVramBytes + out.aoHistoryVramBytes;
+    out.liveImagePairCount =
+        (std::
+             max)({state.colorPool.liveImageCount(), state.depthPool.liveImageCount(), state.aoPool.liveImageCount()});
     return out;
 }
 
 std::size_t ViewHistoryStore::totalLiveImagePairs() const noexcept {
     std::size_t total = 0u;
     for (const auto& [key, state] : m_views) {
-        for (const auto& pair : state.imagePool) {
-            if (pair.valid()) {
-                ++total;
-            }
-        }
+        total += (std::max)(
+            {state.colorPool.liveImageCount(),
+             state.depthPool.liveImageCount(),
+             state.aoPool.liveImageCount()});
     }
     return total;
 }
@@ -854,11 +712,9 @@ std::size_t ViewHistoryStore::totalLiveImagePairs() const noexcept {
 std::uint64_t ViewHistoryStore::totalEstimatedVramBytes() const noexcept {
     std::uint64_t bytes = 0u;
     for (const auto& [key, state] : m_views) {
-        for (const auto& pair : state.imagePool) {
-            if (pair.valid()) {
-                bytes += estimatePairVramBytes(pair.extent);
-            }
-        }
+        bytes += state.colorPool.estimatedVramBytes(kColorPoolSpec.bytesPerPixel) +
+                 state.depthPool.estimatedVramBytes(kDepthPoolSpec.bytesPerPixel) +
+                 state.aoPool.estimatedVramBytes(kAoPoolSpec.bytesPerPixel);
     }
     return bytes;
 }

@@ -512,6 +512,10 @@ TEST_CASE(
             static_cast<void>(
                 renderFrameAndReadback(dev, renderer, *world, outImg, kExt, viPaused));
             CHECK(renderer.viewHistoryStats(mainView).nextJitterPhase == phaseBeforePause);
+            viPaused.cameraCut = true;
+            static_cast<void>(
+                renderFrameAndReadback(dev, renderer, *world, outImg, kExt, viPaused));
+            CHECK(renderer.viewHistoryStats(mainView).nextJitterPhase == 0u);
         }
 
         // 4. Rigid body moves by exact +8 px (128x128 scale) on X, while object 100 stays still.

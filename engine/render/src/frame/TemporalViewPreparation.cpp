@@ -16,14 +16,29 @@ TemporalRequirements deriveTemporalRequirements(const ViewDesc& view) noexcept {
     TemporalRequirements req{};
     const auto& pp = view.config.postProcess;
     const auto& tCfg = pp.temporal;
+    const auto& gtao = pp.gtao;
     const bool isFinal = (view.config.debugView == DebugViewMode::Final);
-    const bool taaActive = pp.usesTaa() && isFinal;
+    const bool taaActive = pp.usesTaa() && isFinal && tCfg.debugView == TemporalDebugView::None;
+    const bool gtaoTemporalActive = gtao.usesTemporalAccumulation() && isFinal;
+    const bool gtaoPhaseActive = gtao.usesTemporalSampling() && isFinal;
+
     req.taaResolve = taaActive;
-    req.motionVectors = taaActive || tCfg.needsMotionVectors();
+    req.gtaoTemporal = gtaoTemporalActive;
+    req.aoPhase = gtaoPhaseActive;
+    req.motionVectors = taaActive || gtaoTemporalActive || tCfg.needsMotionVectors();
     req.projectionJitter = (taaActive || tCfg.jitterEnabled) && isFinal;
     req.objectHistory = req.motionVectors;
-    req.colorHistory = (taaActive || tCfg.captureHistory) && isFinal && view.historyKey.valid();
-    req.depthHistory = (taaActive || tCfg.captureHistory) && isFinal && view.historyKey.valid();
+    // Independent GPU history pool demand:
+    // - Color History (Rgba16Float): ONLY TAA or explicit captureHistory (0 B when only Temporal
+    // GTAO).
+    // - Geometry History (R32Float RefDepth): shared by TAA, Temporal GTAO, or captureHistory.
+    // - AO History (R8Unorm): ONLY Temporal GTAO (0 B when only TAA).
+    const bool captureColor = (taaActive || tCfg.captureHistory ||
+                               (pp.usesTaa() && tCfg.debugView != TemporalDebugView::None)) &&
+                              isFinal && view.historyKey.valid();
+    req.colorHistory = captureColor;
+    req.depthHistory = (captureColor || gtaoTemporalActive) && isFinal && view.historyKey.valid();
+    req.aoHistory = gtaoTemporalActive && isFinal && view.historyKey.valid();
     return req;
 }
 
@@ -98,6 +113,7 @@ std::expected<PreparedTemporalView, core::Error> prepareTemporalView(
 
     const auto& pp = view.config.postProcess;
     const auto& tCfg = pp.temporal;
+    const auto& gtao = pp.gtao;
     const bool isFinal = (view.config.debugView == DebugViewMode::Final);
 
     CameraData unjitteredCam = view.camera;
@@ -106,9 +122,17 @@ std::expected<PreparedTemporalView, core::Error> prepareTemporalView(
     unjitteredCam.unjitteredProj = unjitteredCam.proj;
     unjitteredCam.unjitteredViewProj = unjitteredCam.viewProj;
 
+    // Distinct tag when TAA is bypassed by TemporalDebugView != None ensures transitioning from
+    // MotionDirection/InvalidMotion debug export back to Final TAA cleanly resets Color History
+    // instead of consuming raw jittered HDR exported during debug visualization.
     const std::uint32_t aaModeTag =
         static_cast<std::uint32_t>(pp.resolvedAntiAliasingMode()) |
-        ((tCfg.enabled || tCfg.debugView != TemporalDebugView::None) ? 8u : 0u);
+        ((tCfg.enabled || tCfg.debugView != TemporalDebugView::None) ? 8u : 0u) |
+        ((pp.usesTaa() && tCfg.debugView != TemporalDebugView::None) ? 16u : 0u);
+    const std::uint32_t gtaoModeTag = (gtao.usesTemporalAccumulation() ? 1u : 0u) |
+                                      (static_cast<std::uint32_t>(gtao.sampling) << 1u) |
+                                      (gtao.depthMips ? 8u : 0u) |
+                                      (static_cast<std::uint32_t>(gtao.thicknessMode) << 4u);
 
     ViewHistoryBeginRequest histReq{};
     histReq.key = view.historyKey;
@@ -119,10 +143,15 @@ std::expected<PreparedTemporalView, core::Error> prepareTemporalView(
     histReq.cameraCut = view.cameraCut;
     histReq.isFinalView = isFinal;
     histReq.aaModeTag = aaModeTag;
+    histReq.gtaoModeTag = gtaoModeTag;
     histReq.needsObjectHistory = req.objectHistory;
     histReq.needsJitter = req.projectionJitter;
     histReq.needsColorHistory = req.colorHistory;
     histReq.needsDepthHistory = req.depthHistory;
+    histReq.needsAoHistory = req.aoHistory;
+    histReq.needsAoPhase = req.aoPhase;
+    histReq.aoPhasePaused = gtao.temporalPhasePaused;
+    histReq.fixedAoPhase = gtao.fixedTemporalPhase;
     histReq.currentInstances = cpuInstances;
     histReq.currentObjectIds = cpuObjectIds;
 
@@ -288,9 +317,11 @@ std::expected<void, core::Error> populateTemporalPipelineInputs(
         inputs.geometry.prevTransformCount = prevCount;
     }
 
-    // TA-03: Import previous committed physical history (read-only) and candidate write targets
-    // (exported to ShaderReadOnly for the next committed frame).
+    // TA-03 / TA-10: Import previous committed physical history (read-only) and candidate write
+    // targets (exported to ShaderReadOnly for the next committed frame).
     inputs.historyAge = lease.historyAge;
+    inputs.aoHistoryAge = lease.aoHistoryAge;
+    inputs.aoTemporalPhase = lease.activeAoPhase;
     if (lease.hasReadableColorHistory && lease.readHdrHistory.valid()) {
         inputs.historyReadHdr =
             graph.importTexture("PrevHistoryHdr", device.images(), lease.readHdrHistory);
@@ -298,6 +329,10 @@ std::expected<void, core::Error> populateTemporalPipelineInputs(
     if (lease.hasReadableDepthHistory && lease.readDepthHistory.valid()) {
         inputs.historyReadDepth =
             graph.importTexture("PrevHistoryDepth", device.images(), lease.readDepthHistory);
+    }
+    if (lease.hasReadableAoHistory && lease.readAoHistory.valid()) {
+        inputs.historyReadAo =
+            graph.importTexture("PrevHistoryAo", device.images(), lease.readAoHistory);
     }
     if (req.colorHistory && lease.writeHdrHistory.valid()) {
         inputs.historyWriteHdr = graph.importTexture(
@@ -311,6 +346,13 @@ std::expected<void, core::Error> populateTemporalPipelineInputs(
             "NextHistoryDepth",
             device.images(),
             lease.writeDepthHistory,
+            rhi::ImageLayout::ShaderReadOnly);
+    }
+    if (req.aoHistory && lease.writeAoHistory.valid()) {
+        inputs.historyWriteAo = graph.importTexture(
+            "NextHistoryAo",
+            device.images(),
+            lease.writeAoHistory,
             rhi::ImageLayout::ShaderReadOnly);
     }
 

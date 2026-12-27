@@ -1,0 +1,179 @@
+#version 450
+// SharpenPass.cpp / Sharpen (8x8 Compute) -> PostProcess.SharpenedHdr (RGBA16F)
+// Stage: Compute (TA-09 Optional Display-Branch Adaptive Sharpening)
+// Strictly consumes resolved Linear HDR on the display branch and writes a separate transient HDR
+// texture so sharpening NEVER feeds back into TAA NextHistoryHdr.
+// Modes (pc.params.modeFlags & 7u):
+//   1 = UnsharpMask : 3x3 unsharp mask reference (exposes ringing/overshoot on sharp edges)
+//   2 = Cas         : AMD FidelityFX Contrast Adaptive Sharpening (3x3 min/max adaptive anti-ringing)
+//   3 = Rcas        : AMD FidelityFX Robust CAS (5-tap cross with noise attenuation & overshoot limit)
+#include "common/bindless_access.glsl"
+#include "common/taa_core.glsl"
+#include "shared/params/PostProcessParams.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform RenderSharpenPush {
+    RenderSharpenPushParams params;
+} pc;
+
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D hdrStorageImages[];
+
+// 8x8 workgroup + 1px halo = 10x10 LDS tile cache (1.2 KB LDS).
+// Stores perceptually compressed linear HDR c / (1 + c) in [0, 1) so CAS/RCAS formulas operate in
+// a strictly bounded domain without HDR highlight inversion or division-by-zero.
+shared vec3 sTileColor[100];
+
+const uint kSharpenUnsharp = 1u;
+const uint kSharpenCas = 2u;
+const uint kSharpenRcas = 3u;
+
+const uint kDebugNone = 0u;
+const uint kDebugSharpenDelta = 1u;
+const uint kDebugLocalContrastAmp = 2u;
+
+uint tileIndex(ivec2 localPx, int dx, int dy) {
+    return uint((localPx.y + 1 + dy) * 10 + (localPx.x + 1 + dx));
+}
+
+// Keep the full finite FP16 range through c / (1+c).
+const float kMinDenom = 1.0 / (1.0 + kArTaaMaxHalfFloat);
+const float kMaxCompressed = 1.0 - kMinDenom;
+
+vec3 fastTonemapCompress(vec3 hdr) {
+    vec3 c = arTaaSanitizeHdr(hdr);
+    return clamp(c / (vec3(1.0) + c), vec3(0.0), vec3(kMaxCompressed));
+}
+
+vec3 fastTonemapDecompress(vec3 compressed) {
+    vec3 y = clamp(compressed, vec3(0.0), vec3(kMaxCompressed));
+    return arTaaSanitizeHdr(y / max(vec3(1.0) - y, vec3(kMinDenom)));
+}
+
+void loadTile(ivec2 extent) {
+    ivec2 groupOrigin = ivec2(gl_WorkGroupID.xy) * 8 - ivec2(1);
+    ivec2 maxPx = max(extent - ivec2(1), ivec2(0));
+    uint flatId = gl_LocalInvocationIndex;
+    for (uint i = flatId; i < 100u; i += 64u) {
+        ivec2 t = ivec2(int(i % 10u), int(i / 10u));
+        ivec2 p = clamp(groupOrigin + t, ivec2(0), maxPx);
+        vec3 raw = arFetch2D(pc.params.sourceSlot, p, 0).rgb;
+        sTileColor[i] = fastTonemapCompress(raw);
+    }
+    barrier();
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 localPx = ivec2(gl_LocalInvocationID.xy);
+    ivec2 extent = ivec2(int(pc.params.outputWidth), int(pc.params.outputHeight));
+    // All 64 lanes participate in tile loading + barrier() before returning out-of-bounds pixels.
+    loadTile(extent);
+    if (pixel.x >= extent.x || pixel.y >= extent.y) {
+        return;
+    }
+
+    uint mode = pc.params.modeFlags & 7u;
+    uint debugView = (pc.params.modeFlags >> 4u) & 7u;
+    float strength = clamp(pc.params.strength, 0.0, 1.0);
+
+    // 3x3 neighborhood layout in perceptual compressed space [0, 1):
+    //   a b c
+    //   d e f
+    //   g h i
+    vec3 a = sTileColor[tileIndex(localPx, -1, -1)];
+    vec3 b = sTileColor[tileIndex(localPx, 0, -1)];
+    vec3 c = sTileColor[tileIndex(localPx, 1, -1)];
+    vec3 d = sTileColor[tileIndex(localPx, -1, 0)];
+    vec3 e = sTileColor[tileIndex(localPx, 0, 0)];
+    vec3 f = sTileColor[tileIndex(localPx, 1, 0)];
+    vec3 g = sTileColor[tileIndex(localPx, -1, 1)];
+    vec3 h = sTileColor[tileIndex(localPx, 0, 1)];
+    vec3 i = sTileColor[tileIndex(localPx, 1, 1)];
+
+    vec3 outCompressed = e;
+    float contrastAmpVis = 0.0;
+
+    if (strength > 1e-5) {
+        if (mode == kSharpenUnsharp) {
+            // Simple 3x3 Unsharp Mask reference (no contrast-adaptive suppression).
+            vec3 blur = (a + b + c + d + e + f + g + h + i) * (1.0 / 9.0);
+            outCompressed = clamp(e + (strength * 1.5) * (e - blur), vec3(0.0), vec3(kMaxCompressed));
+            contrastAmpVis = strength;
+        } else if (mode == kSharpenCas) {
+            // AMD FidelityFX CAS: soft 5-tap + 9-tap min/max bounds with adaptive amplitude.
+            vec3 mn5 = min(min(min(d, e), min(f, b)), h);
+            vec3 mn9 = min(min(min(mn5, a), min(c, g)), i);
+            vec3 mn = mn5 + mn9;
+
+            vec3 mx5 = max(max(max(d, e), max(f, b)), h);
+            vec3 mx9 = max(max(max(mx5, a), max(c, g)), i);
+            vec3 mx = mx5 + mx9;
+
+            vec3 rcpMx = 1.0 / max(mx, vec3(1e-5));
+            vec3 amp = sqrt(clamp(min(mn, vec3(2.0) - mx) * rcpMx, vec3(0.0), vec3(1.0)));
+
+            // Negative cross-kernel lobe peaks in [-1/5, -1/8].
+            float peak = -1.0 / mix(8.0, 5.0, strength);
+            vec3 w = amp * peak;
+            vec3 rcpW = 1.0 / max(vec3(1.0) + 4.0 * w, vec3(1e-4));
+            outCompressed =
+                clamp((w * (b + d + f + h) + e) * rcpW, vec3(0.0), vec3(kMaxCompressed));
+            contrastAmpVis = arTaaLuminance(amp);
+        } else if (mode == kSharpenRcas) {
+            // AMD FidelityFX RCAS: 5-tap cross with explicit overshoot limit and noise attenuation.
+            float bL = arTaaLuminance(b);
+            float dL = arTaaLuminance(d);
+            float eL = arTaaLuminance(e);
+            float fL = arTaaLuminance(f);
+            float hL = arTaaLuminance(h);
+
+            // Detect isolated single-pixel noise impulses and damp sharpening accordingly.
+            float nz = 0.25 * (bL + dL + fL + hL) - eL;
+            float maxRange = max(max(max(bL, dL), max(eL, max(fL, hL))) -
+                                     min(min(bL, dL), min(eL, min(fL, hL))),
+                                 1e-5);
+            float noiseRatio = clamp(abs(nz) / maxRange, 0.0, 1.0);
+            float noiseAtten = 1.0 - 0.5 * noiseRatio;
+
+            vec3 mn4 = min(min(b, d), min(f, h));
+            vec3 mx4 = max(max(b, d), max(f, h));
+            vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-5));
+            vec3 hitMax = (vec3(1.0) - mx4) / min(4.0 * mn4 - vec3(4.0), vec3(-1e-5));
+            vec3 lobeRgb = max(-hitMin, hitMax);
+
+            // Strict RCAS anti-ringing limit: 0.25 - 1/16 = 0.1875.
+            float lobe = max(lobeRgb.r, max(lobeRgb.g, lobeRgb.b));
+            lobe = clamp(lobe, -0.1875, 0.0) * strength * noiseAtten;
+            float rcpW = 1.0 / max(1.0 + 4.0 * lobe, 1e-4);
+            outCompressed = clamp((lobe * (b + d + f + h) + e) * rcpW, vec3(0.0), vec3(kMaxCompressed));
+            contrastAmpVis = clamp(-lobe / 0.1875, 0.0, 1.0);
+        }
+    }
+
+    vec3 origHdr = arTaaSanitizeHdr(arFetch2D(pc.params.sourceSlot, pixel, 0).rgb);
+    vec3 outHdr = fastTonemapDecompress(outCompressed);
+    if (mode == kSharpenCas || mode == kSharpenRcas) {
+        // Bound adaptive modes safely against decompressed highlight spikes while keeping contrast.
+        vec3 maxN = fastTonemapDecompress(max(max(max(b, d), max(f, h)), e));
+        vec3 minN = fastTonemapDecompress(min(min(min(b, d), min(f, h)), e));
+        outHdr = clamp(outHdr, minN * 0.85, max(maxN * 1.15, origHdr * 1.15));
+    }
+
+    // Inverting a rounded value near 1 amplifies even a one-ULP error.
+    // Copy unchanged channels directly, including constant high-intensity surfaces.
+    bvec3 unchanged = lessThanEqual(abs(outCompressed - e), vec3(2.4e-7));
+    outHdr = mix(outHdr, origHdr, unchanged);
+    imageStore(hdrStorageImages[nonuniformEXT(pc.params.outHdrSlot)], pixel, vec4(outHdr, 1.0));
+
+    if (debugView != kDebugNone && pc.params.outDebugSlot != 0u) {
+        vec3 vis = vec3(0.0);
+        if (debugView == kDebugSharpenDelta) {
+            float delta = length(outCompressed - e);
+            vis = arTaaHeatColor(delta * 10.0);
+        } else if (debugView == kDebugLocalContrastAmp) {
+            vis = arTaaHeatColor(contrastAmpVis);
+        }
+        imageStore(hdrStorageImages[nonuniformEXT(pc.params.outDebugSlot)], pixel, vec4(vis, 1.0));
+    }
+}

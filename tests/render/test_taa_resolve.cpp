@@ -134,7 +134,8 @@ TaaFrameReadback renderTaaFrame(
     rhi::Extent2D extent,
     const render::ViewWorkInput& viewInput,
     bool readHdr = true,
-    bool readColor = true) {
+    bool readColor = true,
+    std::span<float> referenceDepth = {}) {
     const std::size_t pixels = std::size_t{extent.width} * extent.height;
     rhi::BufferHandle hdrRb{};
     rhi::BufferHandle colorRb{};
@@ -208,7 +209,7 @@ TaaFrameReadback renderTaaFrame(
         graph.addTransferPass<Rb>(
             "ReadbackTaaColor",
             [&](render::TransferPassBuilder& b, Rb& d) {
-                d.src = b.readTexture(out->color);
+                d.src = b.readTexture(referenceDepth.empty() ? out->color : out->historyDepth);
                 d.dst = b.writeBuffer(rgRb).token;
             },
             [extent](render::TransferContext& ctx, const Rb& d) {
@@ -242,10 +243,17 @@ TaaFrameReadback renderTaaFrame(
     }
     if (readColor) {
         REQUIRE(dev.buffers().invalidate(colorRb).has_value());
-        res.colorRgba.resize(pixels * 4u, 0u);
-        REQUIRE(dev.buffers()
-                    .read(colorRb, 0u, std::as_writable_bytes(std::span{res.colorRgba}))
-                    .has_value());
+        if (referenceDepth.empty()) {
+            res.colorRgba.resize(pixels * 4u, 0u);
+            REQUIRE(dev.buffers()
+                        .read(colorRb, 0u, std::as_writable_bytes(std::span{res.colorRgba}))
+                        .has_value());
+        } else {
+            REQUIRE(referenceDepth.size() == pixels);
+            REQUIRE(dev.buffers()
+                        .read(colorRb, 0u, std::as_writable_bytes(referenceDepth))
+                        .has_value());
+        }
     }
     if (hdrRb.valid()) {
         REQUIRE(dev.buffers().destroy(hdrRb).has_value());
@@ -418,7 +426,7 @@ TEST_CASE(
     const auto runPair = [&](render::TaaDebugView dbg, render::ViewHistoryKey key) {
         auto in = makeBaseTaaViewInput(kExtent, cam, key, 1u);
         in.postProcess.taa.historyFilter = render::TaaHistoryFilter::CatmullRom5Tap;
-        in.postProcess.taa.currentFilter = render::TaaCurrentFilter::BlackmanHarris3x3;
+        in.postProcess.taa.currentFilter = render::TaaCurrentFilter::Gaussian3x3;
         static_cast<void>(renderTaaFrame(dev, renderer, *world, outImg, kExtent, in, false, false));
         in.postProcess.taa.debugView = dbg;
         return renderTaaFrame(dev, renderer, *world, outImg, kExtent, in, true, true);
@@ -556,6 +564,18 @@ TEST_CASE(
     CHECK(centerFlat[1] == Catch::Approx(centerFlat[2]).margin(0.01F));
     CHECK(centerFlat[0] > 0.1F);
 
+    // An unchanged emissive patch must survive both clipping and temporal blending.
+    const auto bright =
+        makeColoredQuadMesh(10.0F, 10.0F, {0.0F, 0.0F, 0.0F, 1.0F}, {32768.0F, 32768.0F, 32768.0F});
+    world = makeWorld(dev, {makeDraw(1u, bright, glm::mat4(1.0F))}, world);
+    auto hdrIn = makeBaseTaaViewInput(kExtent, cam, {209u, 1u}, 3u);
+    for (int f = 0; f < 3; ++f) {
+        const auto rb = renderTaaFrame(dev, renderer, *world, outImg, kExtent, hdrIn);
+        const auto center = sampleHdrPixel(rb.hdrHalfs, kExtent.width, 32u, 32u);
+        CAPTURE(f);
+        CHECK(center[0] == Catch::Approx(32768.0F).epsilon(0.005F));
+    }
+
     REQUIRE(dev.images().destroy(outImg).has_value());
     world.reset();
     REQUIRE(renderer.close().has_value());
@@ -618,6 +638,32 @@ TEST_CASE(
         requireAllHdrFinite(rbAfter.hdrHalfs);
         return rbAfter;
     };
+
+    // Compare identical first frames. Dilation can borrow motion, never the depth label.
+    const auto wall =
+        makeDraw(1u, redBg, glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 0.0F, -5.0F)));
+    world = makeWorld(dev, {wall, makeDraw(2u, greenFg, glm::mat4(1.0F))}, world);
+    auto edge = makeBaseTaaViewInput(kExtent, cam, {304u, 1u});
+    edge.postProcess.taa.velocityDilation = render::TaaVelocityDilation::Center;
+    edge.postProcess.taa.clipMode = render::TaaClipMode::None;
+    edge.postProcess.taa.debugView = render::TaaDebugView::DisocclusionMask;
+    auto dilated = makeBaseTaaViewInput(kExtent, cam, {305u, 1u});
+    dilated.postProcess.taa.velocityDilation = render::TaaVelocityDilation::Box3x3;
+    std::vector<float> centerDepth(64u * 64u), dilatedDepth(centerDepth.size());
+    renderTaaFrame(dev, renderer, *world, outImg, kExtent, edge, false, true, centerDepth);
+    renderTaaFrame(dev, renderer, *world, outImg, kExtent, dilated, false, true, dilatedDepth);
+    CHECK(std::ranges::equal(centerDepth, dilatedDepth));
+
+    // Remove the foreground. At the last covered texel the adjacent wall has no color weight.
+    std::uint32_t last = 32u;
+    while (last < 63u && centerDepth[32u * 64u + last + 1u] < 5.0F) {
+        ++last;
+    }
+    REQUIRE(last > 32u);
+    REQUIRE(last < 63u);
+    world = makeWorld(dev, {wall}, world);
+    const auto revealed = renderTaaFrame(dev, renderer, *world, outImg, kExtent, edge);
+    CHECK(sampleRgbaPixel(revealed.colorRgba, 64u, last, 32u)[0] > 180u);
 
     const auto rbNoDisocc = runDisocclusion(
         false, render::TaaVelocityDilation::Center, render::TaaDebugView::None, 301u);

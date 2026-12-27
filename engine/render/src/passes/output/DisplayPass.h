@@ -50,6 +50,8 @@ struct DisplayPassInputs {
     RgTexture emissiveAo{};
     RgTexture motion{};
     RgTexture taaDebugVis{};
+    RgTexture sharpenDebugVis{};
+    RgTexture gtaoDebugVis{};
 };
 
 // Autonomous HDR->FilmACES->sRGB & 8-channel DebugView pass.

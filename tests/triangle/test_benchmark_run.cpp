@@ -317,6 +317,43 @@ TEST_CASE(
         CHECK(ppSpec->postProcess.fxaa.enabled);
         CHECK(ppSpec->postProcess.fxaa.subpixelQuality == Catch::Approx(0.6F));
         CHECK(ppSpec->postProcess.toneMapping.mode == render::ToneMapMode::AgX);
+        const auto ta0910Spec = app::loadBenchmarkConfig(
+            writeSpec(
+                "ta09_ta10.json",
+                {{"version", 1},
+                 {"name", "ta09-ta10"},
+                 {"post_process",
+                  {{"aa_mode", "taa"},
+                   {"sharpen", {{"mode", "rcas"}, {"strength", 0.45}}},
+                   {"gtao",
+                    {{"enabled", true},
+                     {"temporal_sampling", true},
+                     {"temporal_enabled", true},
+                     {"temporal_history_weight", 0.85},
+                     {"temporal_variance_gamma", 1.35}}}}},
+                 {"capture_frames", Json::array({0})},
+                 {"capture_modes",
+                  Json::array({"final", "ao_temporal", "ao_reject_reason", "sharpen_delta"})},
+                 {"output_dir", "o"}}),
+            paths);
+        REQUIRE(ta0910Spec.has_value());
+        CHECK(ta0910Spec->postProcess.sharpen.mode == render::SharpenMode::Rcas);
+        CHECK(ta0910Spec->postProcess.sharpen.strength == Catch::Approx(0.45F));
+        CHECK(ta0910Spec->postProcess.gtao.temporalSampling);
+        CHECK(ta0910Spec->postProcess.gtao.temporalEnabled);
+        CHECK(ta0910Spec->postProcess.gtao.temporalHistoryWeight == Catch::Approx(0.85F));
+        CHECK(ta0910Spec->postProcess.gtao.temporalVarianceGamma == Catch::Approx(1.35F));
+        CHECK(ta0910Spec->captureModes.size() == 4u);
+        CHECK_FALSE(
+            app::loadBenchmarkConfig(
+                writeSpec(
+                    "bad_sharpen.json",
+                    {{"version", 1},
+                     {"name", "bad"},
+                     {"post_process", {{"sharpen", {{"mode", "lanczos_99"}}}}},
+                     {"output_dir", "o"}}),
+                paths)
+                .has_value());
         CHECK_FALSE(
             app::loadBenchmarkConfig(
                 writeSpec(
@@ -612,6 +649,7 @@ TEST_CASE(
         CHECK(taaSpec->postProcess.taa.clipMode == render::TaaClipMode::VarianceClip);
         CHECK(taaSpec->postProcess.taa.velocityDilation == render::TaaVelocityDilation::Cross5);
         CHECK(taaSpec->postProcess.taa.historyFilter == render::TaaHistoryFilter::CatmullRom5Tap);
+        CHECK(taaSpec->postProcess.taa.currentFilter == render::TaaCurrentFilter::Gaussian3x3);
         CHECK(taaSpec->postProcess.taa.varianceGamma == Catch::Approx(1.25F));
         CHECK(taaSpec->postProcess.taa.reactiveStrength == Catch::Approx(0.85F));
 

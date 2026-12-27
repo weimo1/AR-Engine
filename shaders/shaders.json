@@ -350,6 +350,30 @@
       "product": true
     },
     {
+      "id": "render_sharpen.comp",
+      "source": "postprocess/render_sharpen.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
+    },
+    {
+      "id": "render_gtao_temporal.comp",
+      "source": "lighting/render_gtao_temporal.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
+    },
+    {
       "id": "render_shader_lab.frag",
       "source": "postprocess/render_shader_lab.frag",
       "stage": "fragment",

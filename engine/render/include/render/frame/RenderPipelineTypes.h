@@ -114,18 +114,22 @@ struct RenderPipelineInputs {
     std::optional<OverlayPassInputs> overlay{};
     // Optional conservative unjittered FrameGpu buffer for main-view GPU frustum culling (TA-02).
     RgBuffer cullFrame{};
-    // Optional TA-03 cross-frame physical history read/write targets imported by Renderer.
+    // Optional TA-03 / TA-10 cross-frame physical history read/write targets imported by Renderer.
     std::optional<RgTexture> historyReadHdr{};
     std::optional<RgTexture> historyReadDepth{};
+    std::optional<RgTexture> historyReadAo{};
     std::optional<RgTexture> historyWriteHdr{};
     std::optional<RgTexture> historyWriteDepth{};
+    std::optional<RgTexture> historyWriteAo{};
     std::uint32_t historyAge = 0u;
+    std::uint32_t aoHistoryAge = 0u;
+    std::uint32_t aoTemporalPhase = 0u;
 };
 
 struct RenderPipelineOutputs {
     GBufferOutputs gbuffer{};
     RgTexture shadow{}, hdr{}, color{};
-    RgTexture historyHdr{}, historyDepth{};
+    RgTexture historyHdr{}, historyDepth{}, historyAo{};
     std::optional<GpuCullOutputs> visible{};
     std::optional<GpuCullOutputs> shadowVisible{};
     std::optional<GpuCullOutputs> shadowMaskVisible{};
@@ -135,6 +139,8 @@ struct RenderPipelineOutputs {
     bool ranTransparentPass = false;
     bool ranOitPass = false;
     bool ranTaaPass = false;
+    bool ranSharpenPass = false;
+    bool ranGtaoTemporalPass = false;
     bool gpuCulled = false;
     bool wroteMotionVectors = false;
     bool wroteHistoryImages = false;

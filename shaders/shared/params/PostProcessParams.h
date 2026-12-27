@@ -68,6 +68,27 @@ AR_GPU_STATIC_ASSERT(
     offsetof(RenderShaderLabPushParams, p4) == 32u, "RenderShaderLabPushParams p4 offset");
 #endif
 
+// Display-branch optional contrast-adaptive sharpening push parameters (32 bytes, TA-09).
+// Consumed by shaders/postprocess/render_sharpen.comp (SharpenPass).
+AR_GPU_PUSH_STRUCT(RenderSharpenPushParams) {
+    ar_uint sourceSlot;   // [system] offset 0:  Input linear HDR scene color (RGBA16F)
+    ar_uint outHdrSlot;   // [system] offset 4:  Output sharpened linear HDR storage image (RGBA16F)
+    ar_uint outDebugSlot; // [system] offset 8:  Optional RGBA16F diagnostic storage image (0=off)
+    ar_uint outputWidth;  // [system] offset 12: Output width in pixels (>= 1)
+    ar_uint outputHeight; // [system] offset 16: Output height in pixels (>= 1)
+    ar_uint modeFlags;    // [author] offset 20: bits0..2=mode(1..3), bits4..6=debugView(0..2)
+    ar_float strength;    // [author] offset 24: Sharpening strength in [0, 1]
+    ar_uint pad0;         // [system] offset 28: Padding
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(
+    std::is_trivially_copyable_v<RenderSharpenPushParams>,
+    "RenderSharpenPushParams must be trivially copyable");
+AR_GPU_STATIC_ASSERT(sizeof(RenderSharpenPushParams) == 32u, "RenderSharpenPushParams size");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderSharpenPushParams, strength) == 24u, "RenderSharpenPushParams strength offset");
+#endif
+
 AR_SHARED_NAMESPACE_END
 
 #endif // AR_SHADERS_SHARED_PARAMS_POSTPROCESS_PARAMS_H

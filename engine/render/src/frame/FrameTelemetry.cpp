@@ -117,10 +117,15 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
         } else if (name == "GtaoBlur" || name == "GtaoBlurCompute") {
             accumulate(out.gtaoBlurMs, ms);
             accumulate(out.gtaoTotalMs, ms);
+        } else if (name == "GtaoTemporal") {
+            accumulate(out.gtaoTemporalMs, ms);
+            accumulate(out.gtaoTotalMs, ms);
         } else if (name.starts_with("BloomDown.") || name.starts_with("BloomUp.")) {
             accumulate(out.bloomMs, ms);
         } else if (name == "TaaResolve") {
             accumulate(out.taaMs, ms);
+        } else if (name == "Sharpen") {
+            accumulate(out.sharpenMs, ms);
         } else if (name == "FxaaPass" || name == "Fxaa") {
             accumulate(out.fxaaMs, ms);
         } else if (name == "DisplayPass" || name == "Display") {

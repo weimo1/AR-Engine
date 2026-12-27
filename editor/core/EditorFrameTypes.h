@@ -78,6 +78,8 @@ struct EditorFrameInput {
     render::OitSupport oitSupport{};
     render::GtaoDepthComputeSupport gtaoDepthComputeSupport{};
     render::GtaoComputeSupport gtaoComputeSupport{};
+    render::GtaoComputeSupport gtaoTemporalSupport{};
+    render::SharpenSupport sharpenSupport{};
     render::DirectionalLight activeLight{};
     std::optional<render::DirectionalLight> activeSceneLightOverride;
     bool shadowsSupported = false;

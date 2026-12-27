@@ -11,6 +11,7 @@
 #include "InstanceGpu.h"
 #include "TemporalGpu.h"
 #include "core/Error.h"
+#include "frame/HistoryImagePool.h"
 #include "render/View.h"
 #include "rhi/Handles.h"
 #include "rhi/Queue.h"
@@ -31,88 +32,84 @@ struct ViewHistoryBeginRequest {
     bool cameraCut = false;
     bool isFinalView = true;
     std::uint32_t aaModeTag = 0u;
+    std::uint32_t gtaoModeTag = 0u;
     bool needsObjectHistory = false;
     bool needsJitter = false;
     bool needsColorHistory = false;
     bool needsDepthHistory = false;
+    bool needsAoHistory = false;
+    bool needsAoPhase = false;
+    bool aoPhasePaused = false;
+    std::optional<std::uint32_t> fixedAoPhase{};
     std::span<const gpu::InstanceGpu> currentInstances{};
     std::span<const std::uint64_t> currentObjectIds{};
 
-    [[nodiscard]] bool needsHistoryImages() const noexcept {
-        return needsColorHistory || needsDepthHistory;
+    [[nodiscard]] bool needsAnyHistoryImage() const noexcept {
+        return needsColorHistory || needsDepthHistory || needsAoHistory;
     }
 };
 
 // Non-owning per-frame view lease resolved before RenderGraph recording.
-// Separates CPU history availability (camera / object transforms) from GPU physical history image
-// readability (HDR color / reference depth) so future consumers (TA-04+) never conflate them.
+// Separates shared CPU history (camera / object transforms), shared geometry history (RefDepth),
+// and consumer-owned GPU history (Color for TAA, AO for Temporal GTAO) so consumers never conflate
+// validity or pay for another consumer's allocations.
 struct ViewHistoryLease {
     bool hasPreviousCamera = false;
     bool hasPreviousObjectTransforms = false;
     bool hasReadableColorHistory = false;
     bool hasReadableDepthHistory = false;
+    bool hasReadableAoHistory = false;
     HistoryResetReason resetReason = HistoryResetReason::None;
+    HistoryResetReason aoResetReason = HistoryResetReason::None;
     CameraData previousCamera{};
     glm::vec2 previousJitterPixels{0.0F, 0.0F};
     glm::vec2 activeJitterPixels{0.0F, 0.0F};
     std::uint32_t activeJitterPhase = 0u;
+    std::uint32_t activeAoPhase = 0u;
     std::uint32_t historyAge = 0u;
+    std::uint32_t aoHistoryAge = 0u;
     rhi::ImageHandle readHdrHistory{};
     rhi::ImageHandle readDepthHistory{};
+    rhi::ImageHandle readAoHistory{};
     rhi::ImageHandle writeHdrHistory{};
     rhi::ImageHandle writeDepthHistory{};
+    rhi::ImageHandle writeAoHistory{};
 };
 
-// Private per-renderer cross-frame view history owner (TA-03).
+// Private per-renderer cross-frame view history owner (TA-03 / TA-10).
+// Explicitly separates 5 cross-frame domains inside each ViewState:
+//   1. Camera History   (shared CPU)
+//   2. Object History   (shared CPU)
+//   3. Geometry History (shared GPU R32Float RefDepth pool)
+//   4. Color History    (independent GPU Rgba16Float pool, allocated only for TAA/capture)
+//   5. AO History       (independent GPU R8Unorm pool, allocated only for Temporal GTAO)
+//
 // Strict two-phase publication (PublishedState vs PendingCandidate):
-// - Preparation never mutates or retires already-published camera, object transforms, jitter phase,
-//   incarnation tracking, or physical history images.
-// - commitPendingFrame(syncPoint) atomically swaps in staged state and retires obsolete images ONLY
+// - Preparation never mutates or retires already-published state or live GPU images.
+// - commitPendingFrame(syncPoint) atomically swaps staged state and retires obsolete images ONLY
 //   after real GPU submission succeeds (noexcept, zero heap allocation).
-// - abortPendingFrame() / abortView() discards staged candidates and preserves prior published
-//   state intact.
+// - abortPendingFrame() / abortView() discards staged candidates and preserves prior state intact.
 // - destroyView() safely defers teardown if the key is currently referenced by an active frame.
 class ViewHistoryStore {
 public:
+    static constexpr std::uint32_t kAoPhasePeriod = 24u; // 6 rotations x 4 radial offsets (AO-05)
+
     explicit ViewHistoryStore(rhi::Device& device) noexcept;
     ~ViewHistoryStore();
 
     ViewHistoryStore(const ViewHistoryStore&) = delete;
     ViewHistoryStore& operator=(const ViewHistoryStore&) = delete;
 
-    // Resolves previous committed camera/transforms/images for `request` and stages a candidate
-    // snapshot for the current frame. Only fills `outPrevTransforms` and builds candidate object
-    // transform history when `request.needsObjectHistory == true`.
-    // Rejects duplicate history writers for the same ViewHistoryKey within one frame.
     [[nodiscard]] std::expected<ViewHistoryLease, core::Error> beginView(
         const ViewHistoryBeginRequest& request,
         std::vector<gpu::InstancePrevTransformGpu>& outPrevTransforms);
 
-    // O(1) disabled-path registration when temporal consumers are inactive for `key`.
-    // - If `key` has no existing state, does nothing (zero allocations, zero O(N) work).
-    // - If `key` had prior published history or physical images, stages a lightweight disable
-    //   candidate that retires images and invalidates history ONLY upon commitPendingFrame();
-    //   cancelling the frame preserves prior published state intact.
     [[nodiscard]] std::expected<bool, core::Error> stageViewDisabled(ViewHistoryKey key);
 
-    // Publishes all staged view candidates atomically after GPU submission succeeds.
-    // Even if presentation later fails, GPU reads/writes belong to `submitted`.
     void commitPendingFrame(rhi::SyncPoint submitted) noexcept;
-
-    // Drops all staged view candidates without modifying published camera, object transforms,
-    // jitter phase, or published physical history images.
     void abortPendingFrame() noexcept;
-
-    // Drops only one staged view candidate (used if renderView fails mid-setup before addToGraph
-    // succeeds).
     void abortView(ViewHistoryKey key) noexcept;
-
-    // Destroys all cross-frame state owned by `key`. If `key` is active in the current recording
-    // frame, marks destruction deferred until commitPendingFrame()/abortPendingFrame()/abortView()
-    // completes so active RenderGraph handles remain valid.
     void destroyView(ViewHistoryKey key) noexcept;
-
-    // Releases all views and retires physical resources (called during Renderer::close()).
     void releaseAll() noexcept;
 
     [[nodiscard]] ViewHistoryStats stats(ViewHistoryKey key) const noexcept;
@@ -141,35 +138,31 @@ private:
         std::int32_t vertexOffset = 0;
     };
 
-    struct HistoryImagePair {
-        rhi::ImageHandle hdrColor{};
-        rhi::ImageHandle refDepth{};
-        rhi::Extent2D extent{};
-        rhi::SyncPoint lastWriteSync{};
-        rhi::SyncPoint lastReadSync{};
-        bool inUseByPendingFrame = false;
-
-        [[nodiscard]] bool valid() const noexcept {
-            return hdrColor.valid() && refDepth.valid();
-        }
-    };
-
     struct PublishedState {
+        // Shared CPU camera & geometry continuity
         bool hasCamera = false;
         bool hasObjectTransforms = false;
         bool wasDisabled = false;
         std::uint64_t sceneGeneration = 0u;
         rhi::Extent2D extent{};
-        std::uint32_t aaModeTag = 0u;
-        std::uint64_t historyAge = 0u;
-        std::uint32_t nextJitterPhase = 0u;
-        HistoryResetReason lastResetReason = HistoryResetReason::FirstFrame;
         CameraData unjitteredCamera{};
         glm::vec2 jitterPixels{0.0F, 0.0F};
+        std::uint32_t nextJitterPhase = 0u;
         std::unordered_map<std::uint64_t, PrevObjectTransform> objectTransforms;
-        std::optional<std::size_t> imageSlot;
         std::uint64_t lastPreparedObjectCount = 0u;
         std::uint64_t totalObjectHistoryCopies = 0u;
+
+        // Color / TAA consumer state
+        std::uint32_t aaModeTag = 0u;
+        std::uint64_t historyAge = 0u;
+        HistoryResetReason lastResetReason = HistoryResetReason::FirstFrame;
+
+        // Temporal GTAO consumer state (AO-05 / AO-06)
+        bool hadAoHistory = false;
+        std::uint32_t gtaoModeTag = 0u;
+        std::uint64_t aoHistoryAge = 0u;
+        std::uint32_t nextAoPhase = 0u;
+        HistoryResetReason aoLastResetReason = HistoryResetReason::FirstFrame;
     };
 
     struct IncarnationRecord {
@@ -186,9 +179,16 @@ private:
         bool willPublishTransforms = false;
         bool advanceJitter = false;
         bool resetOccurred = false;
-        bool retireMismatchedImagesOnCommit = false;
-        bool retireAllImagesOnCommit = false;
         HistoryResetReason resetReason = HistoryResetReason::None;
+
+        bool willPublishAoState = false;
+        bool willHaveAoHistory = false;
+        bool aoResetOccurred = false;
+        HistoryResetReason aoResetReason = HistoryResetReason::None;
+        bool advanceAoPhase = false;
+        std::uint32_t nextAoPhase = 0u;
+        std::uint32_t gtaoModeTag = 0u;
+
         std::uint64_t sceneGeneration = 0u;
         rhi::Extent2D extent{};
         std::uint32_t aaModeTag = 0u;
@@ -197,42 +197,27 @@ private:
         glm::vec2 jitterPixels{0.0F, 0.0F};
         std::unordered_map<std::uint64_t, PrevObjectTransform> objectTransforms;
         std::uint64_t preparedObjectCount = 0u;
-        std::optional<std::size_t> readImageSlot;
-        std::optional<std::size_t> reusedWriteSlot;
-        std::optional<HistoryImagePair> stagedNewPair;
+
+        HistoryImagePool::StagedWrite stagedColor{};
+        HistoryImagePool::StagedWrite stagedDepth{};
+        HistoryImagePool::StagedWrite stagedAo{};
     };
 
     struct ViewState {
         PublishedState published;
-        std::vector<HistoryImagePair> imagePool;
+        HistoryImagePool colorPool; // Rgba16Float (8 B/px)
+        HistoryImagePool depthPool; // R32Float    (4 B/px, shared between TAA & Temporal GTAO)
+        HistoryImagePool aoPool;    // R8Unorm     (1 B/px, independent for Temporal GTAO)
         PendingCandidate pending;
         bool destroyDeferred = false;
     };
 
-    void retireImagePair(HistoryImagePair& pair) noexcept;
-    void retireMismatchedImages(ViewState& state, rhi::Extent2D extent) noexcept;
-    void retireAllImages(ViewState& state) noexcept;
+    void retireAllPools(ViewState& state) noexcept;
     void discardCandidate(ViewState& state) noexcept;
     void finalizeDeferredDestroy(ViewHistoryKey key) noexcept;
 
-    [[nodiscard]] std::expected<HistoryImagePair, core::Error>
-    createImagePair(rhi::Extent2D extent);
-
-    struct AcquiredWriteTarget {
-        std::optional<std::size_t> reusedPoolSlot;
-        std::optional<HistoryImagePair> stagedNewPair;
-        bool retireMismatchedOnCommit = false;
-        rhi::ImageHandle hdrColor{};
-        rhi::ImageHandle refDepth{};
-    };
-
-    [[nodiscard]] std::expected<AcquiredWriteTarget, core::Error>
-    prepareWriteImageTarget(const ViewState& state, rhi::Extent2D extent);
-
     rhi::Device& m_device;
     std::unordered_map<ViewHistoryKey, ViewState, KeyHash> m_views;
-    // Tracks the latest COMMITTED incarnation observed per viewId to classify recreated views.
-    // Nodes are pre-created during beginView() so commitPendingFrame() performs zero allocations.
     std::unordered_map<std::uint32_t, IncarnationRecord> m_latestIncarnationByViewId;
     std::vector<ViewHistoryKey> m_pendingKeys;
     std::uint64_t m_totalObjectHistoryCopies = 0u;

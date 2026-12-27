@@ -30,11 +30,14 @@ struct TemporalRequirements {
     bool objectHistory = false;
     bool colorHistory = false;
     bool depthHistory = false;
+    bool aoHistory = false;
+    bool aoPhase = false;
     bool taaResolve = false;
+    bool gtaoTemporal = false;
 
     [[nodiscard]] constexpr bool active() const noexcept {
         return motionVectors || projectionJitter || objectHistory || colorHistory || depthHistory ||
-               taaResolve;
+               aoHistory || aoPhase || taaResolve || gtaoTemporal;
     }
 };
 

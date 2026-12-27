@@ -20,6 +20,7 @@
 #include "passes/postprocess/BloomPass.h"
 #include "passes/postprocess/FxaaPass.h"
 #include "passes/postprocess/ShaderLabPass.h"
+#include "passes/postprocess/SharpenPass.h"
 #include "passes/postprocess/TaaPass.h"
 #include "passes/postprocess/TemporalHistoryExportPass.h"
 #include "passes/transparency/OitPasses.h"
@@ -107,6 +108,7 @@ struct RenderPipeline::Impl {
     GtaoPass gtao;
     BloomPass bloom;
     TaaPass taa;
+    SharpenPass sharpen;
     TemporalHistoryExportPass temporalHistoryExport;
     std::array<std::unique_ptr<FormatOutputs>, rhi::kFormatCount> outputs{};
     bool coreReady = false;
@@ -119,6 +121,7 @@ struct RenderPipeline::Impl {
 
 void RenderPipeline::Impl::releaseCore(rhi::BindingSystem& binding) noexcept {
     temporalHistoryExport.release();
+    sharpen.release();
     taa.release();
     oitComposite.release();
     oitAccum.release(binding);
@@ -187,7 +190,10 @@ std::expected<void, core::Error> RenderPipeline::Impl::prepareCore(PassPrepareCo
     if (auto ok = preparePass("ShaderLab", shaderLab); !ok) {
         return ok;
     }
-    if (auto ok = preparePass("Gtao", gtao); !ok) {
+    if (auto ok = maybeFailPrepareStepForTesting("Gtao"); !ok) {
+        return ok;
+    }
+    if (auto ok = gtao.prepare(sharedCtx, gbuffer.motionVectorSupport()); !ok) {
         return ok;
     }
     if (auto ok = preparePass("Bloom", bloom); !ok) {
@@ -200,6 +206,9 @@ std::expected<void, core::Error> RenderPipeline::Impl::prepareCore(PassPrepareCo
         return ok;
     }
     if (auto ok = taa.prepare(sharedCtx, gbuffer.motionVectorSupport()); !ok) {
+        return ok;
+    }
+    if (auto ok = preparePass("Sharpen", sharpen); !ok) {
         return ok;
     }
 
@@ -259,12 +268,20 @@ const GtaoComputeSupport& RenderPipeline::gtaoComputeSupport() const noexcept {
     return m_impl->gtao.aoComputeSupport();
 }
 
+const GtaoComputeSupport& RenderPipeline::gtaoTemporalSupport() const noexcept {
+    return m_impl->gtao.temporalSupport();
+}
+
 const MotionVectorSupport& RenderPipeline::motionVectorSupport() const noexcept {
     return m_impl->gbuffer.motionVectorSupport();
 }
 
 const TaaSupport& RenderPipeline::taaSupport() const noexcept {
     return m_impl->taa.support();
+}
+
+const SharpenSupport& RenderPipeline::sharpenSupport() const noexcept {
+    return m_impl->sharpen.support();
 }
 
 std::expected<void, core::Error>
@@ -347,9 +364,11 @@ struct RenderPipeline::Impl::ViewBuilder {
     FrameBlackboard bb{};
     RenderPipelineOutputs result{};
     bool gtaoDebugVis = false;
+    bool gtaoEncodedDebugVis = false;
     bool motionDebugVis = false;
     bool taaActive = false;
     bool taaDebugVis = false;
+    bool sharpenDebugVis = false;
 
     using Status = std::expected<void, core::Error>;
 
@@ -435,6 +454,9 @@ struct RenderPipeline::Impl::ViewBuilder {
         if (inputs.historyReadDepth.has_value()) {
             bb.history.prevSceneDepth = *inputs.historyReadDepth;
         }
+        if (inputs.historyReadAo.has_value()) {
+            bb.history.prevAo = *inputs.historyReadAo;
+        }
         motionDebugVis = view.config.debugView == DebugViewMode::Final &&
                          view.config.postProcess.temporal.debugView != TemporalDebugView::None;
 
@@ -445,19 +467,52 @@ struct RenderPipeline::Impl::ViewBuilder {
         const bool runGtao =
             view.config.debugView == DebugViewMode::Final && view.config.postProcess.gtao.active();
         if (runGtao) {
-            auto ao = passes.gtao.addToGraph(
-                graph,
-                GtaoInput{
-                    .surface = SurfaceInput::fromHandles(
-                        bb.gbuffer.depth, bb.gbuffer.normal, bb.cameraFrameBuffer),
-                    .settings = view.config.postProcess.gtao,
-                    .bindingEpoch = bb.samplers.bindingEpoch});
-            if (!ao) {
-                return std::unexpected(std::move(ao.error()));
+            GtaoInput gtaoIn{};
+            gtaoIn.surface = SurfaceInput::fromHandles(
+                bb.gbuffer.depth, bb.gbuffer.normal, bb.cameraFrameBuffer);
+            gtaoIn.settings = view.config.postProcess.gtao;
+            gtaoIn.bindingEpoch = bb.samplers.bindingEpoch;
+            gtaoIn.temporalPhase = inputs.aoTemporalPhase;
+            if (gtaoIn.settings.usesTemporalAccumulation()) {
+                GtaoTemporalInput tempIn{};
+                tempIn.motion = bb.gbuffer.motion;
+                tempIn.temporalView = inputs.geometry.temporalView;
+                tempIn.samplers = bb.samplers;
+                tempIn.prevAoHistory = inputs.historyReadAo;
+                tempIn.prevDepthHistory = inputs.historyReadDepth;
+                tempIn.writeAoHistory = inputs.historyWriteAo;
+                // Single-writer invariant on shared NextHistoryDepth: write here ONLY when TAA is
+                // inactive; when TAA is active, TaaPass writes NextHistoryDepth cleanly.
+                if (!taaActive && inputs.historyWriteDepth.has_value() &&
+                    inputs.historyWriteDepth->valid()) {
+                    tempIn.writeDepthHistory = inputs.historyWriteDepth;
+                }
+                tempIn.aoHistoryAge = inputs.aoHistoryAge;
+                gtaoIn.temporal = std::move(tempIn);
             }
-            bb.post.screenSpaceAo = *ao;
+            auto aoOut = passes.gtao.addToGraphDetailed(graph, gtaoIn);
+            if (!aoOut) {
+                return std::unexpected(std::move(aoOut.error()));
+            }
+            bb.post.screenSpaceAo = aoOut->ao;
+            bb.post.gtaoDebugVis = aoOut->debugVis;
+            result.ranGtaoTemporalPass = aoOut->ranTemporal;
+            if (aoOut->wroteAoHistory && inputs.historyWriteAo.has_value()) {
+                result.historyAo = *inputs.historyWriteAo;
+                result.wroteHistoryImages = true;
+            }
+            if (aoOut->wroteRefDepth) {
+                result.historyDepth = aoOut->refDepth;
+                result.wroteHistoryImages = true;
+            }
         }
-        gtaoDebugVis = runGtao && view.config.postProcess.gtao.debugVisualize;
+        const GtaoDebugView gtaoDebug =
+            runGtao ? view.config.postProcess.gtao.resolvedDebugView() : GtaoDebugView::None;
+        gtaoEncodedDebugVis = runGtao && bb.post.gtaoDebugVis.valid();
+        gtaoDebugVis =
+            runGtao && !gtaoEncodedDebugVis &&
+            (gtaoDebug == GtaoDebugView::RawAo || gtaoDebug == GtaoDebugView::SpatialAo ||
+             gtaoDebug == GtaoDebugView::TemporalAo);
 
         // Deferred PBR + IBL + shadow lighting -> bb.post.hdrSceneColor.
         auto hdr = passes.lighting.addToGraph(
@@ -534,13 +589,13 @@ struct RenderPipeline::Impl::ViewBuilder {
     }
 
     bool postEnabled() const noexcept {
-        return !gtaoDebugVis && !motionDebugVis && !taaDebugVis &&
-               view.config.debugView == DebugViewMode::Final;
+        return !gtaoDebugVis && !gtaoEncodedDebugVis && !motionDebugVis && !taaDebugVis &&
+               !sharpenDebugVis && view.config.debugView == DebugViewMode::Final;
     }
     Status addPostProcessing() {
-        // TA-04..TA-08: Native Resolution TAA Resolve (after Transparency/OIT, before ShaderLab/
-        // Bloom/Display). Writes unsharpened fixed-grid resolved HDR directly into historyWriteHdr
-        // and representative depth into historyWriteDepth, replacing the TA-03 copy export.
+        // TA-04..TA-08: Native Resolution TAA Resolve (after Transparency/OIT, before Sharpen/
+        // ShaderLab/Bloom/Display). Writes unsharpened fixed-grid resolved HDR directly into
+        // historyWriteHdr and representative depth into historyWriteDepth.
         if (taaActive && bb.post.hdrSceneColor.valid() && bb.gbuffer.depth.valid() &&
             bb.gbuffer.motion.valid()) {
             TaaInputs taaIn{};
@@ -573,34 +628,62 @@ struct RenderPipeline::Impl::ViewBuilder {
             result.hdr = resolved->resolvedHdr;
             result.historyHdr = resolved->resolvedHdr;
             result.historyDepth = resolved->refDepth;
-            result.wroteHistoryImages = resolved->wroteHistoryImages;
+            result.wroteHistoryImages = resolved->wroteHistoryImages || result.wroteHistoryImages;
             result.ranTaaPass = true;
-        } else if (
-            (inputs.historyWriteHdr.has_value() && inputs.historyWriteHdr->valid()) ||
-            (inputs.historyWriteDepth.has_value() && inputs.historyWriteDepth->valid())) {
-            // Non-TAA TA-03 debug history export (never runs when TAA Resolve is active so it can
-            // never overwrite resolved history).
-            auto exported = passes.temporalHistoryExport.addToGraph(
+        } else {
+            const bool needExportHdr =
+                inputs.historyWriteHdr.has_value() && inputs.historyWriteHdr->valid();
+            const bool needExportDepth = inputs.historyWriteDepth.has_value() &&
+                                         inputs.historyWriteDepth->valid() &&
+                                         !result.historyDepth.valid();
+            if (needExportHdr || needExportDepth) {
+                // Non-TAA TA-03 debug history export (skips RefDepth if GtaoTemporal already wrote
+                // it, and never overwrites TAA resolved history).
+                auto exported = passes.temporalHistoryExport.addToGraph(
+                    graph,
+                    TemporalHistoryExportInputs{
+                        .hdrSceneColor = bb.post.hdrSceneColor,
+                        .mainDepth = bb.gbuffer.depth,
+                        .cameraFrameBuffer = bb.cameraFrameBuffer,
+                        .samplers = bb.samplers,
+                        .extent = view.renderExtent,
+                        .writeHdrHistory = needExportHdr ? inputs.historyWriteHdr : std::nullopt,
+                        .writeDepthHistory =
+                            needExportDepth ? inputs.historyWriteDepth : std::nullopt,
+                    });
+                if (!exported) {
+                    return std::unexpected(std::move(exported.error()));
+                }
+                if (exported->historyHdr.valid()) {
+                    result.historyHdr = exported->historyHdr;
+                }
+                if (exported->historyDepth.valid()) {
+                    result.historyDepth = exported->historyDepth;
+                }
+                result.wroteHistoryImages =
+                    exported->wroteHistoryImages || result.wroteHistoryImages;
+            }
+        }
+
+        // TA-09: Optional display-branch Adaptive Sharpening (strictly AFTER TaaPass and BEFORE
+        // ShaderLab/Bloom/Display; writes a fresh transient HDR texture and NEVER mutates
+        // result.historyHdr / NextHistoryHdr).
+        if (postEnabled() && view.config.postProcess.sharpen.active()) {
+            auto sharpened = passes.sharpen.addToGraph(
                 graph,
-                TemporalHistoryExportInputs{
-                    .hdrSceneColor = bb.post.hdrSceneColor,
-                    .mainDepth = bb.gbuffer.depth,
-                    .cameraFrameBuffer = bb.cameraFrameBuffer,
-                    .samplers = bb.samplers,
+                SharpenInputs{
+                    .sourceHdr = bb.post.hdrSceneColor,
                     .extent = view.renderExtent,
-                    .writeHdrHistory = inputs.historyWriteHdr,
-                    .writeDepthHistory = inputs.historyWriteDepth,
-                });
-            if (!exported) {
-                return std::unexpected(std::move(exported.error()));
+                },
+                view.config.postProcess.sharpen);
+            if (!sharpened) {
+                return std::unexpected(std::move(sharpened.error()));
             }
-            if (exported->historyHdr.valid()) {
-                result.historyHdr = exported->historyHdr;
-            }
-            if (exported->historyDepth.valid()) {
-                result.historyDepth = exported->historyDepth;
-            }
-            result.wroteHistoryImages = exported->wroteHistoryImages;
+            bb.post.hdrSceneColor = sharpened->sharpenedHdr;
+            bb.post.sharpenDebugVis = sharpened->debugVis;
+            result.hdr = sharpened->sharpenedHdr;
+            result.ranSharpenPass = true;
+            sharpenDebugVis = sharpened->debugVis.valid();
         }
 
         // Optional Shader Lab HDR experiment pass (before Bloom; zero passes when disabled).
@@ -732,6 +815,26 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
                 core::ErrorStage::Capability,
                 support.reason.empty() ? std::string("Native TAA is unsupported on this device")
                                        : support.reason});
+    }
+    if (view.config.postProcess.gtao.usesTemporalAccumulation() &&
+        !m_impl->gtao.temporalSupport().supported) {
+        const auto& support = m_impl->gtao.temporalSupport();
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty() ? std::string("Temporal GTAO is unsupported on this device")
+                                       : support.reason});
+    }
+    if (view.config.postProcess.sharpen.active() && !m_impl->sharpen.support().supported) {
+        const auto& support = m_impl->sharpen.support();
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty()
+                    ? std::string("Adaptive Sharpen is unsupported on this device")
+                    : support.reason});
     }
 
     Impl::ViewBuilder build{*m_impl, graph, view, inputs};

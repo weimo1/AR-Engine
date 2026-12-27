@@ -36,8 +36,9 @@ vec3 arTaaKarisCompress(vec3 rgb) {
 
 vec3 arTaaKarisDecompress(vec3 weighted) {
     float luma = arTaaLuminance(weighted);
-    // Clamp denominator away from zero against FP16/numerical edge cases.
-    return arTaaSanitizeHdr(weighted / max(1.0 - luma, 1e-4));
+    // The brightest valid neutral FP16 input still has a denominator of 1/65505.
+    const float minDenominator = 1.0 / (1.0 + kArTaaMaxHalfFloat);
+    return arTaaSanitizeHdr(weighted / max(1.0 - luma, minDenominator));
 }
 
 // Reversible YCoCg color transform (Karis 2014 / Playdead INSIDE 2016).

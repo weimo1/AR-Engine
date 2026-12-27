@@ -209,6 +209,15 @@ float gtaoEvaluatePixel(RenderGtaoPushParams params, ivec2 pixel) {
 
     float noiseAngle = gtaoInterleavedGradientNoise(vec2(pixel));
     float noiseJitter = gtaoInterleavedGradientNoise(vec2(pixel) + vec2(17.0, 31.0));
+    // AO-05: Optional 24-phase spatiotemporal IGN sequence (6 angular rotations x 4 radial offsets,
+    // matching Flower / XeGTAO). When temporalFlags == 0, remains bit-identical to T131.5 baseline.
+    if ((params.temporalFlags & 1u) != 0u) {
+        const float kTemporalRots[6] = float[6](60.0, 300.0, 180.0, 240.0, 120.0, 0.0);
+        const float kTemporalOffsets[4] = float[4](0.1, 0.6, 0.35, 0.85);
+        uint phase = params.temporalPhase % 24u;
+        noiseAngle = fract(noiseAngle + kTemporalRots[phase % 6u] * (1.0 / 360.0));
+        noiseJitter = fract(noiseJitter + kTemporalOffsets[(phase / 6u) % 4u] * 0.25);
+    }
 
     float visibilitySum = 0.0;
     int validSlices = 0;

@@ -1,0 +1,278 @@
+#version 450
+// GtaoPass.cpp / GtaoTemporal (8x8 Compute) -> NextAoHistory (R8Unorm) [+ optional NextRefDepth]
+// Stage: Compute (TA-10 / AO-06 Temporal GTAO Reprojection & Accumulation)
+// Reuses existing TA-01..03 motion vectors and shared ViewHistory.RefDepth (R32Float), maintaining
+// independent AO History validity and lifetime in ViewHistoryStore.
+// Key improvements over Flower gtao_temporal.glsl:
+//   - Cross-5 Reverse-Z closest foreground velocity dilation (motion + expectedPrevZ + validCode
+//     from the exact same foreground surface candidate).
+//   - 4-tap point depth consistency check against shared previous linear view depth (no bilinear
+//     depth smearing across silhouettes; immediately rejects disoccluded dark halos).
+//   - True 3x3 same-surface spatial neighborhood AO variance clamp (mean +/- gamma*sigma intersected
+//     with local min/max) via 10x10 LDS tile cache (0.8 KB LDS, zero divergent barrier).
+//   - Clean fallback to current spatial AO on rejection (never blends unprojected current-UV history).
+#include "common/bindless_access.glsl"
+#include "common/depth.glsl"
+#include "common/taa_core.glsl"
+#include "common/temporal_history.glsl"
+#include "shared/FrameGpu.h"
+#include "shared/TemporalGpu.h"
+#include "shared/params/GtaoParams.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform RenderGtaoTemporalPush {
+    RenderGtaoTemporalPushParams params;
+} pc;
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(set = 0, binding = 2, std430) readonly buffer TemporalViews {
+    TemporalViewGpu value;
+} temporalViewBuffers[];
+
+layout(set = 0, binding = 1, r8) writeonly uniform image2D aoStorageImages[];
+layout(set = 0, binding = 1, r32f) writeonly uniform image2D depthStorageImages[];
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D debugStorageImages[];
+
+// 8x8 workgroup + 1px halo = 10x10 tile cache (0.8 KB LDS).
+shared float sTileAo[100];
+shared float sTileDepth[100];
+
+const uint kRejectAccepted = 0u;
+const uint kRejectNoHistory = 1u;
+const uint kRejectInvalidMotion = 2u;
+const uint kRejectOutOfBounds = 3u;
+const uint kRejectDisoccluded = 4u;
+
+const uint kAoDebugNone = 0u;
+const uint kAoDebugTemporalAo = 3u;
+const uint kAoDebugHistoryWeight = 4u;
+const uint kAoDebugRejectReason = 5u;
+
+uint tileIndex(ivec2 localPx, int dx, int dy) {
+    return uint((localPx.y + 1 + dy) * 10 + (localPx.x + 1 + dx));
+}
+
+void loadWorkgroupTile(ivec2 extent) {
+    ivec2 groupOrigin = ivec2(gl_WorkGroupID.xy) * 8 - ivec2(1);
+    ivec2 maxPx = max(extent - ivec2(1), ivec2(0));
+    uint flatId = gl_LocalInvocationIndex;
+    for (uint i = flatId; i < 100u; i += 64u) {
+        ivec2 t = ivec2(int(i % 10u), int(i / 10u));
+        ivec2 p = clamp(groupOrigin + t, ivec2(0), maxPx);
+        float ao = arFetch2D(pc.params.currentAoSlot, p, 0).r;
+        sTileAo[i] = arTaaFinite(ao) ? clamp(ao, 0.0, 1.0) : 1.0;
+        sTileDepth[i] = arFetch2D(pc.params.currentDepthSlot, p, 0).r;
+    }
+    barrier();
+}
+
+float reconstructLinearViewDepth(ivec2 pixel, ivec2 extent, float deviceDepth, mat4 viewInvVP) {
+    if (arIsBackgroundDepth(deviceDepth)) {
+        return 0.0;
+    }
+    vec3 viewPos;
+    if (!arReconstructViewPosition(arPixelToUv(pixel, extent), deviceDepth, viewInvVP, viewPos)) {
+        return 0.0;
+    }
+    return max(-viewPos.z, 0.0);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 localPx = ivec2(gl_LocalInvocationID.xy);
+    ivec2 extent = ivec2(int(pc.params.outputWidth), int(pc.params.outputHeight));
+    // All 64 lanes load LDS and synchronize before early-returning out-of-bounds pixels.
+    loadWorkgroupTile(extent);
+    if (pixel.x >= extent.x || pixel.y >= extent.y) {
+        return;
+    }
+
+    vec2 texSize = vec2(float(extent.x), float(extent.y));
+    vec2 invSize = 1.0 / max(texSize, vec2(1.0));
+    vec2 outputUv = (vec2(pixel) + 0.5) * invSize;
+
+    bool hasHistory = (pc.params.modeFlags & 1u) != 0u;
+    bool adaptiveWeight = (pc.params.modeFlags & 2u) != 0u;
+    uint debugView = (pc.params.modeFlags >> 4u) & 15u;
+
+    FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
+    mat4 viewInvVP = frame.view * frame.invViewProj;
+
+    float centerAo = sTileAo[tileIndex(localPx, 0, 0)];
+    float centerDepth = sTileDepth[tileIndex(localPx, 0, 0)];
+    float repViewDepth = reconstructLinearViewDepth(pixel, extent, centerDepth, viewInvVP);
+
+    // Optional shared Geometry History depth write when TAA is inactive (zero extra pass).
+    if (pc.params.outRefDepthSlot != 0u) {
+        imageStore(
+            depthStorageImages[nonuniformEXT(pc.params.outRefDepthSlot)],
+            pixel,
+            vec4(repViewDepth, 0.0, 0.0, 0.0));
+    }
+
+    // Sky pixels always have visibility = 1.0 and skip history reprojection.
+    if (arIsBackgroundDepth(centerDepth)) {
+        imageStore(aoStorageImages[nonuniformEXT(pc.params.outAoSlot)], pixel, vec4(1.0));
+        if (debugView != kAoDebugNone && pc.params.outDebugSlot != 0u) {
+            vec3 vis = vec3(1.0);
+            if (debugView == kAoDebugHistoryWeight) {
+                vis = vec3(0.0);
+            } else if (debugView == kAoDebugRejectReason) {
+                vis = vec3(0.12, 0.38, 0.92);
+            }
+            imageStore(
+                debugStorageImages[nonuniformEXT(pc.params.outDebugSlot)], pixel, vec4(vis, 1.0));
+        }
+        return;
+    }
+
+    // 1. Cross-5 Reverse-Z closest foreground velocity dilation.
+    ivec2 bestPixel = pixel;
+    float bestDepth = centerDepth;
+    const ivec2 kCross[4] = ivec2[4](ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1));
+    for (int i = 0; i < 4; ++i) {
+        ivec2 off = kCross[i];
+        float d = sTileDepth[tileIndex(localPx, off.x, off.y)];
+        if (d > bestDepth) {
+            bestDepth = d;
+            bestPixel = clamp(pixel + off, ivec2(0), extent - ivec2(1));
+        }
+    }
+
+    uint rejectReason = kRejectAccepted;
+    bool accepted = false;
+    float historyAo = centerAo;
+    vec2 motionUv = vec2(0.0);
+
+    if (!hasHistory || pc.params.prevAoSlot == 0u || pc.params.prevDepthSlot == 0u) {
+        rejectReason = kRejectNoHistory;
+    } else {
+        vec4 packed = arFetch2D(pc.params.motionSlot, bestPixel, 0);
+        bool finitePacked =
+            arTaaFiniteVec2(packed.xy) && arTaaFinite(packed.z) && arTaaFinite(packed.w);
+        if (!finitePacked || packed.w < 0.25) {
+            rejectReason = kRejectInvalidMotion;
+        } else {
+            motionUv = packed.xy;
+            float expectedPrevZ = max(packed.z, 0.0);
+            vec4 jitter = temporalViewBuffers[nonuniformEXT(pc.params.temporalViewSlot)]
+                .value.jitterAndPrevJitterPixels;
+            vec2 fixedUv = outputUv - jitter.xy * invSize;
+            vec2 historyUv = previousRasterUv(fixedUv + motionUv, jitter.zw, invSize);
+            if (packed.w < 0.75 || historyUv.x < 0.0 || historyUv.x > 1.0 || historyUv.y < 0.0 ||
+                historyUv.y > 1.0) {
+                rejectReason = kRejectOutOfBounds;
+            } else {
+                // 2. Reject a mismatched nearest surface. Do not filter across silhouettes.
+                vec2 clampedUv = clamp(historyUv, 0.5 * invSize, 1.0 - 0.5 * invSize);
+                float tol = pc.params.depthAbsTolerance + pc.params.depthRelTolerance * expectedPrevZ;
+                HistoryFootprint footprint = validateHistoryFootprint(
+                    pc.params.prevDepthSlot, clampedUv, extent, expectedPrevZ, tol, false, false);
+                if (!footprint.accepted) {
+                    rejectReason = kRejectDisoccluded;
+                } else {
+                    float sampled = footprint.bilinear
+                        ? arSample2D(pc.params.prevAoSlot, pc.params.linearSamplerSlot, clampedUv).r
+                        : arFetch2D(pc.params.prevAoSlot, footprint.nearest, 0).r;
+                    historyAo = arTaaFinite(sampled) ? clamp(sampled, 0.0, 1.0) : centerAo;
+                    accepted = true;
+                }
+            }
+        }
+    }
+
+    // 3. Same-surface 3x3 neighborhood AO variance clamp (using 10x10 LDS cache).
+    float resolvedAo = centerAo;
+    float historyWeight = 0.0;
+    if (accepted) {
+        float minAo = centerAo;
+        float maxAo = centerAo;
+        float m1 = 0.0;
+        float m2 = 0.0;
+        float nCount = 0.0;
+        float depthDiscontinuity = 0.0;
+        float depthScale = max(centerDepth, 1e-4);
+
+        for (int dy = -1; dy <= 1; ++dy) {
+            int sy = pixel.y + dy;
+            if (sy < 0 || sy >= extent.y) {
+                continue;
+            }
+            for (int dx = -1; dx <= 1; ++dx) {
+                int sx = pixel.x + dx;
+                if (sx < 0 || sx >= extent.x) {
+                    continue;
+                }
+                float nd = sTileDepth[tileIndex(localPx, dx, dy)];
+                float relDepthDiff = abs(nd - centerDepth) / depthScale;
+                if (arIsBackgroundDepth(nd) || relDepthDiff > 0.15) {
+                    depthDiscontinuity += 1.0;
+                    continue;
+                }
+                float nao = sTileAo[tileIndex(localPx, dx, dy)];
+                minAo = min(minAo, nao);
+                maxAo = max(maxAo, nao);
+                m1 += nao;
+                m2 += nao * nao;
+                nCount += 1.0;
+            }
+        }
+
+        float invN = 1.0 / max(nCount, 1.0);
+        float meanAo = m1 * invN;
+        float sigmaAo = sqrt(max(m2 * invN - meanAo * meanAo, 0.0));
+        float varMin = max(minAo, meanAo - pc.params.varianceGamma * sigmaAo);
+        float varMax = min(maxAo, meanAo + pc.params.varianceGamma * sigmaAo);
+        float boxMin = min(varMin, varMax);
+        float boxMax = max(varMin, varMax);
+
+        float clippedHistory = clamp(historyAo, boxMin, boxMax);
+        float clipMag = abs(historyAo - clippedHistory);
+
+        // 4. Adaptive AO history weight (age ramp + speed + clip + depth discontinuity).
+        float baseW = clamp(pc.params.baseHistoryWeight, 0.0, 0.96);
+        float minW = clamp(pc.params.minHistoryWeight, 0.0, baseW);
+        float ageF = float(max(pc.params.historyAge, 1u));
+        float ageCap = ageF / (ageF + 1.0);
+
+        if (!adaptiveWeight) {
+            historyWeight = min(baseW, ageCap);
+        } else {
+            float speedPx = length(motionUv * texSize);
+            float speedAtten = exp(-speedPx * max(pc.params.velocityRejectScale, 0.0));
+            float clipAtten = 1.0 / (1.0 + clipMag * 6.0);
+            float edgeAtten = 1.0 - clamp(depthDiscontinuity * 0.08, 0.0, 0.5);
+            historyWeight =
+                clamp(min(baseW, ageCap) * speedAtten * clipAtten * edgeAtten, minW, baseW);
+        }
+
+        resolvedAo = clamp(mix(centerAo, clippedHistory, historyWeight), 0.0, 1.0);
+    }
+
+    imageStore(aoStorageImages[nonuniformEXT(pc.params.outAoSlot)], pixel, vec4(resolvedAo, 0.0, 0.0, 0.0));
+
+    if (debugView != kAoDebugNone && pc.params.outDebugSlot != 0u) {
+        vec3 vis = vec3(resolvedAo);
+        if (debugView == kAoDebugHistoryWeight) {
+            vis = vec3(clamp(historyWeight, 0.0, 1.0));
+        } else if (debugView == kAoDebugRejectReason) {
+            if (rejectReason == kRejectAccepted) {
+                vis = vec3(0.08, 0.68, 0.24); // Green: Accepted
+            } else if (rejectReason == kRejectNoHistory) {
+                vis = vec3(0.12, 0.38, 0.92); // Blue: NoHistory
+            } else if (rejectReason == kRejectInvalidMotion) {
+                vis = vec3(0.92, 0.08, 0.72); // Magenta: InvalidMotion
+            } else if (rejectReason == kRejectOutOfBounds) {
+                vis = vec3(0.95, 0.68, 0.08); // Amber: OutOfBounds
+            } else {
+                vis = vec3(0.98, 0.14, 0.08); // Red: Disoccluded
+            }
+        }
+        imageStore(
+            debugStorageImages[nonuniformEXT(pc.params.outDebugSlot)], pixel, vec4(vis, 1.0));
+    }
+}

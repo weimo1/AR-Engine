@@ -102,6 +102,19 @@ struct GtaoComputeSupport {
     std::string reason;
 };
 
+// Session-only GTAO diagnostic visualization mode (TA-10 / AO-06).
+// Compatible with legacy debugVisualize / debugRaw toggles when set to None.
+enum class GtaoDebugView : std::uint8_t {
+    None = 0u,
+    RawAo = 1u,
+    SpatialAo = 2u,
+    TemporalAo = 3u,
+    HistoryWeight = 4u,
+    RejectReason = 5u,
+};
+
+inline constexpr std::uint32_t kGtaoDebugViewCount = 6u;
+
 struct GtaoSettings {
     bool enabled = false;
     float radiusMeters = 0.75F;
@@ -118,11 +131,48 @@ struct GtaoSettings {
     GtaoThicknessMode thicknessMode = GtaoThicknessMode::None; // Session experiment (AO-01).
     float thicknessHeuristic = 0.0F;       // Flower decay [0, 1] or XeGTAO Z-scale [0, 4].
     std::uint32_t maxScreenRadiusPx = 64u; // Screen-space radius clamp cap [8, 256] (64/128/256).
+    // AO-05 / AO-06 / TA-10 Temporal GTAO controls (all default OFF to preserve T131.5 baseline).
+    bool temporalSampling = false; // AO-05: 6 angular x 4 radial (24-phase) IGN sequence.
+    bool temporalEnabled = false;  // AO-06 / TA-10: Temporal AO reprojection & accumulation.
+    bool temporalPhasePaused = false;
+    std::optional<std::uint32_t> fixedTemporalPhase{}; // Optional fixed phase in [0, 23].
+    bool temporalAdaptiveWeight = true;
+    float temporalHistoryWeight = 0.88F;
+    float temporalMinHistoryWeight = 0.05F;
+    float temporalVarianceGamma = 1.25F;
+    float temporalDepthAbsTol = 0.08F;
+    float temporalDepthRelTol = 0.03F;
+    float temporalVelocityRejectScale = 0.06F;
+    GtaoDebugView debugView = GtaoDebugView::None;
     bool operator==(const GtaoSettings&) const = default;
     [[nodiscard]] bool active() const noexcept {
         return enabled && strength > 0.F;
     }
+    [[nodiscard]] bool usesTemporalSampling() const noexcept {
+        return active() && (temporalSampling || temporalEnabled);
+    }
+    [[nodiscard]] bool usesTemporalAccumulation() const noexcept {
+        return active() && temporalEnabled;
+    }
+    [[nodiscard]] GtaoDebugView resolvedDebugView() const noexcept {
+        if (debugView != GtaoDebugView::None) {
+            return debugView;
+        }
+        if (debugVisualize) {
+            if (debugRaw) {
+                return GtaoDebugView::RawAo;
+            }
+            return temporalEnabled ? GtaoDebugView::TemporalAo : GtaoDebugView::SpatialAo;
+        }
+        return GtaoDebugView::None;
+    }
     [[nodiscard]] bool valid() const noexcept {
+        if (fixedTemporalPhase.has_value() && *fixedTemporalPhase >= 24u) {
+            return false;
+        }
+        if (static_cast<std::uint32_t>(debugView) >= kGtaoDebugViewCount) {
+            return false;
+        }
         return std::isfinite(radiusMeters) && radiusMeters > 0.F && radiusMeters <= 16.F &&
                std::isfinite(strength) && strength >= 0.F && strength <= 4.F &&
                std::isfinite(falloff) && falloff >= 0.F && falloff <= 1.F &&
@@ -131,7 +181,17 @@ struct GtaoSettings {
                blurBackend <= GtaoBlurBackend::ComputeShared16 &&
                thicknessMode <= GtaoThicknessMode::XeGtaoCompensation &&
                std::isfinite(thicknessHeuristic) && thicknessHeuristic >= 0.F &&
-               thicknessHeuristic <= 4.F && maxScreenRadiusPx >= 8u && maxScreenRadiusPx <= 256u;
+               thicknessHeuristic <= 4.F && maxScreenRadiusPx >= 8u && maxScreenRadiusPx <= 256u &&
+               std::isfinite(temporalHistoryWeight) && temporalHistoryWeight >= 0.F &&
+               temporalHistoryWeight <= 0.96F && std::isfinite(temporalMinHistoryWeight) &&
+               temporalMinHistoryWeight >= 0.F &&
+               temporalMinHistoryWeight <= temporalHistoryWeight &&
+               std::isfinite(temporalVarianceGamma) && temporalVarianceGamma >= 0.25F &&
+               temporalVarianceGamma <= 4.F && std::isfinite(temporalDepthAbsTol) &&
+               temporalDepthAbsTol >= 0.F && temporalDepthAbsTol <= 10.F &&
+               std::isfinite(temporalDepthRelTol) && temporalDepthRelTol >= 0.F &&
+               temporalDepthRelTol <= 1.F && std::isfinite(temporalVelocityRejectScale) &&
+               temporalVelocityRejectScale >= 0.F && temporalVelocityRejectScale <= 2.F;
     }
 };
 
@@ -183,6 +243,46 @@ struct TaaSupport {
     std::string reason;
 };
 
+// Device capability verdict for TA-09 Adaptive Sharpen (8x8 Compute + RGBA16F Storage).
+struct SharpenSupport {
+    bool supported = false;
+    std::string reason;
+};
+
+enum class SharpenMode : std::uint8_t {
+    Off = 0u,
+    UnsharpMask = 1u, // Basic 3x3 unsharp mask reference
+    Cas = 2u,         // AMD FidelityFX Contrast Adaptive Sharpening
+    Rcas = 3u,        // AMD FidelityFX Robust CAS (noise-attenuated)
+};
+
+inline constexpr std::uint32_t kSharpenModeCount = 4u;
+
+enum class SharpenDebugView : std::uint8_t {
+    None = 0u,
+    SharpenDelta = 1u,
+    LocalContrastAmp = 2u,
+};
+
+inline constexpr std::uint32_t kSharpenDebugViewCount = 3u;
+
+// Display-branch sharpening controls (TA-09). Defaults OFF; never feeds back into TAA history.
+struct SharpenSettings {
+    SharpenMode mode = SharpenMode::Off;
+    float strength = 0.5F;
+    SharpenDebugView debugView = SharpenDebugView::None;
+
+    bool operator==(const SharpenSettings&) const = default;
+    [[nodiscard]] bool active() const noexcept {
+        return mode != SharpenMode::Off && strength > 0.F;
+    }
+    [[nodiscard]] bool valid() const noexcept {
+        return static_cast<std::uint32_t>(mode) < kSharpenModeCount &&
+               static_cast<std::uint32_t>(debugView) < kSharpenDebugViewCount &&
+               std::isfinite(strength) && strength >= 0.F && strength <= 1.F;
+    }
+};
+
 enum class AntiAliasingMode : std::uint8_t {
     Off = 0u,
     Fxaa = 1u,
@@ -212,7 +312,8 @@ enum class TaaHistoryFilter : std::uint8_t {
 
 enum class TaaCurrentFilter : std::uint8_t {
     Bilinear = 0u,         // TA-04 baseline bilinear current reconstruction at outputUV + jitter
-    BlackmanHarris3x3 = 1u // TA-04/08 3x3 jitter-centered normalized reconstruction kernel
+    Gaussian3x3 = 1u,
+    BlackmanHarris3x3 = Gaussian3x3 // Legacy name for the same Gaussian kernel.
 };
 
 enum class TaaDebugView : std::uint8_t {
@@ -239,7 +340,7 @@ struct TaaSettings {
     TaaClipMode clipMode = TaaClipMode::VarianceClip;
     TaaVelocityDilation velocityDilation = TaaVelocityDilation::Cross5;
     TaaHistoryFilter historyFilter = TaaHistoryFilter::CatmullRom5Tap;
-    TaaCurrentFilter currentFilter = TaaCurrentFilter::BlackmanHarris3x3;
+    TaaCurrentFilter currentFilter = TaaCurrentFilter::Gaussian3x3;
     bool adaptiveWeight = true;
     bool karisWeighting = true;
     bool skyRotationReprojection = true;
@@ -262,7 +363,7 @@ struct TaaSettings {
             static_cast<std::uint32_t>(historyFilter) >
                 static_cast<std::uint32_t>(TaaHistoryFilter::CatmullRom5Tap) ||
             static_cast<std::uint32_t>(currentFilter) >
-                static_cast<std::uint32_t>(TaaCurrentFilter::BlackmanHarris3x3) ||
+                static_cast<std::uint32_t>(TaaCurrentFilter::Gaussian3x3) ||
             static_cast<std::uint32_t>(debugView) >= kTaaDebugViewCount) {
             return false;
         }
@@ -311,14 +412,21 @@ struct ViewHistoryStats {
     bool hasPreviousObjectTransforms = false;
     bool hasReadableColorHistory = false;
     bool hasReadableDepthHistory = false;
+    bool hasReadableAoHistory = false;
     bool destroyDeferred = false;
     std::uint64_t historyAge = 0u;
+    std::uint64_t aoHistoryAge = 0u;
     std::uint32_t nextJitterPhase = 0u;
+    std::uint32_t nextAoPhase = 0u;
     std::size_t liveImagePairCount = 0u;
     std::uint64_t estimatedVramBytes = 0u;
+    std::uint64_t colorHistoryVramBytes = 0u;
+    std::uint64_t depthHistoryVramBytes = 0u;
+    std::uint64_t aoHistoryVramBytes = 0u;
     std::uint64_t lastPreparedObjectCount = 0u;
     std::uint64_t totalObjectHistoryCopies = 0u;
     HistoryResetReason lastResetReason = HistoryResetReason::None;
+    HistoryResetReason aoLastResetReason = HistoryResetReason::None;
 };
 
 enum class TemporalDebugView : std::uint8_t {
@@ -367,6 +475,7 @@ struct PostProcessSettings {
     // Off vs Fxaa so existing callers, presets, and old INI files remain 100% compatible.
     std::optional<AntiAliasingMode> aaMode{};
     TaaSettings taa{};
+    SharpenSettings sharpen{};
     bool operator==(const PostProcessSettings&) const = default;
 
     [[nodiscard]] AntiAliasingMode resolvedAntiAliasingMode() const noexcept {
@@ -393,7 +502,8 @@ struct PostProcessSettings {
         return false;
     }
     return s.bloom.valid() && s.gtao.valid() && s.fxaa.valid() && s.temporal.valid() &&
-           s.taa.valid() && static_cast<std::uint32_t>(s.toneMapping.mode) < kToneMapModeCount;
+           s.taa.valid() && s.sharpen.valid() &&
+           static_cast<std::uint32_t>(s.toneMapping.mode) < kToneMapModeCount;
 }
 
 struct CameraData {

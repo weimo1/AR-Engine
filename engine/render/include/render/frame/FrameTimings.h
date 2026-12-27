@@ -45,9 +45,11 @@ struct GpuFrameTimings {
     std::optional<double> gtaoDepthMs;
     std::optional<double> gtaoMainMs;
     std::optional<double> gtaoBlurMs;
+    std::optional<double> gtaoTemporalMs;
     std::optional<double> gtaoTotalMs;
     std::optional<double> bloomMs;
     std::optional<double> taaMs;
+    std::optional<double> sharpenMs;
     std::optional<double> fxaaMs;
 };
 

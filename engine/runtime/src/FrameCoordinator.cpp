@@ -131,7 +131,13 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
         params.sky = assets.sky();
         params.overlay = overlay;
         params.screenshot = screenshot;
-        return backend.modern->presentFrame(params);
+        bool sceneSubmitted = false;
+        auto result = backend.modern->presentFrame(params, &sceneSubmitted);
+        // Preserve the cut across pre-submit retries and overlay-only frames.
+        if (sceneSubmitted) {
+            m_pendingCameraCut = false;
+        }
+        return result;
     }();
     if (!presented) {
         if (presented.error().stage != core::ErrorStage::Validation) {
@@ -143,8 +149,6 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
         window.waitEvents(kWindowEventWaitSeconds);
         return window.shouldClose() ? FrameStatus::Closed : FrameStatus::Paused;
     }
-    // Consume the one-shot camera cut ONLY after a real frame presentation succeeded.
-    m_pendingCameraCut = false;
     if (screenshot && screenshot->rawProbes) {
         std::optional<render::StaticCamera> camera = scenes.published().camera;
         if (!camera && scenes.hasSession()) {

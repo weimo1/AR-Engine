@@ -147,8 +147,10 @@ public:
     [[nodiscard]] render::OitSupport oitSupport() const noexcept;
     [[nodiscard]] render::GtaoDepthComputeSupport gtaoDepthComputeSupport() const noexcept;
     [[nodiscard]] render::GtaoComputeSupport gtaoComputeSupport() const noexcept;
+    [[nodiscard]] render::GtaoComputeSupport gtaoTemporalSupport() const noexcept;
     [[nodiscard]] render::MotionVectorSupport motionVectorSupport() const noexcept;
     [[nodiscard]] render::TaaSupport taaSupport() const noexcept;
+    [[nodiscard]] render::SharpenSupport sharpenSupport() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>
     setTransparencyMode(render::TransparencyMode mode);
     [[nodiscard]] render::TransparencyMode activeTransparencyMode() const noexcept;

@@ -66,8 +66,10 @@ public:
     [[nodiscard]] const OitSupport& oitSupport() const noexcept;
     [[nodiscard]] const GtaoDepthComputeSupport& gtaoDepthComputeSupport() const noexcept;
     [[nodiscard]] const GtaoComputeSupport& gtaoComputeSupport() const noexcept;
+    [[nodiscard]] const GtaoComputeSupport& gtaoTemporalSupport() const noexcept;
     [[nodiscard]] const MotionVectorSupport& motionVectorSupport() const noexcept;
     [[nodiscard]] const TaaSupport& taaSupport() const noexcept;
+    [[nodiscard]] const SharpenSupport& sharpenSupport() const noexcept;
 
     // Destroys cross-frame history owned by `key`. When called outside an active frame (or for a
     // view not participating in the active frame), physical images are retired immediately. When

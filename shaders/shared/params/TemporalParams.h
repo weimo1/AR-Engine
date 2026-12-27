@@ -26,7 +26,7 @@ AR_GPU_STATIC_ASSERT(
 //   bits  0..2 : clipMode (0=None, 1=RgbClamp, 2=YcocgClamp, 3=YcocgAabbClip, 4=VarianceClip)
 //   bits  3..4 : velocityDilation (0=Center, 1=Cross5, 2=Box3x3)
 //   bit   5    : historyFilter (0=Bilinear, 1=CatmullRom5Tap)
-//   bit   6    : currentFilter (0=Bilinear, 1=BlackmanHarris3x3)
+//   bit   6    : currentFilter (0=Bilinear, 1=Gaussian3x3)
 //   bit   7    : adaptiveWeight (0=fixed baseHistoryWeight, 1=adaptive)
 //   bit   8    : karisWeighting (0=off, 1=on)
 //   bit   9    : skyRotationReprojection (0=off, 1=on)
@@ -39,7 +39,7 @@ AR_GPU_PUSH_STRUCT(RenderTaaResolvePushParams) {
     ar_uint currentDepthSlot;     // Current Reverse-Z D32 scene depth
     ar_uint motionSlot;           // GBuffer 5th attachment RGBA16F (motionUV, prevViewZ, validCode)
     ar_uint prevHdrSlot;          // Previous committed fixed-grid HDR history (0 if unavailable)
-    ar_uint prevDepthSlot;        // Previous committed fixed-grid linear depth (0 if unavailable)
+    ar_uint prevDepthSlot;        // Previous committed raster-grid linear depth (0 if unavailable)
     ar_uint reactiveSlot;         // Optional transparency reactive / OIT revealage (0 if none)
     ar_uint frameSlot;            // Current FrameGpu buffer
     ar_uint temporalViewSlot;     // Current TemporalViewGpu buffer
