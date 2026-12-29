@@ -76,13 +76,13 @@ python -m unittest discover -s scripts/tests -v
 
 ## 评审与交付
 
-每个开发任务按 [AGENTS.md](../../AGENTS.md) 核对技术方案、执行 TDD 并按分级规则完成验收（日常切片走增量编译与受影响 CTest，里程碑首次收口或构建/依赖改动走一次全量双配置门禁；阻断修复只增量编译并重跑受影响用例，不再全量重编）。随后只暂存本批差异，直接把本批 change-id、暂存差异（`git diff --cached` 与暂存树哈希）、适用方案和实际测试结果转交 DSH 独立代码审查对话（不再运行 `prepare_review.py` 生成全量源码快照、副本目录或 `ocr.git`）。
+每个开发任务按 [AGENTS.md](../../AGENTS.md) 核对技术方案、执行 TDD 并按分级规则完成验收（日常切片走增量编译与受影响 CTest，里程碑首次收口或构建/依赖改动走一次全量双配置门禁；阻断修复只增量编译并重跑受影响用例，不再全量重编）。阶段收口后，把本批 change-id、固定提交范围与最终 tree（未提交批次为 `git diff --cached` 与暂存树哈希）、适用方案和实际测试结果转交 Gemini 独立代码审查对话（不再运行 `prepare_review.py` 生成全量源码快照、副本目录或 `ocr.git`）。
 
-DSH 按 [独立代码评审规程](DSH独立代码评审规程.md) 直接在仓库只读审查暂存差异、相关源码和工程证据，并返回标准回执。
+Gemini 按 [独立代码评审规程](Gemini独立代码评审规程.md) 直接在仓库只读审查该版本差异、相关源码和工程证据，并返回标准回执。
 
 提交时由 Git hook 检查暂存内容和提交信息。GitHub Actions 的共享检查在推送 main、PR 或手动触发时运行，使用 `workflow.py ci` 检查文档、Python 工具测试和 OpenSpec。共享检查保留 OCR 安装，因为其中有使用真实 OCR 二进制的离线文件筛选测试。
 
-引擎 CPU Action 在推送 main 和 PR 时自动触发，先核对 runner 的工具链，再使用 `build_checks.py` 编译和运行 CTest。GitHub 验证按实际提交和运行结果记录。OpenSpec 归档以适用验收完成为依据。
+引擎 CPU Action 在推送 main 和 PR 时自动触发，先核对 runner 的工具链，再使用 `python scripts/build_checks.py --full --no-gpu` 编译和运行 CTest。GitHub 验证按实际提交和运行结果记录。OpenSpec 归档以适用验收完成为依据。
 
 ### GitHub Actions 操作
 

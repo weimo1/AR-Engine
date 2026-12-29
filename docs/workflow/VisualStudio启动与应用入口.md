@@ -46,7 +46,7 @@ cmake --install build/RelWithDebInfo --config RelWithDebInfo --prefix build/pack
 python scripts/dev.py fresh -c all
 ```
 
-只重编 Shader：
+只增量更新有变化的 Shader（保留各配置的缓存）。分级测试见[统一命令](../../README.zh-CN.md#运行测试与质量检查)。
 
 ```powershell
 python scripts/dev.py shaders -c all
