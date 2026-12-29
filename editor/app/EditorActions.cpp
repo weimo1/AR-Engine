@@ -89,43 +89,202 @@ void applyRenderSettingsActions(
             shell.setStatus(false, ok.error().message);
         }
     }
+    // Helper: auto-return to Lit if disabling or zeroing an effect invalidated an active debug
+    // view.
+    const auto sanitizeInactiveDebugViews = [&]() {
+        auto curPp = session.activePostProcess();
+        const auto curShadow = session.activeShadowSettings();
+        const auto curLight = session.activeDirectionalLight();
+        bool ppSanitized = false;
+        std::string fallbackReason;
+        if (!curPp.gtao.active() && curPp.gtao.resolvedDebugView() != render::GtaoDebugView::None) {
+            curPp.gtao.debugView = render::GtaoDebugView::None;
+            curPp.gtao.debugVisualize = false;
+            curPp.gtao.debugRaw = false;
+            ppSanitized = true;
+            fallbackReason = "Returned to Lit: GTAO is inactive (disabled or strength = 0).";
+        } else if (
+            !curPp.gtao.temporalEnabled &&
+            (curPp.gtao.debugView == render::GtaoDebugView::TemporalAo ||
+             curPp.gtao.debugView == render::GtaoDebugView::HistoryWeight ||
+             curPp.gtao.debugView == render::GtaoDebugView::RejectReason)) {
+            curPp.gtao.debugView = render::GtaoDebugView::None;
+            curPp.gtao.debugVisualize = false;
+            curPp.gtao.debugRaw = false;
+            ppSanitized = true;
+            fallbackReason = "Returned to Lit: Temporal GTAO accumulation was disabled.";
+        }
+        if (!curPp.usesTaa() && curPp.taa.debugView != render::TaaDebugView::None) {
+            curPp.taa.debugView = render::TaaDebugView::None;
+            ppSanitized = true;
+            fallbackReason = "Returned to Lit: Anti-Aliasing switched away from TAA.";
+        }
+        if (!curPp.sharpen.active() && curPp.sharpen.debugView != render::SharpenDebugView::None) {
+            curPp.sharpen.debugView = render::SharpenDebugView::None;
+            ppSanitized = true;
+            fallbackReason = "Returned to Lit: Adaptive Sharpen was disabled.";
+        }
+        if (ppSanitized) {
+            if (auto ok = session.setPostProcess(curPp); ok) {
+                shell.setStatus(true, fallbackReason);
+            }
+        }
+        const bool shadowsInactive = !session.shadowsAvailable() ||
+                                     curShadow.mode == render::DirectionalShadowMode::Off ||
+                                     (curLight.has_value() && !curLight->castShadows);
+        if (session.activeDebugView() == runtime::DebugViewMode::ShadowDepth && shadowsInactive) {
+            if (auto ok = session.setDebugView(runtime::DebugViewMode::Final); ok) {
+                shell.setStatus(true, "Returned to Lit: Directional shadows were disabled.");
+            }
+        }
+        const bool needCleanSdsmDebug = curShadow.debugView != render::ShadowDebugView::None &&
+                                        (!curShadow.usesAdaptiveRange() || shadowsInactive);
+        const bool needCleanCascadeTint =
+            curShadow.visualizeCascades &&
+            (curShadow.mode != render::DirectionalShadowMode::Csm || shadowsInactive);
+        if (needCleanSdsmDebug || needCleanCascadeTint) {
+            auto cleanedShadow = curShadow;
+            if (needCleanSdsmDebug) {
+                cleanedShadow.debugView = render::ShadowDebugView::None;
+            }
+            if (needCleanCascadeTint) {
+                cleanedShadow.visualizeCascades = false;
+            }
+            if (auto ok = session.setShadowSettings(cleanedShadow); ok) {
+                if (needCleanSdsmDebug) {
+                    shell.setStatus(true, "Returned to Lit: Adaptive Range CSM is inactive.");
+                }
+            }
+        }
+    };
+
+    // Atomic cross-domain render/debug update:
+    // Phase 1 validates all RenderConfig candidates BEFORE mutating any runtime state.
+    // Phase 2 applies domains to runtime; if any fails, rollback restores ALL domains in
+    // dependency order (including implicit side effects such as Shadow Off clearing ShadowDepth).
+    const auto prevPp = session.activePostProcess();
+    const auto prevShadow = session.activeShadowSettings();
+    const auto prevHzb = session.activeHzbSettings();
+    const auto prevViewMode = session.activeDebugView();
+
+    std::optional<StagedRenderConfigEdit> stagedPp;
+    std::optional<StagedRenderConfigEdit> stagedShadow;
+    std::optional<StagedRenderConfigEdit> stagedHzb;
+    bool batchFailed = false;
+
     if (actions.requestedPostProcess) {
-        const auto currentPp = session.activePostProcess();
-        auto staged = renderConfig.stagePostProcessEdit(currentPp, *actions.requestedPostProcess);
+        auto staged = renderConfig.stagePostProcessEdit(prevPp, *actions.requestedPostProcess);
         if (!staged) {
             shell.setStatus(false, staged.error());
+            batchFailed = true;
         } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
-            if (auto ok = session.setPostProcess(staged->candidate); !ok) {
-                shell.setStatus(false, ok.error().message);
-            } else {
-                renderConfig.commitStagedEdit(*staged);
-            }
+            stagedPp = std::move(*staged);
         }
     }
-    if (actions.requestedShadowSettings) {
-        const auto currentShadow = session.activeShadowSettings();
-        auto staged = renderConfig.stageShadowEdit(currentShadow, *actions.requestedShadowSettings);
+    if (!batchFailed && actions.requestedShadowSettings) {
+        auto staged = renderConfig.stageShadowEdit(prevShadow, *actions.requestedShadowSettings);
         if (!staged) {
             shell.setStatus(false, staged.error());
+            batchFailed = true;
         } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
-            if (auto ok = session.setShadowSettings(staged->candidateShadow); !ok) {
-                shell.setStatus(false, ok.error().message);
-            } else {
-                renderConfig.commitStagedEdit(*staged);
-            }
+            stagedShadow = std::move(*staged);
         }
+    }
+    if (!batchFailed && actions.requestedHzbSettings) {
+        auto staged = renderConfig.stageHzbEdit(prevHzb, *actions.requestedHzbSettings);
+        if (!staged) {
+            shell.setStatus(false, staged.error());
+            batchFailed = true;
+        } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
+            stagedHzb = std::move(*staged);
+        }
+    }
+
+    bool appliedPp = false;
+    bool appliedShadow = false;
+    bool appliedHzb = false;
+
+    const auto rollbackRenderBatch = [&]() {
+        bool rollbackOk = true;
+        // Restore prerequisite domains BEFORE restoring debug view so side-effected views
+        // (e.g., ShadowDepth cleared by ShadowMode::Off) can be cleanly restored.
+        if (appliedPp) {
+            rollbackOk = session.setPostProcess(prevPp).has_value() && rollbackOk;
+        }
+        if (appliedShadow) {
+            rollbackOk = session.setShadowSettings(prevShadow).has_value() && rollbackOk;
+        }
+        if (appliedHzb) {
+            rollbackOk = session.setHzbSettings(prevHzb).has_value() && rollbackOk;
+        }
+        if (session.activeDebugView() != prevViewMode) {
+            rollbackOk = session.setDebugView(prevViewMode).has_value() && rollbackOk;
+        }
+        if (!rollbackOk) {
+            shell.setStatus(
+                false, "Render batch failed and one or more settings failed to roll back.");
+        }
+    };
+
+    if (!batchFailed && stagedPp) {
+        if (auto ok = session.setPostProcess(stagedPp->candidate); !ok) {
+            shell.setStatus(false, ok.error().message);
+            batchFailed = true;
+        } else {
+            appliedPp = true;
+        }
+    }
+    if (!batchFailed && stagedShadow) {
+        if (auto ok = session.setShadowSettings(stagedShadow->candidateShadow); !ok) {
+            shell.setStatus(false, ok.error().message);
+            batchFailed = true;
+        } else {
+            appliedShadow = true;
+        }
+    }
+    if (!batchFailed && stagedHzb) {
+        if (auto ok = session.setHzbSettings(stagedHzb->candidateHzb); !ok) {
+            shell.setStatus(false, ok.error().message);
+            batchFailed = true;
+        } else {
+            appliedHzb = true;
+        }
+    }
+    if (!batchFailed && actions.requestedViewMode) {
+        if (auto ok = session.setDebugView(*actions.requestedViewMode); !ok) {
+            shell.setStatus(false, ok.error().message);
+            batchFailed = true;
+        }
+    }
+
+    if (batchFailed) {
+        rollbackRenderBatch();
+    } else {
+        if (stagedPp) {
+            renderConfig.commitStagedEdit(*stagedPp);
+        }
+        if (stagedShadow) {
+            renderConfig.commitStagedEdit(*stagedShadow);
+        }
+        if (stagedHzb) {
+            renderConfig.commitStagedEdit(*stagedHzb);
+        }
+        sanitizeInactiveDebugViews();
     }
     if (actions.requestResetRenderKeyToInherited) {
         const auto currentPp = session.activePostProcess();
         const auto currentShadow = session.activeShadowSettings();
+        const auto currentHzb = session.activeHzbSettings();
         auto staged = renderConfig.stageClearUserOverride(
-            *actions.requestResetRenderKeyToInherited, currentPp, currentShadow);
+            *actions.requestResetRenderKeyToInherited, currentPp, currentShadow, currentHzb);
         if (!staged) {
             shell.setStatus(false, staged.error());
         } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
             std::expected<void, core::Error> ok{};
             if (staged->affectsShadow) {
                 ok = session.setShadowSettings(staged->candidateShadow);
+            } else if (staged->affectsHzb) {
+                ok = session.setHzbSettings(staged->candidateHzb);
             } else {
                 ok = session.setPostProcess(staged->candidate);
             }
@@ -137,20 +296,24 @@ void applyRenderSettingsActions(
                     true,
                     "Cleared user override for " + *actions.requestResetRenderKeyToInherited +
                         " (save render config to persist).");
+                sanitizeInactiveDebugViews();
             }
         }
     }
     if (actions.requestResetRenderKeyToFactory) {
         const auto currentPp = session.activePostProcess();
         const auto currentShadow = session.activeShadowSettings();
+        const auto currentHzb = session.activeHzbSettings();
         auto staged = renderConfig.stageResetToFactory(
-            *actions.requestResetRenderKeyToFactory, currentPp, currentShadow);
+            *actions.requestResetRenderKeyToFactory, currentPp, currentShadow, currentHzb);
         if (!staged) {
             shell.setStatus(false, staged.error());
         } else if (staged->anyEffectiveValueChange || staged->anySourceChange) {
             std::expected<void, core::Error> ok{};
             if (staged->affectsShadow) {
                 ok = session.setShadowSettings(staged->candidateShadow);
+            } else if (staged->affectsHzb) {
+                ok = session.setHzbSettings(staged->candidateHzb);
             } else {
                 ok = session.setPostProcess(staged->candidate);
             }
@@ -162,6 +325,7 @@ void applyRenderSettingsActions(
                     true,
                     "Reset " + *actions.requestResetRenderKeyToFactory +
                         " to factory default (save render config to persist).");
+                sanitizeInactiveDebugViews();
             }
         }
     }
@@ -181,11 +345,6 @@ void applyRenderSettingsActions(
     }
     if (actions.requestedTransparencyMode) {
         if (auto ok = session.setTransparencyMode(*actions.requestedTransparencyMode); !ok) {
-            shell.setStatus(false, ok.error().message);
-        }
-    }
-    if (actions.requestedViewMode) {
-        if (auto ok = session.setDebugView(*actions.requestedViewMode); !ok) {
             shell.setStatus(false, ok.error().message);
         }
     }

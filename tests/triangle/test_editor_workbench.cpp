@@ -10,6 +10,12 @@
 #include "editor/EditorShell.h"
 #include "editor/app/EditorActions.h"
 #include "editor/app/EditorWorkspace.h"
+#include "editor/app/config/RenderConfig.h"
+#include "editor/ui/panels/IEditorPanel.h"
+#include "editor/ui/panels/SceneViewPanel.h"
+#include "editor/ui/settings/SettingsCommon.h"
+#include "editor/ui/viewport/ViewModeCatalog.h"
+#include "editor/ui/viewport/ViewModeController.h"
 #include <imgui.h>
 #include "editor/EditorTypes.h"
 #include "editor/MaterialProperties.h"
@@ -934,6 +940,215 @@ TEST_CASE(
             fi.windowInput.uiEvents.push_back(saveKey);
             const auto acts = shell.tick(fi);
             CHECK(acts.requestSaveScene);
+        }
+
+        // B-01 / B-02 / B-05 / B-07 targeted editor regressions.
+        {
+            // B-05: DeferredLighting pass label jumps to Sun & Sky; shadowsSupported == false
+            // disables ShadowDepth & SDSM debug views and resolves active mode back to Lit.
+            CHECK(
+                ar::app::effectPageForPassLabel("DeferredLighting") ==
+                ar::app::EffectPageId::SunAndSky);
+            {
+                ar::app::EditorFrameInput noShInput{};
+                noShInput.shadowsSupported = false;
+                noShInput.activeLight.castShadows = true;
+                noShInput.activeShadowSettings.mode = ar::render::DirectionalShadowMode::Csm;
+                noShInput.activeShadowSettings.splitMode =
+                    ar::render::ShadowSplitMode::AdaptiveRange;
+                noShInput.activeViewMode = ar::runtime::DebugViewMode::ShadowDepth;
+                CHECK_FALSE(
+                    ar::app::evaluateViewModeAvailability(
+                        ar::app::ViewModeId::ShadowDepth, noShInput)
+                        .available);
+                CHECK_FALSE(
+                    ar::app::evaluateViewModeAvailability(
+                        ar::app::ViewModeId::SdsmTexelDensity, noShInput)
+                        .available);
+                CHECK(ar::app::resolveActiveViewMode(noShInput) == ar::app::ViewModeId::Lit);
+            }
+
+            // B-02: Same-frame edits across GTAO, TAA, Sharpen, Bloom, HZB, and SDSM preserve both
+            // parameter edits and debug-view changes without overwriting each other.
+            {
+                ar::app::EditorFrameInput fi{};
+                fi.shadowsSupported = true;
+                fi.activeLight.castShadows = true;
+                fi.hzbSupport.supported = true;
+                fi.sharpenSupport.supported = true;
+                fi.gtaoTemporalSupport.supported = true;
+                fi.activePostProcess.gtao.enabled = true;
+                fi.activePostProcess.gtao.strength = 1.0F;
+                fi.activePostProcess.aaMode = ar::render::AntiAliasingMode::Taa;
+                fi.activePostProcess.sharpen.mode = ar::render::SharpenMode::Cas;
+                fi.activePostProcess.sharpen.strength = 0.5F;
+                fi.activePostProcess.bloom.enabled = true;
+                fi.activeShadowSettings.mode = ar::render::DirectionalShadowMode::Csm;
+                fi.activeShadowSettings.splitMode = ar::render::ShadowSplitMode::AdaptiveRange;
+
+                ar::app::EditorFrameActions act{};
+                ar::app::ensurePostProcessEdit(fi, act).gtao.radiusMeters = 2.25F;
+                ar::app::ensurePostProcessEdit(fi, act).bloom.intensity = 0.85F;
+                ar::app::ensurePostProcessEdit(fi, act).taa.varianceGamma = 1.75F;
+                ar::app::ensurePostProcessEdit(fi, act).sharpen.strength = 0.72F;
+                REQUIRE(ar::app::applyViewModeSelection(ar::app::ViewModeId::GtaoRaw, fi, act));
+                REQUIRE(act.requestedPostProcess.has_value());
+                CHECK(act.requestedPostProcess->gtao.radiusMeters == Catch::Approx(2.25F));
+                CHECK(act.requestedPostProcess->bloom.intensity == Catch::Approx(0.85F));
+                CHECK(act.requestedPostProcess->taa.varianceGamma == Catch::Approx(1.75F));
+                CHECK(act.requestedPostProcess->sharpen.strength == Catch::Approx(0.72F));
+                CHECK(act.requestedPostProcess->gtao.debugView == ar::render::GtaoDebugView::RawAo);
+
+                // Cross-domain: HZB inspectedInstanceIndex > 255 + SDSM debug view in same frame.
+                ar::app::ensureHzbEdit(fi, act).inspectedInstanceIndex = 412u;
+                ar::app::ensureShadowEdit(fi, act).adaptiveRangePadding = 0.12F;
+                REQUIRE(
+                    ar::app::applyViewModeSelection(
+                        ar::app::ViewModeId::SdsmTexelDensity, fi, act));
+                REQUIRE(act.requestedHzbSettings.has_value());
+                REQUIRE(act.requestedShadowSettings.has_value());
+                CHECK(act.requestedHzbSettings->inspectedInstanceIndex == 412u);
+                CHECK(act.requestedShadowSettings->adaptiveRangePadding == Catch::Approx(0.12F));
+                CHECK(
+                    act.requestedShadowSettings->debugView ==
+                    ar::render::ShadowDebugView::TexelDensity);
+            }
+
+            // B-07: Repeated F11 key-repeat events do not rapidly bounce Pure Viewport mode,
+            // and entering Pure Viewport clears any active gizmo drag so roaming is never stuck.
+            {
+                ar::app::EditorShellConfig cfg{};
+                cfg.storageDirectory = temp.path / "f11-repeat";
+                ar::app::EditorShell shell(cfg);
+                static_cast<void>(shell.buildFontAtlas());
+                ar::app::EditorFrameInput fi{};
+                fi.windowInput = makeSteadyWindowInput(1280, 720);
+                fi.viewport.available = true;
+                fi.viewport.width = 1280u;
+                fi.viewport.height = 720u;
+                fi.viewport.texture = ar::render::OverlayTextureId{1u, 1u};
+                static_cast<void>(shell.tick(fi));
+
+                ar::platform::UiInputEvent f11Rep{};
+                f11Rep.kind = ar::platform::UiInputEvent::Kind::Key;
+                f11Rep.key = ar::platform::KeyCode::F11;
+                f11Rep.pressed = true;
+                f11Rep.repeat = true;
+                fi.windowInput.uiEvents.push_back(f11Rep);
+                const auto repActs = shell.tick(fi);
+                CHECK_FALSE(repActs.pureViewportMode);
+                CHECK_FALSE(repActs.modeChanged);
+
+                fi.windowInput.uiEvents.clear();
+                f11Rep.repeat = false;
+                fi.windowInput.uiEvents.push_back(f11Rep);
+                const auto toggleActs = shell.tick(fi);
+                CHECK(toggleActs.pureViewportMode);
+                CHECK(toggleActs.modeChanged);
+            }
+
+            // B-01: Real SceneViewPanel drag-drop path with Profiler HUD enabled (collapsed AND
+            // expanded): dropping on open viewport spawns mesh; dropping over Profiler HUD is
+            // blocked.
+            {
+                for (bool expanded : {false, true}) {
+                    ar::app::EditorShellConfig cfg{};
+                    cfg.storageDirectory = temp.path / (expanded ? "dnd-prof-exp" : "dnd-prof-col");
+                    ar::app::EditorShell shell(cfg);
+                    static_cast<void>(shell.buildFontAtlas());
+                    auto vis = shell.panelVisibility();
+                    vis.profilerOverlay = true;
+                    vis.profilerExpanded = expanded;
+                    shell.setPanelVisibility(vis);
+
+                    ar::app::EditorFrameInput fi{};
+                    fi.windowInput = makeSteadyWindowInput(1280, 720);
+                    fi.viewport.available = true;
+                    fi.viewport.width = 1280u;
+                    fi.viewport.height = 720u;
+                    fi.viewport.texture = ar::render::OverlayTextureId{1u, 1u};
+                    ar::app::EditorFrameActions baseActs{};
+                    for (int f = 0; f < 3; ++f) {
+                        baseActs = shell.tick(fi);
+                    }
+                    REQUIRE(baseActs.sceneViewRect.width > 300.F);
+                    REQUIRE(baseActs.sceneViewRect.height > 200.F);
+
+                    // Verify real ImGui drag-drop source -> SceneViewPanel target path while
+                    // Profiler HUD is visible in the top-left corner (both collapsed & expanded).
+                    ImGuiIO& io = ImGui::GetIO();
+                    io.DisplaySize = ImVec2(1280.F, 720.F);
+                    io.DisplayFramebufferScale = ImVec2(1.F, 1.F);
+                    io.DeltaTime = 1.0F / 60.F;
+                    const auto runRealDragDrop = [&](const ImVec2& targetPos) {
+                        ar::app::SceneViewPanel panel{};
+                        ar::app::EditorPreferences prefs{};
+                        prefs.panels.sceneView = true;
+                        prefs.panels.profilerOverlay = true;
+                        prefs.panels.profilerExpanded = expanded;
+                        ar::app::EditorSelection sel{};
+                        ar::app::CommandService cmds{};
+                        ar::app::ConsoleBuffer console{};
+                        ar::app::ContentBrowserPanel cb{};
+                        ar::app::ThumbnailManager thumbs{};
+                        std::filesystem::path lastRoot{};
+                        bool thumbInv = false;
+                        std::array<char, 128> presetBuf{};
+                        ar::app::GizmoMode gMode = ar::app::GizmoMode::Translate;
+                        std::optional<ar::app::GizmoDragState> gDrag{};
+                        ar::app::RenderSettingsNavigation nav{};
+                        bool stOk = true;
+                        std::string stMsg{};
+                        std::array<float, ar::app::kEditorTimingHistoryLength> cH{}, gH{};
+                        double smDt = 1.0 / 60.0;
+                        bool svHov = false;
+                        ar::app::EditorPanelContext pctx{
+                            prefs,     sel,   cmds,  console, cb,   thumbs, lastRoot, thumbInv,
+                            presetBuf, gMode, gDrag, nav,     stOk, stMsg,  cH,       0u,
+                            gH,        0u,    smDt,  1.F,     1.F,  false,  svHov};
+                        const ImVec2 svPos(40.F, 40.F);
+                        const ImVec2 svSize(920.F, 560.F);
+                        ImVec2 srcBtnCenter(1080.F, 650.F);
+                        const auto stepFrame = [&](ImVec2 mouse, bool down) {
+                            io.AddMousePosEvent(mouse.x, mouse.y);
+                            io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+                            ImGui::NewFrame();
+                            ImGui::SetNextWindowPos(svPos);
+                            ImGui::SetNextWindowSize(svSize);
+                            ar::app::EditorFrameActions outActs{};
+                            panel.onDraw(pctx, fi, outActs);
+                            ImGui::SetNextWindowPos(ImVec2(1020.F, 610.F));
+                            ImGui::SetNextWindowSize(ImVec2(160.F, 90.F));
+                            ImGui::Begin("##dnd_test_src");
+                            ImGui::Button("Mesh##src", ImVec2(120.F, 40.F));
+                            const ImVec2 bMin = ImGui::GetItemRectMin();
+                            const ImVec2 bMax = ImGui::GetItemRectMax();
+                            srcBtnCenter =
+                                ImVec2((bMin.x + bMax.x) * 0.5F, (bMin.y + bMax.y) * 0.5F);
+                            if (ImGui::BeginDragDropSource()) {
+                                const char asset[] = "assets/unit_box.gltf";
+                                ImGui::SetDragDropPayload("AR_ASSET_MESH", asset, sizeof(asset));
+                                ImGui::EndDragDropSource();
+                            }
+                            ImGui::End();
+                            ImGui::Render();
+                            return outActs;
+                        };
+                        static_cast<void>(stepFrame(srcBtnCenter, false));
+                        static_cast<void>(stepFrame(srcBtnCenter, false));
+                        static_cast<void>(stepFrame(srcBtnCenter, true));
+                        static_cast<void>(
+                            stepFrame(ImVec2(srcBtnCenter.x - 16.F, srcBtnCenter.y - 16.F), true));
+                        static_cast<void>(stepFrame(targetPos, true));
+                        return stepFrame(targetPos, false).requestedSpawnMesh;
+                    };
+                    const auto okDrop = runRealDragDrop(ImVec2(620.F, 360.F));
+                    REQUIRE(okDrop.has_value());
+                    CHECK(okDrop->assetRef == std::filesystem::path("assets/unit_box.gltf"));
+                    const auto blockedHudDrop = runRealDragDrop(ImVec2(90.F, 120.F));
+                    CHECK_FALSE(blockedHudDrop.has_value());
+                }
+            }
         }
     }
 
@@ -3223,4 +3438,1035 @@ TEST_CASE(
     CHECK(reloadedSpot->light->innerConeRadians == Catch::Approx(0.20F));
     CHECK(reloadedSpot->light->outerConeRadians == Catch::Approx(0.50F));
     CHECK(reloadedSpot->position[1] == Catch::Approx(4.5F));
+}
+
+TEST_CASE(
+    "EV1-EV3 unified view mode catalog, mutual exclusion, same-frame merge, search, and dual Depth "
+    "Bias",
+    "[editor-layout-and-selection]") {
+    using namespace ar::app;
+
+    // 1. Catalog integrity: unique stable IDs, Material AO distinct from GTAO.
+    const auto catalog = viewModeCatalog();
+    REQUIRE(catalog.size() >= 30u);
+    std::set<std::string_view> seenIds;
+    for (const auto& entry : catalog) {
+        CHECK(seenIds.insert(entry.stableId).second);
+        CHECK(findViewModeByStableId(entry.stableId) == entry.id);
+    }
+    const auto& matAo = findViewModeEntry(ViewModeId::GBufferMaterialAo);
+    const auto& gtaoRaw = findViewModeEntry(ViewModeId::GtaoRaw);
+    CHECK(matAo.group == ViewModeGroup::GBuffer);
+    CHECK(gtaoRaw.group == ViewModeGroup::AmbientOcclusion);
+    CHECK(std::string_view(matAo.label).find("Material AO") != std::string_view::npos);
+
+    // 2. Full sequence: Lit -> Material AO -> GTAO Raw -> HZB Furthest -> Shadow Depth -> TAA ->
+    // Lit.
+    EditorFrameInput fi{};
+    fi.shadowsSupported = true;
+    fi.activeLight.castShadows = true;
+    fi.activeShadowSettings.mode = ar::render::DirectionalShadowMode::Csm;
+    fi.activeShadowSettings.visualizeCascades = true;
+    fi.activePostProcess.gtao.enabled = true;
+    fi.activePostProcess.gtao.temporalEnabled = true;
+    fi.activePostProcess.aaMode = ar::render::AntiAliasingMode::Taa;
+    fi.activePostProcess.sharpen.mode = ar::render::SharpenMode::Cas;
+    fi.gtaoTemporalSupport.supported = true;
+    fi.hzbSupport.supported = true;
+    fi.hzbSupport.supported = true;
+    fi.sharpenSupport.supported = true;
+    fi.activeHzbSettings.cullingMode = ar::render::OcclusionCullingMode::HzbTwoPass;
+    fi.activeHzbSettings.freezeCullingCamera = true;
+    fi.activeExposureEV = 0.75F;
+
+    const auto applyAndSync = [&](ViewModeId id) {
+        EditorFrameActions act{};
+        std::string reason;
+        REQUIRE(applyViewModeSelection(id, fi, act, &reason));
+        if (act.requestedViewMode) {
+            fi.activeViewMode = *act.requestedViewMode;
+        }
+        if (act.requestedPostProcess) {
+            fi.activePostProcess = *act.requestedPostProcess;
+        }
+        if (act.requestedShadowSettings) {
+            fi.activeShadowSettings = *act.requestedShadowSettings;
+        }
+        if (act.requestedHzbSettings) {
+            fi.activeHzbSettings = *act.requestedHzbSettings;
+        }
+        CHECK(resolveActiveViewMode(fi) == id);
+    };
+
+    applyAndSync(ViewModeId::GBufferMaterialAo);
+    CHECK(fi.activeViewMode == ar::runtime::DebugViewMode::AmbientOcclusion);
+    CHECK(fi.activePostProcess.gtao.debugView == ar::render::GtaoDebugView::None);
+    CHECK(fi.activeHzbSettings.debugView == ar::render::HzbDebugView::None);
+
+    applyAndSync(ViewModeId::GtaoRaw);
+    CHECK(fi.activeViewMode == ar::runtime::DebugViewMode::Final);
+    CHECK(fi.activePostProcess.gtao.debugView == ar::render::GtaoDebugView::RawAo);
+    CHECK(fi.activePostProcess.gtao.debugVisualize);
+    CHECK(fi.activePostProcess.gtao.debugRaw);
+
+    applyAndSync(ViewModeId::HzbFurthest);
+    CHECK(fi.activeViewMode == ar::runtime::DebugViewMode::Final);
+    CHECK(fi.activePostProcess.gtao.debugView == ar::render::GtaoDebugView::None);
+    CHECK_FALSE(fi.activePostProcess.gtao.debugVisualize);
+    CHECK(fi.activeHzbSettings.debugView == ar::render::HzbDebugView::FurthestMip);
+
+    applyAndSync(ViewModeId::ShadowDepth);
+    CHECK(fi.activeViewMode == ar::runtime::DebugViewMode::ShadowDepth);
+    CHECK(fi.activeHzbSettings.debugView == ar::render::HzbDebugView::None);
+
+    // T145.5 SDSM view modes require AdaptiveRange, switch mutually exclusively, and map
+    // SceneDepthRange / CascadePrepare passes to Shadows settings page.
+    {
+        std::string reason;
+        EditorFrameActions blocked{};
+        CHECK_FALSE(applyViewModeSelection(ViewModeId::SdsmValidDepthRange, fi, blocked, &reason));
+        CHECK_FALSE(reason.empty());
+
+        fi.activeShadowSettings.splitMode = ar::render::ShadowSplitMode::AdaptiveRange;
+        applyAndSync(ViewModeId::SdsmFixedVsAdaptive);
+        CHECK(fi.activeViewMode == ar::runtime::DebugViewMode::Final);
+        CHECK(fi.activeShadowSettings.debugView == ar::render::ShadowDebugView::FixedVsAdaptive);
+        CHECK(resolveActiveViewMode(fi) == ViewModeId::SdsmFixedVsAdaptive);
+
+        fi.activeShadowSettings.freezeAdaptiveRange = true;
+        CHECK(inspectActiveFreezes(fi).shadowAdaptiveRange);
+        EditorFrameActions unfreeze{};
+        clearAllFreezes(fi, unfreeze);
+        REQUIRE(unfreeze.requestedShadowSettings.has_value());
+        CHECK_FALSE(unfreeze.requestedShadowSettings->freezeAdaptiveRange);
+        fi.activeShadowSettings.freezeAdaptiveRange = false;
+
+        CHECK(effectPageForPassLabel("SceneDepthRangeReduce") == EffectPageId::Shadows);
+        CHECK(effectPageForPassLabel("CascadePrepare") == EffectPageId::Shadows);
+        CHECK(effectPageForPassLabel("SdsmDebugVis") == EffectPageId::Shadows);
+        fi.activeShadowSettings.splitMode = ar::render::ShadowSplitMode::Fixed;
+    }
+
+    applyAndSync(ViewModeId::TaaResolvedColor);
+    CHECK(fi.activeViewMode == ar::runtime::DebugViewMode::Final);
+    CHECK(fi.activePostProcess.taa.debugView == ar::render::TaaDebugView::ResolvedColor);
+
+    applyAndSync(ViewModeId::Lit);
+    CHECK(fi.activeViewMode == ar::runtime::DebugViewMode::Final);
+    CHECK(fi.activePostProcess.gtao.debugView == ar::render::GtaoDebugView::None);
+    CHECK(fi.activePostProcess.temporal.debugView == ar::render::TemporalDebugView::None);
+    CHECK(fi.activePostProcess.taa.debugView == ar::render::TaaDebugView::None);
+    CHECK(fi.activePostProcess.sharpen.debugView == ar::render::SharpenDebugView::None);
+    CHECK(fi.activeHzbSettings.debugView == ar::render::HzbDebugView::None);
+    CHECK_FALSE(fi.activeShadowSettings.visualizeCascades);
+    // Returning to Lit must NEVER alter production algorithms or freeze locks.
+    CHECK(fi.activeHzbSettings.cullingMode == ar::render::OcclusionCullingMode::HzbTwoPass);
+    CHECK(fi.activeHzbSettings.freezeCullingCamera);
+    CHECK(fi.activePostProcess.aaMode == ar::render::AntiAliasingMode::Taa);
+    CHECK(fi.activeShadowSettings.mode == ar::render::DirectionalShadowMode::Csm);
+    CHECK(fi.activeExposureEV == Catch::Approx(0.75F));
+
+    // 3. Same-frame multi-domain merge: Bloom edit + TAA debug switch must NOT overwrite each
+    // other.
+    {
+        EditorFrameActions merged{};
+        auto& pp = ensurePostProcessEdit(fi, merged);
+        pp.bloom.enabled = true;
+        pp.bloom.intensity = 0.85F;
+        REQUIRE(applyViewModeSelection(ViewModeId::TaaHistoryWeight, fi, merged));
+        REQUIRE(merged.requestedPostProcess.has_value());
+        CHECK(merged.requestedPostProcess->bloom.enabled);
+        CHECK(merged.requestedPostProcess->bloom.intensity == Catch::Approx(0.85F));
+        CHECK(
+            merged.requestedPostProcess->taa.debugView == ar::render::TaaDebugView::HistoryWeight);
+    }
+
+    // 4. Disabled effect / unsupported capability rejects cleanly and preserves previous state.
+    {
+        EditorFrameInput disabledInput = fi;
+        disabledInput.activePostProcess.gtao.enabled = false;
+        disabledInput.hzbSupport.supported = false;
+        EditorFrameActions untouched{};
+        std::string reason;
+        CHECK_FALSE(applyViewModeSelection(ViewModeId::GtaoRaw, disabledInput, untouched, &reason));
+        CHECK_FALSE(reason.empty());
+        CHECK_FALSE(untouched.requestedPostProcess.has_value());
+        CHECK_FALSE(
+            applyViewModeSelection(ViewModeId::HzbFurthest, disabledInput, untouched, &reason));
+        CHECK_FALSE(untouched.requestedHzbSettings.has_value());
+    }
+
+    // 5. Temporary debug view changes must NEVER dirty RenderConfigStore (INI persistence).
+    {
+        const TempDir dir(testOutputRoot(), "ev1-debug-ini-clean");
+        RenderConfigStore cfgStore;
+        const auto loaded = cfgStore.load(
+            RenderConfigBaseline::Standard,
+            dir.path / "project.ini",
+            dir.path / "user.ini",
+            dir.path / "default.ini");
+        REQUIRE(loaded.errors.empty());
+        CHECK_FALSE(cfgStore.hasUnsavedChanges());
+
+        auto dbgPp = loaded.resolved;
+        dbgPp.gtao.debugView = ar::render::GtaoDebugView::RawAo;
+        dbgPp.gtao.debugVisualize = true;
+        dbgPp.gtao.debugRaw = true;
+        dbgPp.taa.debugView = ar::render::TaaDebugView::HistoryWeight;
+        const auto stagedPp = cfgStore.stagePostProcessEdit(loaded.resolved, dbgPp);
+        REQUIRE(stagedPp.has_value());
+        CHECK_FALSE(stagedPp->anyManagedChange);
+        cfgStore.commitStagedEdit(*stagedPp);
+        CHECK_FALSE(cfgStore.hasUnsavedChanges());
+
+        auto dbgHzb = loaded.resolvedHzb;
+        dbgHzb.debugView = ar::render::HzbDebugView::FurthestMip;
+        dbgHzb.debugMipLevel = 4u;
+        const auto stagedHzb = cfgStore.stageHzbEdit(loaded.resolvedHzb, dbgHzb);
+        REQUIRE(stagedHzb.has_value());
+        CHECK_FALSE(stagedHzb->anyManagedChange);
+        cfgStore.commitStagedEdit(*stagedHzb);
+        CHECK_FALSE(cfgStore.hasUnsavedChanges());
+
+        auto dbgShadow = loaded.resolvedShadow;
+        dbgShadow.visualizeCascades = true;
+        dbgShadow.debugLayer = 2u;
+        const auto stagedSh = cfgStore.stageShadowEdit(loaded.resolvedShadow, dbgShadow);
+        REQUIRE(stagedSh.has_value());
+        CHECK_FALSE(stagedSh->anyManagedChange);
+        cfgStore.commitStagedEdit(*stagedSh);
+        CHECK_FALSE(cfgStore.hasUnsavedChanges());
+    }
+
+    // 6. Cross-page search distinguishes duplicate "Depth Bias" (Shadows vs HZB) and key terms.
+    {
+        bool foundShadowBias = false;
+        bool foundHzbBias = false;
+        for (const auto& entry : settingsSearchCatalog()) {
+            if (settingsQueryMatches(entry.title, "Bias") ||
+                settingsQueryMatches(entry.keywords, "Bias")) {
+                if (entry.page == EffectPageId::Shadows) {
+                    foundShadowBias = true;
+                }
+                if (entry.page == EffectPageId::Visibility) {
+                    foundHzbBias = true;
+                }
+            }
+        }
+        CHECK(foundShadowBias);
+        CHECK(foundHzbBias);
+        CHECK(effectPageForPassLabel("ShadowCascade0") == EffectPageId::Shadows);
+        CHECK(effectPageForPassLabel("CullCascade0") == EffectPageId::Shadows);
+        CHECK(effectPageForPassLabel("CullMaskCascade2") == EffectPageId::Shadows);
+        CHECK(effectPageForPassLabel("HzbBuild") == EffectPageId::Visibility);
+        CHECK(effectPageForPassLabel("HzbOcclusionCull") == EffectPageId::Visibility);
+        CHECK(effectPageForPassLabel("DepthPrepass") == EffectPageId::Visibility);
+        CHECK(effectPageForPassLabel("TwoPassClassify") == EffectPageId::Visibility);
+        CHECK(effectPageForPassLabel("TwoPassRetest") == EffectPageId::Visibility);
+        CHECK(effectPageForPassLabel("GtaoEvaluate") == EffectPageId::AmbientOcclusion);
+        CHECK(effectPageForPassLabel("TaaResolve") == EffectPageId::AntiAliasing);
+        CHECK(effectPageForPassLabel("BloomDownsample") == EffectPageId::Bloom);
+        CHECK(effectPageForPassLabel("DisplayPass") == EffectPageId::ColorAndExposure);
+
+        // B2 regression: openPage MUST clear stale searchBuf so cross-panel navigation shows the
+        // target effect detail page rather than remaining stuck on previous search results.
+        {
+            RenderSettingsNavigation nav{};
+            std::snprintf(nav.searchBuf.data(), nav.searchBuf.size(), "Bloom");
+            nav.focusSearchRequested = true;
+            EditorPanelVisibility panels{};
+            panels.renderSettings = false;
+            nav.openPage(EffectPageId::Shadows, panels);
+            CHECK(panels.renderSettings);
+            CHECK(nav.activePage == EffectPageId::Shadows);
+            CHECK(nav.searchBuf[0] == '\0');
+            CHECK_FALSE(nav.focusSearchRequested);
+            CHECK(nav.focusRenderSettingsRequested);
+        }
+
+        // BLOCK-06 availability check: GTAO with enabled=true but strength=0 is inactive.
+        EditorFrameInput gtaoZero = fi;
+        gtaoZero.activePostProcess.gtao.enabled = true;
+        gtaoZero.activePostProcess.gtao.strength = 0.0F;
+        CHECK_FALSE(evaluateViewModeAvailability(ViewModeId::GtaoRaw, gtaoZero).available);
+        CHECK_FALSE(evaluateViewModeAvailability(ViewModeId::GtaoSpatial, gtaoZero).available);
+    }
+
+    // 7. Two Depth Bias fields stay independent across ShadowSettings & HzbSettings.
+    {
+        EditorFrameActions biasAct{};
+        ensureShadowEdit(fi, biasAct).depthBias = 0.0025F;
+        ensureHzbEdit(fi, biasAct).depthBias = 0.0004F;
+        REQUIRE(biasAct.requestedShadowSettings.has_value());
+        REQUIRE(biasAct.requestedHzbSettings.has_value());
+        CHECK(biasAct.requestedShadowSettings->depthBias == Catch::Approx(0.0025F));
+        CHECK(biasAct.requestedHzbSettings->depthBias == Catch::Approx(0.0004F));
+    }
+
+    // 8. Preferences compatibility: legacy JSON missing new fields & unknown page ID fallback.
+    {
+        const TempDir dir(testOutputRoot(), "ev-legacy-prefs");
+        const fs::path prefsFile = dir.path / "editor_prefs.json";
+        {
+            std::ofstream out(prefsFile, std::ios::binary | std::ios::trunc);
+            out << R"({"version":1,"layout_version":2,"pure_viewport":false,"panels":{"scene_view":true,"render_settings":true}})";
+        }
+        const auto legacy = loadEditorPreferences(prefsFile);
+        CHECK(legacy.loadedFromFile);
+        CHECK(legacy.warning.empty());
+        CHECK(legacy.preferences.panels.showGizmo == true);
+        CHECK(
+            effectPageFromKey(legacy.preferences.activeRenderSettingsPage) ==
+            EffectPageId::Overview);
+        CHECK(effectPageFromKey("unknown_future_page") == EffectPageId::Overview);
+        CHECK(effectPageFromKey("visibility") == EffectPageId::Visibility);
+    }
+}
+
+TEST_CASE(
+    "EV2-EV4 Scene View toolbar input isolation, multi-resolution & high-DPI rects, F11 roundtrip, "
+    "and light drag page switch",
+    "[editor-input-routing]") {
+    using namespace ar::app;
+
+    const TempDir dir(testOutputRoot(), "ev2-multires");
+    EditorShellConfig cfg{};
+    cfg.storageDirectory = dir.path;
+    EditorShell shell(cfg);
+    REQUIRE(shell.buildFontAtlas().atlas.width > 0u);
+
+    auto makeInput = [](int winW, int winH, int fbW, int fbH, bool hzbDebug = false) {
+        EditorFrameInput fi{};
+        fi.deltaSeconds = 1.0F / 60.F;
+        fi.windowInput = makeSteadyWindowInput(winW, winH);
+        fi.windowInput.framebufferSize = {fbW, fbH};
+        fi.viewport.available = true;
+        fi.viewport.width = static_cast<std::uint32_t>(fbW);
+        fi.viewport.height = static_cast<std::uint32_t>(fbH);
+        fi.viewport.texture = ar::runtime::OverlayTextureId{42u, 1u};
+        fi.activeCamera.position = {0.F, 1.8F, 5.0F};
+        fi.hzbSupport.supported = true;
+        fi.shadowsSupported = true;
+        fi.activeLight.castShadows = true;
+        fi.activeShadowSettings.mode = ar::render::DirectionalShadowMode::Csm;
+        if (hzbDebug) {
+            fi.activeHzbSettings.debugView = ar::render::HzbDebugView::FurthestMip;
+            fi.activeHzbSettings.debugMipLevel = 3u;
+        }
+        return fi;
+    };
+
+    // 1. Multi-resolution & high-DPI check (1280x720, 1920x1080, 2560x1440, 1.5x DPI).
+    struct ResCase {
+        int winW, winH, fbW, fbH;
+    };
+    for (const auto rc : std::array<ResCase, 4>{
+             {{1280, 720, 1280, 720},
+              {1920, 1080, 1920, 1080},
+              {2560, 1440, 2560, 1440},
+              {1280, 720, 1920, 1080}}}) {
+        EditorShell resShell;
+        REQUIRE(resShell.buildFontAtlas().atlas.width > 0u);
+        EditorFrameActions act{};
+        for (int f = 0; f < 3; ++f) {
+            act = resShell.tick(makeInput(rc.winW, rc.winH, rc.fbW, rc.fbH, false));
+        }
+        CHECK(act.sceneViewRect.width > 200.F);
+        CHECK(act.sceneViewRect.height > 200.F);
+        // Toolbar sits above the 3D image rect so sceneViewRect.y must leave space for
+        // menu+tab+toolbar.
+        CHECK(act.sceneViewRect.y >= 40.F);
+        const float scaleX = static_cast<float>(rc.fbW) / static_cast<float>(rc.winW);
+        CHECK(
+            act.requestedViewport.width ==
+            Catch::Approx(act.sceneViewRect.width * scaleX).margin(2.0F));
+
+        // Enabling a non-Lit debug view adds the context strip and shifts sceneViewRect.y downward.
+        const float litY = act.sceneViewRect.y;
+        const float litH = act.sceneViewRect.height;
+        EditorFrameActions dbgAct{};
+        for (int f = 0; f < 2; ++f) {
+            dbgAct = resShell.tick(makeInput(rc.winW, rc.winH, rc.fbW, rc.fbH, true));
+        }
+        CHECK(dbgAct.sceneViewRect.y > litY + 10.F);
+        CHECK(dbgAct.sceneViewRect.height < litH - 10.F);
+    }
+
+    // 2. Toolbar click isolation vs true image rect picking.
+    EditorFrameActions steady{};
+    for (int f = 0; f < 3; ++f) {
+        steady = shell.tick(makeInput(1920, 1080, 1920, 1080, false));
+    }
+    const auto vpRect = steady.sceneViewRect;
+    REQUIRE(vpRect.width > 300.F);
+    REQUIRE(vpRect.height > 300.F);
+    REQUIRE(
+        ar::app::buildCameraRay(
+            makeInput(1920, 1080, 1920, 1080, false).activeCamera,
+            vpRect.width,
+            vpRect.height,
+            0.5F,
+            0.5F)
+            .has_value());
+
+    // Sanity check: direct click inside the 3D image rect BEFORE touching the toolbar.
+    {
+        const double imgX = static_cast<double>(vpRect.x + vpRect.width * 0.5F);
+        const double imgY = static_cast<double>(vpRect.y + vpRect.height * 0.5F);
+        auto moveImg0 = makeInput(1920, 1080, 1920, 1080, false);
+        moveImg0.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseMove,
+                .x = imgX,
+                .y = imgY,
+            });
+        const auto h0 = shell.tick(moveImg0);
+        auto clickImg0 = makeInput(1920, 1080, 1920, 1080, false);
+        clickImg0.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseButton,
+                .mouseButton = ar::platform::MouseButton::Left,
+                .pressed = true,
+                .x = imgX,
+                .y = imgY,
+            });
+        const auto p0 = shell.tick(clickImg0);
+        INFO(
+            "preToolbar h0.sv=" << h0.sceneViewHovered << " p0.sv=" << p0.sceneViewHovered
+                                << " p0.ray=" << p0.requestedPickRay.has_value());
+        CHECK(p0.requestedPickRay.has_value());
+        auto rel0 = makeInput(1920, 1080, 1920, 1080, false);
+        rel0.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseButton,
+                .mouseButton = ar::platform::MouseButton::Left,
+                .pressed = false,
+                .x = imgX,
+                .y = imgY,
+            });
+        static_cast<void>(shell.tick(rel0));
+    }
+
+    // Click inside top toolbar area (above image rect) -> must NOT trigger scene picking.
+    {
+        auto clickToolbar = makeInput(1920, 1080, 1920, 1080, false);
+        const double tbX = static_cast<double>(vpRect.x + 24.F);
+        const double tbY = static_cast<double>(vpRect.y - 12.F);
+        clickToolbar.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseMove,
+                .x = tbX,
+                .y = tbY,
+            });
+        static_cast<void>(shell.tick(clickToolbar));
+
+        clickToolbar.windowInput.uiEvents.clear();
+        clickToolbar.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseButton,
+                .mouseButton = ar::platform::MouseButton::Left,
+                .pressed = true,
+                .x = tbX,
+                .y = tbY,
+            });
+        const auto tbAct = shell.tick(clickToolbar);
+        CHECK_FALSE(tbAct.requestedPickRay.has_value());
+
+        // Release mouse on toolbar button -> opens Camera popup cleanly without picking.
+        auto releaseToolbar = makeInput(1920, 1080, 1920, 1080, false);
+        releaseToolbar.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseButton,
+                .mouseButton = ar::platform::MouseButton::Left,
+                .pressed = false,
+                .x = tbX,
+                .y = tbY,
+            });
+        const auto relAct = shell.tick(releaseToolbar);
+        CHECK_FALSE(relAct.requestedPickRay.has_value());
+
+        // Press and release Escape on subsequent frames to dismiss the opened popup.
+        auto escDown = makeInput(1920, 1080, 1920, 1080, false);
+        escDown.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::Key,
+                .key = ar::platform::KeyCode::Escape,
+                .pressed = true,
+            });
+        static_cast<void>(shell.tick(escDown));
+
+        auto escUp = makeInput(1920, 1080, 1920, 1080, false);
+        escUp.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::Key,
+                .key = ar::platform::KeyCode::Escape,
+                .pressed = false,
+            });
+        static_cast<void>(shell.tick(escUp));
+    }
+
+    // Click inside the actual 3D image rect -> MUST trigger a valid scene pick ray.
+    {
+        const double imgX = static_cast<double>(vpRect.x + vpRect.width * 0.5F);
+        const double imgY = static_cast<double>(vpRect.y + vpRect.height * 0.5F);
+        auto moveImg = makeInput(1920, 1080, 1920, 1080, false);
+        moveImg.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseMove,
+                .x = imgX,
+                .y = imgY,
+            });
+        const auto hoverAct = shell.tick(moveImg);
+        static_cast<void>(shell.tick(makeInput(1920, 1080, 1920, 1080, false)));
+
+        auto clickImg = makeInput(1920, 1080, 1920, 1080, false);
+        clickImg.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseButton,
+                .mouseButton = ar::platform::MouseButton::Left,
+                .pressed = true,
+                .x = imgX,
+                .y = imgY,
+            });
+        const auto pickAct = shell.tick(clickImg);
+        INFO(
+            "vpRect=" << vpRect.x << "," << vpRect.y << " " << vpRect.width << "x" << vpRect.height
+                      << " hoverSv=" << hoverAct.sceneViewHovered << " pickSv="
+                      << pickAct.sceneViewHovered << " wantMouse=" << pickAct.wantCaptureMouse
+                      << " imgXY=" << imgX << "," << imgY);
+        CHECK(pickAct.requestedPickRay.has_value());
+
+        auto releaseImg = makeInput(1920, 1080, 1920, 1080, false);
+        releaseImg.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseButton,
+                .mouseButton = ar::platform::MouseButton::Left,
+                .pressed = false,
+                .x = imgX,
+                .y = imgY,
+            });
+        static_cast<void>(shell.tick(releaseImg));
+    }
+
+    // E06: Clicking on the Profiler HUD card body (not just its buttons) must NOT trigger picking.
+    {
+        const double cardX = static_cast<double>(vpRect.x + 60.F);
+        const double cardY = static_cast<double>(vpRect.y + 24.F);
+        auto moveCard = makeInput(1920, 1080, 1920, 1080, false);
+        moveCard.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseMove,
+                .x = cardX,
+                .y = cardY,
+            });
+        static_cast<void>(shell.tick(moveCard));
+
+        auto clickCard = makeInput(1920, 1080, 1920, 1080, false);
+        clickCard.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseButton,
+                .mouseButton = ar::platform::MouseButton::Left,
+                .pressed = true,
+                .x = cardX,
+                .y = cardY,
+            });
+        const auto cardAct = shell.tick(clickCard);
+        CHECK_FALSE(cardAct.requestedPickRay.has_value());
+        CHECK_FALSE(cardAct.sceneViewHovered);
+
+        auto relCard = makeInput(1920, 1080, 1920, 1080, false);
+        relCard.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::MouseButton,
+                .mouseButton = ar::platform::MouseButton::Left,
+                .pressed = false,
+                .x = cardX,
+                .y = cardY,
+            });
+        static_cast<void>(shell.tick(relCard));
+    }
+
+    // 3. F11 roundtrip preserves active Render Settings page and panel visibility.
+    shell.openRenderSettingsPage("visibility");
+    static_cast<void>(shell.tick(makeInput(1920, 1080, 1920, 1080, false)));
+    CHECK(shell.activeRenderSettingsPageKey() == "visibility");
+    {
+        auto f11In = makeInput(1920, 1080, 1920, 1080, false);
+        f11In.windowInput.uiEvents.push_back(
+            ar::platform::UiInputEvent{
+                .kind = ar::platform::UiInputEvent::Kind::Key,
+                .key = ar::platform::KeyCode::F11,
+                .pressed = true,
+            });
+        const auto pureAct = shell.tick(f11In);
+        CHECK(pureAct.pureViewportMode);
+        CHECK(pureAct.drawList.commands.empty());
+
+        const auto backAct = shell.tick(f11In);
+        CHECK_FALSE(backAct.pureViewportMode);
+        CHECK(shell.activeRenderSettingsPageKey() == "visibility");
+    }
+
+    // 4. Dragging directional light then switching Render Settings page commits preview cleanly &
+    // supports Undo.
+    {
+        const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+        ar::runtime::StaticSceneSession session(showroomDir / "assets", true);
+        REQUIRE(session.open(showroomDir / "scene.json"));
+        SceneCommandBackend backend(session);
+        const auto gen = session.sceneGeneration();
+        const auto initOverride = backend.sceneDirectionalLightOverride();
+        const auto origLight = *backend.activeDirectionalLight();
+
+        shell.openRenderSettingsPage("sun_sky");
+        auto edited = origLight;
+        edited.intensity = 9.5F;
+        shell.commands().updatePreview(
+            makeDirectionalLightPreview(gen, initOverride, edited, "dir_light_intensity", "Light"));
+        REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+        CHECK(backend.activeDirectionalLight()->intensity == Catch::Approx(9.5F));
+
+        // Switch page to Shadows while drag preview is active.
+        auto pageFrame = makeInput(1920, 1080, 1920, 1080, false);
+        pageFrame.outline = &session.sceneOutline();
+        pageFrame.activeLight = edited;
+        static_cast<void>(shell.tick(pageFrame));
+        shell.openRenderSettingsPage("shadows");
+        static_cast<void>(shell.tick(pageFrame));
+        REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+        CHECK_FALSE(shell.commands().hasActivePreview());
+        CHECK(shell.commands().canUndo());
+
+        shell.commands().requestUndo();
+        REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+        CHECK(backend.activeDirectionalLight()->intensity == Catch::Approx(origLight.intensity));
+
+        shell.commands().requestRedo();
+        REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+        CHECK(backend.activeDirectionalLight()->intensity == Catch::Approx(9.5F));
+
+        // B3 non-interference regression: switching Render Settings pages MUST NOT commit an
+        // unrelated active preview (such as a gizmo or material drag preview).
+        {
+            PreviewTransaction foreign{};
+            foreign.key = "gizmo_transform_99";
+            foreign.sceneGeneration = gen;
+            foreign.applyLatest = [](CommandEnv&) -> std::expected<void, ar::core::Error> {
+                return {};
+            };
+            foreign.revertToInitial = [](CommandEnv&) -> std::expected<void, ar::core::Error> {
+                return {};
+            };
+            foreign.buildCommitCommand = []() -> std::unique_ptr<IEditorCommand> {
+                return nullptr;
+            };
+            shell.openRenderSettingsPage("sun_sky");
+            static_cast<void>(shell.tick(pageFrame));
+            shell.commands().updatePreview(std::move(foreign));
+            REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+            REQUIRE(shell.commands().hasActivePreview());
+
+            shell.openRenderSettingsPage("shadows");
+            static_cast<void>(shell.tick(pageFrame));
+            REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+            CHECK(shell.commands().hasActivePreview());
+
+            shell.commands().requestCancelPreview();
+            REQUIRE_FALSE(shell.flushCommands(backend).anyFailed);
+            CHECK_FALSE(shell.commands().hasActivePreview());
+        }
+    }
+}
+
+namespace {
+
+bool writeTestPngRgba(
+    const fs::path& dst, std::uint32_t w, std::uint32_t h, const std::vector<std::uint8_t>& rgba) {
+    if (w == 0u || h == 0u || rgba.size() < static_cast<std::size_t>(w) * h * 4u) {
+        return false;
+    }
+    const auto appendBe32 = [](std::string& s, std::uint32_t v) {
+        s.push_back(static_cast<char>((v >> 24u) & 0xFFu));
+        s.push_back(static_cast<char>((v >> 16u) & 0xFFu));
+        s.push_back(static_cast<char>((v >> 8u) & 0xFFu));
+        s.push_back(static_cast<char>(v & 0xFFu));
+    };
+    const auto crc32 = [](std::string_view bytes) -> std::uint32_t {
+        std::uint32_t crc = 0xFFFFFFFFu;
+        for (unsigned char b : bytes) {
+            crc ^= static_cast<std::uint32_t>(b);
+            for (int bit = 0; bit < 8; ++bit) {
+                crc = (crc & 1u) != 0u ? ((crc >> 1u) ^ 0xEDB88320u) : (crc >> 1u);
+            }
+        }
+        return ~crc;
+    };
+    const auto appendChunk = [&](std::string& out, std::string_view type, std::string_view data) {
+        appendBe32(out, static_cast<std::uint32_t>(data.size()));
+        const std::size_t off = out.size();
+        out.append(type);
+        out.append(data);
+        appendBe32(out, crc32(std::string_view(out.data() + off, type.size() + data.size())));
+    };
+
+    const std::size_t rowBytes = static_cast<std::size_t>(w) * 4u;
+    std::string raw;
+    raw.reserve(static_cast<std::size_t>(h) * (rowBytes + 1u));
+    for (std::uint32_t y = 0u; y < h; ++y) {
+        raw.push_back('\0');
+        raw.append(reinterpret_cast<const char*>(rgba.data() + y * rowBytes), rowBytes);
+    }
+
+    std::string zstream;
+    zstream.reserve(raw.size() + (raw.size() / 65535u + 2u) * 5u + 6u);
+    zstream.push_back(static_cast<char>(0x78u));
+    zstream.push_back(static_cast<char>(0x01u));
+    std::uint32_t a = 1u;
+    std::uint32_t b = 0u;
+    std::size_t pos = 0u;
+    while (pos < raw.size()) {
+        const std::size_t len = (std::min)(static_cast<std::size_t>(65535u), raw.size() - pos);
+        const bool last = (pos + len) == raw.size();
+        const auto l16 = static_cast<std::uint16_t>(len);
+        const auto nl16 = static_cast<std::uint16_t>(~l16);
+        zstream.push_back(static_cast<char>(last ? 0x01u : 0x00u));
+        zstream.push_back(static_cast<char>(l16 & 0xFFu));
+        zstream.push_back(static_cast<char>((l16 >> 8u) & 0xFFu));
+        zstream.push_back(static_cast<char>(nl16 & 0xFFu));
+        zstream.push_back(static_cast<char>((nl16 >> 8u) & 0xFFu));
+        zstream.append(raw.data() + pos, len);
+        for (std::size_t i = 0u; i < len; ++i) {
+            a = (a + static_cast<unsigned char>(raw[pos + i])) % 65521u;
+            b = (b + a) % 65521u;
+        }
+        pos += len;
+    }
+    appendBe32(zstream, (b << 16u) | a);
+
+    std::string png;
+    static constexpr std::array<unsigned char, 8> kSig{
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    png.append(reinterpret_cast<const char*>(kSig.data()), kSig.size());
+    std::string ihdr;
+    appendBe32(ihdr, w);
+    appendBe32(ihdr, h);
+    ihdr.push_back(8);
+    ihdr.push_back(6);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    appendChunk(png, "IHDR", ihdr);
+    appendChunk(png, "IDAT", zstream);
+    appendChunk(png, "IEND", {});
+
+    std::error_code ec;
+    fs::create_directories(dst.parent_path(), ec);
+    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        return false;
+    }
+    out.write(png.data(), static_cast<std::streamsize>(png.size()));
+    return out.good();
+}
+
+} // namespace
+
+TEST_CASE(
+    "EV1-EV4 live GPU workbench renders Lit, HZB, GTAO, CSM, TAA views and compact 720p layout",
+    "[sample-editor-workbench]") {
+    const TempDir temp(testOutputRoot(), "ev-live-workbench");
+    const fs::path shaderDir(AR_TRIANGLE_DEPLOYED_SHADER_DIR);
+    const fs::path showroomDir(AR_SHOWROOM_DEPLOYED_DIR);
+    const fs::path showcaseDir = showroomDir.parent_path() / "showcase";
+    const bool hasOcclusionScene = fs::is_regular_file(showcaseDir / "occlusion_test.json") &&
+                                   fs::is_directory(showcaseDir / "assets");
+    const fs::path scenePath =
+        hasOcclusionScene ? (showcaseDir / "occlusion_test.json") : (showroomDir / "scene.json");
+    const fs::path assetRoot =
+        hasOcclusionScene ? (showcaseDir / "assets") : (showroomDir / "assets");
+
+    fs::path captureDir;
+#ifdef _WIN32
+    wchar_t envBuf[4096]{};
+    std::size_t envLen = 0;
+    if (_wgetenv_s(&envLen, envBuf, std::size(envBuf), L"AR_EV_SCREENSHOT_DIR") == 0 &&
+        envLen > 1) {
+        captureDir = fs::path(envBuf);
+    }
+#else
+    if (const char* envDir = std::getenv("AR_EV_SCREENSHOT_DIR");
+        envDir != nullptr && envDir[0] != '\0') {
+        captureDir = fs::path(envDir);
+    }
+#endif
+
+    auto runCaptureAtSize = [&](int w, int h, const std::string& tag, bool captureAllViews) {
+        ar::runtime::ProductWindowRuntimeOptions rtOpts{};
+        rtOpts.descriptorHeap = true;
+        rtOpts.visible = false;
+        rtOpts.windowTitle = "AR Engine EV Workbench";
+        rtOpts.enableScreenshot = true;
+        rtOpts.shadowResolution = 2048u;
+        rtOpts.staticAssetRoot = assetRoot;
+        rtOpts.shaderDirectory = shaderDir;
+        rtOpts.diagnosticsOutputRoot = temp.path / ("diag-" + tag);
+        rtOpts.diagnosticsRunId = "ev-" + tag;
+        auto cfg = ar::runtime::RuntimeConfig::forProductWindow(rtOpts);
+        cfg.window->width = w;
+        cfg.window->height = h;
+
+        auto started = ar::runtime::RuntimeSession::start(cfg);
+        if (!started) {
+            rtOpts.descriptorHeap = false;
+            cfg = ar::runtime::RuntimeConfig::forProductWindow(rtOpts);
+            cfg.window->width = w;
+            cfg.window->height = h;
+            started = ar::runtime::RuntimeSession::start(cfg);
+        }
+        REQUIRE(started.has_value());
+        auto& session = **started;
+
+        REQUIRE(session.openStaticScene(scenePath).has_value());
+        const auto envPacked = ar::render::packEnvironmentLighting(
+            ar::render::bakeEnvironmentLighting(ar::render::EnvironmentPreset::Constant));
+        REQUIRE(
+            session
+                .replaceEnvironment({envPacked.diffuse, envPacked.specular, envPacked.brdf}, false)
+                .has_value());
+        REQUIRE(
+            session.setSceneOutputMode(ar::render::SceneOutputMode::EditorViewport).has_value());
+
+        // Enable CSM + GTAO + TAA + TwoPass HZB so all diagnostic views have live real data.
+        auto sh = session.activeShadowSettings();
+        sh.mode = ar::render::DirectionalShadowMode::Csm;
+        REQUIRE(session.setShadowSettings(sh).has_value());
+
+        auto pp = session.activePostProcess();
+        pp.gtao.enabled = true;
+        pp.aaMode = ar::render::AntiAliasingMode::Taa;
+        REQUIRE(session.setPostProcess(pp).has_value());
+
+        auto hzb = session.activeHzbSettings();
+        hzb.cullingMode = ar::render::OcclusionCullingMode::HzbTwoPass;
+        REQUIRE(session.setHzbSettings(hzb).has_value());
+
+        ar::app::EditorShellConfig shellCfg{};
+        shellCfg.storageDirectory = temp.path / ("shell-" + tag);
+        ar::app::EditorShell shell(shellCfg);
+        const auto fontBuilt = shell.buildFontAtlas();
+        REQUIRE(fontBuilt.atlas.width > 0u);
+        REQUIRE(session.uploadOverlayFont(fontBuilt.atlas).has_value());
+
+        const auto renderStage = [&](std::string_view pageKey,
+                                     ar::app::ViewModeId viewId,
+                                     bool showRendererInfo,
+                                     const char* fileName) -> ar::render::FrameScreenshot {
+            shell.openRenderSettingsPage(pageKey);
+            auto vis = shell.panelVisibility();
+            vis.rendererInfo = showRendererInfo;
+            vis.profilerOverlay = true;
+            shell.setPanelVisibility(vis);
+
+            ar::render::FrameScreenshot shot{};
+            for (int frame = 0; frame < 5; ++frame) {
+                ar::app::EditorFrameInput fi{};
+                fi.deltaSeconds = 1.0F / 60.F;
+                fi.windowInput = makeSteadyWindowInput(w, h);
+                fi.viewport = session.viewportSnapshot();
+                fi.outline = &session.sceneOutline();
+                fi.sceneRef =
+                    hasOcclusionScene ? "showcase/occlusion_test.json" : "showroom/scene.json";
+                fi.bindingPath = cfg.query.enableDescriptorHeap ? "Vulkan 1.4 Descriptor Heap"
+                                                                : "Vulkan 1.3 Descriptor Set";
+                fi.deviceName = session.report().deviceName;
+                fi.instanceCount = session.activeInstanceCount();
+                fi.cpuTimings = session.lastCpuTimings();
+                fi.appFrameMs = 2.4;
+                fi.gpuTimings = session.latestGpuTimings();
+                fi.frameProfile = session.latestFrameProfile();
+                fi.mainViewHistoryStats = session.mainViewHistoryStats();
+                fi.activeCamera = session.activeCamera().value_or(ar::render::StaticCamera{});
+                fi.activeExposureEV = session.activeExposureEV();
+                fi.activePostProcess = session.activePostProcess();
+                fi.activeTransparencyMode = session.activeTransparencyMode();
+                fi.oitSupport = session.oitSupport();
+                fi.gtaoDepthComputeSupport = session.gtaoDepthComputeSupport();
+                fi.gtaoComputeSupport = session.gtaoComputeSupport();
+                fi.gtaoTemporalSupport = session.gtaoTemporalSupport();
+                fi.sharpenSupport = session.sharpenSupport();
+                fi.activeLight = session.activeDirectionalLight().value_or(
+                    ar::render::defaultDirectionalLight());
+                fi.activeShadowSettings = session.activeShadowSettings();
+                fi.activeHzbSettings = session.activeHzbSettings();
+                fi.hzbSupport = session.hzbSupport();
+                fi.shadowsSupported = true;
+                fi.activeViewMode = session.activeDebugView();
+                fi.activeSkySettings = session.activeSkySettings();
+                fi.environmentStatus = session.environmentStatus();
+
+                ar::app::EditorFrameActions act = shell.tick(fi);
+                if (frame == 0) {
+                    REQUIRE(ar::app::applyViewModeSelection(viewId, fi, act));
+                    if (viewId == ar::app::ViewModeId::HzbFurthest) {
+                        ar::app::ensureHzbEdit(fi, act).debugMipLevel = 3u;
+                    }
+                    if (act.requestedPostProcess) {
+                        REQUIRE(session.setPostProcess(*act.requestedPostProcess).has_value());
+                    }
+                    if (act.requestedShadowSettings) {
+                        REQUIRE(
+                            session.setShadowSettings(*act.requestedShadowSettings).has_value());
+                    }
+                    if (act.requestedHzbSettings) {
+                        REQUIRE(session.setHzbSettings(*act.requestedHzbSettings).has_value());
+                    }
+                    if (act.requestedViewMode) {
+                        REQUIRE(session.setDebugView(*act.requestedViewMode).has_value());
+                    }
+                }
+                const bool wantShot = (frame == 4);
+                REQUIRE(session
+                            .presentFrame(
+                                ar::runtime::PresentFrameRequest{
+                                    .screenshot = wantShot ? &shot : nullptr,
+                                    .overlay = &act.drawList,
+                                    .pollPolicy = ar::runtime::EventPollPolicy::PollAtEntry,
+                                })
+                            .has_value());
+                if (act.requestedViewport.width > 0u && act.requestedViewport.height > 0u) {
+                    REQUIRE(session.configureViewport(act.requestedViewport).has_value());
+                }
+            }
+            REQUIRE(shot.width == static_cast<std::uint32_t>(w));
+            REQUIRE(shot.height == static_cast<std::uint32_t>(h));
+            if (!captureDir.empty() && fileName != nullptr) {
+                REQUIRE(
+                    writeTestPngRgba(captureDir / fileName, shot.width, shot.height, shot.rgba));
+            }
+            return shot;
+        };
+
+        const auto litShot = renderStage(
+            "overview",
+            ar::app::ViewModeId::Lit,
+            false,
+            captureAllViews ? "01_default_workbench_1080p.png" : "06_compact_layout_720p.png");
+        if (captureAllViews) {
+            const auto hzbShot = renderStage(
+                "visibility",
+                ar::app::ViewModeId::HzbFurthest,
+                false,
+                "02_hzb_furthest_debug_1080p.png");
+            const auto gtaoShot = renderStage(
+                "ambient_occlusion",
+                ar::app::ViewModeId::GtaoRaw,
+                false,
+                "03_gtao_raw_debug_1080p.png");
+            const auto csmShot = renderStage(
+                "shadows",
+                ar::app::ViewModeId::ShadowDepth,
+                false,
+                "04_csm_shadow_debug_1080p.png");
+            const auto taaShot = renderStage(
+                "anti_aliasing",
+                ar::app::ViewModeId::TaaHistoryWeight,
+                true,
+                "05_taa_debug_and_renderer_info_1080p.png");
+            CHECK(litShot.rgba != hzbShot.rgba);
+            CHECK(litShot.rgba != gtaoShot.rgba);
+            CHECK(litShot.rgba != csmShot.rgba);
+            CHECK(litShot.rgba != taaShot.rgba);
+
+            // BLOCK-04 regression: formal editor session (readIndirectCounts == false) receives
+            // real async GPU occlusion statistics in Mode D without synchronous GPU waits, and
+            // clears them when returning to FrustumOnly.
+            {
+                const auto gpuStats = session.latestGpuTimings();
+                REQUIRE(gpuStats.frustumVisible.has_value());
+                REQUIRE(gpuStats.mainVisible.has_value());
+                REQUIRE(gpuStats.recovered.has_value());
+                REQUIRE(gpuStats.finalVisible.has_value());
+                CHECK(*gpuStats.mainVisible + *gpuStats.recovered == *gpuStats.finalVisible);
+                REQUIRE(gpuStats.sampledOcclusionMode.has_value());
+                CHECK(
+                    *gpuStats.sampledOcclusionMode ==
+                    static_cast<std::uint8_t>(ar::render::OcclusionCullingMode::HzbTwoPass));
+
+                auto hzbOff = session.activeHzbSettings();
+                hzbOff.cullingMode = ar::render::OcclusionCullingMode::FrustumOnly;
+                hzbOff.debugView = ar::render::HzbDebugView::None;
+                REQUIRE(session.setHzbSettings(hzbOff).has_value());
+                for (int f = 0; f < 5; ++f) {
+                    REQUIRE(session
+                                .presentFrame(
+                                    ar::runtime::PresentFrameRequest{
+                                        .pollPolicy = ar::runtime::EventPollPolicy::PollAtEntry,
+                                    })
+                                .has_value());
+                }
+                const auto afterOff = session.latestGpuTimings();
+                CHECK_FALSE(afterOff.frustumVisible.has_value());
+            }
+
+            // BLOCK-05 & BLOCK-06 real Runtime regressions via processEditorActions.
+            {
+                const ar::app::DocumentService doc(scenePath);
+                ar::app::RenderConfigStore cfgStore;
+                const auto initialCam = session.activeCamera();
+                REQUIRE(initialCam.has_value());
+                auto freeCam = ar::render::FreeCameraController::create(*initialCam);
+                REQUIRE(freeCam.has_value());
+                const ar::app::EditorActionEnvironment actionEnv{
+                    assetRoot, temp.path / "presets", "scene.json", initialCam};
+                const ar::app::EditorActionContext actionCtx{
+                    session, shell, doc, cfgStore, *freeCam, actionEnv};
+
+                // BLOCK-05: while viewing ShadowDepth, a same-frame batch disabling shadows AND
+                // submitting invalid HZB settings must roll back BOTH shadow mode AND ShadowDepth.
+                REQUIRE(session.setDebugView(ar::runtime::DebugViewMode::ShadowDepth).has_value());
+                ar::app::EditorFrameActions failBatch{};
+                auto offShadow = session.activeShadowSettings();
+                offShadow.mode = ar::render::DirectionalShadowMode::Off;
+                failBatch.requestedShadowSettings = offShadow;
+                auto badHzb = session.activeHzbSettings();
+                badHzb.depthBias = -5.0F; // invalid -> forces runtime rejection
+                failBatch.requestedHzbSettings = badHzb;
+                REQUIRE(ar::app::processEditorActions(actionCtx, failBatch).has_value());
+                CHECK(
+                    session.activeShadowSettings().mode == ar::render::DirectionalShadowMode::Csm);
+                CHECK(session.activeDebugView() == ar::runtime::DebugViewMode::ShadowDepth);
+
+                // BLOCK-06: GTAO Raw active, then strength set to 0 -> must clear hidden debugView
+                // so raising strength again does NOT resurrect GtaoRaw.
+                REQUIRE(session.setDebugView(ar::runtime::DebugViewMode::Final).has_value());
+                auto gtaoRaw = session.activePostProcess();
+                gtaoRaw.gtao.enabled = true;
+                gtaoRaw.gtao.strength = 1.0F;
+                gtaoRaw.gtao.debugView = ar::render::GtaoDebugView::RawAo;
+                REQUIRE(session.setPostProcess(gtaoRaw).has_value());
+
+                ar::app::EditorFrameActions zeroStrengthAct{};
+                auto gtaoZero = session.activePostProcess();
+                gtaoZero.gtao.strength = 0.0F;
+                zeroStrengthAct.requestedPostProcess = gtaoZero;
+                REQUIRE(ar::app::processEditorActions(actionCtx, zeroStrengthAct).has_value());
+                CHECK(
+                    session.activePostProcess().gtao.resolvedDebugView() ==
+                    ar::render::GtaoDebugView::None);
+
+                ar::app::EditorFrameActions restoreStrengthAct{};
+                auto gtaoRestored = session.activePostProcess();
+                gtaoRestored.gtao.strength = 1.0F;
+                restoreStrengthAct.requestedPostProcess = gtaoRestored;
+                REQUIRE(ar::app::processEditorActions(actionCtx, restoreStrengthAct).has_value());
+                CHECK(
+                    session.activePostProcess().gtao.resolvedDebugView() ==
+                    ar::render::GtaoDebugView::None);
+            }
+        }
+        REQUIRE(session.close().resourcesReleased);
+    };
+
+    runCaptureAtSize(1920, 1080, "1080p", true);
+    runCaptureAtSize(1280, 720, "720p", false);
 }

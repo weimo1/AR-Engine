@@ -51,6 +51,7 @@ struct DemoScene {
 inline constexpr DemoScene demoScenes[] = {
     {"Lake Showcase", "showcase/scene.json"},
     {"Feature Test", "showcase/feature_test.json"},
+    {"Occlusion Stress", "showcase/occlusion_test.json"},
     {"Sponza Atrium", "demos/sponza/scene.json"},
     {"Sculpture Studio", "demos/sculptures/scene.json"},
     {"GI Test Room", "demos/room/scene.json"}};
@@ -72,6 +73,7 @@ struct EditorFrameInput {
     double appFrameMs = 0.0;
     runtime::GpuFrameTimings gpuTimings{};
     runtime::FrameProfile frameProfile{};
+    render::ViewHistoryStats mainViewHistoryStats{};
     render::StaticCamera activeCamera{};
     float activeExposureEV = 0.F;
     render::PostProcessSettings activePostProcess{};
@@ -84,6 +86,8 @@ struct EditorFrameInput {
     render::DirectionalLight activeLight{};
     std::optional<render::DirectionalLight> activeSceneLightOverride;
     render::DirectionalShadowSettings activeShadowSettings{};
+    render::HzbSettings activeHzbSettings{};
+    render::HzbSupport hzbSupport{};
     bool shadowsSupported = false;
     runtime::DebugViewMode activeViewMode = runtime::DebugViewMode::Final;
     runtime::SkySettings activeSkySettings{};
@@ -138,6 +142,7 @@ struct EditorFrameActions {
     std::optional<render::TransparencyMode> requestedTransparencyMode;
     std::optional<render::DirectionalLight> requestedLight;
     std::optional<render::DirectionalShadowSettings> requestedShadowSettings;
+    std::optional<render::HzbSettings> requestedHzbSettings;
     std::optional<runtime::DebugViewMode> requestedViewMode;
     std::optional<runtime::SkySettings> requestedSkySettings;
     std::optional<runtime::EnvironmentRequest> requestedEnvironment;

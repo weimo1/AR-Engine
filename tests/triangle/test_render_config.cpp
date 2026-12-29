@@ -594,4 +594,118 @@ TEST_CASE(
         CHECK(badShadow.userIniCorrupted);
         CHECK(badShadow.resolvedShadow.mode == ar::render::DirectionalShadowMode::Single);
     }
+
+    // T143: [Occlusion] r.occlusion.mode persistence, clear/reset, and atomic rejection.
+    {
+        fs::remove(userIni);
+        fs::remove(projectIni);
+
+        ar::app::RenderConfigStore occStore;
+        const auto init =
+            occStore.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(init.errors.empty());
+        CHECK(init.resolvedHzb.cullingMode == ar::render::OcclusionCullingMode::FrustumOnly);
+
+        auto editedHzb = init.resolvedHzb;
+        editedHzb.cullingMode = ar::render::OcclusionCullingMode::HzbTwoPass;
+        editedHzb.debugView = ar::render::HzbDebugView::FurthestMip; // unmanaged debug field
+        const auto stagedHzb = occStore.stageHzbEdit(init.resolvedHzb, editedHzb);
+        REQUIRE(stagedHzb.has_value());
+        CHECK(stagedHzb->affectsHzb);
+        CHECK(stagedHzb->anyManagedChange);
+        occStore.commitStagedEdit(*stagedHzb);
+        REQUIRE(occStore.saveUserIni().has_value());
+        const std::string savedOccText = readText(userIni);
+        CHECK(savedOccText.find("[Occlusion]") != std::string::npos);
+        CHECK(savedOccText.find("r.occlusion.mode=3") != std::string::npos);
+
+        ar::app::RenderConfigStore reloadOcc;
+        const auto reloaded = reloadOcc.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(reloaded.errors.empty());
+        CHECK(reloaded.resolvedHzb.cullingMode == ar::render::OcclusionCullingMode::HzbTwoPass);
+
+        // Out-of-range r.occlusion.mode=4 rejects user.ini atomically.
+        writeBinary(userIni, "[Occlusion]\nr.occlusion.mode=4\n");
+        ar::app::RenderConfigStore badOccStore;
+        const auto badOcc = badOccStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(badOcc.errors.size() == 1u);
+        CHECK(badOcc.errors[0].key == "r.occlusion.mode");
+        CHECK(badOcc.userIniCorrupted);
+        CHECK(badOcc.resolvedHzb.cullingMode == ar::render::OcclusionCullingMode::FrustumOnly);
+    }
+
+    // T145.5: [Shadow] AdaptiveRange persistence, friendly aliases, atomic rejection, and
+    // non-persistent debugView / freezeAdaptiveRange isolation.
+    {
+        fs::remove(userIni);
+        fs::remove(projectIni);
+
+        ar::app::RenderConfigStore sdsmStore;
+        const auto init = sdsmStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(init.errors.empty());
+        CHECK(init.resolvedShadow.splitMode == ar::render::ShadowSplitMode::Fixed);
+
+        // Changing only temporary debug fields must NOT dirty INI persistence.
+        auto dbgOnly = init.resolvedShadow;
+        dbgOnly.freezeAdaptiveRange = true;
+        dbgOnly.debugView = ar::render::ShadowDebugView::TexelDensity;
+        const auto stagedDbg = sdsmStore.stageShadowEdit(init.resolvedShadow, dbgOnly);
+        REQUIRE(stagedDbg.has_value());
+        CHECK_FALSE(stagedDbg->anyManagedChange);
+        sdsmStore.commitStagedEdit(*stagedDbg);
+        CHECK_FALSE(sdsmStore.hasUnsavedChanges());
+
+        // Persisting formal AdaptiveRange keys roundtrips cleanly.
+        auto editedSdsm = init.resolvedShadow;
+        editedSdsm.mode = ar::render::DirectionalShadowMode::Csm;
+        editedSdsm.splitMode = ar::render::ShadowSplitMode::AdaptiveRange;
+        editedSdsm.adaptiveRangePadding = 0.08F;
+        editedSdsm.adaptiveShrinkRate = 0.12F;
+        editedSdsm.adaptiveHysteresisFrames = 10u;
+        editedSdsm.freezeAdaptiveRange = true;
+        editedSdsm.debugView = ar::render::ShadowDebugView::FixedVsAdaptive;
+        const auto stagedSdsm = sdsmStore.stageShadowEdit(init.resolvedShadow, editedSdsm);
+        REQUIRE(stagedSdsm.has_value());
+        CHECK(stagedSdsm->anyManagedChange);
+        sdsmStore.commitStagedEdit(*stagedSdsm);
+        REQUIRE(sdsmStore.saveUserIni().has_value());
+
+        const std::string savedSdsmText = readText(userIni);
+        CHECK(savedSdsmText.find("r.shadow.splitMode=1") != std::string::npos);
+        CHECK(savedSdsmText.find("r.shadow.adaptiveHysteresis=10") != std::string::npos);
+        CHECK(savedSdsmText.find("freezeAdaptiveRange") == std::string::npos);
+        CHECK(savedSdsmText.find("FixedVsAdaptive") == std::string::npos);
+
+        ar::app::RenderConfigStore reloadedStore;
+        const auto reloaded = reloadedStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(reloaded.errors.empty());
+        CHECK(reloaded.resolvedShadow.mode == ar::render::DirectionalShadowMode::Csm);
+        CHECK(reloaded.resolvedShadow.splitMode == ar::render::ShadowSplitMode::AdaptiveRange);
+        CHECK(reloaded.resolvedShadow.adaptiveRangePadding == Catch::Approx(0.08F));
+        CHECK(reloaded.resolvedShadow.adaptiveShrinkRate == Catch::Approx(0.12F));
+        CHECK(reloaded.resolvedShadow.adaptiveHysteresisFrames == 10u);
+        CHECK_FALSE(reloaded.resolvedShadow.freezeAdaptiveRange);
+        CHECK(reloaded.resolvedShadow.debugView == ar::render::ShadowDebugView::None);
+
+        // Friendly string alias "adaptive" & out-of-range rejection.
+        writeBinary(userIni, "[Shadow]\nr.shadow.mode=csm\nr.shadow.splitMode=adaptive\n");
+        ar::app::RenderConfigStore aliasStore;
+        const auto aliasRes = aliasStore.load(
+            ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(aliasRes.errors.empty());
+        CHECK(aliasRes.resolvedShadow.splitMode == ar::render::ShadowSplitMode::AdaptiveRange);
+
+        writeBinary(userIni, "[Shadow]\nr.shadow.splitMode=2\n");
+        ar::app::RenderConfigStore badStore;
+        const auto badRes =
+            badStore.load(ar::app::RenderConfigBaseline::Standard, projectIni, userIni, defaultIni);
+        REQUIRE(badRes.errors.size() == 1u);
+        CHECK(badRes.errors[0].key == "r.shadow.splitMode");
+        CHECK(badRes.userIniCorrupted);
+        CHECK(badRes.resolvedShadow.splitMode == ar::render::ShadowSplitMode::Fixed);
+    }
 }

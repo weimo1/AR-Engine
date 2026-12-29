@@ -82,6 +82,7 @@ set(editor_showcase_text_files
     LICENSE.txt
     scene.json
     feature_test.json
+    occlusion_test.json
     assets/sky_lake_mountains.hdr
 )
 foreach(relative_file IN LISTS editor_showcase_text_files)
@@ -172,10 +173,9 @@ list(APPEND editor_showroom_outputs "${editor_runtime_dir}/config/rendering.ini"
 add_custom_target(ar_engine_content DEPENDS ${editor_showroom_outputs})
 set_target_properties(ar_engine_content PROPERTIES FOLDER "App")
 
-add_executable(ar_engine
-    main.cpp
-    app/EditorApp.cpp
-    app/EditorActions.cpp
+# Build the identical UI implementation once per configuration. EditorActions uses
+# AR_DEV_SHADER_BUILD_SCRIPT only in the desktop executable, never in test code.
+add_library(ar_editor_workbench OBJECT
     app/EditorStartup.cpp
     app/EditorWorkspace.cpp
     app/config/IniCodec.cpp
@@ -197,6 +197,17 @@ add_executable(ar_engine
     EditorShell.cpp
     ui/ImGuiBridge.cpp
     ui/EditorWorkbench.cpp
+    ui/viewport/ViewModeCatalog.cpp
+    ui/viewport/ViewModeController.cpp
+    ui/viewport/ViewModeMenu.cpp
+    ui/viewport/ViewportToolbar.cpp
+    ui/settings/SettingsCommon.cpp
+    ui/settings/LightingSettings.cpp
+    ui/settings/ShadowSettings.cpp
+    ui/settings/GtaoSettings.cpp
+    ui/settings/VisibilitySettings.cpp
+    ui/settings/AntiAliasingSettings.cpp
+    ui/settings/PostProcessSettings.cpp
     ui/panels/SceneViewPanel.cpp
     ui/panels/HierarchyPanel.cpp
     ui/panels/InspectorPanel.cpp
@@ -205,18 +216,33 @@ add_executable(ar_engine
     ui/panels/ContentBrowserPanelAdapter.cpp
     ui/panels/ConsolePanel.cpp
 )
-ar_vs_source_tree(ar_engine "${CMAKE_CURRENT_SOURCE_DIR}")
+add_executable(ar_engine main.cpp app/EditorApp.cpp app/EditorActions.cpp)
+set_target_properties(ar_editor_workbench PROPERTIES FOLDER "App")
+ar_vs_source_tree(ar_editor_workbench "${CMAKE_CURRENT_SOURCE_DIR}")
+source_group("editor/app" FILES app/EditorApp.cpp app/EditorActions.cpp)
 find_package(Stb REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(imguizmo CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
-target_include_directories(ar_engine PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
-target_include_directories(ar_engine SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
+target_include_directories(ar_editor_workbench PUBLIC "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(ar_editor_workbench SYSTEM PUBLIC "${Stb_INCLUDE_DIR}")
+target_link_libraries(ar_editor_workbench PUBLIC ar_engine_lib imgui::imgui imguizmo::imguizmo nlohmann_json::nlohmann_json)
+# Keep PCH private. Never force headers into engine ABI probes or shader reflection.
+# MSVC cannot use /MP when creating the PCH (/Yc). Leave /MP enabled for its consumers.
+if(CMAKE_GENERATOR MATCHES "Visual Studio")
+    set_source_files_properties(
+        "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/ar_editor_workbench.dir/cmake_pch.cxx"
+        PROPERTIES VS_SETTINGS "MultiProcessorCompilation=false")
+endif()
+target_precompile_headers(ar_editor_workbench PRIVATE
+    <algorithm> <array> <cmath> <cstdint> <expected> <filesystem> <memory>
+    <optional> <span> <string> <string_view> <utility> <vector>
+)
 target_compile_definitions(ar_engine PRIVATE
     AR_DEV_SHADER_BUILD_SCRIPT=u8"${editor_runtime_dir}/dev_shader_build.cmd"
 )
 add_dependencies(ar_engine ar_engine_shaders ar_engine_content)
-target_link_libraries(ar_engine PRIVATE ar_engine_lib imgui::imgui imguizmo::imguizmo nlohmann_json::nlohmann_json)
+target_link_libraries(ar_engine PRIVATE ar_editor_workbench)
 if(WIN32)
     target_link_libraries(ar_engine PRIVATE comdlg32)
 endif()

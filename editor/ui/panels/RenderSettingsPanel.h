@@ -1,12 +1,7 @@
 #pragma once
 
 #include "editor/ui/panels/IEditorPanel.h"
-
-#include <array>
-#include <optional>
-#include <string>
-
-#include "render/scene/StaticRenderInput.h"
+#include "editor/ui/settings/SettingsCommon.h"
 
 namespace ar::app {
 
@@ -26,11 +21,8 @@ public:
         override;
 
 private:
-    std::array<char, 256> m_hdrPathBuf{};
-    bool m_hdrPathInitialized = false;
-    bool m_hasDragInitialLight = false;
-    std::optional<render::DirectionalLight> m_dragInitialLightOverride;
-    std::string m_activeLightPreviewKey;
+    LightingPageState m_lightingState{};
+    EffectPageId m_lastDrawnPage = EffectPageId::Overview;
 };
 
 } // namespace ar::app

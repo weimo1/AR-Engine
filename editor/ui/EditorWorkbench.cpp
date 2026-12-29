@@ -1,5 +1,6 @@
 #include "runtime/PresentationTypes.h"
 #include "editor/ui/EditorWorkbench.h"
+#include "editor/ui/viewport/ViewModeMenu.h"
 
 #include <algorithm>
 #include <array>
@@ -207,24 +208,30 @@ void EditorWorkbench::drawDockHostAndMenuBar(
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Render")) {
-            constexpr std::array<const char*, runtime::kDebugViewModeCount> kMenuViews{
-                "Final (ACES HDR)",
-                "BaseColor (Albedo)",
-                "View Normal",
-                "Metallic / Roughness",
-                "Main Depth (Reverse-Z)",
-                "Shadow Depth (1:1)",
-                "Emissive (ACES HDR)",
-                "Ambient Occlusion",
-            };
-            const bool shadowAvail = input.shadowsSupported && input.activeLight.castShadows;
-            for (int i = 0; i < static_cast<int>(kMenuViews.size()); ++i) {
-                const auto mode = static_cast<runtime::DebugViewMode>(i);
-                const bool enabled = (mode != runtime::DebugViewMode::ShadowDepth) || shadowAvail;
-                if (ImGui::MenuItem(
-                        kMenuViews[i], nullptr, input.activeViewMode == mode, enabled)) {
-                    actions.requestedViewMode = mode;
+            static_cast<void>(drawViewModeMenuItems(ctx, input, actions));
+            ImGui::Separator();
+            if (ImGui::BeginMenu("Effects Settings")) {
+                constexpr std::array<EffectPageId, 10> kMenuPages{
+                    EffectPageId::SunAndSky,
+                    EffectPageId::Shadows,
+                    EffectPageId::AmbientOcclusion,
+                    EffectPageId::Visibility,
+                    EffectPageId::Transparency,
+                    EffectPageId::AntiAliasing,
+                    EffectPageId::Bloom,
+                    EffectPageId::ColorAndExposure,
+                    EffectPageId::Sharpen,
+                    EffectPageId::ShaderLab,
+                };
+                for (const auto page : kMenuPages) {
+                    if (ImGui::MenuItem(
+                            effectPageTitle(page),
+                            nullptr,
+                            ctx.prefs.panels.renderSettings && ctx.renderNav.activePage == page)) {
+                        ctx.renderNav.openPage(page, ctx.prefs.panels);
+                    }
                 }
+                ImGui::EndMenu();
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Reload Shaders", "F5")) {

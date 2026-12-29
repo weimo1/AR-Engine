@@ -57,10 +57,13 @@ void eraseKey(std::vector<std::string>& keys, std::string_view key) {
 RenderConfigStore::RenderConfigStore() {
     const render::PostProcessSettings factory{};
     const render::DirectionalShadowSettings factoryShadow{};
+    const render::HzbSettings factoryHzb{};
     for (const auto& desc : renderConfigKeyDescriptors()) {
-        const core::CVarValue defVal = isManagedShadowKey(desc.key)
-                                           ? readManagedShadowField(factoryShadow, desc.key)
-                                           : readManagedPostProcessField(factory, desc.key);
+        const core::CVarValue defVal =
+            isManagedShadowKey(desc.key)
+                ? readManagedShadowField(factoryShadow, desc.key)
+                : (isManagedHzbKey(desc.key) ? readManagedHzbField(factoryHzb, desc.key)
+                                             : readManagedPostProcessField(factory, desc.key));
         if (desc.isBool) {
             static_cast<void>(m_registry.registerBool(
                 desc.key,
@@ -88,6 +91,7 @@ RenderConfigStore::RenderConfigStore() {
     }
     m_lastCommittedManaged = factory;
     m_lastCommittedShadow = factoryShadow;
+    m_lastCommittedHzb = factoryHzb;
     rebuildCachedSnapshot();
 }
 
@@ -97,7 +101,8 @@ RenderConfigLoadReport RenderConfigStore::load(
     const fs::path& userIniPath,
     const fs::path& defaultExportPath,
     const render::PostProcessSettings& preserveUnmanaged,
-    const render::DirectionalShadowSettings& preserveUnmanagedShadow) {
+    const render::DirectionalShadowSettings& preserveUnmanagedShadow,
+    const render::HzbSettings& preserveUnmanagedHzb) {
     m_baseline = baseline;
     m_projectIniPath = projectIniPath;
     m_userIniPath = userIniPath;
@@ -150,16 +155,20 @@ RenderConfigLoadReport RenderConfigStore::load(
         resolveWithMaps(preserveUnmanaged, m_sessionOverrides, m_sessionClearedKeys);
     const render::DirectionalShadowSettings resolvedShadow =
         resolveShadowWithMaps(preserveUnmanagedShadow, m_sessionOverrides, m_sessionClearedKeys);
+    const render::HzbSettings resolvedHzb =
+        resolveHzbWithMaps(preserveUnmanagedHzb, m_sessionOverrides, m_sessionClearedKeys);
     if (resolved != m_lastCommittedManaged || resolvedShadow != m_lastCommittedShadow ||
-        m_effectiveRevision == 0u) {
+        resolvedHzb != m_lastCommittedHzb || m_effectiveRevision == 0u) {
         ++m_effectiveRevision;
         m_lastCommittedManaged = resolved;
         m_lastCommittedShadow = resolvedShadow;
+        m_lastCommittedHzb = resolvedHzb;
     }
-    syncRegistry(resolved, resolvedShadow);
+    syncRegistry(resolved, resolvedShadow, resolvedHzb);
     rebuildCachedSnapshot();
     report.resolved = resolved;
     report.resolvedShadow = resolvedShadow;
+    report.resolvedHzb = resolvedHzb;
     return report;
 }
 
@@ -172,11 +181,12 @@ std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stagePostP
     StagedRenderConfigEdit staged{};
     staged.candidate = requested;
     staged.candidateShadow = m_lastCommittedShadow;
+    staged.candidateHzb = m_lastCommittedHzb;
     staged.affectsPostProcess = true;
     staged.kind = StagedRenderConfigEdit::Kind::DiffPostProcess;
 
     for (const auto& desc : renderConfigKeyDescriptors()) {
-        if (isManagedShadowKey(desc.key)) {
+        if (isManagedShadowKey(desc.key) || isManagedHzbKey(desc.key)) {
             continue;
         }
         const core::CVarValue curVal = readManagedPostProcessField(currentActive, desc.key);
@@ -206,6 +216,7 @@ std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stageShado
     StagedRenderConfigEdit staged{};
     staged.candidate = m_lastCommittedManaged;
     staged.candidateShadow = requested;
+    staged.candidateHzb = m_lastCommittedHzb;
     staged.affectsShadow = true;
     staged.kind = StagedRenderConfigEdit::Kind::DiffShadow;
 
@@ -231,10 +242,45 @@ std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stageShado
     return staged;
 }
 
+std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stageHzbEdit(
+    const render::HzbSettings& currentActive, const render::HzbSettings& requested) const {
+    if (!requested.valid()) {
+        return std::unexpected("requested HzbSettings failed range validation");
+    }
+    StagedRenderConfigEdit staged{};
+    staged.candidate = m_lastCommittedManaged;
+    staged.candidateShadow = m_lastCommittedShadow;
+    staged.candidateHzb = requested;
+    staged.affectsHzb = true;
+    staged.kind = StagedRenderConfigEdit::Kind::DiffHzb;
+
+    for (const auto& desc : renderConfigKeyDescriptors()) {
+        if (!isManagedHzbKey(desc.key)) {
+            continue;
+        }
+        const core::CVarValue curVal = readManagedHzbField(currentActive, desc.key);
+        const core::CVarValue reqVal = readManagedHzbField(requested, desc.key);
+        if (auto ok = validateRenderConfigValue(desc, reqVal); !ok) {
+            return std::unexpected(std::string(desc.key) + ": " + ok.error());
+        }
+        if (!cvarValuesEqual(curVal, reqVal)) {
+            staged.changedValues.emplace_back(std::string(desc.key), reqVal);
+            staged.anyManagedChange = true;
+            staged.anyEffectiveValueChange = true;
+            staged.anySourceChange = true;
+        }
+    }
+    if (!staged.anyManagedChange && currentActive != requested) {
+        staged.anyEffectiveValueChange = true;
+    }
+    return staged;
+}
+
 std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stageClearUserOverride(
     std::string_view key,
     const render::PostProcessSettings& currentActive,
-    const render::DirectionalShadowSettings& currentActiveShadow) const {
+    const render::DirectionalShadowSettings& currentActiveShadow,
+    const render::HzbSettings& currentActiveHzb) const {
     if (!findRenderConfigDescriptor(key)) {
         return std::unexpected("unknown render config key: " + std::string(key));
     }
@@ -249,18 +295,25 @@ std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stageClear
     const ConfigValueSource newSrc = sourceForKey(key, nextSessionOv, nextSessionClr);
 
     const bool shadowKey = isManagedShadowKey(key);
+    const bool hzbKey = isManagedHzbKey(key);
     StagedRenderConfigEdit staged{};
     staged.kind = StagedRenderConfigEdit::Kind::ClearUserOverride;
     staged.targetKey = std::string(key);
-    staged.affectsPostProcess = !shadowKey;
+    staged.affectsPostProcess = !shadowKey && !hzbKey;
     staged.affectsShadow = shadowKey;
-    staged.candidate =
-        shadowKey ? currentActive : resolveWithMaps(currentActive, nextSessionOv, nextSessionClr);
+    staged.affectsHzb = hzbKey;
+    staged.candidate = staged.affectsPostProcess
+                           ? resolveWithMaps(currentActive, nextSessionOv, nextSessionClr)
+                           : currentActive;
     staged.candidateShadow =
         shadowKey ? resolveShadowWithMaps(currentActiveShadow, nextSessionOv, nextSessionClr)
                   : currentActiveShadow;
+    staged.candidateHzb = hzbKey
+                              ? resolveHzbWithMaps(currentActiveHzb, nextSessionOv, nextSessionClr)
+                              : currentActiveHzb;
     staged.anyEffectiveValueChange = shadowKey ? (staged.candidateShadow != currentActiveShadow)
-                                               : (staged.candidate != currentActive);
+                                               : (hzbKey ? (staged.candidateHzb != currentActiveHzb)
+                                                         : (staged.candidate != currentActive));
     staged.anySourceChange = (oldSrc != newSrc) || (nextSessionOv != m_sessionOverrides) ||
                              (nextSessionClr != m_sessionClearedKeys);
     staged.anyManagedChange = staged.anyEffectiveValueChange || staged.anySourceChange;
@@ -270,15 +323,20 @@ std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stageClear
 std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stageResetToFactory(
     std::string_view key,
     const render::PostProcessSettings& currentActive,
-    const render::DirectionalShadowSettings& currentActiveShadow) const {
+    const render::DirectionalShadowSettings& currentActiveShadow,
+    const render::HzbSettings& currentActiveHzb) const {
     if (!findRenderConfigDescriptor(key)) {
         return std::unexpected("unknown render config key: " + std::string(key));
     }
     const bool shadowKey = isManagedShadowKey(key);
+    const bool hzbKey = isManagedHzbKey(key);
     const render::PostProcessSettings factory{};
     const render::DirectionalShadowSettings factoryShadow{};
-    const core::CVarValue factoryVal = shadowKey ? readManagedShadowField(factoryShadow, key)
-                                                 : readManagedPostProcessField(factory, key);
+    const render::HzbSettings factoryHzb{};
+    const core::CVarValue factoryVal = shadowKey
+                                           ? readManagedShadowField(factoryShadow, key)
+                                           : (hzbKey ? readManagedHzbField(factoryHzb, key)
+                                                     : readManagedPostProcessField(factory, key));
 
     auto nextSessionOv = m_sessionOverrides;
     auto nextSessionClr = m_sessionClearedKeys;
@@ -291,16 +349,22 @@ std::expected<StagedRenderConfigEdit, std::string> RenderConfigStore::stageReset
     StagedRenderConfigEdit staged{};
     staged.kind = StagedRenderConfigEdit::Kind::ResetToFactory;
     staged.targetKey = std::string(key);
-    staged.affectsPostProcess = !shadowKey;
+    staged.affectsPostProcess = !shadowKey && !hzbKey;
     staged.affectsShadow = shadowKey;
-    staged.candidate =
-        shadowKey ? currentActive : resolveWithMaps(currentActive, nextSessionOv, nextSessionClr);
+    staged.affectsHzb = hzbKey;
+    staged.candidate = staged.affectsPostProcess
+                           ? resolveWithMaps(currentActive, nextSessionOv, nextSessionClr)
+                           : currentActive;
     staged.candidateShadow =
         shadowKey ? resolveShadowWithMaps(currentActiveShadow, nextSessionOv, nextSessionClr)
                   : currentActiveShadow;
+    staged.candidateHzb = hzbKey
+                              ? resolveHzbWithMaps(currentActiveHzb, nextSessionOv, nextSessionClr)
+                              : currentActiveHzb;
     staged.changedValues.emplace_back(std::string(key), factoryVal);
     staged.anyEffectiveValueChange = shadowKey ? (staged.candidateShadow != currentActiveShadow)
-                                               : (staged.candidate != currentActive);
+                                               : (hzbKey ? (staged.candidateHzb != currentActiveHzb)
+                                                         : (staged.candidate != currentActive));
     staged.anySourceChange = (oldSrc != newSrc) || (nextSessionOv != m_sessionOverrides) ||
                              (nextSessionClr != m_sessionClearedKeys);
     staged.anyManagedChange = staged.anyEffectiveValueChange || staged.anySourceChange;
@@ -313,6 +377,7 @@ void RenderConfigStore::commitStagedEdit(const StagedRenderConfigEdit& staged) {
         return;
     case StagedRenderConfigEdit::Kind::DiffPostProcess:
     case StagedRenderConfigEdit::Kind::DiffShadow:
+    case StagedRenderConfigEdit::Kind::DiffHzb:
         for (const auto& [k, v] : staged.changedValues) {
             eraseKey(m_sessionClearedKeys, k);
             upsertOverride(m_sessionOverrides, k, v);
@@ -342,7 +407,10 @@ void RenderConfigStore::commitStagedEdit(const StagedRenderConfigEdit& staged) {
         if (staged.affectsShadow) {
             m_lastCommittedShadow = staged.candidateShadow;
         }
-        syncRegistry(m_lastCommittedManaged, m_lastCommittedShadow);
+        if (staged.affectsHzb) {
+            m_lastCommittedHzb = staged.candidateHzb;
+        }
+        syncRegistry(m_lastCommittedManaged, m_lastCommittedShadow, m_lastCommittedHzb);
     }
     if (staged.anyEffectiveValueChange || staged.anySourceChange) {
         rebuildCachedSnapshot();
@@ -443,6 +511,7 @@ RenderConfigStore::exportDefaultIni(const AtomicReplaceFn& replaceOverride) cons
     }
     const render::PostProcessSettings baselinePp = sceneBaselinePostProcess(m_baseline);
     const render::DirectionalShadowSettings baselineShadow = sceneBaselineShadow(m_baseline);
+    const render::HzbSettings baselineHzb = sceneBaselineHzb(m_baseline);
     std::ostringstream oss;
     oss << "; AR Engine factory rendering defaults reference (read-only export).\n";
     oss << "; Baseline: "
@@ -457,9 +526,11 @@ RenderConfigStore::exportDefaultIni(const AtomicReplaceFn& replaceOverride) cons
             lastSection = desc.section;
         }
         oss << "; " << desc.description << "\n";
-        const core::CVarValue val = isManagedShadowKey(desc.key)
-                                        ? readManagedShadowField(baselineShadow, desc.key)
-                                        : readManagedPostProcessField(baselinePp, desc.key);
+        const core::CVarValue val =
+            isManagedShadowKey(desc.key)
+                ? readManagedShadowField(baselineShadow, desc.key)
+                : (isManagedHzbKey(desc.key) ? readManagedHzbField(baselineHzb, desc.key)
+                                             : readManagedPostProcessField(baselinePp, desc.key));
         oss << desc.key << "=" << formatRenderConfigValue(val) << "\n";
     }
     return atomicWriteIniFile(m_defaultExportPath, oss.str(), replaceOverride);
@@ -472,7 +543,7 @@ render::PostProcessSettings RenderConfigStore::resolveWithMaps(
     render::PostProcessSettings out = preserveUnmanaged;
     const render::PostProcessSettings base = sceneBaselinePostProcess(m_baseline);
     for (const auto& desc : renderConfigKeyDescriptors()) {
-        if (isManagedShadowKey(desc.key) || desc.key == "r.aa.mode") {
+        if (isManagedShadowKey(desc.key) || isManagedHzbKey(desc.key) || desc.key == "r.aa.mode") {
             continue;
         }
         core::CVarValue val = readManagedPostProcessField(base, desc.key);
@@ -538,6 +609,33 @@ render::DirectionalShadowSettings RenderConfigStore::resolveShadowWithMaps(
     return out;
 }
 
+render::HzbSettings RenderConfigStore::resolveHzbWithMaps(
+    const render::HzbSettings& preserveUnmanaged,
+    const std::vector<std::pair<std::string, core::CVarValue>>& sessionOv,
+    const std::vector<std::string>& sessionClr) const {
+    render::HzbSettings out = preserveUnmanaged;
+    const render::HzbSettings base = sceneBaselineHzb(m_baseline);
+    for (const auto& desc : renderConfigKeyDescriptors()) {
+        if (!isManagedHzbKey(desc.key)) {
+            continue;
+        }
+        core::CVarValue val = readManagedHzbField(base, desc.key);
+        if (const auto* proj = findOverride(m_projectOverrides, desc.key)) {
+            val = *proj;
+        }
+        if (!containsKey(sessionClr, desc.key)) {
+            if (const auto* usr = findOverride(m_userOverrides, desc.key)) {
+                val = *usr;
+            }
+        }
+        if (const auto* ses = findOverride(sessionOv, desc.key)) {
+            val = *ses;
+        }
+        writeManagedHzbField(out, desc.key, val);
+    }
+    return out;
+}
+
 ConfigValueSource RenderConfigStore::sourceForKey(
     std::string_view key,
     const std::vector<std::pair<std::string, core::CVarValue>>& sessionOv,
@@ -560,6 +658,14 @@ ConfigValueSource RenderConfigStore::sourceForKey(
         }
         return ConfigValueSource::FactoryDefault;
     }
+    if (isManagedHzbKey(key)) {
+        const render::HzbSettings factory{};
+        const render::HzbSettings base = sceneBaselineHzb(m_baseline);
+        if (!cvarValuesEqual(readManagedHzbField(factory, key), readManagedHzbField(base, key))) {
+            return ConfigValueSource::SceneBaseline;
+        }
+        return ConfigValueSource::FactoryDefault;
+    }
     const render::PostProcessSettings factory{};
     const render::PostProcessSettings base = sceneBaselinePostProcess(m_baseline);
     if (!cvarValuesEqual(
@@ -571,11 +677,14 @@ ConfigValueSource RenderConfigStore::sourceForKey(
 
 void RenderConfigStore::syncRegistry(
     const render::PostProcessSettings& effective,
-    const render::DirectionalShadowSettings& effectiveShadow) {
+    const render::DirectionalShadowSettings& effectiveShadow,
+    const render::HzbSettings& effectiveHzb) {
     for (const auto& desc : renderConfigKeyDescriptors()) {
-        const core::CVarValue val = isManagedShadowKey(desc.key)
-                                        ? readManagedShadowField(effectiveShadow, desc.key)
-                                        : readManagedPostProcessField(effective, desc.key);
+        const core::CVarValue val =
+            isManagedShadowKey(desc.key)
+                ? readManagedShadowField(effectiveShadow, desc.key)
+                : (isManagedHzbKey(desc.key) ? readManagedHzbField(effectiveHzb, desc.key)
+                                             : readManagedPostProcessField(effective, desc.key));
         if (desc.isBool) {
             static_cast<void>(m_registry.setBool(desc.key, std::get<bool>(val)));
         } else if (desc.isInt) {

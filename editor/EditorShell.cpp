@@ -44,6 +44,7 @@ struct EditorShell::Impl {
     CommandService commands{};
     GizmoMode gizmoMode = GizmoMode::Translate;
     std::optional<GizmoDragState> activeGizmoDrag;
+    RenderSettingsNavigation renderNav{};
 
     bool layoutInitialized = false;
     bool loadedIniFromDisk = false;
@@ -94,6 +95,7 @@ struct EditorShell::Impl {
             }
         }
         prefs.pureViewport = config.initialPureViewport;
+        renderNav.activePage = effectPageFromKey(prefs.activeRenderSettingsPage);
         std::snprintf(
             presetFilenameBuf.data(), presetFilenameBuf.size(), "%s", prefs.presetFilename.c_str());
 
@@ -109,6 +111,13 @@ struct EditorShell::Impl {
         workbench.registerPanel(std::make_unique<RendererInfoPanel>());
         workbench.registerPanel(std::make_unique<ContentBrowserPanelAdapter>());
         workbench.registerPanel(std::make_unique<ConsolePanel>());
+    }
+
+    void cancelActiveGizmoDrag() noexcept {
+        if (activeGizmoDrag) {
+            commands.requestCancelPreview();
+            activeGizmoDrag.reset();
+        }
     }
 
     void captureWorkbenchLayout() {
@@ -137,6 +146,7 @@ struct EditorShell::Impl {
         }
         prefs.pureViewport = router.pureViewportMode();
         prefs.presetFilename = sanitizeDisplayUtf8(presetFilenameBuf.data(), 120u);
+        prefs.activeRenderSettingsPage = effectPageKey(renderNav.activePage);
         if (auto saved = saveEditorPreferences(prefsPath, prefs); !saved) {
             if (!saveErrorReported) {
                 statusOk = false;
@@ -162,9 +172,14 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
     m_impl->imgui.makeCurrent();
 
     if (input.outline != nullptr) {
+        if (m_impl->activeGizmoDrag &&
+            m_impl->activeGizmoDrag->sceneGeneration != input.outline->sceneGeneration) {
+            m_impl->cancelActiveGizmoDrag();
+        }
         m_impl->commands.onSceneGenerationChanged(input.outline->sceneGeneration);
         static_cast<void>(reconcileSelection(m_impl->selection, *input.outline));
     } else {
+        m_impl->cancelActiveGizmoDrag();
         m_impl->commands.onSceneGenerationChanged(0u);
         m_impl->selection = EditorSelection{};
     }
@@ -199,9 +214,13 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
 
     const bool windowActive =
         input.windowInput.focused && input.windowInput.visible && !input.windowInput.minimized;
+    if (!input.windowInput.focused || !m_impl->prefs.panels.sceneView) {
+        m_impl->cancelActiveGizmoDrag();
+    }
     const bool allowF11Now = inputSummary.f11Pressed && windowActive &&
                              !m_impl->prevWantTextInput && !m_impl->prevMenuOpen;
     if (allowF11Now) {
+        m_impl->cancelActiveGizmoDrag();
         if (!m_impl->router.pureViewportMode()) {
             m_impl->captureWorkbenchLayout();
             m_impl->persistLayoutIfConfigured();
@@ -212,6 +231,9 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
 
     const bool targetPureViewport =
         allowF11Now ? !m_impl->router.pureViewportMode() : m_impl->router.pureViewportMode();
+    if (targetPureViewport) {
+        m_impl->cancelActiveGizmoDrag();
+    }
 
     EditorFrameActions actions{};
     bool menuOpen = false;
@@ -244,6 +266,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
             m_impl->presetFilenameBuf,
             m_impl->gizmoMode,
             m_impl->activeGizmoDrag,
+            m_impl->renderNav,
             m_impl->statusOk,
             m_impl->statusMessage,
             m_impl->cpuHistory,
@@ -307,6 +330,7 @@ EditorFrameActions EditorShell::tick(const EditorFrameInput& input) {
 
     EditorInputDecision decision = m_impl->router.step(routerFrame);
     if (menuRequestedPureToggle && !decision.pureViewportMode) {
+        m_impl->cancelActiveGizmoDrag();
         m_impl->captureWorkbenchLayout();
         m_impl->persistLayoutIfConfigured();
         m_impl->router.setPureViewportMode(true);
@@ -377,6 +401,7 @@ void EditorShell::setPureViewportMode(bool pure) {
     if (m_impl->router.pureViewportMode() == pure) {
         return;
     }
+    m_impl->cancelActiveGizmoDrag();
     if (pure) {
         m_impl->captureWorkbenchLayout();
         m_impl->persistLayoutIfConfigured();
@@ -473,6 +498,14 @@ void EditorShell::setGizmoMode(GizmoMode mode) noexcept {
 
 GizmoMode EditorShell::gizmoMode() const noexcept {
     return m_impl->gizmoMode;
+}
+
+void EditorShell::openRenderSettingsPage(std::string_view pageKey) noexcept {
+    m_impl->renderNav.openPage(effectPageFromKey(pageKey), m_impl->prefs.panels);
+}
+
+std::string_view EditorShell::activeRenderSettingsPageKey() const noexcept {
+    return effectPageKey(m_impl->renderNav.activePage);
 }
 
 std::size_t EditorShell::pumpThumbnails(

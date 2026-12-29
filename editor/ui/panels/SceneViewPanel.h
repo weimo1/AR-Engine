@@ -2,6 +2,8 @@
 
 #include "editor/ui/panels/IEditorPanel.h"
 
+#include <array>
+
 namespace ar::app {
 
 class SceneViewPanel final : public IEditorPanel {
@@ -21,6 +23,7 @@ public:
 
 private:
     bool m_suppressUntilRelease = false;
+    std::array<char, 64> m_viewFilterBuf{};
 };
 
 } // namespace ar::app

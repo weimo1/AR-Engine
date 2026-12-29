@@ -441,13 +441,13 @@ ImGuiInputSummary ImGuiBridge::feedWindowEvents(
     for (const auto& event : windowInput.uiEvents) {
         switch (event.kind) {
         case platform::UiInputEvent::Kind::Key: {
-            if (event.key == platform::KeyCode::F11 && event.pressed) {
+            if (event.key == platform::KeyCode::F11 && event.pressed && !event.repeat) {
                 summary.f11Pressed = true;
             }
             if (event.key == platform::KeyCode::F5 && event.pressed && !event.repeat) {
                 summary.reloadShadersShortcutPressed = true;
             }
-            if (event.key == platform::KeyCode::Escape && event.pressed) {
+            if (event.key == platform::KeyCode::Escape && event.pressed && !event.repeat) {
                 summary.escapePressed = true;
             }
             if (event.key == platform::KeyCode::LeftCtrl) {

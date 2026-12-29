@@ -76,14 +76,15 @@ std::expected<ResolvedEditorStartup, std::string> resolveEditorStartup(
 
     resolved.showcaseSkyHdr = *assetDir / "sky_lake_mountains.hdr";
     std::error_code skyProbeErr;
-    // Feature Test shares meshes with the lake but uses neutral benchmark lighting.
-    const bool featureTest = resolved.sceneRef == "showcase/feature_test.json";
+    // Feature Test & Occlusion Stress share showcase meshes but use neutral benchmark lighting.
+    const bool neutralShowcase = resolved.sceneRef == "showcase/feature_test.json" ||
+                                 resolved.sceneRef == "showcase/occlusion_test.json";
     resolved.hasShowcaseSky =
-        resolved.interactive && !featureTest &&
+        resolved.interactive && !neutralShowcase &&
         std::filesystem::is_regular_file(resolved.showcaseSkyHdr, skyProbeErr) && !skyProbeErr;
 
     const bool isDemo = sceneFile->parent_path().parent_path() == paths.content / "demos";
-    resolved.initialEnvironmentPreset = (resolved.hasShowcaseSky || isDemo || featureTest)
+    resolved.initialEnvironmentPreset = (resolved.hasShowcaseSky || isDemo || neutralShowcase)
                                             ? render::EnvironmentPreset::Constant
                                             : render::EnvironmentPreset::Directional;
     resolved.renderConfigBaseline =

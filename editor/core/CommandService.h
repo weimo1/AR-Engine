@@ -278,6 +278,9 @@ public:
     [[nodiscard]] bool hasActivePreview() const noexcept {
         return !m_previews.empty();
     }
+    [[nodiscard]] std::string_view activePreviewKey() const noexcept {
+        return m_previews.empty() ? std::string_view{} : std::string_view{m_previews.back().key};
+    }
 
     // Executes one frame edit pass: resolve preview decisions, advance queued async/sync commands
     // at most once, apply pending undo/redo, and stamp a FrameEditReceipt.

@@ -2,11 +2,15 @@
 
 ## 使用
 
-启动 ar_engine.exe，在 View → Demo Scenes 选择 Lake Showcase、Feature Test、Sponza Atrium、Sculpture Studio 或 GI Test Room。先结束拖动并按 Ctrl+S 保存修改。固定帧数的自动测试不提供菜单。没有安装的场景显示 Not installed。
+启动 ar_engine.exe，在 View → Demo Scenes 选择 Lake Showcase、Feature Test、Occlusion Stress、Sponza Atrium、Sculpture Studio 或 GI Test Room。先结束拖动并按 Ctrl+S 保存修改。固定帧数的自动测试不提供菜单。没有安装的场景显示 Not installed。
 
 菜单只检查文件与目录。选择后由 EditorApp 结束当前工作区和 RuntimeSession，再在同一进程打开目标资产根。窗口会重建，旧场景的选择与撤销历史不会跨场景带入。目标启动失败时尝试重新打开上个磁盘场景一次。没有同时常驻多份世界，也不保证驱动立即释放所有缓存。
 
 湖景保留原来的 HDR。三个本机测试场景默认使用中性环境光，避免方向调试色遮盖材质。Bunny、Buddha 和 Dragon 各自是一个场景节点，可整体选中和变换。Sponza 按材质保留子网格，仅导入旧版 OBJ 的基础色与遮罩，不导入旧 MTL 的高度图和镜面参数。
+
+## Occlusion Stress
+
+从 View → Demo Scenes → Occlusion Stress 打开（`showcase/occlusion_test.json`）。它复用 `showcase` 目录下的程序生成几何（无新增二进制大资产），使用中性常量环境。场景采用多隔间走廊结构：前景厚重遮挡墙与可通视门洞后方布置大量高模环结与 PBR 材质球体，走廊窗口混合 Alpha Mask 镂空屏风与 Blend 玻璃。用于实测和可视化 A（Frustum Only）/ B（Depth Prepass）/ C（HZB Current Frame）/ D（HZB Two Pass）四种剔除模式在高遮挡、转角显露和俯视开放视角下的真实耗时与剔除率。
 
 ## Feature Test
 

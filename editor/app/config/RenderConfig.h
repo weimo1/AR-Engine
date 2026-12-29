@@ -49,6 +49,7 @@ struct RenderConfigSnapshot {
 struct RenderConfigLoadReport {
     render::PostProcessSettings resolved{};
     render::DirectionalShadowSettings resolvedShadow{};
+    render::HzbSettings resolvedHzb{};
     std::vector<ConfigIssue> warnings;
     std::vector<ConfigIssue> errors;
     bool projectIniLoaded = false;
@@ -59,8 +60,10 @@ struct RenderConfigLoadReport {
 struct StagedRenderConfigEdit {
     render::PostProcessSettings candidate{};
     render::DirectionalShadowSettings candidateShadow{};
+    render::HzbSettings candidateHzb{};
     bool affectsPostProcess = false;
     bool affectsShadow = false;
+    bool affectsHzb = false;
     bool anyManagedChange = false;
     bool anyEffectiveValueChange = false;
     bool anySourceChange = false;
@@ -71,6 +74,7 @@ struct StagedRenderConfigEdit {
         ClearUserOverride = 2u,
         ResetToFactory = 3u,
         DiffShadow = 4u,
+        DiffHzb = 5u,
     };
     Kind kind = Kind::None;
     std::string targetKey;
@@ -99,7 +103,8 @@ public:
         const std::filesystem::path& userIniPath,
         const std::filesystem::path& defaultExportPath = {},
         const render::PostProcessSettings& preserveUnmanaged = {},
-        const render::DirectionalShadowSettings& preserveUnmanagedShadow = {});
+        const render::DirectionalShadowSettings& preserveUnmanagedShadow = {},
+        const render::HzbSettings& preserveUnmanagedHzb = {});
 
     [[nodiscard]] std::expected<StagedRenderConfigEdit, std::string> stagePostProcessEdit(
         const render::PostProcessSettings& currentActive,
@@ -109,15 +114,20 @@ public:
         const render::DirectionalShadowSettings& currentActive,
         const render::DirectionalShadowSettings& requested) const;
 
+    [[nodiscard]] std::expected<StagedRenderConfigEdit, std::string> stageHzbEdit(
+        const render::HzbSettings& currentActive, const render::HzbSettings& requested) const;
+
     [[nodiscard]] std::expected<StagedRenderConfigEdit, std::string> stageClearUserOverride(
         std::string_view key,
         const render::PostProcessSettings& currentActive,
-        const render::DirectionalShadowSettings& currentActiveShadow = {}) const;
+        const render::DirectionalShadowSettings& currentActiveShadow = {},
+        const render::HzbSettings& currentActiveHzb = {}) const;
 
     [[nodiscard]] std::expected<StagedRenderConfigEdit, std::string> stageResetToFactory(
         std::string_view key,
         const render::PostProcessSettings& currentActive,
-        const render::DirectionalShadowSettings& currentActiveShadow = {}) const;
+        const render::DirectionalShadowSettings& currentActiveShadow = {},
+        const render::HzbSettings& currentActiveHzb = {}) const;
 
     void commitStagedEdit(const StagedRenderConfigEdit& staged);
 
@@ -154,13 +164,18 @@ private:
         const render::DirectionalShadowSettings& preserveUnmanaged,
         const std::vector<std::pair<std::string, core::CVarValue>>& sessionOv,
         const std::vector<std::string>& sessionClr) const;
+    [[nodiscard]] render::HzbSettings resolveHzbWithMaps(
+        const render::HzbSettings& preserveUnmanaged,
+        const std::vector<std::pair<std::string, core::CVarValue>>& sessionOv,
+        const std::vector<std::string>& sessionClr) const;
     [[nodiscard]] ConfigValueSource sourceForKey(
         std::string_view key,
         const std::vector<std::pair<std::string, core::CVarValue>>& sessionOv,
         const std::vector<std::string>& sessionClr) const noexcept;
     void syncRegistry(
         const render::PostProcessSettings& effective,
-        const render::DirectionalShadowSettings& effectiveShadow);
+        const render::DirectionalShadowSettings& effectiveShadow,
+        const render::HzbSettings& effectiveHzb);
     void rebuildCachedSnapshot();
 
     core::CVarRegistry m_registry;
@@ -179,6 +194,7 @@ private:
     std::uint64_t m_effectiveRevision = 0u;
     render::PostProcessSettings m_lastCommittedManaged{};
     render::DirectionalShadowSettings m_lastCommittedShadow{};
+    render::HzbSettings m_lastCommittedHzb{};
     RenderConfigSnapshot m_cachedSnapshot{};
 };
 

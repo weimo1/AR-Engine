@@ -189,6 +189,54 @@ const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount> kDescriptors 
      2,
      0.0F,
      0.0F},
+    {"r.shadow.splitMode",
+     "Shadow",
+     "CSM split distribution mode (0 = Fixed Practical Split, 1 = Adaptive Range SDSM).",
+     false,
+     true,
+     false,
+     false,
+     true,
+     0,
+     1,
+     0.0F,
+     0.0F},
+    {"r.shadow.adaptivePadding",
+     "Shadow",
+     "Adaptive range relative depth padding fraction (float, [0, 0.5]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.0F,
+     0.5F},
+    {"r.shadow.adaptiveShrinkRate",
+     "Shadow",
+     "Adaptive range maximum per-frame shrink ratio after hysteresis (float, [0.001, 1.0]).",
+     false,
+     false,
+     true,
+     false,
+     true,
+     0,
+     0,
+     0.001F,
+     1.0F},
+    {"r.shadow.adaptiveHysteresis",
+     "Shadow",
+     "Adaptive range hysteresis hold frames before shrinking (int, [0, 60]).",
+     false,
+     true,
+     false,
+     false,
+     true,
+     0,
+     60,
+     0.0F,
+     0.0F},
     {"r.shadow.resolution",
      "Shadow",
      "Directional shadow map resolution per layer in texels (int, [64, 4096]).",
@@ -273,6 +321,19 @@ const std::array<RenderConfigKeyDescriptor, kRenderConfigKeyCount> kDescriptors 
      0,
      0.0F,
      8.0F},
+    {"r.occlusion.mode",
+     "Occlusion",
+     "Main-view occlusion culling mode (0 = FrustumOnly, 1 = DepthPrepass, 2 = HzbCurrentFrame, "
+     "3 = HzbTwoPass).",
+     false,
+     true,
+     false,
+     false,
+     true,
+     0,
+     3,
+     0.0F,
+     0.0F},
 }};
 
 } // namespace
@@ -311,6 +372,10 @@ bool isManagedShadowKey(std::string_view key) noexcept {
     return key.starts_with("r.shadow.");
 }
 
+bool isManagedHzbKey(std::string_view key) noexcept {
+    return key.starts_with("r.occlusion.");
+}
+
 render::PostProcessSettings sceneBaselinePostProcess(RenderConfigBaseline baseline) noexcept {
     render::PostProcessSettings pp{};
     if (baseline == RenderConfigBaseline::Showcase) {
@@ -327,6 +392,10 @@ render::PostProcessSettings sceneBaselinePostProcess(RenderConfigBaseline baseli
 
 render::DirectionalShadowSettings sceneBaselineShadow(RenderConfigBaseline /*baseline*/) noexcept {
     return render::DirectionalShadowSettings{};
+}
+
+render::HzbSettings sceneBaselineHzb(RenderConfigBaseline /*baseline*/) noexcept {
+    return render::HzbSettings{};
 }
 
 core::CVarValue
@@ -413,6 +482,18 @@ readManagedShadowField(const render::DirectionalShadowSettings& shadow, std::str
     if (key == "r.shadow.mode") {
         return static_cast<std::int32_t>(shadow.mode);
     }
+    if (key == "r.shadow.splitMode") {
+        return static_cast<std::int32_t>(shadow.splitMode);
+    }
+    if (key == "r.shadow.adaptivePadding") {
+        return shadow.adaptiveRangePadding;
+    }
+    if (key == "r.shadow.adaptiveShrinkRate") {
+        return shadow.adaptiveShrinkRate;
+    }
+    if (key == "r.shadow.adaptiveHysteresis") {
+        return static_cast<std::int32_t>(shadow.adaptiveHysteresisFrames);
+    }
     if (key == "r.shadow.resolution") {
         return static_cast<std::int32_t>(shadow.resolution);
     }
@@ -438,6 +519,14 @@ void writeManagedShadowField(
     render::DirectionalShadowSettings& shadow, std::string_view key, const core::CVarValue& value) {
     if (key == "r.shadow.mode") {
         shadow.mode = static_cast<render::DirectionalShadowMode>(std::get<std::int32_t>(value));
+    } else if (key == "r.shadow.splitMode") {
+        shadow.splitMode = static_cast<render::ShadowSplitMode>(std::get<std::int32_t>(value));
+    } else if (key == "r.shadow.adaptivePadding") {
+        shadow.adaptiveRangePadding = std::get<float>(value);
+    } else if (key == "r.shadow.adaptiveShrinkRate") {
+        shadow.adaptiveShrinkRate = std::get<float>(value);
+    } else if (key == "r.shadow.adaptiveHysteresis") {
+        shadow.adaptiveHysteresisFrames = static_cast<std::uint32_t>(std::get<std::int32_t>(value));
     } else if (key == "r.shadow.resolution") {
         shadow.resolution = static_cast<std::uint32_t>(std::get<std::int32_t>(value));
     } else if (key == "r.shadow.distance") {
@@ -452,6 +541,20 @@ void writeManagedShadowField(
         shadow.depthBias = std::get<float>(value);
     } else if (key == "r.shadow.pcfRadius") {
         shadow.pcfRadiusTexels = std::get<float>(value);
+    }
+}
+
+core::CVarValue readManagedHzbField(const render::HzbSettings& hzb, std::string_view key) {
+    if (key == "r.occlusion.mode") {
+        return static_cast<std::int32_t>(hzb.cullingMode);
+    }
+    return static_cast<std::int32_t>(0);
+}
+
+void writeManagedHzbField(
+    render::HzbSettings& hzb, std::string_view key, const core::CVarValue& value) {
+    if (key == "r.occlusion.mode") {
+        hzb.cullingMode = static_cast<render::OcclusionCullingMode>(std::get<std::int32_t>(value));
     }
 }
 
@@ -527,6 +630,19 @@ parseRenderConfigValue(const RenderConfigKeyDescriptor& desc, std::string_view t
             }
             if (lower == "csm") {
                 return core::CVarValue{static_cast<std::int32_t>(2)};
+            }
+        }
+        if (desc.key == "r.shadow.splitMode") {
+            std::string lower;
+            lower.reserve(text.size());
+            for (unsigned char c : text) {
+                lower.push_back(static_cast<char>(std::tolower(c)));
+            }
+            if (lower == "fixed") {
+                return core::CVarValue{static_cast<std::int32_t>(0)};
+            }
+            if (lower == "adaptive" || lower == "adaptiverange" || lower == "adaptive_range") {
+                return core::CVarValue{static_cast<std::int32_t>(1)};
             }
         }
         std::int32_t parsed = 0;

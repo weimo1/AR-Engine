@@ -38,6 +38,9 @@ target_compile_options(ar_core_tests PRIVATE
 target_include_directories(ar_core_tests
     PRIVATE "${PROJECT_SOURCE_DIR}/engine/core/src"
 )
+target_compile_definitions(ar_core_tests PRIVATE
+    AR_DEFAULT_TEST_OUTPUT_ROOT=u8"${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
+)
 if(AR_ENABLE_TEST_HOOKS)
     target_compile_definitions(ar_core_tests PRIVATE AR_ENABLE_TEST_HOOKS=1)
 endif()
@@ -146,7 +149,10 @@ target_include_directories(ar_rhi_tests
         "${PROJECT_SOURCE_DIR}/engine/rhi/src"
         "${PROJECT_SOURCE_DIR}/shaders/shared"
 )
-target_compile_definitions(ar_rhi_tests PRIVATE AR_ENABLE_TEST_HOOKS=1)
+target_compile_definitions(ar_rhi_tests PRIVATE
+    AR_ENABLE_TEST_HOOKS=1
+    AR_DEFAULT_TEST_OUTPUT_ROOT=u8"${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
+)
 add_dependencies(ar_rhi_tests ar_rhi_fixture)
 foreach(case IN LISTS AR_REQUIRED_RHI_CASES)
     add_test(NAME ${case} COMMAND ar_rhi_tests "[${case}]")
@@ -215,6 +221,7 @@ target_include_directories(ar_runtime_tests
 )
 target_compile_definitions(ar_runtime_tests PRIVATE
     AR_ENABLE_TEST_HOOKS=1
+    AR_DEFAULT_TEST_OUTPUT_ROOT=u8"${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
     AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
     AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
     AR_TRIANGLE_EXECUTABLE=u8"$<TARGET_FILE:ar_engine>"
@@ -370,6 +377,7 @@ add_library(ar_public_header_probe OBJECT
     public_headers/header_runtime_scene_edits.cpp
     public_headers/header_runtime_static_scene_session.cpp
     public_headers/header_render_frame_profile.cpp
+    public_headers/header_render_debug_view_resolver.cpp
     public_headers/header_render_frame_output.cpp
     public_headers/header_render_frame_timings.cpp
     public_headers/header_render_overlay_types.cpp
@@ -505,6 +513,8 @@ add_executable(ar_render_tests
     render/test_render_graph_v2.cpp
     render/RenderGraphTestSupport.h
     render/test_geometry_passes_gpu.cpp
+    render/test_hzb_occlusion.cpp
+    render/test_sdsm_adaptive_csm.cpp
     render/test_lighting_passes_gpu.cpp
     render/test_pipeline_passes_gpu.cpp
     render/test_transparency_passes_gpu.cpp
@@ -517,6 +527,8 @@ add_executable(ar_render_tests
     render/test_static_scene_draw_data.cpp
     render/test_static_scene_visibility.cpp
     render/test_viewport_and_overlay_resources.cpp
+    support/render/HzbReference.cpp
+    support/render/SdsmReference.cpp
     support/render/StaticSceneRenderer.cpp
 )
 target_link_libraries(ar_render_tests PRIVATE ar_engine_lib Catch2::Catch2WithMain)
@@ -526,6 +538,7 @@ target_include_directories(ar_render_tests PRIVATE
 )
 add_dependencies(ar_render_tests ar_engine_shaders)
 target_compile_definitions(ar_render_tests PRIVATE
+    AR_DEFAULT_TEST_OUTPUT_ROOT=u8"${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
     AR_TEST_SHADER_DIR=u8"${CMAKE_BINARY_DIR}/shaders/$<CONFIG>"
 )
 if(AR_ENABLE_TEST_HOOKS)
@@ -568,6 +581,43 @@ set_tests_properties(render-gbuffer-direct-indirect-parity PROPERTIES
     LABELS "gpu" TIMEOUT 60
     ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
 )
+add_test(NAME render-hzb-cpu-reference COMMAND ar_render_tests "[render-hzb-cpu-reference]")
+add_test(NAME render-hzb-pyramid-and-query-gpu COMMAND ar_render_tests "[render-hzb-pyramid-and-query-gpu]")
+set_tests_properties(render-hzb-pyramid-and-query-gpu PROPERTIES
+    LABELS "gpu" TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
+add_test(NAME render-hzb-depth-prepass-and-cull-gpu COMMAND ar_render_tests "[render-hzb-depth-prepass-and-cull-gpu]")
+set_tests_properties(render-hzb-depth-prepass-and-cull-gpu PROPERTIES
+    LABELS "gpu" TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
+add_test(NAME render-hzb-twopass-occlusion-gpu COMMAND ar_render_tests "[render-hzb-twopass-occlusion-gpu]")
+set_tests_properties(render-hzb-twopass-occlusion-gpu PROPERTIES
+    LABELS "gpu" TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
+add_test(NAME render-sdsm-cpu-reference COMMAND ar_render_tests "[render-sdsm-cpu-reference]")
+add_test(NAME render-sdsm-depth-range-gpu COMMAND ar_render_tests "[render-sdsm-depth-range-gpu]")
+set_tests_properties(render-sdsm-depth-range-gpu PROPERTIES
+    LABELS "gpu" TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
+add_test(NAME render-sdsm-cascade-prepare-gpu COMMAND ar_render_tests "[render-sdsm-cascade-prepare-gpu]")
+set_tests_properties(render-sdsm-cascade-prepare-gpu PROPERTIES
+    LABELS "gpu" TIMEOUT 90
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
+add_test(NAME render-sdsm-pipeline-gpu COMMAND ar_render_tests "[render-sdsm-pipeline-gpu]")
+set_tests_properties(render-sdsm-pipeline-gpu PROPERTIES
+    LABELS "gpu" TIMEOUT 120
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
+add_test(NAME render-sdsm-stability-gpu COMMAND ar_render_tests "[render-sdsm-stability-gpu]")
+set_tests_properties(render-sdsm-stability-gpu PROPERTIES
+    LABELS "gpu" TIMEOUT 120
+    ENVIRONMENT "AR_TEST_OUTPUT_ROOT=${AR_TEST_OUTPUT_ROOT}/$<CONFIG>;VK_VALIDATION_VALIDATE_SYNC=1"
+)
 add_test(NAME render-scene-cull-reference COMMAND ar_render_tests "[render-scene-cull-reference]")
 add_test(NAME render-display-and-overlay-set-heap-parity COMMAND ar_render_tests "[render-display-and-overlay-set-heap-parity]")
 set_tests_properties(render-display-and-overlay-set-heap-parity PROPERTIES
@@ -590,6 +640,7 @@ target_include_directories(ar_assets_tests PRIVATE
 )
 add_dependencies(ar_assets_tests ar_engine_content)
 target_compile_definitions(ar_assets_tests PRIVATE
+    AR_DEFAULT_TEST_OUTPUT_ROOT=u8"${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
     AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
 )
 # Direct Visual Studio launches need the same output root as CTest.
@@ -625,44 +676,16 @@ add_executable(ar_app_tests
     triangle/test_editor_workbench.cpp
     triangle/test_editor_command_service.cpp
     triangle/test_render_config.cpp
-    "${PROJECT_SOURCE_DIR}/editor/AppPaths.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/app/config/IniCodec.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/app/config/RenderConfig.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/app/config/RenderConfigSchema.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/BenchmarkRun.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/EditorTypes.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/EditorPreferences.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/core/CommandService.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/core/ViewportNavigation.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/core/commands/MaterialCommands.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/core/commands/TransformCommands.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/core/commands/SceneNodeCommands.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/SceneGizmo.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/AssetFileImport.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ThumbnailManager.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ContentBrowserPanel.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/EditorShell.cpp"
     "${PROJECT_SOURCE_DIR}/editor/app/EditorActions.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/app/EditorStartup.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/app/EditorWorkspace.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ui/ImGuiBridge.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ui/EditorWorkbench.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ui/panels/SceneViewPanel.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ui/panels/HierarchyPanel.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ui/panels/InspectorPanel.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ui/panels/RenderSettingsPanel.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ui/panels/RendererInfoPanel.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ui/panels/ContentBrowserPanelAdapter.cpp"
-    "${PROJECT_SOURCE_DIR}/editor/ui/panels/ConsolePanel.cpp"
 )
-target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/editor" "${PROJECT_SOURCE_DIR}/engine/render/src")
-target_include_directories(ar_app_tests SYSTEM PRIVATE "${Stb_INCLUDE_DIR}")
-target_link_libraries(ar_app_tests PRIVATE ar_engine_lib imgui::imgui imguizmo::imguizmo nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
+target_include_directories(ar_app_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/render/src")
+target_link_libraries(ar_app_tests PRIVATE ar_editor_workbench Catch2::Catch2WithMain)
 if(WIN32)
     target_link_libraries(ar_app_tests PRIVATE comdlg32)
 endif()
-add_dependencies(ar_app_tests ar_engine_shaders ar_engine_content)
+add_dependencies(ar_app_tests ar_engine)
 target_compile_definitions(ar_app_tests PRIVATE
+    AR_DEFAULT_TEST_OUTPUT_ROOT=u8"${AR_TEST_OUTPUT_ROOT}/$<CONFIG>"
     AR_SHOWROOM_SOURCE_DIR=u8"${PROJECT_SOURCE_DIR}/editor/content/showroom"
     AR_SHOWROOM_DEPLOYED_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/content/showroom"
     AR_PACKAGE_PRESETS_DIR=u8"$<TARGET_FILE_DIR:ar_engine>/presets"

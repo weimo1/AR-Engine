@@ -199,6 +199,7 @@ ar::app::EditorFrameInput buildEditorFrameInput(
     editorInput.appFrameMs = lastCpuFrameMs;
     editorInput.gpuTimings = session.latestGpuTimings();
     editorInput.frameProfile = session.latestFrameProfile();
+    editorInput.mainViewHistoryStats = session.mainViewHistoryStats();
     editorInput.activeCamera = session.activeCamera().value_or(freeCamera.camera());
     editorInput.activeExposureEV = session.activeExposureEV();
     editorInput.activePostProcess = session.activePostProcess();
@@ -212,7 +213,9 @@ ar::app::EditorFrameInput buildEditorFrameInput(
         session.activeDirectionalLight().value_or(ar::render::defaultDirectionalLight());
     editorInput.activeSceneLightOverride = session.sceneDirectionalLightOverride();
     editorInput.activeShadowSettings = session.activeShadowSettings();
-    editorInput.shadowsSupported = true;
+    editorInput.activeHzbSettings = session.activeHzbSettings();
+    editorInput.hzbSupport = session.hzbSupport();
+    editorInput.shadowsSupported = session.shadowsAvailable();
     editorInput.activeViewMode = session.activeDebugView();
     editorInput.activeSkySettings = session.activeSkySettings();
     editorInput.environmentStatus = session.environmentStatus();
@@ -547,7 +550,8 @@ int ar::app::EditorApp::runScene(
         configDir / "user.ini",
         configDir / "default.ini",
         (*session)->activePostProcess(),
-        (*session)->activeShadowSettings());
+        (*session)->activeShadowSettings(),
+        (*session)->activeHzbSettings());
     for (const auto& warn : configReport.warnings) {
         std::fprintf(
             stderr,
@@ -573,6 +577,10 @@ int ar::app::EditorApp::runScene(
     if (auto shOk = (*session)->setShadowSettings(configReport.resolvedShadow); !shOk) {
         std::fprintf(
             stderr, "render config shadow setup failed: %s\n", shOk.error().message.c_str());
+    }
+    if (auto hzbOk = (*session)->setHzbSettings(configReport.resolvedHzb); !hzbOk) {
+        std::fprintf(
+            stderr, "render config occlusion setup failed: %s\n", hzbOk.error().message.c_str());
     }
 
     const std::string& sceneRef = startup->sceneRef;

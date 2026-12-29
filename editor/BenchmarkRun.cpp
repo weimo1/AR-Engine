@@ -185,6 +185,30 @@ std::string_view shadowModeName(render::DirectionalShadowMode mode) noexcept {
     return "single";
 }
 
+std::string_view shadowSplitModeName(render::ShadowSplitMode mode) noexcept {
+    switch (mode) {
+    case render::ShadowSplitMode::Fixed:
+        return "fixed";
+    case render::ShadowSplitMode::AdaptiveRange:
+        return "adaptive";
+    }
+    return "fixed";
+}
+
+std::string_view occlusionModeName(render::OcclusionCullingMode mode) noexcept {
+    switch (mode) {
+    case render::OcclusionCullingMode::FrustumOnly:
+        return "frustum";
+    case render::OcclusionCullingMode::DepthPrepass:
+        return "prepass";
+    case render::OcclusionCullingMode::HzbCurrentFrame:
+        return "hzb";
+    case render::OcclusionCullingMode::HzbTwoPass:
+        return "hzb_twopass";
+    }
+    return "frustum";
+}
+
 std::array<float, 3>
 rotateByQuat(const std::array<float, 4>& q, const std::array<float, 3>& v) noexcept {
     // q = [x, y, z, w]
@@ -561,6 +585,47 @@ loadBenchmarkConfig(const fs::path& specPath, const AppPaths& paths) {
         if (doc.contains("shadow_visualize_cascades")) {
             cfg.shadowSettings.visualizeCascades = doc.at("shadow_visualize_cascades").get<bool>();
         }
+        if (doc.contains("shadow_split_mode")) {
+            const std::string spStr = doc.at("shadow_split_mode").get<std::string>();
+            if (spStr == "fixed") {
+                cfg.shadowSettings.splitMode = render::ShadowSplitMode::Fixed;
+            } else if (spStr == "adaptive" || spStr == "adaptive_range") {
+                cfg.shadowSettings.splitMode = render::ShadowSplitMode::AdaptiveRange;
+            } else {
+                return std::unexpected(
+                    "benchmark spec 'shadow_split_mode' must be 'fixed' or 'adaptive'");
+            }
+        }
+        if (doc.contains("shadow_adaptive_padding")) {
+            cfg.shadowSettings.adaptiveRangePadding =
+                doc.at("shadow_adaptive_padding").get<float>();
+        }
+        if (doc.contains("shadow_adaptive_shrink_rate")) {
+            cfg.shadowSettings.adaptiveShrinkRate =
+                doc.at("shadow_adaptive_shrink_rate").get<float>();
+        }
+        if (doc.contains("shadow_adaptive_hysteresis")) {
+            cfg.shadowSettings.adaptiveHysteresisFrames =
+                doc.at("shadow_adaptive_hysteresis").get<std::uint32_t>();
+        }
+        if (doc.contains("shadow_debug_view")) {
+            const std::string dbgStr = doc.at("shadow_debug_view").get<std::string>();
+            if (dbgStr == "none") {
+                cfg.shadowSettings.debugView = render::ShadowDebugView::None;
+            } else if (dbgStr == "valid_depth_range") {
+                cfg.shadowSettings.debugView = render::ShadowDebugView::ValidDepthRange;
+            } else if (dbgStr == "cascade_coverage") {
+                cfg.shadowSettings.debugView = render::ShadowDebugView::CascadeCoverage;
+            } else if (dbgStr == "split_distribution") {
+                cfg.shadowSettings.debugView = render::ShadowDebugView::SplitDistribution;
+            } else if (dbgStr == "texel_density") {
+                cfg.shadowSettings.debugView = render::ShadowDebugView::TexelDensity;
+            } else if (dbgStr == "fixed_vs_adaptive") {
+                cfg.shadowSettings.debugView = render::ShadowDebugView::FixedVsAdaptive;
+            } else {
+                return std::unexpected("benchmark spec 'shadow_debug_view' is invalid");
+            }
+        }
         if (!cfg.shadowSettings.valid()) {
             return std::unexpected("benchmark spec shadow settings are out of valid range");
         }
@@ -905,6 +970,41 @@ loadBenchmarkConfig(const fs::path& specPath, const AppPaths& paths) {
                     "benchmark spec 'post_process' failed parameter range validation");
             }
         }
+        if (doc.contains("occlusion_culling")) {
+            const auto& occDoc = doc.at("occlusion_culling");
+            if (!occDoc.is_object()) {
+                return std::unexpected("benchmark spec 'occlusion_culling' must be an object");
+            }
+            if (occDoc.contains("mode")) {
+                const std::string m = occDoc.at("mode").get<std::string>();
+                if (m == "frustum" || m == "frustum_only" || m == "off") {
+                    cfg.hzbSettings.cullingMode = render::OcclusionCullingMode::FrustumOnly;
+                } else if (m == "prepass" || m == "depth_prepass") {
+                    cfg.hzbSettings.cullingMode = render::OcclusionCullingMode::DepthPrepass;
+                } else if (m == "hzb" || m == "hzb_current" || m == "hzb_current_frame") {
+                    cfg.hzbSettings.cullingMode = render::OcclusionCullingMode::HzbCurrentFrame;
+                } else if (m == "hzb_twopass" || m == "twopass" || m == "two_pass") {
+                    cfg.hzbSettings.cullingMode = render::OcclusionCullingMode::HzbTwoPass;
+                } else {
+                    return std::unexpected(
+                        "benchmark spec 'occlusion_culling.mode' must be "
+                        "'frustum'/'prepass'/'hzb'/'hzb_twopass'");
+                }
+            }
+            cfg.hzbSettings.buildClosest =
+                occDoc.value("build_closest", cfg.hzbSettings.buildClosest);
+            cfg.hzbSettings.rectGuardPixels =
+                occDoc.value("rect_guard_pixels", cfg.hzbSettings.rectGuardPixels);
+            cfg.hzbSettings.depthBias = occDoc.value("depth_bias", cfg.hzbSettings.depthBias);
+            cfg.hzbSettings.freezeCullingCamera =
+                occDoc.value("freeze_culling_camera", cfg.hzbSettings.freezeCullingCamera);
+            cfg.hzbSettings.freezeHistory =
+                occDoc.value("freeze_history", cfg.hzbSettings.freezeHistory);
+            if (!cfg.hzbSettings.valid()) {
+                return std::unexpected(
+                    "benchmark spec 'occlusion_culling' failed parameter range validation");
+            }
+        }
 
         cfg.warmupFrames = doc.value("warmup_frames", 16u);
         cfg.sampleFrames = doc.value("sample_frames", 120u);
@@ -1153,7 +1253,15 @@ std::vector<BenchmarkFrameRecord> joinBenchmarkSamples(
             rec.gpuAvailable = gpu.available;
             rec.gpuUnavailableReason = gpu.unavailableReason;
             rec.gpuCullMs = gpu.cullMs;
+            rec.gpuDepthPrepassMs = gpu.depthPrepassMs;
+            rec.gpuHzbBuildMs = gpu.hzbBuildMs;
+            rec.gpuOcclusionCullMs = gpu.occlusionCullMs;
+            rec.gpuOcclusionRetestMs = gpu.occlusionRetestMs;
+            rec.gpuSdsmDepthRangeMs = gpu.sdsmDepthRangeMs;
+            rec.gpuSdsmCascadePrepareMs = gpu.sdsmCascadePrepareMs;
             rec.gpuShadowMs = gpu.shadowMs;
+            rec.additionalSdsmMemoryBytes = gpu.additionalSdsmMemoryBytes;
+            rec.sdsmStats = gpu.sdsmStats;
             rec.gpuShadowCascadeCullMs = gpu.shadowCascadeCullMs;
             rec.gpuShadowCascadeDrawMs = gpu.shadowCascadeDrawMs;
             rec.gpuGeometryMs = gpu.geometryMs;
@@ -1169,6 +1277,13 @@ std::vector<BenchmarkFrameRecord> joinBenchmarkSamples(
             rec.gpuFxaaMs = gpu.fxaaMs;
             rec.gpuDisplayMs = gpu.displayMs;
             rec.gpuTotalMs = gpu.totalGpuMs;
+            rec.frustumVisible = gpu.frustumVisible;
+            rec.occlusionCulled = gpu.occlusionCulled;
+            rec.mainVisible = gpu.mainVisible;
+            rec.retested = gpu.retested;
+            rec.recovered = gpu.recovered;
+            rec.finalVisible = gpu.finalVisible;
+            rec.triangleCount = gpu.triangleCount;
             if (cullMode == runtime::StaticCullMode::GpuCompute) {
                 rec.visibleCount = gpu.visibleCount;
                 rec.drawCount = gpu.drawCount;
@@ -1189,10 +1304,12 @@ std::expected<void, std::string> writeBenchmarkOutputs(
     csv << std::fixed << std::setprecision(6);
     csv << "repeat,sample_index,frame_number,visible_count,draw_count,overflowed,"
            "cpu_cull_ms,cpu_record_submit_ms,cpu_total_ms,"
-           "gpu_available,gpu_cull_ms,gpu_shadow_ms,gpu_geometry_ms,gpu_lighting_ms,"
-           "gpu_gtao_depth_ms,gpu_gtao_main_ms,gpu_gtao_blur_ms,gpu_gtao_temporal_ms,"
-           "gpu_gtao_total_ms,gpu_bloom_ms,gpu_taa_ms,gpu_sharpen_ms,gpu_fxaa_ms,"
-           "gpu_display_ms,gpu_total_ms,gpu_unavailable_reason\n";
+           "gpu_available,gpu_cull_ms,gpu_depth_prepass_ms,gpu_hzb_build_ms,"
+           "gpu_occlusion_cull_ms,gpu_occlusion_retest_ms,gpu_shadow_ms,gpu_geometry_ms,"
+           "gpu_lighting_ms,gpu_gtao_depth_ms,gpu_gtao_main_ms,gpu_gtao_blur_ms,"
+           "gpu_gtao_temporal_ms,gpu_gtao_total_ms,gpu_bloom_ms,gpu_taa_ms,gpu_sharpen_ms,"
+           "gpu_fxaa_ms,gpu_display_ms,gpu_total_ms,frustum_visible,occlusion_culled,"
+           "main_visible,retested,recovered,final_visible,gpu_unavailable_reason\n";
     const auto optDouble = [&](const std::optional<double>& v) {
         if (v) {
             csv << *v;
@@ -1213,6 +1330,14 @@ std::expected<void, std::string> writeBenchmarkOutputs(
         csv << ',' << r.cpuRecordSubmitMs << ',' << r.cpuTotalMs << ',' << (r.gpuAvailable ? 1 : 0)
             << ',';
         optDouble(r.gpuCullMs);
+        csv << ',';
+        optDouble(r.gpuDepthPrepassMs);
+        csv << ',';
+        optDouble(r.gpuHzbBuildMs);
+        csv << ',';
+        optDouble(r.gpuOcclusionCullMs);
+        csv << ',';
+        optDouble(r.gpuOcclusionRetestMs);
         csv << ',';
         optDouble(r.gpuShadowMs);
         csv << ',';
@@ -1242,6 +1367,18 @@ std::expected<void, std::string> writeBenchmarkOutputs(
         csv << ',';
         optDouble(r.gpuTotalMs);
         csv << ',';
+        optUint(r.frustumVisible);
+        csv << ',';
+        optUint(r.occlusionCulled);
+        csv << ',';
+        optUint(r.mainVisible);
+        csv << ',';
+        optUint(r.retested);
+        csv << ',';
+        optUint(r.recovered);
+        csv << ',';
+        optUint(r.finalVisible);
+        csv << ',';
         // Escape commas/quotes in reason if present.
         if (!r.gpuUnavailableReason.empty()) {
             csv << '"';
@@ -1263,7 +1400,17 @@ std::expected<void, std::string> writeBenchmarkOutputs(
     // 2. Compute summary statistics strictly over non-overflow formal frames, separating truncated
     // samples explicitly.
     std::vector<double> cpuCull, cpuRecordSubmit, cpuTotal;
-    std::vector<double> gpuCull, gpuShadow, gpuGeometry, gpuLighting, gpuDisplay, gpuTotal;
+    std::vector<double> gpuCull, gpuDepthPrepass, gpuHzbBuild, gpuOccCull, gpuOccRetest;
+    std::vector<double> gpuSdsmDepthRange, gpuSdsmCascadePrepare;
+    std::vector<double> gpuShadow, gpuGeometry, gpuLighting, gpuDisplay, gpuTotal;
+    std::vector<double> sdsmEffNearSamples, sdsmEffFarSamples, sdsmRawNearSamples,
+        sdsmRawFarSamples;
+    std::array<std::vector<double>, render::kMaxShadowCascades> sdsmSplitFarSamples{};
+    std::array<std::vector<double>, render::kMaxShadowCascades> sdsmTexelSizeSamples{};
+    std::array<std::vector<double>, render::kMaxShadowCascades> fixedSplitFarSamples{};
+    std::array<std::vector<double>, render::kMaxShadowCascades> fixedTexelSizeSamples{};
+    std::uint64_t sdsmAdditionalVramBytes = 0u;
+    std::size_t sdsmFallbackCount = 0u;
     std::array<std::vector<double>, render::kMaxShadowCascades> gpuShadowCascadeCull{};
     std::array<std::vector<double>, render::kMaxShadowCascades> gpuShadowCascadeDraw{};
     std::array<std::size_t, render::kMaxShadowCascades> gpuShadowCascadeCullMissing{};
@@ -1271,7 +1418,12 @@ std::expected<void, std::string> writeBenchmarkOutputs(
     std::vector<double> gpuGtaoDepth, gpuGtaoMain, gpuGtaoBlur, gpuGtaoTemporal, gpuGtaoTotal;
     std::vector<double> gpuBloom, gpuTaa, gpuSharpen, gpuFxaa;
     std::vector<double> visSamples;
+    std::vector<double> frustumVisSamples, occCulledSamples, mainVisSamples, retestedSamples,
+        recoveredSamples, finalVisSamples;
     std::size_t cpuCullMissing = 0u, gpuCullMissing = 0u, gpuShadowMissing = 0u;
+    std::size_t gpuDepthPrepassMissing = 0u, gpuHzbBuildMissing = 0u, gpuOccCullMissing = 0u,
+                gpuOccRetestMissing = 0u;
+    std::size_t gpuSdsmDepthRangeMissing = 0u, gpuSdsmCascadePrepareMissing = 0u;
     std::size_t gpuGeomMissing = 0u, gpuLightMissing = 0u, gpuDispMissing = 0u, gpuTotMissing = 0u;
     std::size_t gpuGtaoDepthMissing = 0u, gpuGtaoMainMissing = 0u;
     std::size_t gpuGtaoBlurMissing = 0u, gpuGtaoTemporalMissing = 0u, gpuGtaoTotalMissing = 0u;
@@ -1289,6 +1441,24 @@ std::expected<void, std::string> writeBenchmarkOutputs(
         ++formalNonOverflowCount;
         if (r.visibleCount) {
             visSamples.push_back(static_cast<double>(*r.visibleCount));
+        }
+        if (r.frustumVisible) {
+            frustumVisSamples.push_back(static_cast<double>(*r.frustumVisible));
+        }
+        if (r.occlusionCulled) {
+            occCulledSamples.push_back(static_cast<double>(*r.occlusionCulled));
+        }
+        if (r.mainVisible) {
+            mainVisSamples.push_back(static_cast<double>(*r.mainVisible));
+        }
+        if (r.retested) {
+            retestedSamples.push_back(static_cast<double>(*r.retested));
+        }
+        if (r.recovered) {
+            recoveredSamples.push_back(static_cast<double>(*r.recovered));
+        }
+        if (r.finalVisible) {
+            finalVisSamples.push_back(static_cast<double>(*r.finalVisible));
         }
         if (r.cpuCullMs) {
             cpuCull.push_back(*r.cpuCullMs);
@@ -1310,7 +1480,30 @@ std::expected<void, std::string> writeBenchmarkOutputs(
                 }
             };
         collectGpu(r.gpuCullMs, gpuCull, gpuCullMissing);
+        collectGpu(r.gpuDepthPrepassMs, gpuDepthPrepass, gpuDepthPrepassMissing);
+        collectGpu(r.gpuHzbBuildMs, gpuHzbBuild, gpuHzbBuildMissing);
+        collectGpu(r.gpuOcclusionCullMs, gpuOccCull, gpuOccCullMissing);
+        collectGpu(r.gpuOcclusionRetestMs, gpuOccRetest, gpuOccRetestMissing);
+        collectGpu(r.gpuSdsmDepthRangeMs, gpuSdsmDepthRange, gpuSdsmDepthRangeMissing);
+        collectGpu(r.gpuSdsmCascadePrepareMs, gpuSdsmCascadePrepare, gpuSdsmCascadePrepareMissing);
         collectGpu(r.gpuShadowMs, gpuShadow, gpuShadowMissing);
+        sdsmAdditionalVramBytes = std::max(sdsmAdditionalVramBytes, r.additionalSdsmMemoryBytes);
+        if (r.sdsmStats.has_value()) {
+            const auto& st = *r.sdsmStats;
+            sdsmRawNearSamples.push_back(st.rawNear);
+            sdsmRawFarSamples.push_back(st.rawFar);
+            sdsmEffNearSamples.push_back(st.effectiveNear);
+            sdsmEffFarSamples.push_back(st.effectiveFar);
+            if ((st.statusFlags & 1u) != 0u) {
+                ++sdsmFallbackCount;
+            }
+            for (std::size_t ci = 0u; ci < render::kMaxShadowCascades; ++ci) {
+                sdsmSplitFarSamples[ci].push_back(st.splitFar[ci]);
+                sdsmTexelSizeSamples[ci].push_back(st.worldTexelSize[ci]);
+                fixedSplitFarSamples[ci].push_back(st.fixedSplitFar[ci]);
+                fixedTexelSizeSamples[ci].push_back(st.fixedWorldTexelSize[ci]);
+            }
+        }
         for (std::size_t ci = 0u; ci < render::kMaxShadowCascades; ++ci) {
             collectGpu(
                 r.gpuShadowCascadeCullMs[ci],
@@ -1337,6 +1530,12 @@ std::expected<void, std::string> writeBenchmarkOutputs(
     }
 
     const auto visStats = computeMetricStats(visSamples, 0u);
+    const auto frustumVisStats = computeMetricStats(frustumVisSamples, 0u);
+    const auto occCulledStats = computeMetricStats(occCulledSamples, 0u);
+    const auto mainVisStats = computeMetricStats(mainVisSamples, 0u);
+    const auto retestedStats = computeMetricStats(retestedSamples, 0u);
+    const auto recoveredStats = computeMetricStats(recoveredSamples, 0u);
+    const auto finalVisStats = computeMetricStats(finalVisSamples, 0u);
     Json summary{
         {"version", kBenchmarkSpecVersion},
         {"name", config.name},
@@ -1361,6 +1560,40 @@ std::expected<void, std::string> writeBenchmarkOutputs(
         {"shadow",
          {
              {"mode", std::string(shadowModeName(config.shadowSettings.mode))},
+             {"split_mode", std::string(shadowSplitModeName(config.shadowSettings.splitMode))},
+             {"adaptive_padding", config.shadowSettings.adaptiveRangePadding},
+             {"adaptive_shrink_rate", config.shadowSettings.adaptiveShrinkRate},
+             {"adaptive_hysteresis", config.shadowSettings.adaptiveHysteresisFrames},
+             {"sdsm_additional_vram_bytes", sdsmAdditionalVramBytes},
+             {"sdsm_fallback_frames", sdsmFallbackCount},
+             {"sdsm_effective_near", metricToJson(computeMetricStats(sdsmEffNearSamples, 0u))},
+             {"sdsm_effective_far", metricToJson(computeMetricStats(sdsmEffFarSamples, 0u))},
+             {"sdsm_raw_near", metricToJson(computeMetricStats(sdsmRawNearSamples, 0u))},
+             {"sdsm_raw_far", metricToJson(computeMetricStats(sdsmRawFarSamples, 0u))},
+             {"sdsm_split_far_median",
+              Json::array(
+                  {computeMetricStats(sdsmSplitFarSamples[0], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(sdsmSplitFarSamples[1], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(sdsmSplitFarSamples[2], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(sdsmSplitFarSamples[3], 0u).medianMs.value_or(0.0)})},
+             {"sdsm_world_texel_size_median",
+              Json::array(
+                  {computeMetricStats(sdsmTexelSizeSamples[0], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(sdsmTexelSizeSamples[1], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(sdsmTexelSizeSamples[2], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(sdsmTexelSizeSamples[3], 0u).medianMs.value_or(0.0)})},
+             {"fixed_split_far_median",
+              Json::array(
+                  {computeMetricStats(fixedSplitFarSamples[0], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(fixedSplitFarSamples[1], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(fixedSplitFarSamples[2], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(fixedSplitFarSamples[3], 0u).medianMs.value_or(0.0)})},
+             {"fixed_world_texel_size_median",
+              Json::array(
+                  {computeMetricStats(fixedTexelSizeSamples[0], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(fixedTexelSizeSamples[1], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(fixedTexelSizeSamples[2], 0u).medianMs.value_or(0.0),
+                   computeMetricStats(fixedTexelSizeSamples[3], 0u).medianMs.value_or(0.0)})},
              {"resolution", config.shadowSettings.resolution},
              {"cascade_count",
               config.shadowSettings.mode == render::DirectionalShadowMode::Csm
@@ -1445,6 +1678,29 @@ std::expected<void, std::string> writeBenchmarkOutputs(
              {"total", metadata.totalHistoryVramBytes},
          }},
         {"instance_count", metadata.instanceCount},
+        {"triangle_count", metadata.triangleCount},
+        {"hzb_extra_vram_bytes", metadata.hzbExtraVramBytes},
+        {"occlusion_culling",
+         {
+             {"mode", std::string(occlusionModeName(config.hzbSettings.cullingMode))},
+             {"build_closest", config.hzbSettings.buildClosest},
+             {"rect_guard_pixels", config.hzbSettings.rectGuardPixels},
+             {"depth_bias", config.hzbSettings.depthBias},
+             {"freeze_culling_camera", config.hzbSettings.freezeCullingCamera},
+             {"freeze_history", config.hzbSettings.freezeHistory},
+             {"median_frustum_visible",
+              frustumVisStats.medianMs ? Json(*frustumVisStats.medianMs) : Json(nullptr)},
+             {"median_occlusion_culled",
+              occCulledStats.medianMs ? Json(*occCulledStats.medianMs) : Json(nullptr)},
+             {"median_main_visible",
+              mainVisStats.medianMs ? Json(*mainVisStats.medianMs) : Json(nullptr)},
+             {"median_retested",
+              retestedStats.medianMs ? Json(*retestedStats.medianMs) : Json(nullptr)},
+             {"median_recovered",
+              recoveredStats.medianMs ? Json(*recoveredStats.medianMs) : Json(nullptr)},
+             {"median_final_visible",
+              finalVisStats.medianMs ? Json(*finalVisStats.medianMs) : Json(nullptr)},
+         }},
         {"capacity", config.capacity == UINT32_MAX ? 0u : config.capacity},
         {"warmup_frames", config.warmupFrames},
         {"sample_frames", config.sampleFrames},
@@ -1473,6 +1729,22 @@ std::expected<void, std::string> writeBenchmarkOutputs(
              {"cpu_record_submit_ms", metricToJson(computeMetricStats(cpuRecordSubmit, 0u))},
              {"cpu_total_ms", metricToJson(computeMetricStats(cpuTotal, 0u))},
              {"gpu_cull_ms", metricToJson(computeMetricStats(gpuCull, gpuCullMissing), gpuReasons)},
+             {"gpu_depth_prepass_ms",
+              metricToJson(
+                  computeMetricStats(gpuDepthPrepass, gpuDepthPrepassMissing), gpuReasons)},
+             {"gpu_hzb_build_ms",
+              metricToJson(computeMetricStats(gpuHzbBuild, gpuHzbBuildMissing), gpuReasons)},
+             {"gpu_occlusion_cull_ms",
+              metricToJson(computeMetricStats(gpuOccCull, gpuOccCullMissing), gpuReasons)},
+             {"gpu_occlusion_retest_ms",
+              metricToJson(computeMetricStats(gpuOccRetest, gpuOccRetestMissing), gpuReasons)},
+             {"gpu_sdsm_depth_range_ms",
+              metricToJson(
+                  computeMetricStats(gpuSdsmDepthRange, gpuSdsmDepthRangeMissing), gpuReasons)},
+             {"gpu_sdsm_cascade_prepare_ms",
+              metricToJson(
+                  computeMetricStats(gpuSdsmCascadePrepare, gpuSdsmCascadePrepareMissing),
+                  gpuReasons)},
              {"gpu_shadow_ms",
               metricToJson(computeMetricStats(gpuShadow, gpuShadowMissing), gpuReasons)},
              {"gpu_shadow_cascade_0_cull_ms",
@@ -1674,6 +1946,12 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
         static_cast<void>((*session)->close());
         return 1;
     }
+    if (auto hzbOk = (*session)->setHzbSettings(config.hzbSettings); !hzbOk) {
+        std::fprintf(
+            stderr, "benchmark setHzbSettings failed: %s\n", hzbOk.error().message.c_str());
+        static_cast<void>((*session)->close());
+        return 1;
+    }
     {
         const std::uint64_t layers =
             config.shadowSettings.mode == render::DirectionalShadowMode::Csm
@@ -1768,9 +2046,9 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
                 static_cast<void>((*session)->close());
                 return 1;
             }
-            const bool isTemporalCapture = modePp.usesTaa() ||
-                                           modePp.gtao.usesTemporalAccumulation() ||
-                                           modePp.gtao.usesTemporalSampling();
+            const bool isTemporalCapture =
+                modePp.usesTaa() || modePp.gtao.usesTemporalAccumulation() ||
+                modePp.gtao.usesTemporalSampling() || config.hzbSettings.usesTwoPass();
             if (isTemporalCapture) {
                 const std::uint32_t maxFrame = *std::ranges::max_element(config.captureFrames);
                 const std::uint32_t settleWarmup = (std::min)(config.warmupFrames, 32u);
@@ -1962,6 +2240,14 @@ int runBenchmark(const BenchmarkConfig& config, const AppPaths& paths) {
     meta.depthHistoryVramBytes = histStats.depthHistoryVramBytes;
     meta.aoHistoryVramBytes = histStats.aoHistoryVramBytes;
     meta.totalHistoryVramBytes = histStats.estimatedVramBytes;
+    for (const auto& gpu : gpuSamples) {
+        if (gpu.additionalHzbMemoryBytes > meta.hzbExtraVramBytes) {
+            meta.hzbExtraVramBytes = gpu.additionalHzbMemoryBytes;
+        }
+        if (gpu.triangleCount.has_value() && *gpu.triangleCount > meta.triangleCount) {
+            meta.triangleCount = *gpu.triangleCount;
+        }
+    }
 
     const core::EndResult closed = (*session)->close();
     if (closed.result != core::ResultKind::Success) {

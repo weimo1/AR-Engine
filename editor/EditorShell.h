@@ -45,6 +45,8 @@ public:
     [[nodiscard]] bool isSceneDirty() const noexcept;
     void setGizmoMode(GizmoMode mode) noexcept;
     [[nodiscard]] GizmoMode gizmoMode() const noexcept;
+    void openRenderSettingsPage(std::string_view pageKey) noexcept;
+    [[nodiscard]] std::string_view activeRenderSettingsPageKey() const noexcept;
     std::size_t pumpThumbnails(
         const ThumbnailManager::RegisterFn& registerFn,
         const ThumbnailManager::UnregisterFn& unregisterFn);

@@ -55,6 +55,7 @@ struct BenchmarkConfig {
     float exposureEV = 0.F;
     render::EnvironmentPreset environment = render::EnvironmentPreset::Directional;
     render::PostProcessSettings postProcess{};
+    render::HzbSettings hzbSettings{};
     std::optional<render::StaticCamera> cameraOverride{};
     BenchmarkCameraPath cameraPath = BenchmarkCameraPath::Sweep;
     std::optional<float> cameraPathAmplitude{};
@@ -97,7 +98,15 @@ struct BenchmarkFrameRecord {
     bool gpuAvailable = false;
     std::string gpuUnavailableReason;
     std::optional<double> gpuCullMs;
+    std::optional<double> gpuDepthPrepassMs;
+    std::optional<double> gpuHzbBuildMs;
+    std::optional<double> gpuOcclusionCullMs;
+    std::optional<double> gpuOcclusionRetestMs;
+    std::optional<double> gpuSdsmDepthRangeMs;
+    std::optional<double> gpuSdsmCascadePrepareMs;
     std::optional<double> gpuShadowMs;
+    std::uint64_t additionalSdsmMemoryBytes = 0u;
+    std::optional<render::SdsmTelemetryStats> sdsmStats;
     std::array<std::optional<double>, render::kMaxShadowCascades> gpuShadowCascadeCullMs{};
     std::array<std::optional<double>, render::kMaxShadowCascades> gpuShadowCascadeDrawMs{};
     std::optional<double> gpuGeometryMs;
@@ -113,6 +122,13 @@ struct BenchmarkFrameRecord {
     std::optional<double> gpuFxaaMs;
     std::optional<double> gpuDisplayMs;
     std::optional<double> gpuTotalMs;
+    std::optional<std::uint32_t> frustumVisible;
+    std::optional<std::uint32_t> occlusionCulled;
+    std::optional<std::uint32_t> mainVisible;
+    std::optional<std::uint32_t> retested;
+    std::optional<std::uint32_t> recovered;
+    std::optional<std::uint32_t> finalVisible;
+    std::optional<std::uint64_t> triangleCount;
 };
 
 struct BenchmarkSummaryMetadata {
@@ -133,6 +149,8 @@ struct BenchmarkSummaryMetadata {
     std::uint64_t aoHistoryVramBytes = 0u;
     std::uint64_t totalHistoryVramBytes = 0u;
     std::uint64_t shadowVramBytes = 0u;
+    std::uint64_t hzbExtraVramBytes = 0u;
+    std::uint64_t triangleCount = 0u;
 };
 
 [[nodiscard]] std::expected<BenchmarkConfig, std::string>

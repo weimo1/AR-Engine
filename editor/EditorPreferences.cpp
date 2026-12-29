@@ -172,6 +172,17 @@ EditorPreferencesLoadResult loadEditorPreferences(const fs::path& path) {
             prefs.presetFilename = sanitized;
         }
     }
+    if (const auto it = parsed.find("active_render_settings_page"); it != parsed.end()) {
+        if (!it->is_string()) {
+            result.warning = "invalid active_render_settings_page field in editor preferences; "
+                             "using factory defaults";
+            return result;
+        }
+        const std::string sanitized = sanitizeDisplayUtf8(it->get<std::string>(), 64u);
+        if (!sanitized.empty()) {
+            prefs.activeRenderSettingsPage = sanitized;
+        }
+    }
     if (const auto panelsIt = parsed.find("panels"); panelsIt != parsed.end()) {
         if (!panelsIt->is_object()) {
             result.warning = "invalid panels section in editor preferences; using factory defaults";
@@ -196,7 +207,8 @@ EditorPreferencesLoadResult loadEditorPreferences(const fs::path& path) {
             !readPanelBool("content_browser", prefs.panels.contentBrowser) ||
             !readPanelBool("console", prefs.panels.console) ||
             !readPanelBool("profiler_overlay", prefs.panels.profilerOverlay) ||
-            !readPanelBool("profiler_expanded", prefs.panels.profilerExpanded)) {
+            !readPanelBool("profiler_expanded", prefs.panels.profilerExpanded) ||
+            !readPanelBool("show_gizmo", prefs.panels.showGizmo)) {
             result.warning = "invalid panel visibility flags; using factory defaults";
             return result;
         }
@@ -214,6 +226,8 @@ saveEditorPreferences(const fs::path& path, const EditorPreferences& preferences
         {"layout_version", preferences.layoutVersion},
         {"pure_viewport", preferences.pureViewport},
         {"preset_filename", sanitizeDisplayUtf8(preferences.presetFilename, 120u)},
+        {"active_render_settings_page",
+         sanitizeDisplayUtf8(preferences.activeRenderSettingsPage, 64u)},
         {"panels",
          {
              {"scene_view", preferences.panels.sceneView},
@@ -225,6 +239,7 @@ saveEditorPreferences(const fs::path& path, const EditorPreferences& preferences
              {"console", preferences.panels.console},
              {"profiler_overlay", preferences.panels.profilerOverlay},
              {"profiler_expanded", preferences.panels.profilerExpanded},
+             {"show_gizmo", preferences.panels.showGizmo},
          }},
     };
     return atomicWriteTextFile(path, root.dump(2) + "\n");

@@ -7,6 +7,7 @@
 #include "editor/SceneGizmo.h"
 #include "editor/ThumbnailManager.h"
 #include "editor/core/CommandService.h"
+#include "editor/ui/viewport/ViewModeCatalog.h"
 
 #include <array>
 #include <cstddef>
@@ -30,6 +31,21 @@ enum class DockSlot : std::uint8_t {
     Floating,
 };
 
+struct RenderSettingsNavigation {
+    EffectPageId activePage = EffectPageId::Overview;
+    std::array<char, 64> searchBuf{};
+    bool focusRenderSettingsRequested = false;
+    bool focusSearchRequested = false;
+
+    void openPage(EffectPageId page, EditorPanelVisibility& panels) noexcept {
+        panels.renderSettings = true;
+        activePage = page;
+        searchBuf.fill('\0');
+        focusSearchRequested = false;
+        focusRenderSettingsRequested = true;
+    }
+};
+
 // Narrow per-frame panel collaboration context (E-Arch-1). In E-Arch-3 this evolves into
 // Layer-2 EditorContext holding pure CPU services.
 struct EditorPanelContext {
@@ -44,6 +60,7 @@ struct EditorPanelContext {
     std::array<char, 128>& presetFilenameBuf;
     GizmoMode& gizmoMode;
     std::optional<GizmoDragState>& activeGizmoDrag;
+    RenderSettingsNavigation& renderNav;
     bool& statusOk;
     std::string& statusMessage;
     const std::array<float, kEditorTimingHistoryLength>& cpuHistory;

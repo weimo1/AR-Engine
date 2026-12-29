@@ -39,6 +39,7 @@ struct EditorPanelVisibility {
     bool console = true;
     bool profilerOverlay = true;
     bool profilerExpanded = false;
+    bool showGizmo = true;
 
     constexpr bool operator==(const EditorPanelVisibility&) const noexcept = default;
 };
@@ -51,6 +52,7 @@ struct EditorPreferences {
     bool pureViewport = false;
     EditorPanelVisibility panels{};
     std::string presetFilename = "observation_preset.json";
+    std::string activeRenderSettingsPage = "overview";
 
     bool operator==(const EditorPreferences&) const = default;
 };
