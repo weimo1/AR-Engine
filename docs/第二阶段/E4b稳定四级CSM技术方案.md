@@ -184,7 +184,7 @@ Push Constants 增量：
 ### 测试环境与方法
 
 - **设备**：`NVIDIA GeForce RTX 4060 Laptop GPU`（Vulkan `1.4.357`，Driver `2604679168`）
-- **配置**：`RelWithDebInfo` 增量构建（无 Validation Layer；内嵌 `build_identity` 仍沿用上次正式门禁 `52eb6e5e...`，**正式双配置 clean-first `python scripts/build_checks.py` 与最终构建身份刷新待用户执行**）
+- **配置**：`RelWithDebInfo` 增量构建（无 Validation Layer；内嵌 `build_identity` 仍沿用上次正式门禁 `52eb6e5e...`，**正式双配置 clean-first `python scripts/build_checks.py --full` 与最终构建身份刷新待用户执行**）
 - **基准条件**：计时与抓帧严格分离；Timing 统一为 `1920×1080`、GPU Cull、Immediate、`warmup_frames = 32`、`sample_frames = 120`（全部 `120/120` 非溢出正式样本）、GTAO/Bloom 关闭以隔离阴影与光照成本；Sponza 另增 `TAA On` 与 `Vulkan 1.3 Descriptor Set` 对照组。原始 CSV/JSON/PNG 保存在 `build/benchmarks/e4b-csm/`（不入库）。
 
 ### 多场景 1080p GPU / CPU / 显存对照（中位数 / P95）

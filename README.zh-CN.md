@@ -101,16 +101,40 @@ cmake --build --preset win-vs2026-relwithdebinfo
 
 ### 运行测试与质量检查
 
+统一从仓库根目录运行 `python scripts/build_checks.py`。**无参数现在是双配置增量验证。干净重编请显式加 `--full`。** 所有档位共用现有的 `build/Debug` 和 `build/RelWithDebInfo`，无需提前编译。
+
+| 用途 | 在命令后追加 | 构建和测试范围 |
+|---|---|---|
+| 日常修改 | `--dev` | 根据 Git 工作区选择 Debug 目标和对应测试，无法安全归类时跑完整 Debug |
+| 编辑器 | `--dev editor` | 桌面应用、编辑器测试和工作台 GPU 回归 |
+| 渲染算法 | `--render` | Debug 渲染测试、Shader 构建及反射测试，等同 `--dev render` |
+| 只改 GLSL | `--dev shaders` | 只构建 Shader 及反射工具，验证构建管线，不覆盖渲染画面 |
+| 其他模块 | `--dev core` 等 | 可选 `assets`（含场景）、`platform`、`rhi`、`runtime` |
+| Debug 全部 | `--fast` | 增量构建并跑全部 Debug CTest |
+| 提交前 | 无 | 两配置增量构建、完整测试、构建身份复核 |
+| 里程碑、工具链、依赖、CMake 或编译参数变更 | `--full` | 两配置各干净构建一次、编译命令审计、完整测试及身份复核 |
+| 只重跑已有配置的测试 | `--resume Debug` 或 `--resume RelWithDebInfo` | 上一次完整构建成功且输入未变时使用，不编译 |
+
 ```powershell
-# 日常 Debug 增量构建与 CTest
-python scripts/build_checks.py --fast
+# 先查看计划，不构建、不测试、不覆盖结果
+python scripts/build_checks.py --dev --plan
+python scripts/build_checks.py --render --plan
 
-# 完整双配置（Debug + RelWithDebInfo）干净构建、零告警门禁与 166/166 CTest
-python scripts/build_checks.py
+# 里程碑使用平衡模式。机器空闲时可额外加 --performance
+python scripts/build_checks.py --full
 
-# 静态 C++ 格式与单向模块依赖检查
+# 只启动应用开发构建，不需要 CTest 时
+python scripts/dev.py build
+
+# 独立静态检查
 python scripts/check_cpp_quality.py --worktree
+python scripts/workflow.py check
 ```
+
+- 自动选择检查已暂存、未暂存和未跟踪路径。公开头、共享 Shader 头、构建文件、无法归类或没有可识别改动时回退到完整 Debug。显式模块只做局部回归，跨模块交付前运行双配置。局部检查仍校验完整用例清单和 GPU 标签，按实际选择核对 JUnit。
+- 默认根据可用内存选择编译并发。平衡档最高 4 个编译进程，`--performance` 最高 8 个，低内存时均会降档。`--jobs 2` 限制编译并发，`--test-jobs 1` 单独限制测试并发。`--no-gpu` 只用于没有 Vulkan 环境的机器，结果不代表 GPU 通过。
+- `--dev`、`--render`、`--fast` 与 `--resume` 在 `build/logs/validation/` 下各用独立子目录。双配置结果看 `build/logs/validation/results.json` 的 `scope`、`status` 和输入哈希。只有 `full` 是含 GPU 的干净门禁。跑验证期间不要修改源码或同时启动另一轮构建。
+- 桌面程序与测试共享 `ar_editor_workbench` 的编译产物，带开发脚本宏的 `EditorActions.cpp` 分开编译。预编译头只在工作台目标私有使用；公开头探针保持独立且不使用 PCH。Debug 和优化版 Shader 分开缓存，同一次清单解析内复用公共 include 扫描。
 
 ---
 

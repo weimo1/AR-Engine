@@ -102,32 +102,72 @@ cmake --build --preset win-vs2026-relwithdebinfo
 ### Run Tests & Quality Gates
 
 ```powershell
-# Daily work: one incremental Debug build, no tests
-python scripts/dev.py build
+# Show the plan without configuring, building or running tests
+python scripts/build_checks.py --dev --plan
 
-# Fast incremental Debug build + CTest
+# Incremental Debug. Infer local changes or choose an area explicitly
+python scripts/build_checks.py --dev
+python scripts/build_checks.py --dev editor
+python scripts/build_checks.py --render
+python scripts/build_checks.py --dev shaders
+
+# All Debug tests, then the default pre-commit option (both configs, incremental)
 python scripts/build_checks.py --fast
-
-# One incremental build per configuration, without tests
-python scripts/build_checks.py --phase build
-
-# Full dual-config (Debug + RelWithDebInfo) clean build, zero-warning gate & CTest
 python scripts/build_checks.py
+
+# Clean milestone verification, including compiler command auditing
+python scripts/build_checks.py --full
+# Alternatively, use a higher compiler budget
+python scripts/build_checks.py --full --performance
+
+# Test an unchanged, fully built configuration without rebuilding
+python scripts/build_checks.py --resume RelWithDebInfo
+
+# Build only the desktop app, or incrementally build both configurations without testing
+python scripts/dev.py build
+python scripts/build_checks.py --phase build
 
 # Static C++ formatting & unidirectional module dependency checks
 python scripts/check_cpp_quality.py --worktree
 ```
 
-The Windows scripts sample available physical memory before each build. They budget
-3 GiB for other apps and 1.5 GiB per worker, with at least one worker and at most
-eight or half the logical CPUs. MSBuild runs one project at a time at below-normal
-priority. MSVC and the shader compiler share the same worker limit. Use `--jobs 1`
-for serial compilation. This option now caps compiler workers rather than projects.
+`--dev` also accepts `core`, `platform`, `assets`, `runtime`, `rhi` and `render`.
+Automatic selection uses staged, unstaged and untracked paths. Shared headers, build
+files, unknown paths or no local changes select the full Debug suite. Focused runs
+check the inventory but skip the standalone public header probe and installation
+tests. See the [profile guide](README.zh-CN.md#运行测试与质量检查).
+Check `scope` in `build/logs/validation/results.json` before citing a clean run.
+Debug-only and resumed runs have separate log subdirectories.
+
+Both `build_checks.py` and `dev.py` default to balanced compilation. They sample
+available physical memory before each build and run one MSBuild project at a time.
+
+| Profile | Priority | Worker cap | Memory reserve | Estimated per worker |
+| --- | --- | --- | --- | --- |
+| Balanced (default) | Below normal | 4 or half the logical CPUs, whichever is lower | 1536 MiB | 896 MiB |
+| `--performance` | Normal | 8 or the logical CPU count, whichever is lower | 512 MiB | 448 MiB |
+
+Use performance mode when the desktop can tolerate higher memory pressure. Both
+profiles fall back to one worker when memory is low or unknown. `--jobs N` can
+lower the cap for MSVC and shader compilation. The budget is fixed for each
+build invocation. Neither profile changes which configurations or tests run.
 
 The gate samples memory again before CTest. The default test cap is two with GPU
 tests and eight with `--no-gpu`. Use `--test-jobs 1` to run tests serially.
 These estimates cannot prevent paging if memory is already low or demand rises
 during a build. The full gate builds each configuration once and reuses it for tests.
+
+Each step reports its position and elapsed time. Long commands show the latest
+output every 10 seconds. If the console pauses, the runner keeps writing to
+`build/logs/validation/<step>.log`. Check `active` in `results.json` for the
+current step. Console messages may be dropped if the terminal falls behind.
+
+After a test interruption, use `--resume Debug` or `--resume RelWithDebInfo`.
+The runner checks build identity before and after testing, validates the
+inventory and reruns the selected suite from the beginning. Include `--no-gpu`
+for a CPU-only rerun. Changed inputs require a fresh build. Test-only reports
+go to `build/logs/validation/resume-<configuration>/`. The full validation
+report stays intact.
 
 ---
 

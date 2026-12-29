@@ -54,4 +54,4 @@
 - Shader 与反射：`shader-build-pipeline`、`shader-reflect-*`
 - GPU 正确性与双后端等价：`render-csm-parity`、`render-lighting-passes-gpu`、`render-transparency-passes-gpu`（开启 `VK_VALIDATION_VALIDATE_SYNC=1`，Heap 1.4 + Set 1.3）
 - 编辑器配置与基准：`editor-render-config`、`sample-editor-workbench`、`ar_engine --benchmark`（Sponza / Feature Test / Showcase）
-- 最终双配置干净门禁 `python scripts/build_checks.py` 与统一 DSH 独立评审由用户执行后归档。
+- 最终双配置干净门禁 `python scripts/build_checks.py` 与统一 Gemini 独立评审由用户执行后归档。
