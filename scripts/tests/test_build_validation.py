@@ -434,6 +434,77 @@ class RunnerTests(unittest.TestCase):
     def tearDown(self):
         self._temporary.cleanup()
 
+    def test_progress_is_visible_before_exit(self):
+        messages = []
+
+        def report(message):
+            messages.append(message)
+            if "running" in message:
+                directory = self.output / "logs/validation"
+                if "ready" not in (directory / "echo.log").read_text(encoding="utf-8"):
+                    return
+                self.assertEqual(json.loads((directory / "results.json").read_text(encoding="utf-8"))["active"], "echo")
+
+        command = make_command(argv=[sys.executable, "-u", "-c",
+                                     "import time; print('ready'); time.sleep(0.7)"])
+        from unittest.mock import patch
+        with patch.object(p0, "HEARTBEAT_SECONDS", 0.35):
+            result = p0.run_table(make_table([command]), self.root, self.output,
+                                  self.environment, report=report)
+        self.assertTrue(any("running" in line and "ready" in line for line in messages))
+        self.assertNotIn("active", result)
+
+    def test_console_backpressure_does_not_block_runner(self):
+        from threading import Event
+        import build_checks
+        entered, release = Event(), Event()
+
+        def blocked(message):
+            entered.set()
+            release.wait(4)
+        try:
+            with build_checks.Progress(blocked) as report:
+                report("first")
+                self.assertTrue(entered.wait(1))
+                for _ in range(200):
+                    report("busy")
+                result = p0.run_table(make_table([make_command()]), self.root, self.output,
+                                      self.environment, report=report)
+            self.assertTrue(result["commands"][0]["passed"])
+            self.assertTrue(report.writer.is_alive())
+        finally:
+            release.set()
+
+    def test_resume_only_tests_selected_configuration(self):
+        import build_checks
+        from unittest.mock import patch
+        with patch.object(p0, "run_table", return_value={"commands": [], "results_path": "mock"}) as run:
+            self.assertEqual(build_checks.main(["--resume", "RelWithDebInfo"]), 0)
+            commands = run.call_args.args[0]["commands"]
+            self.assertEqual([c["parser_id"] for c in commands],
+                             ["json-identity", "ctest-inventory", "ctest-junit", "json-identity"])
+            self.assertEqual(commands[0]["argv"], commands[-1]["argv"])
+            self.assertEqual(commands[0]["argv"][2], "check")
+            self.assertTrue(all("RelWithDebInfo" in c["id"] for c in commands))
+            self.assertIn("resume-RelWithDebInfo/", " ".join(commands[2]["argv"]))
+            self.assertNotIn("--build", [arg for c in commands for arg in c["argv"]])
+
+    def test_resume_preserves_full_report_and_rejects_stale_junit(self):
+        folder = self.output / "logs/validation"
+        folder.mkdir(parents=True)
+        full = folder / "results.json"
+        full.write_text("previous")
+        junit = folder / "resume-Debug/ctest-Debug.xml"
+        junit.parent.mkdir()
+        junit.write_text('<testsuite><testcase name="example"/></testsuite>')
+        command = make_command(id="ctest-Debug", parser_id="ctest-junit",
+                               expected_cases=["example"],
+                               argv=[sys.executable, "-c", "pass", "--output-junit", str(junit)])
+        with self.assertRaisesRegex(ValueError, "JUnit"):
+            p0.run_table(make_table([command]), self.root, self.output, self.environment,
+                         resume="Debug")
+        self.assertEqual(full.read_text(), "previous")
+
     def test_runs_a_table_and_records_real_exits(self):
         table = make_table([make_command()])
         results = p0.run_table(table, self.root, self.output, self.environment)
@@ -514,14 +585,54 @@ class PreflightTests(unittest.TestCase):
 
 class BuildChecksParallelismTests(unittest.TestCase):
     def test_memory_and_cpu_limits(self):
-        from validation.build_budget import worker_limit
+        from validation.build_budget import BuildBudget
 
-        self.assertEqual(worker_limit(32, None), 1)
-        self.assertEqual(worker_limit(32, 1200), 1)
-        self.assertEqual(worker_limit(32, 6144), 2)
-        self.assertEqual(worker_limit(32, 9216), 4)
-        self.assertEqual(worker_limit(32, 65536), 8)
-        self.assertEqual(worker_limit(2, 65536), 1)
+        from unittest.mock import patch
+
+        def workers(budget, cores, memory):
+            with patch("validation.build_budget.available_mib", return_value=memory), \
+                    patch("validation.build_budget.os.cpu_count", return_value=cores):
+                env = {}
+                budget.build(["cmake", "--build", "b"], env)
+                return int(env["AR_BUILD_WORKERS"])
+
+        for performance, expected in ((False, [1, 1, 1, 2, 3, 4, 4]),
+                                      (True, [1, 1, 2, 6, 8, 8, 8])):
+            budget = BuildBudget(performance=performance)
+            for memory, count in zip((None, 800, 1500, 3328, 4608, 6144, 65536), expected):
+                with self.subTest(memory=memory, performance=performance):
+                    self.assertEqual(workers(budget, 32, memory), count)
+            self.assertEqual(workers(budget, 1, 65536), 1)
+        self.assertEqual(workers(BuildBudget(), 2, 65536), 1)
+        self.assertEqual(workers(BuildBudget(performance=True), 2, 65536), 2)
+
+    def test_performance_reaches_msvc_and_shaders_and_respects_override(self):
+        from unittest.mock import patch
+        from validation.build_budget import BuildBudget
+
+        with patch("validation.build_budget.available_mib", return_value=4608), \
+                patch("validation.build_budget.os.cpu_count", return_value=32):
+            for jobs, expected in ((None, 8), (3, 3), (20, 8)):
+                env = {}
+                budget = BuildBudget(performance=True, jobs=jobs)
+                args = budget.build(["cmake", "--build", "b"], env)
+                self.assertIn(f"/p:CL_MPCount={expected}", args)
+                self.assertIn(f"/p:MultiProcMaxCount={expected}", args)
+                self.assertEqual(env["AR_BUILD_WORKERS"], str(expected))
+                self.assertEqual(budget.priority, 0)
+                self.assertEqual(args[args.index("--parallel") + 1], "1")
+
+    def test_performance_cli_changes_only_budget(self):
+        from unittest.mock import patch
+        import build_checks
+
+        with patch.object(p0, "run_table", return_value={"commands": [], "results_path": "mock"}) as run:
+            for flags in ([], ["--performance"]):
+                self.assertEqual(build_checks.main(flags), 0)
+                self.assertEqual(run.call_args.kwargs["budget"].performance, bool(flags))
+                builds = [c for c in run.call_args.args[0]["commands"] if "--build" in c["argv"]]
+                self.assertEqual(len(builds), 2)
+                self.assertTrue(all("--clean-first" not in c["argv"] for c in builds))
 
     def test_build_preserves_native_args_and_rechecks_available_memory(self):
         from unittest.mock import patch
@@ -572,16 +683,290 @@ class BuildChecksParallelismTests(unittest.TestCase):
                           if c["id"] in selected and "--build" in c["argv"]],
                          ["build-Debug", "build-RelWithDebInfo"])
 
+    def test_profiles_keep_inventory_and_check_inputs(self):
+        import build_checks
+        from unittest.mock import patch
+        import re
+
+        with patch.object(p0, "run_table", return_value={"commands": [], "results_path": "mock"}) as run:
+            for flags in ([], ["--full"], ["--fast"], ["--render"], ["--full", "--no-gpu"],
+                          *[["--dev", area] for area in build_checks.AREAS]):
+                self.assertEqual(build_checks.main(flags), 0)
+                commands = run.call_args.args[0]["commands"]
+                seen = set()
+                for c in commands:
+                    self.assertTrue(set(c["depends_on"]) <= seen)
+                    seen.add(c["id"])
+                short = any(f in flags for f in ("--dev", "--render", "--fast"))
+                self.assertEqual(len(commands), 9 if short else 16)
+                self.assertTrue(commands[-1]["id"].startswith("verify-inputs-"))
+                builds = [c for c in commands if "--build" in c["argv"]]
+                self.assertEqual(len(builds), 1 if short else 2)
+                self.assertTrue(all(("--clean-first" in c["argv"]) == ("--full" in flags) for c in builds))
+                inventory, tests = commands[-3:-1]
+                self.assertIn("sample-installed-package", inventory["expected_cases"])
+                if "--no-gpu" in flags:
+                    self.assertTrue(set(tests["expected_cases"]).isdisjoint(inventory["gpu_cases"]))
+                if "--dev" in flags or "--render" in flags:
+                    self.assertIn("--target", builds[0]["argv"])
+                    regex = tests["argv"][tests["argv"].index("-R") + 1]
+                    self.assertEqual(tests["expected_cases"],
+                                     [x for x in inventory["expected_cases"] if re.search(regex, x)])
+                    self.assertNotIn("sample-installed-package", tests["expected_cases"])
+                    self.assertNotIn("public-headers", tests["expected_cases"])
+                    self.assertIn("/dev-", " ".join(tests["argv"]))
+                if "--render" in flags:
+                    self.assertIn("render-hzb-twopass-occlusion-gpu", tests["expected_cases"])
+
+    def test_changed_areas_conservative_fallback(self):
+        from unittest.mock import patch
+        import build_checks
+        for path, expected in [(b"editor/main.cpp", ["editor"]), (b"shaders/lighting/a.glsl", ["render"]),
+                               (b"engine/render/include/render/View.h", []), (b"CMakeLists.txt", []),
+                               (b"scripts/build_checks.py", []), (b"", [])]:
+            with patch("subprocess.check_output", side_effect=[b"", path]):
+                self.assertEqual(build_checks.changed_areas(Path(".")), expected)
+
+    def test_incremental_build_fails_on_warning(self):
+        with self.assertRaisesRegex(ValueError, "warning"):
+            p0.parse_msbuild_log(make_command(), [], "file.cpp: warning C4324: padding", Path("."))
+
     def test_one_build_per_configuration(self):
         import build_checks
 
         table = p0.load_table(Path(__file__).resolve().parents[2] / "workflow/build-checks.json")
-        fast = build_checks.fast_commands(table)
+        import copy
+        fast_table = copy.deepcopy(table)
+        build_checks.incremental(fast_table, True, [])
+        fast = [c["id"] for c in fast_table["commands"]]
         self.assertEqual([c["id"] for c in table["commands"] if c["id"] in fast
                           and "--build" in c["argv"]], ["build-Debug"])
         build_checks.use_clean_builds(table)
         self.assertEqual([c["id"] for c in table["commands"] if "--build" in c["argv"]],
                          ["clcmd-Debug", "clcmd-RelWithDebInfo"])
+
+    def test_timeout_terminates_descendant_process_tree(self):
+        import os
+        import subprocess
+        import sys
+        import time
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pid_file = root / "grandchild.pid"
+            log_path = root / "timeout.log"
+            script = (
+                "import os, subprocess, sys, time\n"
+                f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                f"open(r'{pid_file}', 'w').write(str(p.pid))\n"
+                "time.sleep(60)\n"
+            )
+            command = make_command(id="tree-timeout", parser_id="cmake-configure", timeout_seconds=2)
+            code, _, _ = p0._execute(
+                command, [sys.executable, "-c", script], str(root), os.environ.copy(), 0,
+                log_path, lambda _m: None)
+            self.assertIsNone(code)
+            self.assertTrue(pid_file.is_file(), "grandchild pid should have been written before timeout")
+            grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            # Give OS a brief window to reap terminated process handles.
+            alive = True
+            for _ in range(20):
+                if os.name == "nt":
+                    probe = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {grandchild_pid}", "/NH"],
+                        capture_output=True, text=True, check=False)
+                    if str(grandchild_pid) not in probe.stdout:
+                        alive = False
+                        break
+                else:
+                    try:
+                        os.kill(grandchild_pid, 0)
+                    except OSError:
+                        alive = False
+                        break
+                time.sleep(0.1)
+            self.assertFalse(alive, f"descendant process {grandchild_pid} leaked after timeout")
+
+    def test_preflight_failure_overwrites_stale_passing_results(self):
+        import build_checks
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "build"
+            res_path = out / "logs" / "validation" / "results.json"
+            res_path.parent.mkdir(parents=True, exist_ok=True)
+            res_path.write_text(json.dumps({"status": "passed", "commands": []}), encoding="utf-8")
+
+            rc = build_checks.main(["--output-root", str(out), "--only", "nonexistent-command"])
+            self.assertEqual(rc, 1)
+            data = json.loads(res_path.read_text(encoding="utf-8"))
+            self.assertEqual(data["status"], "failed")
+            self.assertEqual(data["scope"], "only")
+            self.assertIn("nonexistent-command", data["reason"])
+
+            res_path.write_text(json.dumps({"status": "passed", "commands": []}), encoding="utf-8")
+            rc2 = build_checks.main(["--output-root", str(out), "--jobs", "0"])
+            self.assertEqual(rc2, 1)
+            data2 = json.loads(res_path.read_text(encoding="utf-8"))
+            self.assertEqual(data2["status"], "failed")
+            self.assertEqual(data2["scope"], "incremental")
+
+
+class BuildCompletionReceiptTests(unittest.TestCase):
+    def _write_sidecar(self, out: Path, config: str, build_id: str, input_hash: str) -> None:
+        id_dir = out / "identity" / config
+        id_dir.mkdir(parents=True, exist_ok=True)
+        sidecar = {
+            "schema_version": 1,
+            "configuration": config,
+            "build_id": build_id,
+            "input_hash": input_hash,
+            "source": {"revision": "a" * 40, "dirty": False},
+        }
+        (id_dir / "build-identity.json").write_text(json.dumps(sidecar), encoding="utf-8")
+
+    def _make_resume_table(self, out: Path, config: str, build_id: str) -> dict:
+        check_cmd = [
+            sys.executable, "-c", f"print('identity check: ok ({build_id})')",
+            "--output", str(out), "--configuration", config,
+        ]
+        # parse_json_identity checks argv[2] in ("prepare", "check"); place "check" at index 2 via script stub
+        stub = out / f"stub_check_{config}.py"
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text(f"print('identity check: ok ({build_id})')\n", encoding="utf-8")
+        check_argv = [sys.executable, str(stub), "check", "--output", str(out), "--configuration", config]
+        inv_stub = out / f"stub_inv_{config}.py"
+        inv_stub.write_text(
+            "import json; print(json.dumps({'tests': [{'name': 't1', 'properties': []}]}))\n",
+            encoding="utf-8",
+        )
+        junit = out / "logs" / "validation" / f"resume-{config}" / f"ctest-{config}.xml"
+        ctest_stub = out / f"stub_ctest_{config}.py"
+        ctest_stub.write_text(
+            "import sys, pathlib; p = pathlib.Path(sys.argv[sys.argv.index('--output-junit') + 1]); "
+            "p.parent.mkdir(parents=True, exist_ok=True); "
+            "p.write_text('<testsuite><testcase name=\"t1\"/></testsuite>', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        return make_table([
+            make_command(id=f"verify-before-{config}", argv=check_argv, parser_id="json-identity"),
+            make_command(
+                id=f"inventory-{config}",
+                argv=[sys.executable, str(inv_stub)],
+                parser_id="ctest-inventory",
+                expected_cases=["t1"],
+                gpu_cases=[],
+                depends_on=[f"verify-before-{config}"],
+            ),
+            make_command(
+                id=f"ctest-{config}",
+                argv=[sys.executable, str(ctest_stub), "--output-junit", str(junit)],
+                parser_id="ctest-junit",
+                expected_cases=["t1"],
+                gpu_cases=[],
+                depends_on=[f"inventory-{config}"],
+            ),
+            make_command(
+                id=f"verify-inputs-{config}",
+                argv=check_argv,
+                parser_id="json-identity",
+                depends_on=[f"ctest-{config}"],
+            ),
+        ])
+
+    def _make_build_table(self, out: Path, config: str, *, extra_args: list[str] | None = None,
+                          fail_code: int = 0, cmd_id: str | None = None,
+                          parser_id: str = "msbuild-log") -> dict:
+        stub = out / f"stub_build_{config}_{cmd_id or 'b'}.py"
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        if parser_id == "msbuild-cl":
+            crt = "/MDd" if config == "Debug" else "/MD"
+            body = f"import sys; print('cl.exe /c {crt} /std:c++23 /EHsc x.cpp'); sys.exit({fail_code})\n"
+        else:
+            body = f"import sys; print('Build succeeded.'); sys.exit({fail_code})\n"
+        stub.write_text(body, encoding="utf-8")
+        argv = [sys.executable, str(stub), "--build", str(out / config), "--config", config, *(extra_args or [])]
+        return make_table([make_command(id=cmd_id or f"build-{config}", argv=argv, parser_id=parser_id)])
+
+    def test_complete_build_allows_resume_and_isolates_other_config(self):
+        from validation import build_identity as bid_mod
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "build"
+            env = {"VCPKG_ROOT": str(root), "AR_P0_DEPS": str(root)}
+            bid_d, h1 = "1" * 64, "a" * 64
+            bid_r, h2 = "2" * 64, "b" * 64
+            self._write_sidecar(out, "Debug", bid_d, h1)
+            self._write_sidecar(out, "RelWithDebInfo", bid_r, h2)
+
+            # Complete builds for both configs.
+            p0.run_table(self._make_build_table(out, "Debug"), root, out, env)
+            p0.run_table(self._make_build_table(out, "RelWithDebInfo"), root, out, env)
+
+            # Resume Debug succeeds.
+            res = p0.run_table(self._make_resume_table(out, "Debug", bid_d), root, out, env, resume="Debug")
+            self.assertEqual(res["status"], "passed")
+            self.assertTrue(res["commands"][0]["detail"]["build_completion"]["complete_build"])
+
+            # Source changes on Debug -> partial --dev editor build -> resume Debug MUST fail.
+            bid_d2, h1_new = "3" * 64, "c" * 64
+            self._write_sidecar(out, "Debug", bid_d2, h1_new)
+            p0.run_table(
+                self._make_build_table(out, "Debug", extra_args=["--target", "ar_app_tests"]),
+                root, out, env,
+            )
+            with self.assertRaisesRegex(ValueError, "partial target build"):
+                p0.run_table(self._make_resume_table(out, "Debug", bid_d2), root, out, env, resume="Debug")
+
+            # RelWithDebInfo completion receipt remains completely unaffected.
+            receipt_r = bid_mod.verify_completion_receipt(out, "RelWithDebInfo", bid_r, h2)
+            self.assertTrue(receipt_r["complete_build"])
+
+    def test_failed_partial_and_interrupted_clean_build_invalidate_stale_receipt(self):
+        from unittest.mock import patch
+        from validation import build_identity as bid_mod
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "build"
+            env = {"VCPKG_ROOT": str(root), "AR_P0_DEPS": str(root)}
+            bid, ih = "4" * 64, "d" * 64
+            self._write_sidecar(out, "Debug", bid, ih)
+
+            # Establish a passing complete build receipt first.
+            p0.run_table(self._make_build_table(out, "Debug"), root, out, env)
+            self.assertTrue(bid_mod.verify_completion_receipt(out, "Debug", bid, ih)["complete_build"])
+
+            # Interrupted clean-first build MUST invalidate the prior receipt.
+            clean_table = self._make_build_table(
+                out, "Debug", extra_args=["--clean-first"], cmd_id="clcmd-Debug", parser_id="msbuild-cl"
+            )
+            with patch.object(p0, "_execute", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    p0.run_table(clean_table, root, out, env)
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                p0.run_table(self._make_resume_table(out, "Debug", bid), root, out, env, resume="Debug")
+
+            # Re-establish complete build, then fail a partial build -> resume must reject.
+            p0.run_table(self._make_build_table(out, "Debug"), root, out, env)
+            with self.assertRaises(ValueError):
+                p0.run_table(
+                    self._make_build_table(out, "Debug", extra_args=["--target", "ar_app_tests"], fail_code=1),
+                    root, out, env,
+                )
+            with self.assertRaisesRegex(ValueError, "failed"):
+                p0.run_table(self._make_resume_table(out, "Debug", bid), root, out, env, resume="Debug")
+
+    def test_plan_does_not_mutate_identity_or_receipt(self):
+        import build_checks
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "build"
+            for flags in (["--plan"], ["--plan", "--dev", "editor"], ["--plan", "--resume", "Debug"],
+                          ["--plan", "--full", "--no-gpu"]):
+                self.assertEqual(build_checks.main(["--output-root", str(out), *flags]), 0)
+            self.assertFalse((out / "identity").exists())
+            self.assertFalse((out / "logs").exists())
 
 
 if __name__ == "__main__":

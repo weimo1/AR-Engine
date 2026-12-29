@@ -48,6 +48,28 @@ class ProjectIntegrityTests(unittest.TestCase):
             (root / "editor/CMakeLists.txt").write_text("set(srcs OtherFoo.cpp) # Foo.cpp\n")
             self.assertTrue(pi.check_cmake_sources(root))
 
+    def test_shader_scan_is_shared_only_within_one_manifest(self):
+        import compile_shader as shader
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            shared = root / "shared.glsl"
+            shared.write_text("const int value = 1;", encoding="utf-8")
+            left, right = root / "left.glsl", root / "right.glsl"
+            for source in (left, right):
+                source.write_text('#include "shared.glsl"\n', encoding="utf-8")
+            scan = shader.ShaderSources(root)
+            with patch.object(shader, "sha256_bytes", wraps=shader.sha256_bytes) as digest:
+                original = scan.dependencies(left)
+                self.assertEqual(original, scan.dependencies(right))
+                self.assertEqual(digest.call_count, 3)
+            shared.write_text("const int value = 2;", encoding="utf-8")
+            self.assertNotEqual(original, shader.ShaderSources(root).dependencies(left))
+            shared.write_text('#include "left.glsl"\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "cyclic"):
+                shader.ShaderSources(root).dependencies(left)
+
     def test_variant_groups_and_unregistered_glsl(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

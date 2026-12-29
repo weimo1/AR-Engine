@@ -123,34 +123,42 @@ def strip_cplusplus_blocks(text: str) -> str:
     return "\n".join(out_lines)
 
 
-def collect_transitive_includes(shader_root: Path, source_path: Path) -> list[dict[str, str]]:
-    root_resolved = shader_root.resolve()
-    collected: dict[str, str] = {}
-    stack: list[Path] = []
+class ShaderSources:
+    """Read and parse each file once per manifest, including shared variant inputs."""
 
-    def visit(file_path: Path) -> None:
-        resolved = within(root_resolved, file_path)
-        if resolved in stack:
-            cycle = " -> ".join(
-                p.relative_to(root_resolved).as_posix() for p in [*stack, resolved]
-            )
-            raise ValueError(f"cyclic #include detected: {cycle}")
-        stack.append(resolved)
-        try:
-            text = resolved.read_text(encoding="utf-8")
-            cleaned = strip_cplusplus_blocks(strip_comments_keep_lines(text))
-            for match in INCLUDE_RE.finditer(cleaned):
-                inc_target = match.group(1)
-                inc_path = resolve_include(root_resolved, resolved, inc_target)
-                rel_posix = inc_path.relative_to(root_resolved).as_posix()
-                if rel_posix not in collected:
-                    collected[rel_posix] = sha256_file(inc_path)
-                visit(inc_path)
-        finally:
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+        self.files: dict[Path, tuple[str, list[Path]]] = {}
+
+    def read(self, path: Path) -> tuple[str, list[Path]]:
+        if path not in self.files:
+            data = path.read_bytes()
+            text = strip_cplusplus_blocks(strip_comments_keep_lines(data.decode("utf-8-sig")))
+            includes = [resolve_include(self.root, path, m.group(1)) for m in INCLUDE_RE.finditer(text)]
+            self.files[path] = (sha256_bytes(data), includes)
+        return self.files[path]
+
+    def dependencies(self, source: Path) -> list[dict[str, str]]:
+        collected: dict[str, str] = {}
+        stack: list[Path] = []
+
+        def visit(path: Path) -> None:
+            if path in stack:
+                cycle = " -> ".join(p.relative_to(self.root).as_posix() for p in [*stack, path])
+                raise ValueError(f"cyclic #include detected: {cycle}")
+            key = path.relative_to(self.root).as_posix()
+            if key in collected:
+                return
+            digest, children = self.read(path)
+            stack.append(path)
+            for child in children:
+                visit(child)
             stack.pop()
+            if path != source:
+                collected[key] = digest
 
-    visit(source_path)
-    return [{"path": key, "sha256": collected[key]} for key in sorted(collected)]
+        visit(source)
+        return [{"path": key, "sha256": collected[key]} for key in sorted(collected)]
 
 
 def parse_binding_limits(header_path: Path) -> dict[str, str]:
@@ -332,6 +340,7 @@ def load_manifest(manifest_path: Path, shader_root: Path, global_defines: dict[s
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     entries = expand_manifest_entries(data)
     specs: list[dict] = []
+    sources = ShaderSources(shader_root)
     for raw in entries:
         shader_id = raw["id"]
         source_rel = raw["source"]
@@ -345,8 +354,8 @@ def load_manifest(manifest_path: Path, shader_root: Path, global_defines: dict[s
         product = raw["product"]
         defines = normalize_defines(raw["defines"], global_defines)
         extra_flags = validate_extra_flags(raw["extra_flags"])
-        includes = collect_transitive_includes(shader_root, source_path)
-        source_sha256 = sha256_file(source_path)
+        includes = sources.dependencies(source_path)
+        source_sha256, _ = sources.read(source_path)
 
         logical_variant_id = canonical_hash(
             {

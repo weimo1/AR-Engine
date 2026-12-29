@@ -23,12 +23,12 @@ import locale
 import os
 import re
 import subprocess
-import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
-from .build_budget import BUILD_PRIORITY, BuildBudget
+from .build_budget import BuildBudget
 
 SCHEMA_VERSION = 1
 PLACEHOLDERS = ("REPO", "OUT", "VCPKG_ROOT", "DEPS")
@@ -312,7 +312,9 @@ def decode_output(raw: bytes | None) -> str:
 def write_results(results_path: Path, results: dict) -> None:
     encoded = json.dumps(results, indent=2, ensure_ascii=False) + "\n"
     if not results_path.exists() or results_path.read_text(encoding="utf-8") != encoded:
-        results_path.write_text(encoded, encoding="utf-8", newline="\n")
+        pending = results_path.with_suffix(".json.tmp")
+        pending.write_text(encoded, encoding="utf-8", newline="\n")
+        pending.replace(results_path)
 
 
 def _flag_after(argv: list[str], flag: str) -> str | None:
@@ -468,6 +470,9 @@ def parse_msbuild_log(command: dict, argv: list[str], log: str, root: Path) -> d
                                       "fatal error") if pattern in log]
     if broken:
         raise ValueError(f"{command['id']}: build log reports {', '.join(broken)}")
+    warnings = re.findall(r"\bwarning (?:C|LNK|MSB)\d+\b", log, re.IGNORECASE)
+    if warnings:
+        raise ValueError(f"{command['id']}: {len(warnings)} build warning(s)")
     return {}
 
 
@@ -485,7 +490,7 @@ def parse_msbuild_cl(command: dict, argv: list[str], log: str, root: Path) -> di
         "md": len(re.findall(r"/MD(?![d\w])", log)),
         "mt": len(re.findall(r"/MT(?![d\w])", log)),
         "errors": len(re.findall(r"\berror C\d{4}\b", log)),
-        "warnings": len(re.findall(r"\bwarning C\d{4}\b", log)),
+        "warnings": len(re.findall(r"\bwarning (?:C|LNK|MSB)\d+\b", log, re.IGNORECASE)),
     }
     problems = []
     if counts["preview"] + counts["cxx23"] < 1:
@@ -588,69 +593,225 @@ PARSER_FUNCTIONS = {
 }
 
 
-def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict[str, str],
-              only: list[str] | None = None, *, budget: BuildBudget | None = None) -> dict:
-    """Execute the table and return the evidence the runners persist."""
-    values = substitutions(repo_root, output_root, environment)
+HEARTBEAT_SECONDS = 10
+
+
+def _progress_tail(path: Path) -> str:
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - 4096))
+        lines = decode_output(stream.read()).strip().splitlines()
+    return lines[-1][:140] if lines else "waiting for output"
+
+
+def _terminate_process_tree(child: subprocess.Popen) -> None:
+    """Terminate the child process and any Windows descendant processes (e.g. MSBuild/cl.exe)."""
+    if child.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(child.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if child.poll() is None:
+        try:
+            child.kill()
+        except OSError:
+            pass
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _execute(command, argv, cwd, env, priority, log_path, report):
+    # File-backed output stays readable during compilation, even with a paused console.
+    # Keep inventory JSON isolated from diagnostics.
+    inventory = command["parser_id"] == "ctest-inventory"
+    started = time.monotonic()
+    timeout = command["timeout_seconds"]
+    with log_path.open("wb") as log, tempfile.TemporaryFile(dir=log_path.parent) as errors:
+        with subprocess.Popen(argv, cwd=cwd, env=env, creationflags=priority,
+                              stdout=log, stderr=errors if inventory else subprocess.STDOUT) as child:
+            try:
+                while True:
+                    remaining = timeout - (time.monotonic() - started)
+                    try:
+                        code = child.wait(timeout=max(0, min(remaining, HEARTBEAT_SECONDS)))
+                        break
+                    except subprocess.TimeoutExpired:
+                        elapsed = time.monotonic() - started
+                        if elapsed >= timeout:
+                            _terminate_process_tree(child)
+                            code = None
+                            break
+                        report(f"running {elapsed:.0f}s/{timeout}s | {_progress_tail(log_path)}")
+            except BaseException:
+                _terminate_process_tree(child)
+                raise
+        errors.seek(0)
+        stderr = decode_output(errors.read())
+    return code, decode_output(log_path.read_bytes()), stderr
+
+
+def _junit_stamp(command, argv, cwd):
+    if command["parser_id"] != "ctest-junit":
+        return None
+    target = _flag_after(argv, "--output-junit")
+    if not target:
+        return None
+    try:
+        stat = (cwd / target).stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+def _log_directory(output_root: Path, scope: str | None, resume: str | None) -> Path:
     log_dir = output_root / "logs" / "validation"
+    if resume:
+        log_dir /= f"resume-{resume}"
+    elif scope and (scope.startswith("dev-") or scope in ("fast", "fast-no-gpu")):
+        log_dir /= scope
     log_dir.mkdir(parents=True, exist_ok=True)
+    return log_dir
+
+
+def record_preflight_failure(
+    output_root: Path,
+    reason: str,
+    *,
+    scope: str = "full",
+    resume: str | None = None,
+    change: str = "",
+) -> Path:
+    """Overwrite any stale passing results.json when startup/preflight validation fails."""
+    log_dir = _log_directory(output_root, scope, resume)
     results_path = log_dir / "results.json"
+    write_results(
+        results_path,
+        {
+            "schema_version": SCHEMA_VERSION,
+            "change": change,
+            "output_root": output_root.as_posix(),
+            "scope": f"tests-only-{resume}" if resume else scope,
+            "commands": [],
+            "status": "failed",
+            "reason": reason,
+        },
+    )
+    return results_path
+
+
+def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict[str, str],
+              only: list[str] | None = None, *, budget: BuildBudget | None = None,
+              report=lambda message: None, resume: str | None = None,
+              scope: str | None = None) -> dict:
+    """Execute the table and return the evidence the runners persist."""
+    log_dir = _log_directory(output_root, scope, resume)
+    results_path = log_dir / "results.json"
+    resolved_scope = (
+        f"tests-only-{resume}" if resume else (scope if scope else ("partial" if only is not None else "full"))
+    )
+    results: dict = {
+        "schema_version": SCHEMA_VERSION,
+        "change": table["change"],
+        "output_root": output_root.as_posix(),
+        "scope": resolved_scope,
+        "commands": [],
+        "status": "running",
+    }
+
+    def fail_preflight(message: str) -> None:
+        results["status"] = "failed"
+        results["reason"] = message
+        results.pop("active", None)
+        write_results(results_path, results)
+        raise TableError(message)
+
+    try:
+        values = substitutions(repo_root, output_root, environment)
+    except TableError as error:
+        fail_preflight(str(error))
+
     commands = table["commands"]
     if only is not None:
         known = {command["id"] for command in commands}
         unknown = sorted(set(only) - known)
         if unknown:
-            raise TableError(f"unknown command id(s): {', '.join(unknown)}")
+            fail_preflight(f"unknown command id(s): {', '.join(unknown)}")
         selected = set(only)
         for command in commands:
             if command["id"] in selected and command["parser_id"] == "ctest-junit":
                 selected.update(dep for dep in command["depends_on"] if dep.startswith("inventory-"))
         commands = [command for command in commands if command["id"] in selected]
 
-    results: dict = {
-        "schema_version": SCHEMA_VERSION,
-        "change": table["change"],
-        "output_root": output_root.as_posix(),
-        "commands": [],
-    }
     child_environment = sanitized_environment()
-    for command in commands:
+    for index, command in enumerate(commands, 1):
         command_id = command["id"]
+        prefix = f"[{index}/{len(commands)}] {command_id}"
+        results["active"] = command_id
+        write_results(results_path, results)
+        report(f"{prefix} start")
         argv = [expand(str(item), values) for item in command["argv"]]
         child_env = child_environment
         priority = 0
         if budget and command["parser_id"] in ("msbuild-cl", "msbuild-log"):
             child_env = child_environment.copy()
             argv = budget.build(argv, child_env)
-            priority = BUILD_PRIORITY
+            priority = budget.priority
         elif budget and command["parser_id"] == "ctest-junit":
             argv = budget.test(argv)
         cwd = expand(str(command.get("cwd", "${REPO}")), values)
         cwd_path = Path(cwd)
         if not cwd_path.is_dir():
-            raise TableError(f"command {command_id}: cwd {cwd} does not exist")
+            fail_preflight(f"command {command_id}: cwd {cwd} does not exist")
         if not _is_within(cwd_path.resolve(), repo_root.resolve()):
-            raise TableError(f"command {command_id}: cwd {cwd} resolves outside the repository")
+            fail_preflight(f"command {command_id}: cwd {cwd} resolves outside the repository")
         started = time.monotonic()
-        wrapper_exit = 0
-        child_exit: int | None = None
-        output = stderr = ""
-        try:
-            completed = subprocess.run(
-                argv, cwd=cwd, env=child_env, capture_output=True, text=False,
-                creationflags=priority,
-                timeout=float(command["timeout_seconds"]), check=False)
-            output = decode_output(completed.stdout)
-            stderr = decode_output(completed.stderr)
-            if command["parser_id"] != "ctest-inventory":
-                output += stderr
-                stderr = ""
-            child_exit = int(completed.returncode)
-        except subprocess.TimeoutExpired as expired:
-            output = decode_output(expired.stdout) + decode_output(expired.stderr)
-            wrapper_exit = 124
-        elapsed = round(time.monotonic() - started, 1)
         log_path = log_dir / f"{command_id}.log"
+        previous_junit = _junit_stamp(command, argv, cwd_path)
+        from . import build_identity as build_id_mod
+
+        is_build_step = command["parser_id"] in ("msbuild-cl", "msbuild-log") and "--build" in argv
+        build_config = _flag_after(argv, "--config") if is_build_step else None
+        build_targets = build_id_mod.extract_build_targets(argv) if build_config else []
+        build_clean_first = "--clean-first" in argv if build_config else False
+        if build_config:
+            build_id_mod.invalidate_completion_receipt(
+                output_root,
+                build_config,
+                status="in_progress",
+                reason=f"running {command_id}",
+                targets=build_targets,
+                clean_first=build_clean_first,
+            )
+        try:
+            child_exit, output, stderr = _execute(
+                command, argv, cwd, child_env, priority, log_path,
+                lambda message: report(f"{prefix} {message}"))
+            wrapper_exit = 124 if child_exit is None else 0
+        except KeyboardInterrupt:
+            if build_config:
+                build_id_mod.invalidate_completion_receipt(
+                    output_root,
+                    build_config,
+                    status="interrupted",
+                    reason=f"{command_id} interrupted",
+                    targets=build_targets,
+                    clean_first=build_clean_first,
+                )
+            results["status"] = "interrupted"
+            write_results(results_path, results)
+            raise
+        except OSError as error:
+            child_exit, wrapper_exit, output, stderr = None, 1, str(error), ""
+        elapsed = round(time.monotonic() - started, 1)
         log_path.write_text(
             f"# {command_id}\n# argv: {argv}\n# cwd: {cwd}\n"
             f"# wrapper_exit: {wrapper_exit}\n# child_exit: {child_exit}\n\n{output}{stderr}",
@@ -659,15 +820,57 @@ def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict
         detail: dict = {}
         passed = wrapper_exit == 0 and child_exit == 0
         reason = ""
-        if wrapper_exit == 124:
+        if wrapper_exit == 1:
+            reason = output
+        elif wrapper_exit == 124:
             reason = f"timeout after {command['timeout_seconds']}s"
         elif child_exit not in (0, None):
             reason = f"exit {child_exit}"
         if passed:
             try:
+                if previous_junit and previous_junit == _junit_stamp(command, argv, cwd_path):
+                    raise ValueError(f"{command_id}: stale JUnit report, no fresh output")
                 detail = PARSER_FUNCTIONS[command["parser_id"]](command, argv, output, repo_root)
+                if resume and command_id in (f"verify-before-{resume}", f"verify-inputs-{resume}"):
+                    receipt = build_id_mod.verify_completion_receipt(
+                        output_root, resume, detail["build_id"], detail["input_hash"]
+                    )
+                    detail["build_completion"] = {
+                        "complete_build": receipt["complete_build"],
+                        "clean_first": receipt.get("clean_first", False),
+                        "command_id": receipt.get("command_id", ""),
+                    }
+                if resume and command_id == f"verify-inputs-{resume}" and (
+                    detail["build_id"] != results["commands"][0]["detail"]["build_id"]
+                ):
+                    raise ValueError("build identity changed during test rerun")
             except ValueError as error:
                 passed, reason = False, str(error)
+        if build_config:
+            if passed:
+                receipt = build_id_mod.record_completion_receipt(
+                    output_root,
+                    build_config,
+                    complete_build=(len(build_targets) == 0),
+                    clean_first=build_clean_first,
+                    targets=build_targets,
+                    command_id=command_id,
+                )
+                if receipt is not None:
+                    detail["build_completion"] = {
+                        "complete_build": receipt["complete_build"],
+                        "clean_first": receipt["clean_first"],
+                        "targets": receipt["targets"],
+                    }
+            else:
+                build_id_mod.invalidate_completion_receipt(
+                    output_root,
+                    build_config,
+                    status="failed",
+                    reason=reason or f"{command_id} failed",
+                    targets=build_targets,
+                    clean_first=build_clean_first,
+                )
         entry = {
             "id": command_id,
             "wrapper_exit": wrapper_exit,
@@ -683,12 +886,16 @@ def run_table(table: dict, repo_root: Path, output_root: Path, environment: dict
         if detail:
             entry["detail"] = detail
         results["commands"].append(entry)
+        results.pop("active")
+        report(f"{prefix} {'ok' if passed else 'failed'} ({elapsed}s)")
         if not passed and command["required"]:
             results["status"] = "failed"
             write_results(results_path, results)
+            if command_id.startswith("verify-before-"):
+                reason += " (cannot reuse build, check inputs and identity)"
             raise ValueError(f"command {command_id} {reason}; see {log_path}")
         if not passed:
-            print(f"[skip] {command_id}: {reason}", file=sys.stderr)
+            report(f"[skip] {command_id}: {reason}")
     results["status"] = "passed"
     results["results_path"] = results_path.as_posix()
     write_results(results_path, results)

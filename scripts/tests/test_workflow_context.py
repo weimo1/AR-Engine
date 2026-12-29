@@ -25,7 +25,7 @@ class ContextTests(unittest.TestCase):
         skills = list(self.rule['tag_skills'].values()) + [self.rule['native_skill'], self.rule['communication_skill']]
         for name in skills:
             self.write(f'.agents/skills/{name}/SKILL.md', 'fixture skill ' + name)
-        self.write('workflow/tool-lock.json', {'ocr': {'api_model': 'deepseek-flash'}})
+        self.write('workflow/tool-lock.json', {'ocr': {'mode': 'delegate-offline'}})
         self.write('.opencodereview/rule.json', {})
         self.write('main.py', "print('owned fixture')\n")
         self.config = {'schema_version': 1, 'objective': 'Fixture objective', 'non_goals': ['No remote writes'],

@@ -421,6 +421,149 @@ def load_records(toolchain_path: Path, dependency_path: Path) -> tuple[dict, dic
     return read_json(toolchain_path), read_json(dependency_path)
 
 
+def completion_receipt_path(output_root: Path, configuration: str) -> Path:
+    return output_root / "identity" / configuration / "build-completion.json"
+
+
+def extract_build_targets(argv: list[str]) -> list[str]:
+    """Return explicit CMake --target names from a build argv, or [] for a full default build."""
+    targets: list[str] = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token in ("--target", "-t"):
+            index += 1
+            while index < len(argv) and not argv[index].startswith(("-", "/")):
+                targets.append(argv[index])
+                index += 1
+            continue
+        if token.startswith("--target="):
+            value = token.split("=", 1)[1].strip()
+            if value:
+                targets.append(value)
+        index += 1
+    return sorted(set(targets))
+
+
+def _read_identity_ids(output_root: Path, configuration: str) -> tuple[str, str]:
+    identity_path = output_root / "identity" / configuration / "build-identity.json"
+    if not identity_path.is_file():
+        return "", ""
+    try:
+        sidecar = read_json(identity_path)
+    except (OSError, json.JSONDecodeError):
+        return "", ""
+    if not isinstance(sidecar, dict) or sidecar.get("configuration") != configuration:
+        return "", ""
+    return str(sidecar.get("build_id", "")), str(sidecar.get("input_hash", ""))
+
+
+def remove_completion_receipt(output_root: Path, configuration: str) -> None:
+    path = completion_receipt_path(output_root, configuration)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def invalidate_completion_receipt(
+    output_root: Path,
+    configuration: str,
+    *,
+    status: str = "in_progress",
+    reason: str = "",
+    targets: list[str] | None = None,
+    clean_first: bool = False,
+) -> Path:
+    build_id, input_hash = _read_identity_ids(output_root, configuration)
+    receipt = {
+        "schema_version": 1,
+        "configuration": configuration,
+        "build_id": build_id,
+        "input_hash": input_hash,
+        "status": status,
+        "complete_build": False,
+        "clean_first": bool(clean_first),
+        "targets": sorted(set(targets or [])),
+        "reason": reason,
+    }
+    path = completion_receipt_path(output_root, configuration)
+    write_json(path, receipt)
+    return path
+
+
+def record_completion_receipt(
+    output_root: Path,
+    configuration: str,
+    *,
+    complete_build: bool,
+    clean_first: bool = False,
+    targets: list[str] | None = None,
+    command_id: str = "",
+) -> dict | None:
+    build_id, input_hash = _read_identity_ids(output_root, configuration)
+    if not build_id or not input_hash:
+        return None
+    normalized_targets = sorted(set(targets or []))
+    is_complete = bool(complete_build) and not normalized_targets
+    receipt = {
+        "schema_version": 1,
+        "configuration": configuration,
+        "build_id": build_id,
+        "input_hash": input_hash,
+        "status": "completed",
+        "complete_build": is_complete,
+        "clean_first": bool(clean_first),
+        "targets": normalized_targets,
+        "command_id": command_id,
+    }
+    write_json(completion_receipt_path(output_root, configuration), receipt)
+    return receipt
+
+
+def verify_completion_receipt(
+    output_root: Path,
+    configuration: str,
+    expected_build_id: str,
+    expected_input_hash: str,
+) -> dict:
+    path = completion_receipt_path(output_root, configuration)
+    if not path.is_file():
+        raise ValueError(
+            f"missing build completion receipt for {configuration} at {path}; "
+            "run a complete build for this configuration before --resume"
+        )
+    try:
+        receipt = read_json(path)
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"unreadable build completion receipt {path}: {error}") from error
+    if not isinstance(receipt, dict) or receipt.get("schema_version") != 1:
+        raise ValueError(f"invalid build completion receipt schema in {path}")
+    if receipt.get("configuration") != configuration:
+        raise ValueError(
+            f"build completion receipt configuration {receipt.get('configuration')!r} "
+            f"does not match {configuration!r}"
+        )
+    status = receipt.get("status")
+    if status != "completed":
+        detail = f" ({receipt.get('reason')})" if receipt.get("reason") else ""
+        raise ValueError(
+            f"build completion receipt for {configuration} is not completed: status={status!r}{detail}"
+        )
+    targets = receipt.get("targets")
+    if receipt.get("complete_build") is not True or targets != []:
+        raise ValueError(
+            f"build completion receipt for {configuration} only recorded a partial target build "
+            f"(targets={targets!r}); cannot --resume full CTest"
+        )
+    if receipt.get("build_id") != expected_build_id or receipt.get("input_hash") != expected_input_hash:
+        raise ValueError(
+            f"build completion receipt for {configuration} does not match current build identity "
+            f"(receipt={receipt.get('build_id')!r}, expected={expected_build_id!r})"
+        )
+    return receipt
+
+
 def prepare(args: argparse.Namespace) -> int:
     snapshot = Path(args.snapshot).resolve()
     output_root = Path(args.output).resolve()
@@ -434,6 +577,14 @@ def prepare(args: argparse.Namespace) -> int:
     )
 
     identity_dir = output_root / "identity" / args.configuration
+    receipt_path = completion_receipt_path(output_root, args.configuration)
+    if receipt_path.is_file():
+        try:
+            existing = read_json(receipt_path)
+            if not isinstance(existing, dict) or existing.get("build_id") != identity["build_id"]:
+                remove_completion_receipt(output_root, args.configuration)
+        except (OSError, json.JSONDecodeError):
+            remove_completion_receipt(output_root, args.configuration)
     write_json(identity_dir / "build-input-manifest.json", manifest)
     write_json(identity_dir / "build-identity.json", identity)
     print(f"identity: {identity_dir / 'build-identity.json'}")
@@ -493,6 +644,16 @@ def check(args: argparse.Namespace) -> int:
     )
     if not ok:
         fail("build inputs changed without regenerating the identity sidecar")
+    if getattr(args, "require_complete_build", False):
+        try:
+            verify_completion_receipt(
+                output_root,
+                args.configuration,
+                str(recorded.get("build_id", "")),
+                str(recorded.get("input_hash", "")),
+            )
+        except ValueError as error:
+            fail(str(error))
     print(f"identity check: ok ({recorded['build_id']})")
     return 0
 
@@ -541,6 +702,11 @@ def main(argv: list[str]) -> int:
         required=True,
         choices=("on", "off"),
         help="whether AR_ENABLE_TEST_HOOKS is part of this build (part of build_options)",
+    )
+    check_parser.add_argument(
+        "--require-complete-build",
+        action="store_true",
+        help="also verify that a complete (non-partial) build finished for this exact build_id",
     )
     check_parser.set_defaults(func=check)
 

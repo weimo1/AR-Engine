@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TASK_LINE = re.compile(r'^- \[ \] (T\d+) (.+)$')
-GATE = [sys.executable, '-B', 'scripts/build_checks.py']
+GATE = [sys.executable, '-B', 'scripts/build_checks.py', '--full']
 GATE_RETRIES = 3
 
 # Headless commands. The prompt is passed on stdin. Edit here if a CLI changes its flags.
@@ -85,7 +85,7 @@ DEV_PROMPT = """你是 AR Engine 的开发者，工作区 {root}。先读 AGENTS
 
 要求：
 1. 按 TDD 实现并补测试。开发中用 `python scripts/build_checks.py --fast`（增量 Debug），
-   收尾前跑一次完整的 `python scripts/build_checks.py` 直到全绿。
+   收尾前跑一次完整的 `python scripts/build_checks.py --full` 直到全绿。
 2. 全绿后在 TASK.md 把该任务勾选为 [x]，并在标题行末尾补一句结果。
 3. 把提交信息（按 docs/standards/Git提交信息规范.md，含 Why/What/Tests/Refs）写入 {msg}。
 4. 不要执行 git commit 或 git push，提交由外层脚本完成。不要新建记录过程的脚本、JSON 或文档。
@@ -161,6 +161,20 @@ def git(*args: str) -> subprocess.CompletedProcess:
                           errors='replace')
 
 
+def format_candidates() -> list[str]:
+    """Ignore stale stat entries after LF normalization. Include new and renamed files."""
+    roots = ('engine', 'tests', 'examples')
+    paths = set()
+    for args in (('diff', '--name-only', '--no-renames', '--diff-filter=AM', 'HEAD'),
+                 ('ls-files', '--others', '--exclude-standard')):
+        result = git(*args, '-z', '--', *roots)
+        result.check_returncode()
+        paths.update(result.stdout.split('\0'))
+    return sorted(path for path in paths
+                  if path.endswith(('.h', '.cpp')) and (ROOT / path).is_file()
+                  and not (ROOT / path).is_symlink())
+
+
 def format_changed() -> None:
     """Apply .clang-format to the C++ files this task touched, so style never needs a review."""
     tool = shutil.which('clang-format')
@@ -172,10 +186,7 @@ def format_changed() -> None:
     if not tool:
         print('  [skip] clang-format not found', flush=True)
         return
-    changed = git('status', '--porcelain', '--untracked-files=all', '--', 'engine', 'tests',
-                  'examples').stdout.splitlines()
-    files = [line[3:].strip('"') for line in changed
-             if line[:2].strip() != 'D' and line.endswith(('.h', '.cpp', '.h"', '.cpp"'))]
+    files = format_candidates()
     if files:
         subprocess.run([tool, '-i', *files], cwd=ROOT, check=False)
 
