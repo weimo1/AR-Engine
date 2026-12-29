@@ -273,7 +273,15 @@ ParityOutputs runDisplayAndShadowCubeParity(rhi::BindingBackendPreference pref, 
     REQUIRE(scMeta != nullptr);
     CHECK(scMeta->pushConstantBytes == sizeof(gpu::ShadowCubePushParams));
     CHECK(scMeta->colorOutputCount == 1u);
-    CHECK(scMeta->bindings.size() == 4u);
+    // Accessed bindings in rhi_shadow_and_cube_parity.frag are always 4 (Tex2D, TexCube, Samplers,
+    // ShadowSamplers); unoptimized Debug SPIR-V also retains the unaccessed Tex2DArray alias (5).
+    const std::size_t accessedBindingCount = static_cast<std::size_t>(std::count_if(
+        scMeta->bindings.begin(), scMeta->bindings.end(), [](const rhi::ShaderBindingDesc& b) {
+            return b.accessed;
+        }));
+    CHECK(accessedBindingCount == 4u);
+    CHECK(scMeta->bindings.size() >= 4u);
+    CHECK(scMeta->bindings.size() <= 5u);
 
     auto cmd = dev.createCommandContext(rhi::QueueType::Graphics);
     REQUIRE(cmd.has_value());

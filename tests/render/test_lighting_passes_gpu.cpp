@@ -1678,15 +1678,17 @@ TEST_CASE(
             CHECK(csmTintPx == heapTintPixels);
         }
 
-        // 10. Dynamic viewport resize (128x128 -> 96x64) keeps CSM transient depth array valid.
+        // 10. Late RenderFrame::resizeProjection() (128x128 -> 256x64 aspect change) rebuilds
+        // auto-built CSM cascades for the wider frustum, while frozenShadowCamera preserves them.
         {
-            constexpr std::uint32_t kSmallW = 96u;
-            constexpr std::uint32_t kSmallH = 64u;
-            auto smallOutImg = makeOutImage(kSmallW, kSmallH);
-            const auto smallCam = render::buildCameraData(sc, {kSmallW, kSmallH});
-            REQUIRE(smallCam.has_value());
+            constexpr std::uint32_t kWideW = 256u;
+            constexpr std::uint32_t kWideH = 64u;
+            auto wideOutImg = makeOutImage(kWideW, kWideH);
+            const auto wideCam = render::buildCameraData(sc, {kWideW, kWideH});
+            REQUIRE(wideCam.has_value());
+
             render::ViewWorkInput resizeIn{};
-            resizeIn.camera = *smallCam;
+            resizeIn.camera = *baseCamera;
             resizeIn.lighting.legacyViewSpace = false;
             resizeIn.lighting.directionWorld = dirLight.direction;
             resizeIn.lighting.color = dirLight.color;
@@ -1701,17 +1703,37 @@ TEST_CASE(
             resizeIn.sceneBounds = *sceneBounds;
             resizeIn.useGpuCull = true;
             resizeIn.indirectCapacity = 128u;
-            resizeIn.renderExtent = {kSmallW, kSmallH};
+            resizeIn.renderExtent = {kSize, kSize};
 
             auto rf = render::RenderFrame::begin(**renderer);
             REQUIRE(rf);
             REQUIRE(rf->prepareWorld(**world, resizeIn));
             auto pv = rf->prepareView(resizeIn);
             REQUIRE(pv);
+            REQUIRE(pv->input().shadowCascades.has_value());
+            const float radiusBefore = pv->input().shadowCascades->cascades[0].sphereRadius;
+
+            REQUIRE(rf->resizeProjection(*pv, *wideCam, {kWideW, kWideH}));
+            REQUIRE(pv->input().shadowCascades.has_value());
+            const float radiusAfter = pv->input().shadowCascades->cascades[0].sphereRadius;
+            // Wider 4:1 horizontal frustum strictly expands the cascade bounding sphere.
+            CHECK(radiusAfter > radiusBefore);
+
+            // Frozen shadow frustum keeps its original cascades across resizeProjection().
+            render::ViewWorkInput frozenIn = resizeIn;
+            frozenIn.frozenShadowCamera = *baseCamera;
+            auto frozenPv = rf->prepareView(frozenIn);
+            REQUIRE(frozenPv);
+            REQUIRE(frozenPv->input().shadowCascades.has_value());
+            const float frozenBefore = frozenPv->input().shadowCascades->cascades[0].sphereRadius;
+            REQUIRE(rf->resizeProjection(*frozenPv, *wideCam, {kWideW, kWideH}));
+            REQUIRE(frozenPv->input().shadowCascades.has_value());
+            CHECK(frozenPv->input().shadowCascades->cascades[0].sphereRadius == frozenBefore);
+
             render::RenderOutputTarget target{};
-            target.image = smallOutImg;
+            target.image = wideOutImg;
             target.format = rhi::Format::Rgba8Unorm;
-            target.extent = {kSmallW, kSmallH};
+            target.extent = {kWideW, kWideH};
             target.finalLayout = rhi::ImageLayout::TransferSrc;
             target.isSrgbFormat = false;
             auto out = rf->appendSceneView(target, *pv);
@@ -1721,7 +1743,93 @@ TEST_CASE(
             auto sp = rf->submit();
             REQUIRE(sp);
             REQUIRE(dev.queues().wait(*sp));
-            REQUIRE(dev.images().destroy(smallOutImg));
+            REQUIRE(dev.images().destroy(wideOutImg));
+        }
+
+        // 11. CSM with cascadeCount == 1 binds a valid View2DArray view (no VUID-viewType-07752)
+        // across both DeferredLighting and TransparentForward on Heap 1.4 and Set 1.3.
+        {
+            render::ViewWorkInput c1In{};
+            c1In.camera = *baseCamera;
+            c1In.lighting.legacyViewSpace = false;
+            c1In.lighting.directionWorld = dirLight.direction;
+            c1In.lighting.color = dirLight.color;
+            c1In.lighting.intensity = dirLight.intensity;
+            c1In.lighting.shadowEnabled = true;
+            c1In.lighting.lightViewProj = singleShadowView->lightViewProj;
+            c1In.transparencyMode = render::TransparencyMode::SortedAlpha;
+            c1In.useGpuCull = true;
+            c1In.shadowsPipelineEnabled = true;
+            c1In.shadowResolution = 512u;
+            c1In.shadowSettings.mode = render::DirectionalShadowMode::Csm;
+            c1In.shadowSettings.resolution = 512u;
+            c1In.shadowSettings.cascadeCount = 1u;
+            c1In.shadowSettings.maxDistance = 45.0F;
+            c1In.shadowSettings.splitLambda = 0.75F;
+            c1In.shadowSettings.cascadeBlendFraction = 0.0F;
+            c1In.shadowSettings.farFadeFraction = 0.10F;
+            c1In.shadowSettings.csmNormalBiasTexels = 1.5F;
+            c1In.shadowSettings.depthBias = 0.0005F;
+            c1In.shadowSettings.pcfRadiusTexels = 1.0F;
+            c1In.sceneBounds = *sceneBounds;
+            c1In.indirectCapacity = 128u;
+            c1In.renderExtent = {kSize, kSize};
+
+            auto rf = render::RenderFrame::begin(**renderer);
+            REQUIRE(rf);
+            REQUIRE(rf->prepareWorld(**world, c1In));
+            auto pv = rf->prepareView(c1In);
+            REQUIRE(pv);
+
+            render::RenderOutputTarget target{};
+            target.image = outImg;
+            target.format = rhi::Format::Rgba8Unorm;
+            target.extent = {kSize, kSize};
+            target.finalLayout = rhi::ImageLayout::TransferSrc;
+            target.isSrgbFormat = false;
+            auto out = rf->appendSceneView(target, *pv);
+            REQUIRE(out);
+            CHECK(out->ranCsm);
+            CHECK(out->shadowCascadeCount == 1u);
+
+            auto& graph = (*renderer)->graph();
+            const render::RgBufferSyncState hostRead{
+                rhi::PipelineStage::Host, rhi::AccessFlags::HostRead};
+            auto dstBuf =
+                graph.importBuffer("CsmC1Readback", dev.buffers(), *readback, {}, hostRead);
+            struct CopyData {
+                render::RgTransferTexture src{};
+                render::RgTransferBuffer dst{};
+            };
+            graph.addTransferPass<CopyData>(
+                "CsmC1CopyOut",
+                [&](render::TransferPassBuilder& b, CopyData& d) {
+                    d.src = b.readTexture(out->color);
+                    d.dst = b.writeBuffer(dstBuf).token;
+                },
+                [](render::TransferContext& ctx, const CopyData& d) {
+                    const rhi::BufferImageCopyRegion region{
+                        0u,
+                        0u,
+                        0u,
+                        rhi::ImageAspect::Color,
+                        0u,
+                        0u,
+                        1u,
+                        {0, 0, 0},
+                        {kSize, kSize, 1u}};
+                    ctx.copyImageToBuffer(d.src, d.dst, std::span{&region, 1u});
+                },
+                render::RgPassFlags::SideEffect);
+
+            auto sp = rf->submit();
+            REQUIRE(sp);
+            REQUIRE(dev.queues().wait(*sp));
+
+            std::vector<std::uint8_t> c1Px(static_cast<std::size_t>(kSize) * kSize * 4u);
+            REQUIRE(dev.buffers().read(*readback, 0u, std::as_writable_bytes(std::span{c1Px})));
+            CHECK(pixelLuma(c1Px, 90u, 115u) > pixelLuma(c1Px, 38u, 115u) + 0.25F);
+            CHECK(pixelLuma(c1Px, 90u, 105u) > pixelLuma(c1Px, 38u, 105u) + 0.15F);
         }
 
         REQUIRE((*renderer)->close());

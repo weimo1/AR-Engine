@@ -60,16 +60,30 @@ std::expected<rhi::ImageViewHandle, core::Error> resolveImageViewForRange(
     rhi::ImageHandle img,
     const RgTextureDesc& desc,
     const rhi::SubresourceRange& range,
-    bool force2DAttachment) {
-    if (!force2DAttachment && isFullImageDefaultRange(desc, range)) {
+    bool force2DAttachment,
+    std::optional<rhi::ImageViewType> explicitViewType = std::nullopt) {
+    const auto defaultViewType = [&]() noexcept -> rhi::ImageViewType {
+        if (desc.type == rhi::ImageType::Image3D) {
+            return rhi::ImageViewType::View3D;
+        }
+        if (desc.type == rhi::ImageType::ImageCube) {
+            return (desc.arrayLayers > 6u) ? rhi::ImageViewType::ViewCubeArray
+                                           : rhi::ImageViewType::ViewCube;
+        }
+        return (desc.arrayLayers > 1u) ? rhi::ImageViewType::View2DArray
+                                       : rhi::ImageViewType::View2D;
+    };
+    const bool matchesDefaultViewType =
+        !explicitViewType.has_value() || *explicitViewType == defaultViewType();
+    if (!force2DAttachment && isFullImageDefaultRange(desc, range) && matchesDefaultViewType) {
         return device.images().getDefaultView(img);
     }
     if (force2DAttachment && desc.type == rhi::ImageType::Image2D &&
-        isFullImageDefaultRange(desc, range)) {
+        isFullImageDefaultRange(desc, range) && matchesDefaultViewType) {
         return device.images().getDefaultView(img);
     }
-    std::optional<rhi::ImageViewType> viewOverride;
-    if (force2DAttachment) {
+    std::optional<rhi::ImageViewType> viewOverride = explicitViewType;
+    if (!viewOverride.has_value() && force2DAttachment) {
         viewOverride =
             (range.layerCount > 1u) ? rhi::ImageViewType::View2DArray : rhi::ImageViewType::View2D;
     }
@@ -428,7 +442,8 @@ std::uint32_t RgExecutionState::resolveTextureBindlessSlot(
         return rhi::kBindlessDefaultSlot;
     }
     const auto& tex = graph->textures[access.textureId];
-    auto view = resolveImageViewForRange(*device, physImg, tex.desc, access.range, false);
+    auto view = resolveImageViewForRange(
+        *device, physImg, tex.desc, access.range, false, access.viewTypeOverride);
     if (!view) {
         failRecord(view.error().category, view.error().message);
         return rhi::kBindlessDefaultSlot;
@@ -528,7 +543,8 @@ BindingTraceEntry RgExecutionState::buildTextureTraceEntry(
     const rhi::ImageHandle physImg = resolvedImages[access.textureId];
     entry.physicalResourceRaw = physImg.raw;
     if (physImg.valid()) {
-        auto view = resolveImageViewForRange(*device, physImg, tex.desc, access.range, false);
+        auto view = resolveImageViewForRange(
+            *device, physImg, tex.desc, access.range, false, access.viewTypeOverride);
         if (view) {
             entry.physicalViewRaw = view->raw;
             if (const auto info = bindingCache->findImageBindingInfo(*view, kind)) {

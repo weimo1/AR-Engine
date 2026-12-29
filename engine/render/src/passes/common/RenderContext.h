@@ -285,10 +285,18 @@ FullscreenDraw<Push>::registerDrawTo(const TextureWriteIntent& target, std::stri
             data.basePush = m_basePush;
             for (std::size_t i = 0u; i < m_textureCount; ++i) {
                 const auto& entry = m_textures[i];
-                const RgSampledTexture token =
-                    entry.kind == detail::TextureBindKind::ColorCube
-                        ? builder.readTexture(entry.texture)
-                        : builder.readTexture(entry.texture, entry.aspect, entry.range);
+                const std::optional<rhi::ImageViewType> viewOverride =
+                    (entry.kind == detail::TextureBindKind::Depth2DArray)
+                        ? std::optional<rhi::ImageViewType>{rhi::ImageViewType::View2DArray}
+                        : std::nullopt;
+                const RgSampledTexture token = entry.kind == detail::TextureBindKind::ColorCube
+                                                   ? builder.readTexture(entry.texture)
+                                                   : builder.readTexture(
+                                                         entry.texture,
+                                                         entry.aspect,
+                                                         entry.range,
+                                                         rhi::ShaderStage::Fragment,
+                                                         viewOverride);
                 data.bindings.sampled[data.bindings.sampledCount++] = {
                     token, m_textureMembers[i], entry.field, entry.alias, m_textureKinds[i]};
             }
@@ -468,10 +476,15 @@ inline void ComputeDispatch<Push>::finalizeDispatch(
             data.explicitGroups = explicitGroups;
             for (std::size_t i = 0u; i < m_textureCount; ++i) {
                 const auto& entry = m_textures[i];
+                const std::optional<rhi::ImageViewType> viewOverride =
+                    (entry.kind == detail::TextureBindKind::Depth2DArray)
+                        ? std::optional<rhi::ImageViewType>{rhi::ImageViewType::View2DArray}
+                        : std::nullopt;
                 const RgSampledTexture token =
                     entry.kind == detail::TextureBindKind::ColorCube
                         ? builder.readTexture(entry.texture)
-                        : builder.readTexture(entry.texture, entry.aspect, entry.range);
+                        : builder.readTexture(
+                              entry.texture, entry.aspect, entry.range, viewOverride);
                 data.bindings.sampled[data.bindings.sampledCount++] = {
                     token, m_textureMembers[i], entry.field, entry.alias, m_textureKinds[i]};
             }

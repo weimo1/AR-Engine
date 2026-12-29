@@ -104,12 +104,15 @@ void buildViewDrawLists(
 
 // Transfer the graph identity with the draw lists. An emptied source cannot be appended.
 PreparedView::PreparedView(PreparedView&& other) noexcept
-    : m_generation(std::exchange(other.m_generation, 0u)), m_input(std::move(other.m_input)),
-      m_draws(std::move(other.m_draws)), m_stats(std::move(other.m_stats)) {}
+    : m_generation(std::exchange(other.m_generation, 0u)),
+      m_autoBuiltShadowCascades(std::exchange(other.m_autoBuiltShadowCascades, false)),
+      m_input(std::move(other.m_input)), m_draws(std::move(other.m_draws)),
+      m_stats(std::move(other.m_stats)) {}
 
 PreparedView& PreparedView::operator=(PreparedView&& other) noexcept {
     if (this != &other) {
         m_generation = std::exchange(other.m_generation, 0u);
+        m_autoBuiltShadowCascades = std::exchange(other.m_autoBuiltShadowCascades, false);
         m_input = std::move(other.m_input);
         m_draws = std::move(other.m_draws);
         m_stats = std::move(other.m_stats);

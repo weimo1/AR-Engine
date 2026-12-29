@@ -130,6 +130,7 @@ public:
 private:
     friend class RenderFrame;
     std::uint32_t m_generation = 0;
+    bool m_autoBuiltShadowCascades = false;
     ViewWorkInput m_input{};
     ViewDrawLists m_draws{};
     ViewCpuStats m_stats{};

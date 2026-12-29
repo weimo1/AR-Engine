@@ -168,6 +168,7 @@ RenderFrame::prepareView(const ViewWorkInput& input) const {
         effectiveInput.camera.frustum =
             core::Frustum::fromViewProjectionReverseZ(effectiveInput.camera.cullViewProj);
     }
+    bool autoBuiltCascades = false;
     if (effectiveInput.effectiveShadowMode() == DirectionalShadowMode::Csm &&
         !effectiveInput.shadowCascades.has_value()) {
         const auto& s = effectiveInput.shadowSettings;
@@ -197,9 +198,11 @@ RenderFrame::prepareView(const ViewWorkInput& input) const {
             return std::unexpected(std::move(built.error()));
         }
         effectiveInput.shadowCascades = *built;
+        autoBuiltCascades = true;
     }
     auto view = prepareCpuView(*m_world, effectiveInput);
     view.m_generation = m_generation;
+    view.m_autoBuiltShadowCascades = autoBuiltCascades;
     return view;
 }
 
@@ -224,6 +227,9 @@ std::expected<void, core::Error> RenderFrame::resizeProjection(
     }
     next.camera = camera;
     next.renderExtent = extent;
+    if (view.m_autoBuiltShadowCascades && !next.frozenShadowCamera.has_value()) {
+        next.shadowCascades.reset();
+    }
     auto candidate = prepareView(next);
     if (!candidate) {
         return std::unexpected(std::move(candidate.error()));

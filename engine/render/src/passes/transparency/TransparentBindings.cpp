@@ -187,7 +187,16 @@ declareTransparent(RasterPassBuilder& builder, const TransparentSource& source) 
         out.localLights = builder.readBuffer(source.localLights, rhi::ShaderStage::Fragment);
     }
     if (source.shadow) {
-        out.shadow = builder.readTexture(*source.shadow, rhi::ImageAspect::Depth);
+        const std::optional<rhi::ImageViewType> shadowViewType =
+            source.shadowCascades.has_value()
+                ? std::optional<rhi::ImageViewType>{rhi::ImageViewType::View2DArray}
+                : std::nullopt;
+        out.shadow = builder.readTexture(
+            *source.shadow,
+            rhi::ImageAspect::Depth,
+            RgSubresourceRange::all(),
+            rhi::ShaderStage::Fragment,
+            shadowViewType);
         if (source.shadowCascades) {
             out.shadowCascades =
                 builder.readBuffer(*source.shadowCascades, rhi::ShaderStage::Fragment);

@@ -928,13 +928,14 @@ RgSampledTexture RasterPassBuilder::readTexture(
     RgTexture texture,
     rhi::ImageAspect aspect,
     RgSubresourceRange subresource,
-    rhi::ShaderStage stages) {
+    rhi::ShaderStage stages,
+    std::optional<rhi::ImageViewType> viewTypeOverride) {
     if (aspect != rhi::ImageAspect::None) {
         subresource.aspectMask = aspect;
     }
     std::uint16_t accessIdx = 0u;
     RgTexture outTex{};
-    static_cast<void>(detail::appendTextureAccess(
+    auto& rec = detail::appendTextureAccess(
         *m_state,
         m_passIndex,
         texture,
@@ -949,10 +950,11 @@ RgSampledTexture RasterPassBuilder::readTexture(
         rhi::ClearColorValue{},
         rhi::ClearDepthStencilValue{},
         accessIdx,
-        outTex));
+        outTex);
     if (accessIdx == kInvalidRgResourceId) {
         return {};
     }
+    rec.viewTypeOverride = viewTypeOverride;
     return detail::RgAccessTokenKey::make<RgSampledTextureTag>(
         m_passIndex, accessIdx, m_state->graphGen);
 }
@@ -1062,13 +1064,16 @@ void RasterPassBuilder::markSideEffect() noexcept {
 }
 
 RgSampledTexture ComputePassBuilder::readTexture(
-    RgTexture texture, rhi::ImageAspect aspect, RgSubresourceRange subresource) {
+    RgTexture texture,
+    rhi::ImageAspect aspect,
+    RgSubresourceRange subresource,
+    std::optional<rhi::ImageViewType> viewTypeOverride) {
     if (aspect != rhi::ImageAspect::None) {
         subresource.aspectMask = aspect;
     }
     std::uint16_t accessIdx = 0u;
     RgTexture outTex{};
-    static_cast<void>(detail::appendTextureAccess(
+    auto& rec = detail::appendTextureAccess(
         *m_state,
         m_passIndex,
         texture,
@@ -1083,10 +1088,11 @@ RgSampledTexture ComputePassBuilder::readTexture(
         rhi::ClearColorValue{},
         rhi::ClearDepthStencilValue{},
         accessIdx,
-        outTex));
+        outTex);
     if (accessIdx == kInvalidRgResourceId) {
         return {};
     }
+    rec.viewTypeOverride = viewTypeOverride;
     return detail::RgAccessTokenKey::make<RgSampledTextureTag>(
         m_passIndex, accessIdx, m_state->graphGen);
 }

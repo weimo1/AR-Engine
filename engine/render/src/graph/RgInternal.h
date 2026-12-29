@@ -122,6 +122,7 @@ struct RgTextureAccessRecord {
     rhi::ClearDepthStencilValue clearDepth{};
     bool isRead = false;
     bool isWrite = false;
+    std::optional<rhi::ImageViewType> viewTypeOverride{};
 };
 
 struct RgBufferAccessRecord {

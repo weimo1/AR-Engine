@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <type_traits>
 
@@ -131,7 +132,8 @@ public:
         RgTexture texture,
         rhi::ImageAspect aspect = rhi::ImageAspect::None,
         RgSubresourceRange subresource = RgSubresourceRange::all(),
-        rhi::ShaderStage stages = rhi::ShaderStage::Fragment);
+        rhi::ShaderStage stages = rhi::ShaderStage::Fragment,
+        std::optional<rhi::ImageViewType> viewTypeOverride = std::nullopt);
 
     [[nodiscard]] RgBufferRead readBuffer(
         RgBuffer buffer,
@@ -168,7 +170,8 @@ public:
     [[nodiscard]] RgSampledTexture readTexture(
         RgTexture texture,
         rhi::ImageAspect aspect = rhi::ImageAspect::None,
-        RgSubresourceRange subresource = RgSubresourceRange::all());
+        RgSubresourceRange subresource = RgSubresourceRange::all(),
+        std::optional<rhi::ImageViewType> viewTypeOverride = std::nullopt);
 
     [[nodiscard]] RgStorageTexture readStorageTexture(
         RgTexture texture, RgSubresourceRange subresource = RgSubresourceRange::mip(0u, 0u, 1u));

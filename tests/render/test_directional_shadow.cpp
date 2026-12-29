@@ -484,8 +484,8 @@ TEST_CASE(
                 const double dv = v - refTexelCoords[c][1];
                 const double fracErrU = std::abs(du - std::round(du));
                 const double fracErrV = std::abs(dv - std::round(dv));
-                CHECK(fracErrU < 1e-3);
-                CHECK(fracErrV < 1e-3);
+                CHECK(fracErrU < 1e-4);
+                CHECK(fracErrV < 1e-4);
             }
         }
     }
