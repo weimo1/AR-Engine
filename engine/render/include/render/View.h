@@ -547,8 +547,31 @@ enum class DirectionalShadowMode : std::uint8_t {
 
 inline constexpr std::uint32_t kDirectionalShadowModeCount = 3u;
 
+// T145: Explicitly distinguishes Fixed Practical Split CSM (product default) from
+// Min/Max valid scene depth range adaptive CSM (AdaptiveRange). Full Histogram SDSM is
+// intentionally not exposed until implemented.
+enum class ShadowSplitMode : std::uint8_t {
+    Fixed = 0u,
+    AdaptiveRange = 1u,
+};
+
+inline constexpr std::uint32_t kShadowSplitModeCount = 2u;
+
+// Non-persistent diagnostic visualizations for T145 adaptive cascade inspection.
+enum class ShadowDebugView : std::uint8_t {
+    None = 0u,
+    ValidDepthRange = 1u,
+    CascadeCoverage = 2u,
+    SplitDistribution = 3u,
+    TexelDensity = 4u,
+    FixedVsAdaptive = 5u,
+};
+
+inline constexpr std::uint32_t kShadowDebugViewCount = 6u;
+
 struct DirectionalShadowSettings {
     DirectionalShadowMode mode = DirectionalShadowMode::Single;
+    ShadowSplitMode splitMode = ShadowSplitMode::Fixed;
     std::uint32_t resolution = 2048u;
     std::uint32_t cascadeCount = kMaxShadowCascades;
     float maxDistance = 80.0F;
@@ -559,26 +582,130 @@ struct DirectionalShadowSettings {
     float csmNormalBiasTexels = 1.5F; // CSM per-cascade normal bias (shadow texels)
     float depthBias = 0.0005F;
     float pcfRadiusTexels = 1.0F;
+    float adaptiveRangePadding = 0.05F; // Relative padding around measured receiver depth
+    float adaptiveShrinkRate = 0.08F;   // Max per-frame shrink ratio once hysteresis expires
+    std::uint32_t adaptiveHysteresisFrames = 8u; // Frames to hold before shrinking depth range
     bool visualizeCascades = false;
     std::uint32_t debugLayer = 0u;
     bool freezeFrustum = false;
+    bool freezeAdaptiveRange = false;
+    ShadowDebugView debugView = ShadowDebugView::None;
 
     bool operator==(const DirectionalShadowSettings&) const = default;
 
+    [[nodiscard]] bool usesAdaptiveRange() const noexcept {
+        return mode == DirectionalShadowMode::Csm && splitMode == ShadowSplitMode::AdaptiveRange;
+    }
+
     [[nodiscard]] bool valid() const noexcept {
         return static_cast<std::uint32_t>(mode) < kDirectionalShadowModeCount &&
-               resolution >= 64u && resolution <= 4096u && cascadeCount >= 1u &&
-               cascadeCount <= kMaxShadowCascades && std::isfinite(maxDistance) &&
-               maxDistance > 0.0F && maxDistance <= 10000.0F && std::isfinite(splitLambda) &&
-               splitLambda >= 0.0F && splitLambda <= 1.0F && std::isfinite(cascadeBlendFraction) &&
-               cascadeBlendFraction >= 0.0F && cascadeBlendFraction <= 0.5F &&
-               std::isfinite(farFadeFraction) && farFadeFraction >= 0.0F &&
-               farFadeFraction <= 0.5F && std::isfinite(normalBias) && normalBias >= 0.0F &&
-               normalBias <= 1.0F && std::isfinite(csmNormalBiasTexels) &&
+               static_cast<std::uint32_t>(splitMode) < kShadowSplitModeCount &&
+               static_cast<std::uint32_t>(debugView) < kShadowDebugViewCount && resolution >= 64u &&
+               resolution <= 4096u && cascadeCount >= 1u && cascadeCount <= kMaxShadowCascades &&
+               std::isfinite(maxDistance) && maxDistance > 0.0F && maxDistance <= 10000.0F &&
+               std::isfinite(splitLambda) && splitLambda >= 0.0F && splitLambda <= 1.0F &&
+               std::isfinite(cascadeBlendFraction) && cascadeBlendFraction >= 0.0F &&
+               cascadeBlendFraction <= 0.5F && std::isfinite(farFadeFraction) &&
+               farFadeFraction >= 0.0F && farFadeFraction <= 0.5F && std::isfinite(normalBias) &&
+               normalBias >= 0.0F && normalBias <= 1.0F && std::isfinite(csmNormalBiasTexels) &&
                csmNormalBiasTexels >= 0.0F && csmNormalBiasTexels <= 16.0F &&
                std::isfinite(depthBias) && depthBias >= 0.0F && depthBias <= 0.05F &&
                std::isfinite(pcfRadiusTexels) && pcfRadiusTexels >= 0.0F &&
-               pcfRadiusTexels <= 8.0F && debugLayer < kMaxShadowCascades;
+               pcfRadiusTexels <= 8.0F && std::isfinite(adaptiveRangePadding) &&
+               adaptiveRangePadding >= 0.0F && adaptiveRangePadding <= 0.5F &&
+               std::isfinite(adaptiveShrinkRate) && adaptiveShrinkRate >= 0.001F &&
+               adaptiveShrinkRate <= 1.0F && adaptiveHysteresisFrames <= 60u &&
+               debugLayer < kMaxShadowCascades;
+    }
+};
+
+struct HzbSupport {
+    bool supported = false;
+    std::string reason;
+};
+
+enum class OcclusionCullingMode : std::uint8_t {
+    FrustumOnly = 0u,     // Mode A (default): existing GPU/CPU frustum cull -> GBuffer Clear Depth
+    DepthPrepass = 1u,    // Mode B: Frustum -> DepthPrepass -> GBuffer Load Depth
+    HzbCurrentFrame = 2u, // Mode C: Frustum -> DepthPrepass -> HZB -> GPU Occlusion Cull -> GBuffer
+    HzbTwoPass = 3u,      // Mode D: PrevVisible -> Main Prepass -> HZB -> Retest -> Final GBuffer
+};
+
+inline constexpr std::uint32_t kOcclusionCullingModeCount = 4u;
+
+enum class HzbDebugView : std::uint8_t {
+    None = 0u,
+    FurthestMip = 1u,
+    ClosestMip = 2u,
+    QueryStatus = 3u,
+    SelectedMipHeatmap = 4u,
+};
+
+inline constexpr std::uint32_t kHzbDebugViewCount = 5u;
+
+enum class HzbDiagnosticMode : std::uint8_t {
+    Off = 0u,
+    PyramidOnly = 1u,
+    PyramidAndQuery = 2u,
+};
+
+inline constexpr std::uint32_t kHzbDiagnosticModeCount = 3u;
+
+// HZB & GPU Occlusion Culling settings (T139–T143).
+// Defaults to FrustumOnly + Diagnostic Off + DebugView None: zero extra passes, textures, or
+// history.
+struct HzbSettings {
+    OcclusionCullingMode cullingMode = OcclusionCullingMode::FrustumOnly;
+    HzbDiagnosticMode mode = HzbDiagnosticMode::Off;
+    HzbDebugView debugView = HzbDebugView::None;
+    std::uint32_t debugMipLevel = 0u;
+    bool buildClosest = false;
+    std::uint32_t rectGuardPixels = 1u;
+    float depthBias = 0.0F;
+    bool freezeCullingCamera = false;
+    bool freezeHistory = false;
+    std::optional<std::uint32_t> inspectedInstanceIndex{};
+
+    bool operator==(const HzbSettings&) const = default;
+
+    [[nodiscard]] bool usesDepthPrepass() const noexcept {
+        return cullingMode != OcclusionCullingMode::FrustumOnly;
+    }
+
+    [[nodiscard]] bool usesHzbCulling() const noexcept {
+        return cullingMode == OcclusionCullingMode::HzbCurrentFrame ||
+               cullingMode == OcclusionCullingMode::HzbTwoPass;
+    }
+
+    [[nodiscard]] bool usesTwoPass() const noexcept {
+        return cullingMode == OcclusionCullingMode::HzbTwoPass;
+    }
+
+    [[nodiscard]] bool needsHzbPyramid() const noexcept {
+        return usesHzbCulling() || mode != HzbDiagnosticMode::Off ||
+               debugView != HzbDebugView::None;
+    }
+
+    [[nodiscard]] bool needsClosestPyramid() const noexcept {
+        return buildClosest || debugView == HzbDebugView::ClosestMip;
+    }
+
+    [[nodiscard]] bool needsPerInstanceDiag() const noexcept {
+        return mode == HzbDiagnosticMode::PyramidAndQuery ||
+               debugView == HzbDebugView::QueryStatus ||
+               debugView == HzbDebugView::SelectedMipHeatmap || inspectedInstanceIndex.has_value();
+    }
+
+    [[nodiscard]] bool active() const noexcept {
+        return usesDepthPrepass() || needsHzbPyramid();
+    }
+
+    [[nodiscard]] bool valid() const noexcept {
+        return static_cast<std::uint32_t>(cullingMode) < kOcclusionCullingModeCount &&
+               static_cast<std::uint32_t>(mode) < kHzbDiagnosticModeCount &&
+               static_cast<std::uint32_t>(debugView) < kHzbDebugViewCount && debugMipLevel <= 15u &&
+               rectGuardPixels <= 8u && std::isfinite(depthBias) && depthBias >= 0.0F &&
+               depthBias <= 0.1F;
     }
 };
 
@@ -592,6 +719,7 @@ struct RenderPipelineConfig {
     DebugViewMode debugView = DebugViewMode::Final;
     TransparencyMode transparencyMode = TransparencyMode::SortedAlpha;
     DirectionalShadowSettings shadow{};
+    HzbSettings hzb{};
     PostProcessSettings postProcess{};
 
     [[nodiscard]] DirectionalShadowMode effectiveShadowMode() const noexcept {

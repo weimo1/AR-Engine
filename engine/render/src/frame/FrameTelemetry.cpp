@@ -11,6 +11,13 @@
 namespace ar::render {
 namespace {
 
+static_assert(sdsm_status::kFallbackToFixed == gpu::kSdsmFlagFallbackToFixed);
+static_assert(sdsm_status::kFrozen == gpu::kSdsmFlagFrozen);
+static_assert(sdsm_status::kUsedTransparentBounds == gpu::kSdsmFlagUsedTransparentBounds);
+static_assert(sdsm_status::kExpanded == gpu::kSdsmFlagExpanded);
+static_assert(sdsm_status::kHeldByHysteresis == gpu::kSdsmFlagHeldByHysteresis);
+static_assert(sdsm_status::kShrunk == gpu::kSdsmFlagShrunk);
+
 constexpr std::size_t kMaxCachedFrames = 64u;
 constexpr std::size_t kMaxCompletedQueueFrames = 256u;
 
@@ -92,6 +99,18 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
         const double ms = *pass.gpuMs;
         if (name == "CullClear" || name == "GpuCull" || name == "SceneGpuCull") {
             accumulate(out.cullMs, ms);
+        } else if (name == "DepthPrepass") {
+            accumulate(out.depthPrepassMs, ms);
+        } else if (name.starts_with("HzbFurthestMip") || name.starts_with("HzbClosestMip")) {
+            accumulate(out.hzbBuildMs, ms);
+        } else if (
+            name == "HzbOcclusionCull" || name == "HzbCullCountsClear" ||
+            name == "HzbCullStatsClear" || name == "TwoPassClassify" ||
+            name == "TwoPassCountsClear" || name == "TwoPassStatsClear" ||
+            name == "HzbOcclusionQuery" || name == "HzbSummaryClear") {
+            accumulate(out.occlusionCullMs, ms);
+        } else if (name == "TwoPassRetest") {
+            accumulate(out.occlusionRetestMs, ms);
         } else if (name.starts_with("CullCascade") || name.starts_with("CullMaskCascade")) {
             const std::size_t digitPos =
                 name.starts_with("CullMaskCascade") ? std::size_t{15u} : std::size_t{11u};
@@ -100,6 +119,10 @@ makeTelemetryError(core::ErrorCategory category, core::ErrorStage stage, std::st
                 accumulate(out.shadowCascadeCullMs[idx], ms);
             }
             accumulate(out.cullMs, ms);
+        } else if (name == "SceneDepthRangeInit" || name == "SceneDepthRangeReduce") {
+            accumulate(out.sdsmDepthRangeMs, ms);
+        } else if (name == "CascadePrepare") {
+            accumulate(out.sdsmCascadePrepareMs, ms);
         } else if (name == "Shadow" || name == "DirectionalShadow") {
             accumulate(out.shadowMs, ms);
         } else if (name.starts_with("ShadowCascade")) {
@@ -173,23 +196,64 @@ FrameTelemetry::init(rhi::Device& device, std::uint32_t frameSlotCount, bool rea
             return std::unexpected(cntBuf.error());
         }
         slot.indirectCountsReadback = *cntBuf;
+        auto hzbBuf = device.buffers().create(
+            {sizeof(gpu::HzbCullStatsGpu),
+             rhi::BufferUsage::TransferDst,
+             rhi::MemoryDomain::GpuToCpu,
+             "HzbCullStatsReadback"});
+        if (!hzbBuf) {
+            release(device);
+            return std::unexpected(hzbBuf.error());
+        }
+        slot.hzbStatsReadback = *hzbBuf;
     }
     return {};
 }
 
 void FrameTelemetry::harvestSlot(rhi::Device& device, SlotState& slot) noexcept {
-    if (!slot.hasPendingReadback) {
+    if (!slot.hasPendingReadback && !slot.hasPendingHzbStats && !slot.hasPendingSdsmStats) {
         return;
     }
-    if (slot.indirectCountsReadback.valid() && slot.pendingSubmittedFrame != 0u) {
+    HarvestedSlotCounts harvested{};
+    bool wroteAny = false;
+    if (slot.hasPendingReadback && slot.indirectCountsReadback.valid() &&
+        slot.pendingSubmittedFrame != 0u) {
+        static_cast<void>(device.buffers().invalidate(slot.indirectCountsReadback));
         std::array<std::uint32_t, 2> counts{};
         if (device.buffers().read(
                 slot.indirectCountsReadback, 0u, std::as_writable_bytes(std::span{counts}))) {
-            m_slotCountsByFrame[slot.pendingSubmittedFrame] =
-                HarvestedSlotCounts{counts[0], counts[1], counts[0] > slot.pendingIndirectCapacity};
+            harvested.visibleCount = counts[0];
+            harvested.drawCount = counts[1];
+            harvested.overflowed = counts[0] > slot.pendingIndirectCapacity;
+            wroteAny = true;
         }
     }
+    if (slot.hasPendingHzbStats && slot.hzbStatsReadback.valid() &&
+        slot.pendingSubmittedFrame != 0u) {
+        static_cast<void>(device.buffers().invalidate(slot.hzbStatsReadback));
+        gpu::HzbCullStatsGpu stats{};
+        if (device.buffers().read(
+                slot.hzbStatsReadback, 0u, std::as_writable_bytes(std::span{&stats, 1u}))) {
+            harvested.hzbStats = stats;
+            wroteAny = true;
+        }
+    }
+    if (slot.hasPendingSdsmStats && slot.sdsmStatsReadback.valid() &&
+        slot.pendingSubmittedFrame != 0u) {
+        static_cast<void>(device.buffers().invalidate(slot.sdsmStatsReadback));
+        gpu::SdsmReadbackStatsGpu stats{};
+        if (device.buffers().read(
+                slot.sdsmStatsReadback, 0u, std::as_writable_bytes(std::span{&stats, 1u}))) {
+            harvested.sdsmStats = stats;
+            wroteAny = true;
+        }
+    }
+    if (wroteAny && slot.pendingSubmittedFrame != 0u) {
+        m_slotCountsByFrame[slot.pendingSubmittedFrame] = harvested;
+    }
     slot.hasPendingReadback = false;
+    slot.hasPendingHzbStats = false;
+    slot.hasPendingSdsmStats = false;
     slot.pendingSubmittedFrame = 0u;
     slot.pendingIndirectCapacity = 0u;
     pruneMaps();
@@ -248,6 +312,106 @@ std::expected<bool, core::Error> FrameTelemetry::addIndirectCountsReadback(
     return true;
 }
 
+std::expected<bool, core::Error> FrameTelemetry::addHzbCullStatsReadback(
+    rhi::Device& device, RenderGraph& graph, std::uint32_t slotIndex, RgBuffer statsBuffer) {
+    if (slotIndex >= m_slots.size() || !statsBuffer.valid()) {
+        return false;
+    }
+    auto& slot = m_slots[slotIndex];
+    // Lazy on-demand 32B allocation: FrustumOnly / DepthPrepass never allocate or copy stats;
+    // Mode C / Mode D in both the formal editor and benchmarks receive async GPU counters
+    // without requiring readIndirectCounts or introducing any synchronous GPU wait.
+    if (!slot.hzbStatsReadback.valid()) {
+        auto hzbBuf = device.buffers().create(
+            {sizeof(gpu::HzbCullStatsGpu),
+             rhi::BufferUsage::TransferDst,
+             rhi::MemoryDomain::GpuToCpu,
+             "HzbCullStatsReadback"});
+        if (!hzbBuf) {
+            return std::unexpected(hzbBuf.error());
+        }
+        slot.hzbStatsReadback = *hzbBuf;
+    }
+    const RgBuffer dstStats = graph.importBuffer(
+        "AsyncHzbStatsDst",
+        device.buffers(),
+        slot.hzbStatsReadback,
+        RgBufferSyncState{},
+        RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+    struct AsyncHzbStatsData {
+        RgTransferBuffer src{};
+        RgTransferBuffer dst{};
+    };
+    const auto passResult = addCheckedTransferPass<AsyncHzbStatsData>(
+        graph,
+        "HzbCullStatsReadback",
+        [&](TransferPassBuilder& b, AsyncHzbStatsData& d) {
+            b.markSideEffect();
+            d.src = b.readBuffer(statsBuffer);
+            d.dst = b.writeBuffer(dstStats).token;
+        },
+        [](TransferContext& ctx, const AsyncHzbStatsData& d) {
+            const rhi::BufferCopyRegion region{0u, 0u, sizeof(gpu::HzbCullStatsGpu)};
+            ctx.copyBuffer(d.src, d.dst, std::span{&region, 1u});
+        });
+    if (!passResult) {
+        return std::unexpected(makeTelemetryError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Output,
+            "FrameTelemetry failed to register HzbCullStatsReadback transfer pass"));
+    }
+    return true;
+}
+
+std::expected<bool, core::Error> FrameTelemetry::addSdsmStatsReadback(
+    rhi::Device& device, RenderGraph& graph, std::uint32_t slotIndex, RgBuffer statsBuffer) {
+    if (slotIndex >= m_slots.size() || !statsBuffer.valid()) {
+        return false;
+    }
+    auto& slot = m_slots[slotIndex];
+    // Lazy on-demand 64B allocation: Fixed CSM / Single / Off never allocate or copy SDSM stats.
+    if (!slot.sdsmStatsReadback.valid()) {
+        auto sdsmBuf = device.buffers().create(
+            {sizeof(gpu::SdsmReadbackStatsGpu),
+             rhi::BufferUsage::TransferDst,
+             rhi::MemoryDomain::GpuToCpu,
+             "SdsmStatsReadback"});
+        if (!sdsmBuf) {
+            return std::unexpected(sdsmBuf.error());
+        }
+        slot.sdsmStatsReadback = *sdsmBuf;
+    }
+    const RgBuffer dstStats = graph.importBuffer(
+        "AsyncSdsmStatsDst",
+        device.buffers(),
+        slot.sdsmStatsReadback,
+        RgBufferSyncState{},
+        RgBufferSyncState{rhi::PipelineStage::Host, rhi::AccessFlags::HostRead});
+    struct AsyncSdsmStatsData {
+        RgTransferBuffer src{};
+        RgTransferBuffer dst{};
+    };
+    const auto passResult = addCheckedTransferPass<AsyncSdsmStatsData>(
+        graph,
+        "SdsmStatsReadback",
+        [&](TransferPassBuilder& b, AsyncSdsmStatsData& d) {
+            b.markSideEffect();
+            d.src = b.readBuffer(statsBuffer);
+            d.dst = b.writeBuffer(dstStats).token;
+        },
+        [](TransferContext& ctx, const AsyncSdsmStatsData& d) {
+            const rhi::BufferCopyRegion region{0u, 0u, sizeof(gpu::SdsmReadbackStatsGpu)};
+            ctx.copyBuffer(d.src, d.dst, std::span{&region, 1u});
+        });
+    if (!passResult) {
+        return std::unexpected(makeTelemetryError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Output,
+            "FrameTelemetry failed to register SdsmStatsReadback transfer pass"));
+    }
+    return true;
+}
+
 void FrameTelemetry::recordPresentedFrame(
     std::uint64_t submittedFrame, std::uint32_t slotIndex, const CpuFrameTimingInput& input) {
     ++m_presentedFrameCounter;
@@ -269,13 +433,24 @@ void FrameTelemetry::recordPresentedFrame(
         m_presentedFrameCounter,
         input.visibleCount,
         input.drawCount,
-        input.overflowed};
+        input.overflowed,
+        input.totalInstanceCount,
+        input.totalTriangleCount,
+        input.additionalHzbMemoryBytes,
+        input.additionalSdsmMemoryBytes,
+        input.fixedCascadeSplitFar,
+        input.fixedCascadeWorldTexelSize,
+        input.occlusionMode};
 
-    if (input.scheduledGpuCountsReadback && slotIndex < m_slots.size()) {
+    if ((input.scheduledGpuCountsReadback || input.scheduledHzbStatsReadback ||
+         input.scheduledSdsmStatsReadback) &&
+        slotIndex < m_slots.size()) {
         auto& slot = m_slots[slotIndex];
         slot.pendingSubmittedFrame = submittedFrame;
         slot.pendingIndirectCapacity = input.indirectCapacity;
-        slot.hasPendingReadback = true;
+        slot.hasPendingReadback = input.scheduledGpuCountsReadback;
+        slot.hasPendingHzbStats = input.scheduledHzbStatsReadback;
+        slot.hasPendingSdsmStats = input.scheduledSdsmStatsReadback;
     }
     pruneMaps();
 }
@@ -341,7 +516,8 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
     // belonging to this now-completed submittedFrame before correlating.
     if (device != nullptr && !m_slotCountsByFrame.contains(raw.submittedFrame)) {
         for (auto& slot : m_slots) {
-            if (slot.hasPendingReadback && slot.pendingSubmittedFrame == raw.submittedFrame) {
+            if ((slot.hasPendingReadback || slot.hasPendingHzbStats || slot.hasPendingSdsmStats) &&
+                slot.pendingSubmittedFrame == raw.submittedFrame) {
                 harvestSlot(*device, slot);
                 break;
             }
@@ -352,6 +528,15 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
     std::optional<std::uint32_t> visibleCount;
     std::optional<std::uint32_t> drawCount;
     bool overflowed = false;
+    std::uint32_t totalInstanceCount = 0u;
+    std::uint64_t totalTriangleCount = 0u;
+    std::uint64_t additionalHzbMemoryBytes = 0u;
+    std::uint64_t additionalSdsmMemoryBytes = 0u;
+    std::array<float, 4> fixedCascadeSplitFar{};
+    std::array<float, 4> fixedCascadeWorldTexelSize{};
+    std::optional<std::uint8_t> sampledOcclusionMode;
+    std::optional<gpu::HzbCullStatsGpu> hzbStats;
+    std::optional<gpu::SdsmReadbackStatsGpu> sdsmStats;
 
     if (const auto metaIt = m_pendingMetaByFrame.find(raw.submittedFrame);
         metaIt != m_pendingMetaByFrame.end()) {
@@ -359,14 +544,32 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
         visibleCount = metaIt->second.visibleCount;
         drawCount = metaIt->second.drawCount;
         overflowed = metaIt->second.overflowed;
+        totalInstanceCount = metaIt->second.totalInstanceCount;
+        totalTriangleCount = metaIt->second.totalTriangleCount;
+        additionalHzbMemoryBytes = metaIt->second.additionalHzbMemoryBytes;
+        additionalSdsmMemoryBytes = metaIt->second.additionalSdsmMemoryBytes;
+        fixedCascadeSplitFar = metaIt->second.fixedCascadeSplitFar;
+        fixedCascadeWorldTexelSize = metaIt->second.fixedCascadeWorldTexelSize;
+        sampledOcclusionMode = metaIt->second.occlusionMode;
         m_pendingMetaByFrame.erase(metaIt);
     }
 
     if (const auto countsIt = m_slotCountsByFrame.find(raw.submittedFrame);
         countsIt != m_slotCountsByFrame.end()) {
-        visibleCount = countsIt->second.visibleCount;
-        drawCount = countsIt->second.drawCount;
-        overflowed = countsIt->second.overflowed;
+        // Only override CPU visibleCount/drawCount/overflowed when indirect-counts readback
+        // actually produced values for this submittedFrame; HZB-only or SDSM-only readbacks must
+        // never clobber valid CPU counts with zeros.
+        if (countsIt->second.visibleCount.has_value()) {
+            visibleCount = countsIt->second.visibleCount;
+        }
+        if (countsIt->second.drawCount.has_value()) {
+            drawCount = countsIt->second.drawCount;
+        }
+        if (countsIt->second.overflowed.has_value()) {
+            overflowed = *countsIt->second.overflowed;
+        }
+        hzbStats = countsIt->second.hzbStats;
+        sdsmStats = countsIt->second.sdsmStats;
         m_slotCountsByFrame.erase(countsIt);
     }
 
@@ -379,6 +582,49 @@ void FrameTelemetry::ingestGpuTiming(const rhi::GpuTimingFrame& raw, rhi::Device
         m_droppedFrameCount,
         m_historyOverwrites);
     GpuFrameTimings mapped = mapGpuTimingFromProfile(profile);
+    mapped.additionalHzbMemoryBytes = additionalHzbMemoryBytes;
+    mapped.additionalSdsmMemoryBytes = additionalSdsmMemoryBytes;
+    mapped.sampledOcclusionMode = sampledOcclusionMode;
+    if (totalInstanceCount > 0u) {
+        mapped.totalInstances = totalInstanceCount;
+    }
+    if (totalTriangleCount > 0u) {
+        mapped.triangleCount = totalTriangleCount;
+    }
+    if (hzbStats.has_value()) {
+        mapped.totalInstances = hzbStats->totalInstances;
+        mapped.frustumVisible = hzbStats->frustumVisible;
+        mapped.occlusionCulled = hzbStats->occlusionCulled;
+        mapped.conservativeVisible = hzbStats->conservativeVisible;
+        mapped.mainVisible = hzbStats->mainVisible;
+        mapped.retested = hzbStats->retested;
+        mapped.recovered = hzbStats->recovered;
+        mapped.finalVisible = hzbStats->finalVisible;
+    }
+    if (sdsmStats.has_value()) {
+        SdsmTelemetryStats s{};
+        s.rawNear = sdsmStats->rawAndEffectiveRange.x;
+        s.rawFar = sdsmStats->rawAndEffectiveRange.y;
+        s.effectiveNear = sdsmStats->rawAndEffectiveRange.z;
+        s.effectiveFar = sdsmStats->rawAndEffectiveRange.w;
+        s.splitFar = {
+            sdsmStats->splitFar.x,
+            sdsmStats->splitFar.y,
+            sdsmStats->splitFar.z,
+            sdsmStats->splitFar.w};
+        s.worldTexelSize = {
+            sdsmStats->worldTexelSize.x,
+            sdsmStats->worldTexelSize.y,
+            sdsmStats->worldTexelSize.z,
+            sdsmStats->worldTexelSize.w};
+        s.fixedSplitFar = fixedCascadeSplitFar;
+        s.fixedWorldTexelSize = fixedCascadeWorldTexelSize;
+        s.validPixelCount = sdsmStats->meta.x;
+        s.statusFlags = sdsmStats->meta.y;
+        s.cascadeCount = sdsmStats->meta.z;
+        s.holdFramesRemaining = sdsmStats->meta.w;
+        mapped.sdsmStats = s;
+    }
     const bool advancesLatest =
         !m_latestProfile.available || raw.submittedFrame >= m_latestProfile.submittedFrame;
     if (advancesLatest) {
@@ -450,7 +696,17 @@ void FrameTelemetry::release(rhi::Device& device) noexcept {
             static_cast<void>(device.buffers().destroy(slot.indirectCountsReadback));
             slot.indirectCountsReadback = {};
         }
+        if (slot.hzbStatsReadback.valid()) {
+            static_cast<void>(device.buffers().destroy(slot.hzbStatsReadback));
+            slot.hzbStatsReadback = {};
+        }
+        if (slot.sdsmStatsReadback.valid()) {
+            static_cast<void>(device.buffers().destroy(slot.sdsmStatsReadback));
+            slot.sdsmStatsReadback = {};
+        }
         slot.hasPendingReadback = false;
+        slot.hasPendingHzbStats = false;
+        slot.hasPendingSdsmStats = false;
         slot.pendingSubmittedFrame = 0u;
         slot.pendingIndirectCapacity = 0u;
     }

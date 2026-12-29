@@ -38,14 +38,19 @@ struct GBufferTargets {
     }
 };
 
-[[nodiscard]] GBufferTargets
-createGBuffer(RenderContext& ctx, rhi::Extent2D extent, bool withMotion) {
+[[nodiscard]] GBufferTargets createGBuffer(
+    RenderContext& ctx,
+    rhi::Extent2D extent,
+    bool withMotion,
+    std::optional<RgTexture> prepassDepth) {
     GBufferTargets targets{
         .baseColor = ctx.createTexture({"GBuffer.BaseColor", rhi::Format::Rgba8Unorm, extent}),
         .normal = ctx.createTexture({"GBuffer.Normal", rhi::Format::Rgba16Float, extent}),
         .material = ctx.createTexture({"GBuffer.Material", rhi::Format::Rg8Unorm, extent}),
         .emissiveAo = ctx.createTexture({"GBuffer.EmissiveAo", rhi::Format::Rgba16Float, extent}),
-        .depth = ctx.createTexture({"GBuffer.Depth", rhi::Format::D32Sfloat, extent}),
+        .depth = prepassDepth.has_value()
+                     ? ctx.borrowTarget(*prepassDepth)
+                     : ctx.createTexture({"GBuffer.Depth", rhi::Format::D32Sfloat, extent}),
         .motion = std::nullopt,
     };
     if (withMotion) {
@@ -152,7 +157,10 @@ GBufferPass::prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> share
 }
 
 GBufferOutputs GBufferPass::render(
-    RenderContext& ctx, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const {
+    RenderContext& ctx,
+    const SceneGeometryInputs& inputs,
+    rhi::Extent2D extent,
+    std::optional<RgTexture> prepassDepth) const {
     if (ctx.failed()) {
         return {};
     }
@@ -204,7 +212,22 @@ GBufferOutputs GBufferPass::render(
         }
     }
 
-    auto targets = createGBuffer(ctx, extent, withMotion);
+    const bool loadPrepassDepth = prepassDepth.has_value() && prepassDepth->valid();
+    if (loadPrepassDepth) {
+        const auto dDesc = ctx.graph().textureDesc(*prepassDepth);
+        if (!dDesc || dDesc->format != rhi::Format::D32Sfloat || dDesc->width != extent.width ||
+            dDesc->height != extent.height) {
+            ctx.fail(makeContractError(
+                kPass,
+                "prepassDepth",
+                "valid D32Sfloat texture matching GBuffer extent",
+                "format or extent mismatch"));
+            return {};
+        }
+    }
+
+    auto targets =
+        createGBuffer(ctx, extent, withMotion, loadPrepassDepth ? prepassDepth : std::nullopt);
     if (ctx.failed()) {
         return {};
     }
@@ -282,7 +305,7 @@ GBufferOutputs GBufferPass::render(
             }
             written.depth = builder.writeDepth(
                 depthIntent.currentRg(),
-                rhi::LoadOp::Clear,
+                loadPrepassDepth ? rhi::LoadOp::Load : rhi::LoadOp::Clear,
                 rhi::StoreOp::Store,
                 rhi::ClearDepthStencilValue{depthIntent.clearDepthValue(), 0u});
         },
@@ -375,7 +398,10 @@ GBufferOutputs GBufferPass::render(
 }
 
 std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
-    RenderGraph& graph, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const {
+    RenderGraph& graph,
+    const SceneGeometryInputs& inputs,
+    rhi::Extent2D extent,
+    std::optional<RgTexture> prepassDepth) const {
     if (!m_pipeline.valid() || !m_sampler.valid()) {
         return std::unexpected(
             core::Error{
@@ -383,8 +409,9 @@ std::expected<GBufferOutputs, core::Error> GBufferPass::addToGraph(
                 core::ErrorStage::Validation,
                 "GBufferPass requires successful prepare"});
     }
-    return buildEffect<GBufferOutputs>(
-        graph, "GBufferPass", {}, [&](RenderContext& ctx) { return render(ctx, inputs, extent); });
+    return buildEffect<GBufferOutputs>(graph, "GBufferPass", {}, [&](RenderContext& ctx) {
+        return render(ctx, inputs, extent, prepassDepth);
+    });
 }
 
 void GBufferPass::release(rhi::BindingSystem& binding) noexcept {

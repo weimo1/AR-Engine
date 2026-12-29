@@ -53,6 +53,7 @@ public:
     [[nodiscard]] Buffer buffer(RgBuffer handle) const noexcept;
     [[nodiscard]] SurfaceInput validateSurface(const SurfaceInput& surface);
     [[nodiscard]] TextureTarget borrowTarget(RgTexture handle);
+    [[nodiscard]] BufferTarget borrowBufferTarget(RgBuffer handle);
     [[nodiscard]] TextureTarget createTexture(const TextureCreateDesc& desc);
     [[nodiscard]] MipChain createMipChain(const MipChainCreateDesc& desc);
 

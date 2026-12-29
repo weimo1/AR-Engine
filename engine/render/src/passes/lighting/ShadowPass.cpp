@@ -1,21 +1,22 @@
 #include "passes/lighting/ShadowPass.h"
-#include "render/graph/RenderGraph.h"
-#include "render/graph/PassContext.h"
-#include "InstanceGpu.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <span>
-#include <string>
-#include "MaterialGpu.h"
-#include "params/LightingParams.h"
-#include "passes/common/CheckedGraphPass.h"
-#include "passes/common/RasterViewport.h"
-#include "passes/geometry/GeometryDrawPlan.h"
+
+#include "passes/lighting/ShadowDraw.h"
+#include "render/graph/RenderGraph.h"
 #include "render/scene/StaticSceneDrawData.h"
 
 namespace ar::render {
+namespace {
+
+constexpr std::array<const char*, kMaxShadowCascades> kCascadePassNames{
+    "ShadowCascade0", "ShadowCascade1", "ShadowCascade2", "ShadowCascade3"};
+
+} // namespace
 
 std::expected<void, core::Error>
 ShadowPass::prepare(PassPrepareContext& context, std::optional<std::uint32_t> sharedSamplerSlot) {
@@ -105,33 +106,17 @@ Texture ShadowPass::render(
         return {};
     }
 
-    const IndirectDrawCaps indirectCaps{m_supportsIndirect, m_maxIndirectDraws};
-    const bool hasOpaqueDraws = casters.instanceCount != 0u;
-    auto opaquePlan = buildGeometryDrawPlan(
-        ctx.graph(),
-        "ShadowPass",
-        casters,
-        indirectCaps,
-        GeometryDrawOptions{.requireMaterials = false});
-    if (!opaquePlan) {
-        ctx.fail(std::move(opaquePlan.error()));
+    const ShadowDrawPipelines pipelines{
+        .depthPipeline = m_pipeline,
+        .alphaMaskPipeline = m_alphaMaskPipeline,
+        .samplerSlot = m_sampler.slot(),
+        .indirectCaps = IndirectDrawCaps{m_supportsIndirect, m_maxIndirectDraws},
+    };
+    auto layer = prepareShadowLayerDraws(
+        ctx.graph(), "ShadowPass", "ShadowPass.mask", casters, maskCasters, pipelines.indirectCaps);
+    if (!layer) {
+        ctx.fail(std::move(layer.error()));
         return {};
-    }
-
-    const bool hasMaskCasters = maskCasters.has_value() && maskCasters->instanceCount != 0u;
-    std::optional<GeometryDrawPlan> maskPlan;
-    if (maskCasters.has_value()) {
-        auto builtMaskPlan = buildGeometryDrawPlan(
-            ctx.graph(),
-            "ShadowPass.mask",
-            *maskCasters,
-            indirectCaps,
-            GeometryDrawOptions{.requireMaterials = hasMaskCasters});
-        if (!builtMaskPlan) {
-            ctx.fail(std::move(builtMaskPlan.error()));
-            return {};
-        }
-        maskPlan = *builtMaskPlan;
     }
 
     auto shadowTarget = ctx.createTexture(
@@ -141,122 +126,14 @@ Texture ShadowPass::render(
     }
     // Standard-Z shadow depth clears to 1.0F (distinct from main-view Reverse-Z clear 0.0F).
     const auto depthIntent = shadowTarget.clearStandardDepth();
-
-    struct Data {
-        RgVertexBuffer vertices{};
-        RgIndexBuffer indices{};
-        RgBufferRead instances{};
-        GeometryDrawBindings draws{};
-
-        RgVertexBuffer maskVertices{};
-        RgIndexBuffer maskIndices{};
-        RgBufferRead maskInstances{};
-        RgBufferRead maskMaterials{};
-        GeometryDrawBindings maskDraws{};
-    };
-    RgTexture output{};
-    const auto depthPipeline = m_pipeline;
-    const auto maskPipeline = m_alphaMaskPipeline;
-    const auto samplerSlot = m_sampler.slot();
-    const auto lightViewProj = light.lightViewProj;
-    const auto passResult = addCheckedRasterPass<Data>(
-        ctx.graph(),
-        "Shadow",
-        [&](RasterPassBuilder& builder, Data& data) {
-            if (hasOpaqueDraws) {
-                data.vertices = builder.useVertexBuffer(casters.vertices);
-                data.indices = builder.useIndexBuffer(casters.indices);
-                data.instances = builder.readBuffer(casters.instances, rhi::ShaderStage::Vertex);
-                data.draws = declareGeometryDrawPlan(builder, *opaquePlan);
-            }
-            if (hasMaskCasters) {
-                const auto& mask = *maskCasters;
-                data.maskVertices = (hasOpaqueDraws && mask.vertices == casters.vertices)
-                                        ? data.vertices
-                                        : builder.useVertexBuffer(mask.vertices);
-                data.maskIndices = (hasOpaqueDraws && mask.indices == casters.indices)
-                                       ? data.indices
-                                       : builder.useIndexBuffer(mask.indices);
-                data.maskInstances = builder.readBuffer(mask.instances, rhi::ShaderStage::Vertex);
-                data.maskMaterials = builder.readBuffer(mask.materials, rhi::ShaderStage::Fragment);
-                builder.readBindlessGroup(mask.materialTextures);
-                data.maskDraws = declareGeometryDrawPlan(builder, *maskPlan);
-            }
-            output = builder.writeDepth(
-                depthIntent.currentRg(),
-                rhi::LoadOp::Clear,
-                rhi::StoreOp::Store,
-                rhi::ClearDepthStencilValue{depthIntent.clearDepthValue(), 0u});
-        },
-        [depthPipeline, maskPipeline, samplerSlot, lightViewProj, hasOpaqueDraws, hasMaskCasters](
-            RasterContext& context, const Data& data) {
-            // Standard-Z light projection uses a positive viewport, matching the consumer's
-            // lightNdc.xy * 0.5 + 0.5. Main-view negative-height viewport is independent.
-            setPositiveYViewport(context);
-
-            // 1. Pure depth-only pipeline for opaque shadow casters (no FS, zero alpha sampling).
-            if (hasOpaqueDraws) {
-                gpu::RenderShadowPushParams push{};
-                std::copy_n(lightViewProj.begin(), 16, &push.lightViewProj[0][0]);
-                push.instancesSlot = context.bufferSlot(data.instances);
-                push.materialsSlot = 0u;
-                push.samplerSlot = 0u;
-                if (context.isBindingTraceActive()) [[unlikely]] {
-                    BindingTracePassSnapshot snap{};
-                    snap.passName = std::string(context.passLabel());
-                    snap.shaderId = "render_scene_shadow.vert";
-                    snap.variantLabel = "SHADOW_OPAQUE";
-                    snap.backend = context.bindingBackend();
-                    const auto bytes = std::as_bytes(std::span{&push, 1u});
-                    snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
-                    snap.bindings.push_back(context.inspectBufferBinding(
-                        data.instances, "instancesSlot", "ReadBuffer"));
-                    context.emitBindingTracePass(std::move(snap));
-                }
-                context.bindPipeline(depthPipeline);
-                context.bindVertexBuffer(0u, data.vertices);
-                context.bindIndexBuffer(data.indices);
-                context.pushConstants(push);
-                recordGeometryDrawPlan(context, data.draws);
-            }
-
-            // 2. Cutout depth pipeline for Alpha-Mask shadow casters (position + UV + alpha
-            // discard).
-            if (hasMaskCasters) {
-                gpu::RenderShadowPushParams push{};
-                std::copy_n(lightViewProj.begin(), 16, &push.lightViewProj[0][0]);
-                push.instancesSlot = context.bufferSlot(data.maskInstances);
-                push.materialsSlot = context.bufferSlot(data.maskMaterials);
-                push.samplerSlot = samplerSlot;
-                if (context.isBindingTraceActive()) [[unlikely]] {
-                    BindingTracePassSnapshot snap{};
-                    snap.passName = std::string(context.passLabel());
-                    snap.shaderId = "render_scene_shadow_mask.frag";
-                    snap.variantLabel = "SHADOW_MASK";
-                    snap.backend = context.bindingBackend();
-                    const auto bytes = std::as_bytes(std::span{&push, 1u});
-                    snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
-                    snap.bindings.reserve(3u);
-                    snap.bindings.push_back(context.inspectBufferBinding(
-                        data.maskInstances, "instancesSlot", "ReadBuffer"));
-                    snap.bindings.push_back(context.inspectBufferBinding(
-                        data.maskMaterials, "materialsSlot", "ReadBuffer"));
-                    snap.bindings.push_back(
-                        context.inspectSamplerBinding(samplerSlot, "samplerSlot", "Sampler"));
-                    context.emitBindingTracePass(std::move(snap));
-                }
-                context.bindPipeline(maskPipeline);
-                context.bindVertexBuffer(0u, data.maskVertices);
-                context.bindIndexBuffer(data.maskIndices);
-                context.pushConstants(push);
-                recordGeometryDrawPlan(context, data.maskDraws);
-            }
-        });
-    if (!passResult) {
-        ctx.fail(passResult.error());
+    const ShadowLightBinding lightBinding{.lightViewProj = light.lightViewProj};
+    auto output = addShadowLayerRasterPass(
+        ctx.graph(), "Shadow", *layer, pipelines, lightBinding, depthIntent);
+    if (!output) {
+        ctx.fail(std::move(output.error()));
         return {};
     }
-    depthIntent.commitVersion(output);
+    depthIntent.commitVersion(*output);
     return shadowTarget.current();
 }
 
@@ -291,13 +168,12 @@ Texture ShadowPass::renderCascades(
         return {};
     }
 
-    const IndirectDrawCaps indirectCaps{m_supportsIndirect, m_maxIndirectDraws};
-    const auto depthPipeline = m_pipeline;
-    const auto maskPipeline = m_alphaMaskPipeline;
-    const auto samplerSlot = m_sampler.slot();
-
-    constexpr std::array<const char*, kMaxShadowCascades> kCascadePassNames{
-        "ShadowCascade0", "ShadowCascade1", "ShadowCascade2", "ShadowCascade3"};
+    const ShadowDrawPipelines pipelines{
+        .depthPipeline = m_pipeline,
+        .alphaMaskPipeline = m_alphaMaskPipeline,
+        .samplerSlot = m_sampler.slot(),
+        .indirectCaps = IndirectDrawCaps{m_supportsIndirect, m_maxIndirectDraws},
+    };
 
     for (std::uint32_t c = 0u; c < cascades.cascadeCount; ++c) {
         const auto& cascade = cascades.cascades[c];
@@ -311,154 +187,29 @@ Texture ShadowPass::renderCascades(
             return {};
         }
 
-        const auto& casters = cascadeCasters[c];
-        const bool hasOpaqueDraws = casters.instanceCount != 0u;
-        auto opaquePlan = buildGeometryDrawPlan(
-            ctx.graph(),
-            kCascadePassNames[c],
-            casters,
-            indirectCaps,
-            GeometryDrawOptions{.requireMaterials = false});
-        if (!opaquePlan) {
-            ctx.fail(std::move(opaquePlan.error()));
-            return {};
-        }
-
         const std::optional<SceneGeometryInputs> maskCasters =
             !cascadeMaskCasters.empty() ? cascadeMaskCasters[c] : std::nullopt;
-        const bool hasMaskCasters = maskCasters.has_value() && maskCasters->instanceCount != 0u;
-        std::optional<GeometryDrawPlan> maskPlan;
-        if (maskCasters.has_value()) {
-            auto builtMaskPlan = buildGeometryDrawPlan(
-                ctx.graph(),
-                "ShadowPass.cascadeMask",
-                *maskCasters,
-                indirectCaps,
-                GeometryDrawOptions{.requireMaterials = hasMaskCasters});
-            if (!builtMaskPlan) {
-                ctx.fail(std::move(builtMaskPlan.error()));
-                return {};
-            }
-            maskPlan = *builtMaskPlan;
+        auto layer = prepareShadowLayerDraws(
+            ctx.graph(),
+            kCascadePassNames[c],
+            "ShadowPass.cascadeMask",
+            cascadeCasters[c],
+            maskCasters,
+            pipelines.indirectCaps);
+        if (!layer) {
+            ctx.fail(std::move(layer.error()));
+            return {};
         }
 
         const auto depthIntent = shadowArray.clearStandardDepthLayer(c);
-
-        struct Data {
-            RgVertexBuffer vertices{};
-            RgIndexBuffer indices{};
-            RgBufferRead instances{};
-            GeometryDrawBindings draws{};
-
-            RgVertexBuffer maskVertices{};
-            RgIndexBuffer maskIndices{};
-            RgBufferRead maskInstances{};
-            RgBufferRead maskMaterials{};
-            GeometryDrawBindings maskDraws{};
-        };
-        RgTexture output{};
-        const auto lightViewProj = cascade.lightViewProj;
-        const auto passResult = addCheckedRasterPass<Data>(
-            ctx.graph(),
-            kCascadePassNames[c],
-            [&](RasterPassBuilder& builder, Data& data) {
-                if (hasOpaqueDraws) {
-                    data.vertices = builder.useVertexBuffer(casters.vertices);
-                    data.indices = builder.useIndexBuffer(casters.indices);
-                    data.instances =
-                        builder.readBuffer(casters.instances, rhi::ShaderStage::Vertex);
-                    data.draws = declareGeometryDrawPlan(builder, *opaquePlan);
-                }
-                if (hasMaskCasters) {
-                    const auto& mask = *maskCasters;
-                    data.maskVertices = (hasOpaqueDraws && mask.vertices == casters.vertices)
-                                            ? data.vertices
-                                            : builder.useVertexBuffer(mask.vertices);
-                    data.maskIndices = (hasOpaqueDraws && mask.indices == casters.indices)
-                                           ? data.indices
-                                           : builder.useIndexBuffer(mask.indices);
-                    data.maskInstances =
-                        builder.readBuffer(mask.instances, rhi::ShaderStage::Vertex);
-                    data.maskMaterials =
-                        builder.readBuffer(mask.materials, rhi::ShaderStage::Fragment);
-                    builder.readBindlessGroup(mask.materialTextures);
-                    data.maskDraws = declareGeometryDrawPlan(builder, *maskPlan);
-                }
-                output = builder.writeDepth(
-                    depthIntent.currentRg(),
-                    rhi::LoadOp::Clear,
-                    rhi::StoreOp::Store,
-                    rhi::ClearDepthStencilValue{depthIntent.clearDepthValue(), 0u},
-                    depthIntent.range());
-            },
-            [depthPipeline,
-             maskPipeline,
-             samplerSlot,
-             lightViewProj,
-             hasOpaqueDraws,
-             hasMaskCasters](RasterContext& context, const Data& data) {
-                setPositiveYViewport(context);
-
-                if (hasOpaqueDraws) {
-                    gpu::RenderShadowPushParams push{};
-                    std::copy_n(lightViewProj.begin(), 16, &push.lightViewProj[0][0]);
-                    push.instancesSlot = context.bufferSlot(data.instances);
-                    push.materialsSlot = 0u;
-                    push.samplerSlot = 0u;
-                    if (context.isBindingTraceActive()) [[unlikely]] {
-                        BindingTracePassSnapshot snap{};
-                        snap.passName = std::string(context.passLabel());
-                        snap.shaderId = "render_scene_shadow.vert";
-                        snap.variantLabel = "SHADOW_OPAQUE";
-                        snap.backend = context.bindingBackend();
-                        const auto bytes = std::as_bytes(std::span{&push, 1u});
-                        snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
-                        snap.bindings.push_back(context.inspectBufferBinding(
-                            data.instances, "instancesSlot", "ReadBuffer"));
-                        context.emitBindingTracePass(std::move(snap));
-                    }
-                    context.bindPipeline(depthPipeline);
-                    context.bindVertexBuffer(0u, data.vertices);
-                    context.bindIndexBuffer(data.indices);
-                    context.pushConstants(push);
-                    recordGeometryDrawPlan(context, data.draws);
-                }
-
-                if (hasMaskCasters) {
-                    gpu::RenderShadowPushParams push{};
-                    std::copy_n(lightViewProj.begin(), 16, &push.lightViewProj[0][0]);
-                    push.instancesSlot = context.bufferSlot(data.maskInstances);
-                    push.materialsSlot = context.bufferSlot(data.maskMaterials);
-                    push.samplerSlot = samplerSlot;
-                    if (context.isBindingTraceActive()) [[unlikely]] {
-                        BindingTracePassSnapshot snap{};
-                        snap.passName = std::string(context.passLabel());
-                        snap.shaderId = "render_scene_shadow_mask.frag";
-                        snap.variantLabel = "SHADOW_MASK";
-                        snap.backend = context.bindingBackend();
-                        const auto bytes = std::as_bytes(std::span{&push, 1u});
-                        snap.pushConstantBytes.assign(bytes.begin(), bytes.end());
-                        snap.bindings.reserve(3u);
-                        snap.bindings.push_back(context.inspectBufferBinding(
-                            data.maskInstances, "instancesSlot", "ReadBuffer"));
-                        snap.bindings.push_back(context.inspectBufferBinding(
-                            data.maskMaterials, "materialsSlot", "ReadBuffer"));
-                        snap.bindings.push_back(
-                            context.inspectSamplerBinding(samplerSlot, "samplerSlot", "Sampler"));
-                        context.emitBindingTracePass(std::move(snap));
-                    }
-                    context.bindPipeline(maskPipeline);
-                    context.bindVertexBuffer(0u, data.maskVertices);
-                    context.bindIndexBuffer(data.maskIndices);
-                    context.pushConstants(push);
-                    recordGeometryDrawPlan(context, data.maskDraws);
-                }
-            });
-        if (!passResult) {
-            ctx.fail(passResult.error());
+        const ShadowLightBinding lightBinding{.lightViewProj = cascade.lightViewProj};
+        auto output = addShadowLayerRasterPass(
+            ctx.graph(), kCascadePassNames[c], *layer, pipelines, lightBinding, depthIntent);
+        if (!output) {
+            ctx.fail(std::move(output.error()));
             return {};
         }
-        depthIntent.commitVersion(output);
+        depthIntent.commitVersion(*output);
     }
 
     return shadowArray.current();
@@ -478,6 +229,101 @@ std::expected<RgTexture, core::Error> ShadowPass::addCascadesToGraph(
     }
     auto out = buildEffect<Texture>(graph, "ShadowPass", {}, [&](RenderContext& ctx) {
         return renderCascades(ctx, cascades, cascadeCasters, cascadeMaskCasters);
+    });
+    if (!out) {
+        return std::unexpected(std::move(out.error()));
+    }
+    return out->rg();
+}
+
+Texture ShadowPass::renderGpuCascades(
+    RenderContext& ctx,
+    RgBuffer shadowCascadeBuffer,
+    std::uint32_t cascadeCount,
+    std::uint32_t resolution,
+    std::span<const SceneGeometryInputs> cascadeCasters,
+    std::span<const std::optional<SceneGeometryInputs>> cascadeMaskCasters) const {
+    if (ctx.failed()) {
+        return {};
+    }
+    if (!shadowCascadeBuffer.valid() || cascadeCount < 1u || cascadeCount > kMaxShadowCascades ||
+        resolution < kMinShadowResolution || resolution > kMaxShadowResolution ||
+        cascadeCasters.size() < cascadeCount ||
+        (!cascadeMaskCasters.empty() && cascadeMaskCasters.size() < cascadeCount)) {
+        ctx.fail(
+            core::Error{
+                core::ErrorCategory::InvalidArguments,
+                core::ErrorStage::Validation,
+                "ShadowPass::renderGpuCascades invalid cascade buffer, count, resolution, or "
+                "caster spans"});
+        return {};
+    }
+
+    auto shadowArray = ctx.createTexture({
+        .name = "ShadowCascadeArray",
+        .format = rhi::Format::D32Sfloat,
+        .extent = {resolution, resolution},
+        .mipLevels = 1u,
+        .arrayLayers = cascadeCount,
+    });
+    if (ctx.failed()) {
+        return {};
+    }
+
+    const ShadowDrawPipelines pipelines{
+        .depthPipeline = m_pipeline,
+        .alphaMaskPipeline = m_alphaMaskPipeline,
+        .samplerSlot = m_sampler.slot(),
+        .indirectCaps = IndirectDrawCaps{m_supportsIndirect, m_maxIndirectDraws},
+    };
+
+    for (std::uint32_t c = 0u; c < cascadeCount; ++c) {
+        const std::optional<SceneGeometryInputs> maskCasters =
+            !cascadeMaskCasters.empty() ? cascadeMaskCasters[c] : std::nullopt;
+        auto layer = prepareShadowLayerDraws(
+            ctx.graph(),
+            kCascadePassNames[c],
+            "ShadowPass.cascadeMask",
+            cascadeCasters[c],
+            maskCasters,
+            pipelines.indirectCaps);
+        if (!layer) {
+            ctx.fail(std::move(layer.error()));
+            return {};
+        }
+
+        const auto depthIntent = shadowArray.clearStandardDepthLayer(c);
+        const ShadowLightBinding lightBinding{
+            .gpuCascadeBuffer = shadowCascadeBuffer, .cascadeIndex = c};
+        auto output = addShadowLayerRasterPass(
+            ctx.graph(), kCascadePassNames[c], *layer, pipelines, lightBinding, depthIntent);
+        if (!output) {
+            ctx.fail(std::move(output.error()));
+            return {};
+        }
+        depthIntent.commitVersion(*output);
+    }
+
+    return shadowArray.current();
+}
+
+std::expected<RgTexture, core::Error> ShadowPass::addGpuCascadesToGraph(
+    RenderGraph& graph,
+    RgBuffer shadowCascadeBuffer,
+    std::uint32_t cascadeCount,
+    std::uint32_t resolution,
+    std::span<const SceneGeometryInputs> cascadeCasters,
+    std::span<const std::optional<SceneGeometryInputs>> cascadeMaskCasters) const {
+    if (!m_pipeline.valid() || !m_alphaMaskPipeline.valid() || !m_sampler.valid()) {
+        return std::unexpected(
+            core::Error{
+                core::ErrorCategory::InvalidState,
+                core::ErrorStage::Validation,
+                "ShadowPass requires successful prepare"});
+    }
+    auto out = buildEffect<Texture>(graph, "ShadowPass", {}, [&](RenderContext& ctx) {
+        return renderGpuCascades(
+            ctx, shadowCascadeBuffer, cascadeCount, resolution, cascadeCasters, cascadeMaskCasters);
     });
     if (!out) {
         return std::unexpected(std::move(out.error()));

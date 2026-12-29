@@ -6,6 +6,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "render/frame/DebugViewResolver.h"
 #include "render/frame/FrameTelemetry.h"
 #include "passes/geometry/CpuCullReference.h"
 #include "passes/transparency/TransparentSorting.h"
@@ -627,6 +628,205 @@ TEST_CASE(
     CHECK(view.config.exposureEV == 1.5F);
     CHECK(view.renderExtent.width == 320u);
     CHECK(view.output.extent.width == 640u);
+}
+
+TEST_CASE(
+    "FrameTelemetry preserves valid CPU counts when optional GPU readbacks lack indirect counts",
+    "[render-frame-telemetry-and-view-prep]") {
+    using namespace ar::render;
+    FrameTelemetry telemetry{};
+
+    const auto pushFrame = [&](std::uint64_t frame,
+                               std::optional<std::uint32_t> cpuVis,
+                               std::optional<std::uint32_t> cpuDraw,
+                               bool cpuOverflow,
+                               std::optional<HarvestedSlotCounts> slotCounts) {
+        CpuFrameTimingInput cpu{};
+        cpu.recordSubmitMs = 1.0;
+        cpu.totalCpuMs = 2.0;
+        cpu.visibleCount = cpuVis;
+        cpu.drawCount = cpuDraw;
+        cpu.overflowed = cpuOverflow;
+        telemetry.recordPresentedFrame(frame, 0u, cpu);
+        if (slotCounts.has_value()) {
+            telemetry.recordHarvestedSlotCountsForFrame(frame, *slotCounts);
+        }
+        ar::rhi::GpuTimingFrame gpu{};
+        gpu.available = true;
+        gpu.submittedFrame = frame;
+        gpu.totalGpuMs = 2.0;
+        telemetry.ingestGpuTiming(gpu);
+        auto out = telemetry.takeCompletedGpuTimings();
+        REQUIRE(out.size() == 1u);
+        return out[0];
+    };
+
+    // 1. No data at all -> counts stay nullopt (never spoof 0).
+    {
+        const auto g = pushFrame(1u, std::nullopt, std::nullopt, false, std::nullopt);
+        CHECK_FALSE(g.visibleCount.has_value());
+        CHECK_FALSE(g.drawCount.has_value());
+        CHECK_FALSE(g.overflowed);
+    }
+
+    // 2. Valid CPU zero values -> preserved as 0 (distinguishable from nullopt).
+    {
+        const auto g = pushFrame(2u, 0u, 0u, false, std::nullopt);
+        REQUIRE(g.visibleCount.has_value());
+        REQUIRE(g.drawCount.has_value());
+        CHECK(*g.visibleCount == 0u);
+        CHECK(*g.drawCount == 0u);
+    }
+
+    // 3. HZB-only GPU stats readback -> MUST NOT clobber valid CPU counts with 0!
+    {
+        HarvestedSlotCounts hzbOnly{};
+        ar::gpu::HzbCullStatsGpu st{};
+        st.totalInstances = 514u;
+        st.frustumVisible = 461u;
+        st.finalVisible = 40u;
+        hzbOnly.hzbStats = st;
+        const auto g = pushFrame(3u, 461u, 461u, false, hzbOnly);
+        REQUIRE(g.visibleCount.has_value());
+        REQUIRE(g.drawCount.has_value());
+        CHECK(*g.visibleCount == 461u);
+        CHECK(*g.drawCount == 461u);
+        REQUIRE(g.frustumVisible.has_value());
+        CHECK(*g.frustumVisible == 461u);
+        CHECK(*g.finalVisible == 40u);
+    }
+
+    // 4. SDSM-only GPU stats readback -> MUST NOT clobber valid CPU counts with 0!
+    {
+        HarvestedSlotCounts sdsmOnly{};
+        ar::gpu::SdsmReadbackStatsGpu st{};
+        st.rawAndEffectiveRange = {1.0F, 20.0F, 0.5F, 22.0F};
+        st.meta = {1024u, sdsm_status::kExpanded, 4u, 0u};
+        sdsmOnly.sdsmStats = st;
+        const auto g = pushFrame(4u, 25u, 25u, false, sdsmOnly);
+        REQUIRE(g.visibleCount.has_value());
+        REQUIRE(g.drawCount.has_value());
+        CHECK(*g.visibleCount == 25u);
+        CHECK(*g.drawCount == 25u);
+        REQUIRE(g.sdsmStats.has_value());
+        CHECK(g.sdsmStats->validPixelCount == 1024u);
+    }
+
+    // 5. Both CPU counts AND explicit GPU indirect counts (including valid GPU 0) -> GPU overrides.
+    {
+        HarvestedSlotCounts gpuZero{};
+        gpuZero.visibleCount = 0u;
+        gpuZero.drawCount = 0u;
+        gpuZero.overflowed = false;
+        const auto g = pushFrame(5u, 100u, 100u, false, gpuZero);
+        REQUIRE(g.visibleCount.has_value());
+        REQUIRE(g.drawCount.has_value());
+        CHECK(*g.visibleCount == 0u);
+        CHECK(*g.drawCount == 0u);
+    }
+    {
+        HarvestedSlotCounts gpuNonZero{};
+        gpuNonZero.visibleCount = 77u;
+        gpuNonZero.drawCount = 64u;
+        gpuNonZero.overflowed = true;
+        const auto g = pushFrame(6u, 100u, 100u, false, gpuNonZero);
+        CHECK(g.visibleCount == 77u);
+        CHECK(g.drawCount == 64u);
+        CHECK(g.overflowed);
+    }
+
+    // 6. Late arrival for an earlier submittedFrame (frame 7 after frame 8) correlates strictly.
+    {
+        CpuFrameTimingInput cpu7{};
+        cpu7.visibleCount = 70u;
+        cpu7.drawCount = 70u;
+        telemetry.recordPresentedFrame(7u, 0u, cpu7);
+        CpuFrameTimingInput cpu8{};
+        cpu8.visibleCount = 80u;
+        cpu8.drawCount = 80u;
+        telemetry.recordPresentedFrame(8u, 1u, cpu8);
+
+        HarvestedSlotCounts hzb7{};
+        ar::gpu::HzbCullStatsGpu s7{};
+        s7.frustumVisible = 70u;
+        hzb7.hzbStats = s7;
+        telemetry.recordHarvestedSlotCountsForFrame(7u, hzb7);
+
+        ar::rhi::GpuTimingFrame g8{};
+        g8.available = true;
+        g8.submittedFrame = 8u;
+        g8.totalGpuMs = 1.5;
+        telemetry.ingestGpuTiming(g8);
+        ar::rhi::GpuTimingFrame g7{};
+        g7.available = true;
+        g7.submittedFrame = 7u;
+        g7.totalGpuMs = 1.4;
+        telemetry.ingestGpuTiming(g7);
+        const auto done = telemetry.takeCompletedGpuTimings();
+        REQUIRE(done.size() == 2u);
+        CHECK(done[0].visibleCount == 80u);
+        CHECK_FALSE(done[0].frustumVisible.has_value());
+        CHECK(done[1].visibleCount == 70u);
+        CHECK(done[1].frustumVisible == 70u);
+    }
+}
+
+TEST_CASE(
+    "DebugViewResolver enforces single authoritative precedence and capability gating",
+    "[render-frame-telemetry-and-view-prep]") {
+    using namespace ar::render;
+    RenderPipelineConfig cfg{};
+    DebugViewCapabilities caps{};
+
+    // Default resolves to Lit with Bloom allowed only when Bloom enabled.
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::Lit);
+    CHECK(resolveDebugView(cfg, caps).isLit);
+    CHECK_FALSE(resolveDebugView(cfg, caps).allowsBloom);
+    cfg.postProcess.bloom.enabled = true;
+    CHECK(resolveDebugView(cfg, caps).allowsBloom);
+
+    // ShadowDepth falls back to Lit when shadows are disabled at startup or mode == Off.
+    cfg.debugView = DebugViewMode::ShadowDepth;
+    cfg.shadow.mode = DirectionalShadowMode::Csm;
+    caps.shadowsEnabled = false;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::Lit);
+    caps.shadowsEnabled = true;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::ShadowDepth);
+
+    // Strict precedence when debugView == Final:
+    // Motion > TAA > Sharpen > GTAO (encoded & raw/spatial) > HZB > SDSM > Lit.
+    cfg.debugView = DebugViewMode::Final;
+    cfg.shadow.mode = DirectionalShadowMode::Csm;
+    cfg.shadow.splitMode = ShadowSplitMode::AdaptiveRange;
+    cfg.shadow.debugView = ShadowDebugView::TexelDensity;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::SdsmTexelDensity);
+
+    cfg.hzb.debugView = HzbDebugView::FurthestMip;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::HzbFurthest);
+    caps.hzbSupported = false;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::SdsmTexelDensity);
+    caps.hzbSupported = true;
+
+    cfg.postProcess.gtao.enabled = true;
+    cfg.postProcess.gtao.strength = 1.0F;
+    cfg.postProcess.gtao.debugView = GtaoDebugView::RawAo;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::GtaoRaw);
+    CHECK(resolveDebugView(cfg, caps).usesGtaoGrayscaleDebugVis);
+
+    cfg.postProcess.sharpen.mode = SharpenMode::Cas;
+    cfg.postProcess.sharpen.strength = 0.5F;
+    cfg.postProcess.sharpen.debugView = SharpenDebugView::SharpenDelta;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::SharpenDelta);
+    caps.sharpenSupported = false;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::GtaoRaw);
+    caps.sharpenSupported = true;
+
+    cfg.postProcess.aaMode = AntiAliasingMode::Taa;
+    cfg.postProcess.taa.debugView = TaaDebugView::HistoryWeight;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::TaaHistoryWeight);
+
+    cfg.postProcess.temporal.debugView = TemporalDebugView::MotionDirection;
+    CHECK(resolveDebugView(cfg, caps).output == ResolvedDebugOutput::MotionDirection);
 }
 
 } // namespace

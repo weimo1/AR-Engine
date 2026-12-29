@@ -1,0 +1,112 @@
+#version 450
+// HzbPass.cpp / T142 Stage 3: Two-Pass Post Occlusion Retest & Next-Frame Prediction Update
+// Reads curVisibility[id] written by Stage 1:
+//   - kTwoPassStateCulled (0): frustum culled -> remains 0.
+//   - kTwoPassStateMain   (1): already emitted in Stage 1 (NEVER re-emitted!). Queries THIS
+//                              frame's HZB only to update curVisibility[id] (0/1) for next frame.
+//   - kTwoPassStateRetest (2): queries THIS frame's HZB. If visible/conservatively kept, appends
+//                              to finalCommands / finalCounts (same-frame reveal!) and sets
+//                              curVisibility[id] = 1; otherwise sets curVisibility[id] = 0.
+#include "common/hzb_query_core.glsl"
+#include "shared/params/GeometryParams.h"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 2, std430) readonly buffer Instances {
+    InstanceGpu values[];
+} instanceBuffers[];
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(set = 0, binding = 2, std430) buffer Words {
+    uint values[];
+} words[];
+
+layout(set = 0, binding = 2, std430) buffer CullStats {
+    HzbCullStatsGpu value;
+} statsBuffers[];
+
+layout(set = 0, binding = 2, std430) writeonly buffer HzbDiagResults {
+    HzbOcclusionResultGpu values[];
+} diagBuffers[];
+
+layout(push_constant) uniform RenderHzbTwoPassRetestPush {
+    RenderHzbTwoPassRetestPushParams params;
+} pc;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.params.instanceCount) {
+        return;
+    }
+
+    uint state = words[nonuniformEXT(pc.params.curVisibilitySlot)].values[id];
+    if (state == kTwoPassStateCulled) {
+        return;
+    }
+
+    InstanceGpu item = instanceBuffers[nonuniformEXT(pc.params.instancesSlot)].values[id];
+    FrameGpu rasterFrame = frameBuffers[nonuniformEXT(pc.params.rasterFrameSlot)].value;
+    bool flippedY = (pc.params.flags & kHzbQueryFlagFlippedYViewport) != 0u;
+    bool writeDiag = (pc.params.flags & kHzbQueryFlagWriteDiag) != 0u &&
+                     pc.params.diagResultsSlot != 0u && pc.params.diagResultsSlot != 0xFFFFFFFFu;
+
+    HzbOcclusionResultGpu res = arEvaluateHzbOcclusion(
+        item,
+        rasterFrame,
+        pc.params.hzbSlot,
+        pc.params.fullWidth,
+        pc.params.fullHeight,
+        pc.params.mipCount,
+        pc.params.rectGuardPixels,
+        pc.params.depthBias,
+        flippedY);
+
+    if (state == kTwoPassStateMain) {
+        // Already emitted to finalCommands in Stage 1: update next-frame visibility prediction only.
+        words[nonuniformEXT(pc.params.curVisibilitySlot)].values[id] = res.visibility;
+        if (res.visibility != 0u && res.rejectReason != kHzbReasonVisibleDepth) {
+            atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.conservativeVisible, 1u);
+        }
+        if (writeDiag) {
+            diagBuffers[nonuniformEXT(pc.params.diagResultsSlot)].values[id] = res;
+        }
+        return;
+    }
+
+    // state == kTwoPassStateRetest: mutually exclusive with Main batch.
+    if (res.visibility == 0u) {
+        words[nonuniformEXT(pc.params.curVisibilitySlot)].values[id] = 0u;
+        atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.occlusionCulled, 1u);
+        if (writeDiag) {
+            diagBuffers[nonuniformEXT(pc.params.diagResultsSlot)].values[id] = res;
+        }
+        return;
+    }
+
+    // Candidate survived current-frame HZB retest -> recover into final GBuffer list THIS frame!
+    words[nonuniformEXT(pc.params.curVisibilitySlot)].values[id] = 1u;
+    atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.recovered, 1u);
+    atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.finalVisible, 1u);
+    if (res.rejectReason != kHzbReasonVisibleDepth) {
+        atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.conservativeVisible, 1u);
+    }
+
+    if (writeDiag) {
+        res.rejectReason = kHzbReasonRecoveredRetest;
+        diagBuffers[nonuniformEXT(pc.params.diagResultsSlot)].values[id] = res;
+    }
+
+    uint slot = atomicAdd(words[nonuniformEXT(pc.params.finalCountsSlot)].values[0], 1u);
+    if (slot < pc.params.capacity) {
+        uint base = slot * 5u;
+        words[nonuniformEXT(pc.params.finalCommandsSlot)].values[base + 0u] = item.indexCount;
+        words[nonuniformEXT(pc.params.finalCommandsSlot)].values[base + 1u] = 1u;
+        words[nonuniformEXT(pc.params.finalCommandsSlot)].values[base + 2u] = item.firstIndex;
+        words[nonuniformEXT(pc.params.finalCommandsSlot)].values[base + 3u] = uint(item.vertexOffset);
+        words[nonuniformEXT(pc.params.finalCommandsSlot)].values[base + 4u] = id;
+        atomicAdd(words[nonuniformEXT(pc.params.finalCountsSlot)].values[1], 1u);
+    }
+}

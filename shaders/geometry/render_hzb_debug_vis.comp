@@ -1,0 +1,154 @@
+#version 450
+// HzbPass.cpp / T143 HZB & Occlusion Culling Diagnostic Visualization (8x8 compute -> RGBA16F)
+// Modes (pc.params.debugMode):
+//   1 = FurthestMip        : Displays selected mip of Furthest HZB (background 0.0 -> deep indigo)
+//   2 = ClosestMip         : Displays selected mip of Closest HZB
+//   3 = QueryStatus        : Overlays per-instance projected query rects colored by culling state
+//                            (green=visible, red=occluded, yellow=conservative keep, cyan=recovered,
+//                             white=inspected instance highlight)
+//   4 = SelectedMipHeatmap : Overlays per-instance selected HZB mip level heatmap
+#include "common/bindless_access.glsl"
+#include "shared/HzbOcclusionGpu.h"
+#include "shared/params/GeometryParams.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D gBindlessStorageRgba16F[];
+
+layout(set = 0, binding = 2, std430) readonly buffer HzbDiagResults {
+    HzbOcclusionResultGpu values[];
+} diagBuffers[];
+
+layout(push_constant) uniform RenderHzbDebugVisPush {
+    RenderHzbDebugVisPushParams params;
+} pc;
+
+vec3 mipHeatmapColor(uint mip, uint maxMip) {
+    float t = (maxMip > 0u) ? clamp(float(mip) / float(maxMip), 0.0, 1.0) : 0.0;
+    // Blue -> Cyan -> Green -> Yellow -> Red
+    vec3 c0 = vec3(0.10, 0.25, 0.90);
+    vec3 c1 = vec3(0.05, 0.80, 0.85);
+    vec3 c2 = vec3(0.15, 0.85, 0.25);
+    vec3 c3 = vec3(0.95, 0.85, 0.10);
+    vec3 c4 = vec3(0.95, 0.15, 0.10);
+    if (t < 0.25) return mix(c0, c1, t * 4.0);
+    if (t < 0.50) return mix(c1, c2, (t - 0.25) * 4.0);
+    if (t < 0.75) return mix(c2, c3, (t - 0.50) * 4.0);
+    return mix(c3, c4, (t - 0.75) * 4.0);
+}
+
+vec3 statusColor(HzbOcclusionResultGpu r) {
+    if (r.rejectReason == kHzbReasonOccluded) {
+        return vec3(0.95, 0.15, 0.12); // Red: occluded
+    }
+    if (r.rejectReason == kHzbReasonRecoveredRetest) {
+        return vec3(0.10, 0.92, 0.95); // Cyan: recovered by two-pass retest
+    }
+    if (r.rejectReason == kHzbReasonVisibleDepth) {
+        return vec3(0.18, 0.88, 0.28); // Green: visible depth
+    }
+    return vec3(0.96, 0.78, 0.12); // Yellow: conservative keep
+}
+
+vec3 visualizeReverseZ(float z) {
+    if (z <= 0.0) {
+        return vec3(0.03, 0.04, 0.11); // Clear background marker
+    }
+    // Non-linear contrast boost for Reverse-Z depth so near/mid/far ranges stay legible.
+    float boosted = pow(clamp(z, 0.0, 1.0), 0.35);
+    return vec3(boosted * 0.92, boosted * 0.96, boosted);
+}
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    if (px.x >= pc.params.outputWidth || px.y >= pc.params.outputHeight) {
+        return;
+    }
+
+    uint mip = min(pc.params.mipLevel, pc.params.mipCount > 0u ? pc.params.mipCount - 1u : 0u);
+    uvec2 mipSize = max(uvec2(1u), uvec2(pc.params.outputWidth, pc.params.outputHeight) >> mip);
+    uvec2 mipCoord = min(
+        uvec2((px.x * mipSize.x) / pc.params.outputWidth, (px.y * mipSize.y) / pc.params.outputHeight),
+        mipSize - uvec2(1u));
+    float hzbZ = arFetch2D(pc.params.hzbSlot, ivec2(mipCoord), int(mip)).r;
+    vec3 color = visualizeReverseZ(hzbZ);
+
+    if ((pc.params.debugMode == 3u || pc.params.debugMode == 4u) &&
+        pc.params.diagResultsSlot != 0u && pc.params.diagResultsSlot != 0xFFFFFFFFu &&
+        pc.params.instanceCount > 0u) {
+        // Cap per-pixel scan to keep diagnostic visualization responsive even on huge scenes,
+        // while always evaluating inspectedInstance (even when >= 256) in O(1) time.
+        uint scanCount = min(pc.params.instanceCount, 256u);
+        vec2 p = vec2(float(px.x) + 0.5, float(px.y) + 0.5);
+        vec3 overlayAccum = vec3(0.0);
+        float overlayWeight = 0.0;
+        bool onBorder = false;
+        vec3 borderColor = vec3(0.0);
+        bool onInspectedBorder = false;
+
+        uint maxMipDenom = pc.params.mipCount > 1u ? pc.params.mipCount - 1u : 1u;
+        for (uint i = 0u; i < scanCount; ++i) {
+            HzbOcclusionResultGpu r =
+                diagBuffers[nonuniformEXT(pc.params.diagResultsSlot)].values[i];
+            if (r.rejectReason == kHzbReasonFrustumCulled || r.coveredTexelCount == 0u) {
+                continue;
+            }
+            vec4 rect = r.projectedRectPx;
+            if (p.x < rect.x || p.x >= rect.z || p.y < rect.y || p.y >= rect.w) {
+                continue;
+            }
+            vec3 c = (pc.params.debugMode == 4u) ? mipHeatmapColor(r.selectedMip, maxMipDenom)
+                                                 : statusColor(r);
+            overlayAccum += c;
+            overlayWeight += 1.0;
+
+            bool edge = (p.x - rect.x < 1.5) || (rect.z - p.x < 1.5) ||
+                        (p.y - rect.y < 1.5) || (rect.w - p.y < 1.5);
+            if (edge) {
+                if (i == pc.params.inspectedInstance) {
+                    onInspectedBorder = true;
+                } else {
+                    onBorder = true;
+                    borderColor = c;
+                }
+            }
+        }
+
+        if (pc.params.inspectedInstance >= scanCount &&
+            pc.params.inspectedInstance < pc.params.instanceCount) {
+            HzbOcclusionResultGpu r =
+                diagBuffers[nonuniformEXT(pc.params.diagResultsSlot)]
+                    .values[pc.params.inspectedInstance];
+            if (r.rejectReason != kHzbReasonFrustumCulled && r.coveredTexelCount > 0u) {
+                vec4 rect = r.projectedRectPx;
+                if (p.x >= rect.x && p.x < rect.z && p.y >= rect.y && p.y < rect.w) {
+                    vec3 c = (pc.params.debugMode == 4u)
+                                 ? mipHeatmapColor(r.selectedMip, maxMipDenom)
+                                 : statusColor(r);
+                    overlayAccum += c;
+                    overlayWeight += 1.0;
+                    bool edge = (p.x - rect.x < 1.5) || (rect.z - p.x < 1.5) ||
+                                (p.y - rect.y < 1.5) || (rect.w - p.y < 1.5);
+                    if (edge) {
+                        onInspectedBorder = true;
+                    }
+                }
+            }
+        }
+
+        if (overlayWeight > 0.0) {
+            color = mix(color * 0.45, overlayAccum / overlayWeight, 0.55);
+        }
+        if (onBorder) {
+            color = borderColor;
+        }
+        if (onInspectedBorder) {
+            color = vec3(1.0, 1.0, 1.0);
+        }
+    }
+
+    imageStore(
+        gBindlessStorageRgba16F[nonuniformEXT(pc.params.outDebugSlot)],
+        ivec2(px),
+        vec4(color, 1.0));
+}

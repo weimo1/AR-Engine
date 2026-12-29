@@ -27,10 +27,16 @@ public:
 
     [[nodiscard]] std::expected<void, core::Error>
     prepare(PassPrepareContext& ctx, std::optional<std::uint32_t> sharedSamplerSlot = std::nullopt);
-    [[nodiscard]] GBufferOutputs
-    render(RenderContext& ctx, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const;
-    [[nodiscard]] std::expected<GBufferOutputs, core::Error>
-    addToGraph(RenderGraph& graph, const SceneGeometryInputs& inputs, rhi::Extent2D extent) const;
+    [[nodiscard]] GBufferOutputs render(
+        RenderContext& ctx,
+        const SceneGeometryInputs& inputs,
+        rhi::Extent2D extent,
+        std::optional<RgTexture> prepassDepth = std::nullopt) const;
+    [[nodiscard]] std::expected<GBufferOutputs, core::Error> addToGraph(
+        RenderGraph& graph,
+        const SceneGeometryInputs& inputs,
+        rhi::Extent2D extent,
+        std::optional<RgTexture> prepassDepth = std::nullopt) const;
     [[nodiscard]] const MotionVectorSupport& motionVectorSupport() const noexcept {
         return m_motionSupport;
     }

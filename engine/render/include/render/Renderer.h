@@ -7,6 +7,7 @@
 #include <span>
 
 #include "InstanceGpu.h"
+#include "MaterialGpu.h"
 #include "render/RenderPipeline.h"
 #include "rhi/GpuTimings.h"
 #include "rhi/Queue.h"
@@ -50,7 +51,8 @@ public:
         const ViewDesc& view,
         RenderPipelineInputs inputs,
         std::span<const gpu::InstanceGpu> cpuInstances = {},
-        std::span<const std::uint64_t> cpuObjectIds = {});
+        std::span<const std::uint64_t> cpuObjectIds = {},
+        std::span<const gpu::MaterialGpu> cpuMaterials = {});
 
     // Overlay-only composite into `target` (for EditorViewport Swapchain composition and 0x0
     // collapsed viewports where no 3D scene pass executes).
@@ -70,6 +72,7 @@ public:
     [[nodiscard]] const MotionVectorSupport& motionVectorSupport() const noexcept;
     [[nodiscard]] const TaaSupport& taaSupport() const noexcept;
     [[nodiscard]] const SharpenSupport& sharpenSupport() const noexcept;
+    [[nodiscard]] const HzbSupport& hzbSupport() const noexcept;
 
     // Destroys cross-frame history owned by `key`. When called outside an active frame (or for a
     // view not participating in the active frame), physical images are retired immediately. When
@@ -79,6 +82,8 @@ public:
     [[nodiscard]] ViewHistoryStats viewHistoryStats(ViewHistoryKey key) const noexcept;
     [[nodiscard]] std::size_t activeViewHistoryCount() const noexcept;
     [[nodiscard]] std::uint64_t totalViewHistoryVramBytes() const noexcept;
+    [[nodiscard]] std::uint64_t totalOcclusionHistoryVramBytes() const noexcept;
+    [[nodiscard]] std::uint64_t totalShadowRangeHistoryVramBytes() const noexcept;
     [[nodiscard]] std::uint64_t totalTemporalObjectHistoryCopies() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error> close();

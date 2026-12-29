@@ -1,4 +1,5 @@
 #include "render/RenderPipeline.h"
+#include "render/frame/DebugViewResolver.h"
 #include "render/graph/PassContext.h"
 #include "render/graph/RenderGraph.h"
 #include "passes/common/FrameBlackboard.h"
@@ -9,11 +10,15 @@
 #include <utility>
 
 #include "passes/atmosphere/SkyboxPass.h"
+#include "passes/geometry/DepthPrepassPass.h"
 #include "passes/geometry/GBufferPass.h"
 #include "passes/geometry/GpuCullPass.h"
+#include "passes/geometry/HzbPass.h"
+#include "passes/lighting/CascadePreparePass.h"
 #include "passes/lighting/DeferredLightingPass.h"
 #include "passes/lighting/GtaoDepthPass.h"
 #include "passes/lighting/GtaoPass.h"
+#include "passes/lighting/SceneDepthRangePass.h"
 #include "passes/lighting/ShadowPass.h"
 #include "passes/output/DisplayPass.h"
 #include "passes/output/OverlayPass.h"
@@ -97,7 +102,11 @@ struct RenderPipeline::Impl {
     SharedSamplers samplers{};
     GpuCullPass cull;
     ShadowPass shadow;
+    SceneDepthRangePass sceneDepthRange;
+    CascadePreparePass cascadePrepare;
+    DepthPrepassPass depthPrepass;
     GBufferPass gbuffer;
+    HzbPass hzb;
     DeferredLightingPass lighting;
     SkyboxPass skybox;
     TransparentForwardPass transparentForward;
@@ -132,7 +141,11 @@ void RenderPipeline::Impl::releaseCore(rhi::BindingSystem& binding) noexcept {
     transparentForward.release(binding);
     skybox.release(binding);
     lighting.release(binding);
+    hzb.release();
     gbuffer.release(binding);
+    depthPrepass.release(binding);
+    cascadePrepare.release(binding);
+    sceneDepthRange.release(binding);
     shadow.release(binding);
     cull.release();
     samplers.release(binding);
@@ -175,7 +188,19 @@ std::expected<void, core::Error> RenderPipeline::Impl::prepareCore(PassPrepareCo
     if (auto ok = preparePass("Shadow", shadow); !ok) {
         return ok;
     }
+    if (auto ok = preparePass("SceneDepthRange", sceneDepthRange); !ok) {
+        return ok;
+    }
+    if (auto ok = preparePass("CascadePrepare", cascadePrepare); !ok) {
+        return ok;
+    }
+    if (auto ok = preparePass("DepthPrepass", depthPrepass); !ok) {
+        return ok;
+    }
     if (auto ok = preparePass("GBuffer", gbuffer); !ok) {
+        return ok;
+    }
+    if (auto ok = preparePass("Hzb", hzb); !ok) {
         return ok;
     }
     if (auto ok = preparePass("Lighting", lighting); !ok) {
@@ -284,6 +309,10 @@ const SharpenSupport& RenderPipeline::sharpenSupport() const noexcept {
     return m_impl->sharpen.support();
 }
 
+const HzbSupport& RenderPipeline::hzbSupport() const noexcept {
+    return m_impl->hzb.support();
+}
+
 std::expected<void, core::Error>
 RenderPipeline::prepare(PassPrepareContext& context, rhi::Format outputFormat) {
     const auto index = static_cast<std::size_t>(outputFormat);
@@ -363,12 +392,15 @@ struct RenderPipeline::Impl::ViewBuilder {
     const RenderPipelineInputs& inputs;
     FrameBlackboard bb{};
     RenderPipelineOutputs result{};
+    ResolvedDebugView resolvedDebug{};
     bool gtaoDebugVis = false;
     bool gtaoEncodedDebugVis = false;
     bool motionDebugVis = false;
     bool taaActive = false;
     bool taaDebugVis = false;
     bool sharpenDebugVis = false;
+    bool hzbDebugVis = false;
+    bool sdsmDebugVis = false;
 
     using Status = std::expected<void, core::Error>;
 
@@ -404,17 +436,38 @@ struct RenderPipeline::Impl::ViewBuilder {
         bb.localLightCount = inputs.localLightCount;
         auto geometry = inputs.geometry;
         const RgBuffer cullCamera = inputs.cullFrame.valid() ? inputs.cullFrame : geometry.frame;
-        if (auto ok = cullIfEnabled(
-                geometry,
-                cullCamera,
-                "RenderPipeline GPU-cull capacity exceeds device maxDrawIndirectCount");
-            !ok) {
-            return ok;
+        const OcclusionCullingMode occMode = view.config.hzb.cullingMode;
+        result.usedOcclusionMode = occMode;
+
+        const bool useGpuIndirect = view.config.enableGpuCull && passes.indirect;
+        if (occMode != OcclusionCullingMode::FrustumOnly && useGpuIndirect &&
+            geometry.instanceCount > 0u) {
+            if (geometry.instanceCount > passes.maxIndirect) {
+                return std::unexpected(
+                    core::Error{
+                        core::ErrorCategory::InvalidArguments,
+                        core::ErrorStage::Capability,
+                        "RenderPipeline occlusion culling instanceCount exceeds device "
+                        "maxDrawIndirectCount"});
+            }
+            if (geometry.capacity < geometry.instanceCount) {
+                return std::unexpected(
+                    core::Error{
+                        core::ErrorCategory::InvalidArguments,
+                        core::ErrorStage::Validation,
+                        "RenderPipeline occlusion culling requires indirect capacity >= "
+                        "instanceCount to prevent ghost prepass depth"});
+            }
         }
-        result.visible = geometry.indirect;
-        result.gpuCulled = view.config.enableGpuCull && passes.indirect;
+
+        // Shadow cascades / single shadow always cull independently from main camera occlusion.
+        // Fixed CSM & Single Shadow execute here (exact pre-T145 order, zero extra
+        // passes/barriers). AdaptiveRange CSM (T145) executes AFTER final GBufferPass depth is
+        // produced below.
         const DirectionalShadowMode shadowMode = view.config.effectiveShadowMode();
-        if (shadowMode == DirectionalShadowMode::Csm) {
+        const bool adaptiveCsm =
+            (shadowMode == DirectionalShadowMode::Csm) && view.config.shadow.usesAdaptiveRange();
+        if (shadowMode == DirectionalShadowMode::Csm && !adaptiveCsm) {
             const auto& csm = *inputs.shadowCascades;
             const std::uint32_t count = csm.cascadeCount;
             constexpr std::array<std::string_view, kMaxShadowCascades> kCullLabels{
@@ -511,14 +564,379 @@ struct RenderPipeline::Impl::ViewBuilder {
             bb.shadow.visualizeCascades = false;
         }
 
-        // Opaque G-Buffer geometry pass.
-        auto gbufferOutputs = passes.gbuffer.addToGraph(graph, geometry, view.renderExtent);
+        // Main-view visibility & geometry modes (A: FrustumOnly, B: DepthPrepass,
+        // C: HzbCurrentFrame, D: HzbTwoPass).
+        const bool buildClosest = view.config.hzb.needsClosestPyramid();
+        const bool emitPerInstanceDiag = view.config.hzb.needsPerInstanceDiag();
+        std::optional<RgTexture> prepassDepth{};
+
+        if (occMode == OcclusionCullingMode::HzbTwoPass && useGpuIndirect) {
+            // Mode D (T142): Stage 1 Classify -> Main DepthPrepass -> Current HZB ->
+            // Stage 3 Post Retest -> Single Final GBuffer (Load Depth).
+            geometry.capacity = (std::min)(geometry.capacity, geometry.instanceCount);
+            geometry.indirectDrawCount.reset();
+            auto classified = passes.hzb.addTwoPassClassifyToGraph(
+                graph,
+                HzbTwoPassClassifyGraphInput{
+                    .instances = geometry.instances,
+                    .cullFrame = cullCamera,
+                    .prevSlotMap = inputs.occlusionPrevSlotMap,
+                    .prevVisibility = inputs.occlusionPrevVisibility,
+                    .curVisibility = inputs.occlusionCurVisibility,
+                    .instanceCount = geometry.instanceCount,
+                    .capacity = geometry.capacity,
+                    .prevVisibilityCount = inputs.occlusionPrevVisibilityCount,
+                    .hasValidHistory = inputs.occlusionHasValidHistory,
+                    .emitDiagnostics = emitPerInstanceDiag,
+                });
+            if (!classified) {
+                return std::unexpected(std::move(classified.error()));
+            }
+            SceneGeometryInputs mainBatch = geometry;
+            mainBatch.indirect = classified->mainList;
+
+            auto preDepth =
+                passes.depthPrepass.addToGraph(graph, mainBatch, view.renderExtent, "DepthPrepass");
+            if (!preDepth) {
+                return std::unexpected(std::move(preDepth.error()));
+            }
+            prepassDepth = *preDepth;
+            result.ranDepthPrepass = true;
+
+            auto hzbOut = passes.hzb.addPyramidToGraph(graph, *prepassDepth, buildClosest);
+            if (!hzbOut) {
+                return std::unexpected(std::move(hzbOut.error()));
+            }
+            bb.visibility.hzbFurthest = hzbOut->furthest;
+            bb.visibility.hzbClosest = hzbOut->closest;
+            result.hzbFurthest = hzbOut->furthest;
+            result.hzbClosest = hzbOut->closest;
+            result.ranHzbPass = true;
+            result.additionalHzbMemoryBytes +=
+                estimateHzbPyramidBytes(view.renderExtent, buildClosest) +
+                inputs.occlusionHistoryVramBytes;
+
+            auto retested = passes.hzb.addTwoPassRetestToGraph(
+                graph,
+                HzbTwoPassRetestGraphInput{
+                    .instances = geometry.instances,
+                    .rasterFrame = bb.cameraFrameBuffer,
+                    .furthestHzb = hzbOut->furthest,
+                    .mainList = classified->mainList,
+                    .curVisibility = classified->curVisibility,
+                    .stats = classified->stats,
+                    .diagResults = classified->diagResults,
+                    .instanceCount = geometry.instanceCount,
+                    .capacity = geometry.capacity,
+                    .rectGuardPixels = view.config.hzb.rectGuardPixels,
+                    .depthBias = view.config.hzb.depthBias,
+                    .flippedYViewport = true,
+                });
+            if (!retested) {
+                return std::unexpected(std::move(retested.error()));
+            }
+            geometry.indirect = retested->finalList;
+            result.visible = geometry.indirect;
+            result.gpuCulled = true;
+            result.ranHzbCullPass = true;
+            result.ranTwoPassRetest = true;
+            result.hzbCullStats = retested->stats;
+            result.occlusionVisibilityOut = retested->curVisibility;
+            result.hzbOcclusionDiag = retested->diagResults;
+            bb.visibility.occlusionStats = retested->stats;
+            bb.visibility.occlusionDiag = retested->diagResults;
+        } else if (occMode == OcclusionCullingMode::HzbCurrentFrame && useGpuIndirect) {
+            // Mode C (T141): Frustum Cull -> DepthPrepass -> Current HZB -> GPU Occlusion Cull ->
+            // GBuffer (Load Depth).
+            if (auto ok = cullIfEnabled(
+                    geometry,
+                    cullCamera,
+                    "RenderPipeline GPU-cull capacity exceeds device maxDrawIndirectCount");
+                !ok) {
+                return ok;
+            }
+            auto preDepth =
+                passes.depthPrepass.addToGraph(graph, geometry, view.renderExtent, "DepthPrepass");
+            if (!preDepth) {
+                return std::unexpected(std::move(preDepth.error()));
+            }
+            prepassDepth = *preDepth;
+            result.ranDepthPrepass = true;
+
+            auto hzbOut = passes.hzb.addPyramidToGraph(graph, *prepassDepth, buildClosest);
+            if (!hzbOut) {
+                return std::unexpected(std::move(hzbOut.error()));
+            }
+            bb.visibility.hzbFurthest = hzbOut->furthest;
+            bb.visibility.hzbClosest = hzbOut->closest;
+            result.hzbFurthest = hzbOut->furthest;
+            result.hzbClosest = hzbOut->closest;
+            result.ranHzbPass = true;
+            result.additionalHzbMemoryBytes +=
+                estimateHzbPyramidBytes(view.renderExtent, buildClosest);
+
+            auto occCulled = passes.hzb.addCullToGraph(
+                graph,
+                HzbCullGraphInput{
+                    .instances = geometry.instances,
+                    .cullFrame = cullCamera,
+                    .rasterFrame = bb.cameraFrameBuffer,
+                    .furthestHzb = hzbOut->furthest,
+                    .instanceCount = geometry.instanceCount,
+                    .capacity = geometry.capacity,
+                    .rectGuardPixels = view.config.hzb.rectGuardPixels,
+                    .depthBias = view.config.hzb.depthBias,
+                    .flippedYViewport = true,
+                    .emitDiagnostics = emitPerInstanceDiag,
+                });
+            if (!occCulled) {
+                return std::unexpected(std::move(occCulled.error()));
+            }
+            geometry.indirect = occCulled->drawList;
+            result.visible = geometry.indirect;
+            result.gpuCulled = true;
+            result.ranHzbCullPass = true;
+            result.hzbCullStats = occCulled->stats;
+            result.hzbOcclusionDiag = occCulled->diagResults;
+            bb.visibility.occlusionStats = occCulled->stats;
+            bb.visibility.occlusionDiag = occCulled->diagResults;
+        } else {
+            // Mode A (FrustumOnly) or Mode B (DepthPrepass): standard frustum cull first.
+            if (auto ok = cullIfEnabled(
+                    geometry,
+                    cullCamera,
+                    "RenderPipeline GPU-cull capacity exceeds device maxDrawIndirectCount");
+                !ok) {
+                return ok;
+            }
+            result.visible = geometry.indirect;
+            result.gpuCulled = useGpuIndirect;
+
+            if (occMode == OcclusionCullingMode::DepthPrepass) {
+                auto preDepth = passes.depthPrepass.addToGraph(
+                    graph, geometry, view.renderExtent, "DepthPrepass");
+                if (!preDepth) {
+                    return std::unexpected(std::move(preDepth.error()));
+                }
+                prepassDepth = *preDepth;
+                result.ranDepthPrepass = true;
+            }
+        }
+
+        // Opaque + Alpha-Mask G-Buffer geometry pass (Loads Prepass Depth when active; never double
+        // clears).
+        auto gbufferOutputs =
+            passes.gbuffer.addToGraph(graph, geometry, view.renderExtent, prepassDepth);
         if (!gbufferOutputs) {
             return std::unexpected(gbufferOutputs.error());
         }
         result.gbuffer = *gbufferOutputs;
         result.wroteMotionVectors = gbufferOutputs->motion.valid();
         bb.gbuffer = *gbufferOutputs;
+
+        // T139–T140 diagnostic HZB pyramid & query when not already built in Mode C/D.
+        if (!result.ranHzbPass && view.config.hzb.needsHzbPyramid()) {
+            auto hzbOut = passes.hzb.addPyramidToGraph(graph, bb.gbuffer.depth, buildClosest);
+            if (!hzbOut) {
+                return std::unexpected(std::move(hzbOut.error()));
+            }
+            bb.visibility.hzbFurthest = hzbOut->furthest;
+            bb.visibility.hzbClosest = hzbOut->closest;
+            result.hzbFurthest = hzbOut->furthest;
+            result.hzbClosest = hzbOut->closest;
+            result.ranHzbPass = true;
+            result.additionalHzbMemoryBytes +=
+                estimateHzbPyramidBytes(view.renderExtent, buildClosest);
+        }
+
+        if (view.config.hzb.mode == HzbDiagnosticMode::PyramidAndQuery &&
+            !result.hzbOcclusionSummary.valid() && result.hzbFurthest.valid() &&
+            geometry.instanceCount > 0u) {
+            auto queryOut = passes.hzb.addQueryToGraph(
+                graph,
+                HzbQueryGraphInput{
+                    .instances = geometry.instances,
+                    .frame = bb.cameraFrameBuffer,
+                    .furthestHzb = result.hzbFurthest,
+                    .instanceCount = geometry.instanceCount,
+                    .rectGuardPixels = view.config.hzb.rectGuardPixels,
+                    .depthBias = view.config.hzb.depthBias,
+                    .flippedYViewport = true,
+                });
+            if (!queryOut) {
+                return std::unexpected(std::move(queryOut.error()));
+            }
+            bb.visibility.occlusionDiag = queryOut->results;
+            bb.visibility.occlusionSummary = queryOut->summary;
+            result.hzbOcclusionDiag = queryOut->results;
+            result.hzbOcclusionSummary = queryOut->summary;
+            result.ranHzbQueryPass = true;
+        } else if (
+            emitPerInstanceDiag && !result.hzbOcclusionDiag.valid() && result.hzbFurthest.valid() &&
+            geometry.instanceCount > 0u) {
+            auto queryOut = passes.hzb.addQueryToGraph(
+                graph,
+                HzbQueryGraphInput{
+                    .instances = geometry.instances,
+                    .frame = bb.cameraFrameBuffer,
+                    .furthestHzb = result.hzbFurthest,
+                    .instanceCount = geometry.instanceCount,
+                    .rectGuardPixels = view.config.hzb.rectGuardPixels,
+                    .depthBias = view.config.hzb.depthBias,
+                    .flippedYViewport = true,
+                });
+            if (!queryOut) {
+                return std::unexpected(std::move(queryOut.error()));
+            }
+            bb.visibility.occlusionDiag = queryOut->results;
+            bb.visibility.occlusionSummary = queryOut->summary;
+            result.hzbOcclusionDiag = queryOut->results;
+            result.hzbOcclusionSummary = queryOut->summary;
+            result.ranHzbQueryPass = true;
+        }
+
+        // T143 optional HZB diagnostic visualization texture for DisplayPass (only when
+        // DebugViewResolver actually selects an HZB view).
+        if (resolvedDebug.usesHzbDebugVis && result.hzbFurthest.valid()) {
+            const RgTexture srcHzb =
+                (view.config.hzb.debugView == HzbDebugView::ClosestMip && result.hzbClosest.valid())
+                    ? result.hzbClosest
+                    : result.hzbFurthest;
+            auto visTex = passes.hzb.addDebugVisToGraph(
+                graph,
+                HzbDebugVisGraphInput{
+                    .hzbSource = srcHzb,
+                    .diagResults = result.hzbOcclusionDiag,
+                    .outputExtent = view.renderExtent,
+                    .debugView = view.config.hzb.debugView,
+                    .mipLevel = view.config.hzb.debugMipLevel,
+                    .instanceCount = geometry.instanceCount,
+                    .inspectedInstanceIndex = view.config.hzb.inspectedInstanceIndex,
+                });
+            if (!visTex) {
+                return std::unexpected(std::move(visTex.error()));
+            }
+            bb.visibility.hzbDebugVis = *visTex;
+            result.hzbDebugVis = *visTex;
+            hzbDebugVis = true;
+        }
+
+        // T145.3 AdaptiveRange CSM: consumes final GBuffer Reverse-Z depth (never intermediate
+        // Mode D prepass depth), builds GPU ShadowCascadeGpu + 4x FrameGpu, culls per cascade,
+        // and renders the 4-layer shadow array before DeferredLighting / Transparent / OIT.
+        if (adaptiveCsm) {
+            auto depthRangeBuf = passes.sceneDepthRange.addToGraph(graph, bb.gbuffer.depth);
+            if (!depthRangeBuf) {
+                return std::unexpected(std::move(depthRangeBuf.error()));
+            }
+            auto prepOut = passes.cascadePrepare.addToGraph(
+                graph,
+                CascadePrepareGraphInput{
+                    .params = inputs.sdsmPrepareParams,
+                    .depthRange = *depthRangeBuf,
+                    .prevHistory = inputs.sdsmPrevHistory,
+                    .nextHistory = inputs.sdsmNextHistory,
+                });
+            if (!prepOut) {
+                return std::unexpected(std::move(prepOut.error()));
+            }
+
+            const std::uint32_t count = view.config.shadow.cascadeCount;
+            const std::uint32_t resolution = view.config.shadow.resolution;
+            constexpr std::array<std::string_view, kMaxShadowCascades> kCullLabels{
+                "CullCascade0", "CullCascade1", "CullCascade2", "CullCascade3"};
+            constexpr std::array<std::string_view, kMaxShadowCascades> kMaskCullLabels{
+                "CullMaskCascade0", "CullMaskCascade1", "CullMaskCascade2", "CullMaskCascade3"};
+
+            std::array<SceneGeometryInputs, kMaxShadowCascades> cascadeCasters{};
+            std::array<std::optional<SceneGeometryInputs>, kMaxShadowCascades> cascadeMaskCasters{};
+            for (std::uint32_t c = 0u; c < count; ++c) {
+                cascadeCasters[c] = inputs.shadowCascadeCasters[c].has_value()
+                                        ? *inputs.shadowCascadeCasters[c]
+                                        : *inputs.shadowCasters;
+                if (auto ok = cullIfEnabled(
+                        cascadeCasters[c],
+                        prepOut->cascadeFrames[c],
+                        "RenderPipeline adaptive cascade shadow GPU-cull capacity exceeds device "
+                        "maxDrawIndirectCount",
+                        kCullLabels[c]);
+                    !ok) {
+                    return ok;
+                }
+                result.shadowCascadeVisible[c] = cascadeCasters[c].indirect;
+
+                const std::optional<SceneGeometryInputs>& srcMask =
+                    inputs.shadowCascadeMaskCasters[c].has_value()
+                        ? inputs.shadowCascadeMaskCasters[c]
+                        : inputs.shadowMaskCasters;
+                if (srcMask.has_value() && srcMask->instanceCount != 0u) {
+                    cascadeMaskCasters[c] = *srcMask;
+                    if (auto ok = cullIfEnabled(
+                            *cascadeMaskCasters[c],
+                            prepOut->cascadeFrames[c],
+                            "RenderPipeline adaptive mask cascade shadow GPU-cull capacity exceeds "
+                            "device maxDrawIndirectCount",
+                            kMaskCullLabels[c]);
+                        !ok) {
+                        return ok;
+                    }
+                    result.shadowCascadeMaskVisible[c] = cascadeMaskCasters[c]->indirect;
+                }
+            }
+
+            auto depthArray = passes.shadow.addGpuCascadesToGraph(
+                graph,
+                prepOut->shadowCascade,
+                count,
+                resolution,
+                std::span<const SceneGeometryInputs>{cascadeCasters.data(), count},
+                std::span<const std::optional<SceneGeometryInputs>>{
+                    cascadeMaskCasters.data(), count});
+            if (!depthArray) {
+                return std::unexpected(std::move(depthArray.error()));
+            }
+            result.shadow = *depthArray;
+            result.ranCsm = true;
+            result.ranSdsm = true;
+            result.shadowCascadeCount = count;
+            result.sdsmDepthRange = *depthRangeBuf;
+            result.sdsmStats = prepOut->stats;
+            result.sdsmCascadeBuffer = prepOut->shadowCascade;
+            result.additionalSdsmMemoryBytes =
+                sizeof(gpu::SceneDepthRangeGpu) + sizeof(gpu::CascadePrepareParamsGpu) +
+                sizeof(gpu::ShadowCascadeGpu) + kMaxShadowCascades * sizeof(gpu::FrameGpu) +
+                sizeof(gpu::SdsmReadbackStatsGpu) + inputs.sdsmHistoryVramBytes;
+
+            bb.shadow.directionalDepth = *depthArray;
+            bb.shadow.cascadeBuffer = prepOut->shadowCascade;
+            bb.shadow.sdsmDepthRange = *depthRangeBuf;
+            bb.shadow.sdsmStats = prepOut->stats;
+            bb.shadow.isCsm = true;
+            bb.shadow.isAdaptiveRange = true;
+            bb.shadow.cascadeCount = count;
+            bb.shadow.visualizeCascades = view.config.shadow.visualizeCascades;
+
+            // T145.5 optional SDSM diagnostic visualization texture (pruned when unselected).
+            if (resolvedDebug.usesSdsmDebugVis && inputs.shadowCascadeBuffer.valid()) {
+                auto sdsmVis = passes.cascadePrepare.addDebugVisToGraph(
+                    graph,
+                    SdsmDebugVisGraphInput{
+                        .finalDepth = bb.gbuffer.depth,
+                        .cameraFrame = bb.cameraFrameBuffer,
+                        .activeCascade = prepOut->shadowCascade,
+                        .fixedCascade = inputs.shadowCascadeBuffer,
+                        .stats = prepOut->stats,
+                        .outputExtent = view.renderExtent,
+                        .debugMode = static_cast<std::uint32_t>(view.config.shadow.debugView),
+                    });
+                if (!sdsmVis) {
+                    return std::unexpected(std::move(sdsmVis.error()));
+                }
+                bb.shadow.sdsmDebugVis = *sdsmVis;
+                result.sdsmDebugVis = *sdsmVis;
+                sdsmDebugVis = true;
+            }
+        }
         if (inputs.historyReadHdr.has_value()) {
             bb.history.prevHdrColor = *inputs.historyReadHdr;
         }
@@ -528,8 +946,7 @@ struct RenderPipeline::Impl::ViewBuilder {
         if (inputs.historyReadAo.has_value()) {
             bb.history.prevAo = *inputs.historyReadAo;
         }
-        motionDebugVis = view.config.debugView == DebugViewMode::Final &&
-                         view.config.postProcess.temporal.debugView != TemporalDebugView::None;
+        motionDebugVis = resolvedDebug.usesMotionVectors;
 
         return {};
     }
@@ -660,8 +1077,7 @@ struct RenderPipeline::Impl::ViewBuilder {
     }
 
     bool postEnabled() const noexcept {
-        return !gtaoDebugVis && !gtaoEncodedDebugVis && !motionDebugVis && !taaDebugVis &&
-               !sharpenDebugVis && view.config.debugView == DebugViewMode::Final;
+        return resolvedDebug.isLit;
     }
     Status addPostProcessing() {
         // TA-04..TA-08: Native Resolution TAA Resolve (after Transparency/OIT, before Sharpen/
@@ -739,7 +1155,8 @@ struct RenderPipeline::Impl::ViewBuilder {
         // TA-09: Optional display-branch Adaptive Sharpening (strictly AFTER TaaPass and BEFORE
         // ShaderLab/Bloom/Display; writes a fresh transient HDR texture and NEVER mutates
         // result.historyHdr / NextHistoryHdr).
-        if (postEnabled() && view.config.postProcess.sharpen.active()) {
+        if ((resolvedDebug.isLit || resolvedDebug.usesSharpenDebugVis) &&
+            view.config.postProcess.sharpen.active()) {
             auto sharpened = passes.sharpen.addToGraph(
                 graph,
                 SharpenInputs{
@@ -845,14 +1262,25 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
         return invalidArg("RenderPipeline requires separate shadow casters");
     }
     if (shadowMode == DirectionalShadowMode::Csm) {
-        if (!inputs.shadowCascades.has_value() || inputs.shadowCascades->cascadeCount < 1u ||
-            inputs.shadowCascades->cascadeCount > kMaxShadowCascades ||
-            !inputs.shadowCascadeBuffer.valid()) {
-            return invalidArg("RenderPipeline CSM requires valid CascadeShadowSet and GPU buffer");
-        }
-        for (std::uint32_t c = 0u; c < inputs.shadowCascades->cascadeCount; ++c) {
-            if (!inputs.shadowCascadeFrames[c].valid()) {
-                return invalidArg("RenderPipeline CSM requires per-cascade shadow FrameGpu buffer");
+        if (view.config.shadow.usesAdaptiveRange()) {
+            if (!inputs.sdsmPrepareParams.valid() || !inputs.sdsmPrevHistory.valid() ||
+                !inputs.shadowCascadeBuffer.valid()) {
+                return invalidArg(
+                    "RenderPipeline AdaptiveRange CSM requires valid SDSM params, history, and "
+                    "fixed reference cascade buffer");
+            }
+        } else {
+            if (!inputs.shadowCascades.has_value() || inputs.shadowCascades->cascadeCount < 1u ||
+                inputs.shadowCascades->cascadeCount > kMaxShadowCascades ||
+                !inputs.shadowCascadeBuffer.valid()) {
+                return invalidArg(
+                    "RenderPipeline CSM requires valid CascadeShadowSet and GPU buffer");
+            }
+            for (std::uint32_t c = 0u; c < inputs.shadowCascades->cascadeCount; ++c) {
+                if (!inputs.shadowCascadeFrames[c].valid()) {
+                    return invalidArg(
+                        "RenderPipeline CSM requires per-cascade shadow FrameGpu buffer");
+                }
             }
         }
     }
@@ -921,12 +1349,42 @@ std::expected<RenderPipelineOutputs, core::Error> RenderPipeline::addToGraph(
                     : support.reason});
     }
 
+    if (view.config.hzb.active()) {
+        if (!view.config.hzb.valid()) {
+            return invalidArg("RenderPipeline received invalid HzbSettings");
+        }
+        if (view.config.hzb.needsHzbPyramid() && !m_impl->hzb.support().supported) {
+            const auto& support = m_impl->hzb.support();
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::RequestedApiUnsupported,
+                    core::ErrorStage::Capability,
+                    support.reason.empty()
+                        ? std::string("HZB depth pyramid is unsupported on this device")
+                        : support.reason});
+        }
+        if (view.config.hzb.usesHzbCulling() && (!view.config.enableGpuCull || !m_impl->indirect)) {
+            return std::unexpected(
+                core::Error{
+                    core::ErrorCategory::RequestedApiUnsupported,
+                    core::ErrorStage::Capability,
+                    "HZB GPU occlusion culling requires GPU indirect draw support"});
+        }
+    }
+
     Impl::ViewBuilder build{*m_impl, graph, view, inputs};
+    DebugViewCapabilities dbgCaps{};
+    dbgCaps.shadowsEnabled = view.config.enableShadows;
+    dbgCaps.lightCastsShadows = inputs.shadowCasters.has_value();
+    dbgCaps.hzbSupported = m_impl->hzb.support().supported;
+    dbgCaps.gtaoTemporalSupported = m_impl->gtao.temporalSupport().supported;
+    dbgCaps.sharpenSupported = m_impl->sharpen.support().supported;
+    dbgCaps.motionValid = inputs.geometry.temporalView.valid();
+    build.resolvedDebug = resolveDebugView(view.config, dbgCaps);
     build.taaActive = view.config.postProcess.usesTaa() &&
                       view.config.debugView == DebugViewMode::Final &&
-                      view.config.postProcess.temporal.debugView == TemporalDebugView::None;
-    build.taaDebugVis =
-        build.taaActive && view.config.postProcess.taa.debugView != TaaDebugView::None;
+                      !build.resolvedDebug.usesMotionVectors;
+    build.taaDebugVis = build.resolvedDebug.usesTaaDebugVis;
     if (auto ok = build.addGeometry(); !ok) {
         return std::unexpected(std::move(ok.error()));
     }

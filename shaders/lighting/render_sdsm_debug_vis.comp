@@ -1,0 +1,174 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+// SDSM diagnostic visualization compute shader (T145.5).
+// Modes (pc.params.debugMode):
+//   1 = ValidDepthRange    : excludes sky (blue), green->yellow->red heatmap over active [effNear, effFar]
+//   2 = CascadeCoverage    : active cascade palette + transition blend + out-of-range cool gray
+//   3 = SplitDistribution  : cascade coverage + bottom bar comparing Fixed CSM vs Adaptive splits
+//   4 = TexelDensity       : log2(1 / worldTexelSize) heatmap showing shadow texel utilization
+//   5 = FixedVsAdaptive    : left half = Fixed CSM cascades/density, right half = AdaptiveRange
+
+#include "common/bindless_access.glsl"
+#include "shared/FrameGpu.h"
+#include "shared/SdsmGpu.h"
+#include "shared/ShadowCascadeGpu.h"
+#include "shared/params/LightingParams.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform Push {
+    RenderSdsmDebugVisPushParams params;
+} pc;
+
+layout(set = 0, binding = 2, std430) readonly buffer FrameBuffers {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(set = 0, binding = 2, std430) readonly buffer CascadeBuffers {
+    ShadowCascadeGpu value;
+} cascadeBuffers[];
+
+layout(set = 0, binding = 2, std430) readonly buffer StatsBuffers {
+    SdsmReadbackStatsGpu value;
+} statsBuffers[];
+
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D gOutImages[];
+
+vec3 cascadeColor(int idx) {
+    if (idx == 0) return vec3(0.18, 0.85, 0.25);
+    if (idx == 1) return vec3(0.95, 0.85, 0.15);
+    if (idx == 2) return vec3(0.95, 0.45, 0.12);
+    if (idx == 3) return vec3(0.92, 0.18, 0.22);
+    return vec3(0.24, 0.34, 0.52);
+}
+
+vec3 heatColor(float t) {
+    float x = clamp(t, 0.0, 1.0);
+    if (x < 0.25) return mix(vec3(0.08, 0.20, 0.65), vec3(0.10, 0.72, 0.85), x * 4.0);
+    if (x < 0.50) return mix(vec3(0.10, 0.72, 0.85), vec3(0.20, 0.85, 0.30), (x - 0.25) * 4.0);
+    if (x < 0.75) return mix(vec3(0.20, 0.85, 0.30), vec3(0.98, 0.82, 0.15), (x - 0.50) * 4.0);
+    return mix(vec3(0.98, 0.82, 0.15), vec3(0.95, 0.18, 0.16), (x - 0.75) * 4.0);
+}
+
+int selectCascade(ShadowCascadeGpu csm, float viewDepth, out float blendFactor) {
+    blendFactor = 0.0;
+    uint count = min(csm.meta.x, kMaxShadowCascadesGpu);
+    if (count == 0u || viewDepth <= 0.0 || viewDepth >= csm.params.x) {
+        return -1;
+    }
+    uint selected = count - 1u;
+    for (uint i = 0u; i < count; ++i) {
+        if (viewDepth <= csm.splitAndBias[i].y) {
+            selected = i;
+            break;
+        }
+    }
+    float splitFar = csm.splitAndBias[selected].y;
+    float blendWidth = csm.texelAndBlend[selected].z;
+    if (selected + 1u < count && blendWidth > 1e-4 && viewDepth > (splitFar - blendWidth)) {
+        blendFactor = smoothstep(0.0, 1.0, clamp((viewDepth - (splitFar - blendWidth)) / blendWidth, 0.0, 1.0));
+    }
+    return int(selected);
+}
+
+vec3 evalCascadeVisual(ShadowCascadeGpu csm, float viewDepth, bool useTexelHeat) {
+    float blend = 0.0;
+    int idx = selectCascade(csm, viewDepth, blend);
+    if (idx < 0) {
+        return vec3(0.16, 0.20, 0.28);
+    }
+    if (useTexelHeat) {
+        // Higher texels-per-meter -> warmer/brighter (maps ~2..512 texels/m across [0, 1]).
+        float texelSize = max(csm.texelAndBlend[idx].x, 1e-5);
+        float texelsPerMeter = 1.0 / texelSize;
+        float t = clamp((log2(texelsPerMeter) - 1.0) / 8.0, 0.0, 1.0);
+        return heatColor(t);
+    }
+    vec3 c0 = cascadeColor(idx);
+    if (blend > 0.0 && idx < 3) {
+        c0 = mix(c0, cascadeColor(idx + 1), blend);
+    }
+    return c0;
+}
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    if (px.x >= pc.params.width || px.y >= pc.params.height) {
+        return;
+    }
+
+    float devZ = texelFetch(gBindlessTex2D[nonuniformEXT(pc.params.depthSlot)], ivec2(px), 0).r;
+    FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
+    ShadowCascadeGpu activeCsm = cascadeBuffers[nonuniformEXT(pc.params.activeCascadeSlot)].value;
+    ShadowCascadeGpu fixedCsm = cascadeBuffers[nonuniformEXT(pc.params.fixedCascadeSlot)].value;
+    SdsmReadbackStatsGpu stats = statsBuffers[nonuniformEXT(pc.params.statsSlot)].value;
+
+    float camNear = max(frame.nearFarAndFlags.x, 1e-4);
+    float maxDist = max(max(activeCsm.params.x, fixedCsm.params.x), camNear + 1.0);
+    bool validDepth = (!isnan(devZ) && !isinf(devZ) && devZ > 0.0 && devZ <= 1.0);
+
+    float viewDepth = 0.0;
+    if (validDepth) {
+        // Reconstruct linear view depth via invViewProj -> view space (matches main viewport).
+        vec2 uv = (vec2(px) + 0.5) / vec2(float(pc.params.width), float(pc.params.height));
+        vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        vec4 worldH = frame.invViewProj * vec4(ndc, devZ, 1.0);
+        vec3 worldPos = worldH.xyz / max(abs(worldH.w), 1e-6) * sign(worldH.w);
+        vec4 viewPos = frame.view * vec4(worldPos, 1.0);
+        viewDepth = max(-viewPos.z, 0.0);
+    }
+
+    vec3 outColor = vec3(0.04, 0.08, 0.16); // sky / background
+    uint mode = pc.params.debugMode;
+
+    if (mode == 1u) {
+        // ValidDepthRange: sky=deep blue, valid pixels normalized inside effective [effNear, effFar].
+        if (validDepth) {
+            float effNear = stats.rawAndEffectiveRange.z;
+            float effFar = max(stats.rawAndEffectiveRange.w, effNear + 1e-3);
+            float t = clamp((viewDepth - effNear) / (effFar - effNear), 0.0, 1.0);
+            outColor = heatColor(1.0 - t); // near = warm red/yellow, far = cool cyan/blue
+            if (viewDepth < effNear || viewDepth > effFar) {
+                outColor = mix(outColor, vec3(0.95, 0.15, 0.90), 0.65); // highlight clipped outliers
+            }
+        }
+    } else if (mode == 2u) {
+        // CascadeCoverage
+        if (validDepth) {
+            outColor = evalCascadeVisual(activeCsm, viewDepth, false);
+        }
+    } else if (mode == 3u) {
+        // SplitDistribution: scene cascades + bottom HUD ruler comparing Fixed (top) vs Adaptive (bottom).
+        if (validDepth) {
+            outColor = evalCascadeVisual(activeCsm, viewDepth, false) * 0.85;
+        }
+        float vNorm = float(px.y) / float(max(pc.params.height, 1u));
+        float uNorm = float(px.x) / float(max(pc.params.width, 1u));
+        if (vNorm >= 0.88) {
+            float d = mix(camNear, maxDist, uNorm);
+            if (vNorm < 0.935) {
+                outColor = evalCascadeVisual(fixedCsm, d, false);
+            } else if (vNorm < 0.945) {
+                outColor = vec3(0.05, 0.05, 0.06);
+            } else {
+                outColor = evalCascadeVisual(activeCsm, d, false);
+            }
+        }
+    } else if (mode == 4u) {
+        // TexelDensity
+        if (validDepth) {
+            outColor = evalCascadeVisual(activeCsm, viewDepth, true);
+        }
+    } else if (mode == 5u) {
+        // FixedVsAdaptive split screen (left = Fixed, right = Adaptive).
+        uint splitX = pc.params.width / 2u;
+        if (px.x == splitX || px.x + 1u == splitX) {
+            outColor = vec3(1.0, 1.0, 1.0);
+        } else if (validDepth) {
+            bool rightHalf = px.x > splitX;
+            outColor = evalCascadeVisual(rightHalf ? activeCsm : fixedCsm, viewDepth, false);
+        }
+    }
+
+    imageStore(gOutImages[nonuniformEXT(pc.params.outputSlot)], ivec2(px), vec4(outColor, 1.0));
+}

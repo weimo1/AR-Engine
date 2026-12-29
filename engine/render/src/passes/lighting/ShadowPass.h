@@ -50,6 +50,22 @@ public:
         const CascadeShadowSet& cascades,
         std::span<const SceneGeometryInputs> cascadeCasters,
         std::span<const std::optional<SceneGeometryInputs>> cascadeMaskCasters = {}) const;
+    // T145.3 GPU-driven cascade depth rendering: reads lightViewProj[c] directly from the
+    // GPU-produced ShadowCascadeGpu SSBO with zero CPU readback.
+    [[nodiscard]] Texture renderGpuCascades(
+        RenderContext& ctx,
+        RgBuffer shadowCascadeBuffer,
+        std::uint32_t cascadeCount,
+        std::uint32_t resolution,
+        std::span<const SceneGeometryInputs> cascadeCasters,
+        std::span<const std::optional<SceneGeometryInputs>> cascadeMaskCasters = {}) const;
+    [[nodiscard]] std::expected<RgTexture, core::Error> addGpuCascadesToGraph(
+        RenderGraph& graph,
+        RgBuffer shadowCascadeBuffer,
+        std::uint32_t cascadeCount,
+        std::uint32_t resolution,
+        std::span<const SceneGeometryInputs> cascadeCasters,
+        std::span<const std::optional<SceneGeometryInputs>> cascadeMaskCasters = {}) const;
     void release(rhi::BindingSystem& binding) noexcept;
 
 private:

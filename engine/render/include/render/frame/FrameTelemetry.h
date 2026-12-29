@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "HzbOcclusionGpu.h"
+#include "SdsmGpu.h"
 #include "core/Error.h"
 #include "render/frame/FrameProfile.h"
 #include "render/frame/FrameTimings.h"
@@ -26,7 +28,16 @@ struct CpuFrameTimingInput {
     std::optional<std::uint32_t> drawCount{};
     bool overflowed = false;
     bool scheduledGpuCountsReadback = false;
+    bool scheduledHzbStatsReadback = false;
+    bool scheduledSdsmStatsReadback = false;
     std::uint32_t indirectCapacity = 0u;
+    std::uint32_t totalInstanceCount = 0u;
+    std::uint64_t totalTriangleCount = 0u;
+    std::uint64_t additionalHzbMemoryBytes = 0u;
+    std::uint64_t additionalSdsmMemoryBytes = 0u;
+    std::array<float, 4> fixedCascadeSplitFar{};
+    std::array<float, 4> fixedCascadeWorldTexelSize{};
+    std::optional<std::uint8_t> occlusionMode{};
     std::optional<double> transparentCullMs{};
     std::optional<double> transparentSortMs{};
     std::uint32_t transparentInstanceCount = 0u;
@@ -34,9 +45,11 @@ struct CpuFrameTimingInput {
 };
 
 struct HarvestedSlotCounts {
-    std::uint32_t visibleCount = 0u;
-    std::uint32_t drawCount = 0u;
-    bool overflowed = false;
+    std::optional<std::uint32_t> visibleCount{};
+    std::optional<std::uint32_t> drawCount{};
+    std::optional<bool> overflowed{};
+    std::optional<gpu::HzbCullStatsGpu> hzbStats{};
+    std::optional<gpu::SdsmReadbackStatsGpu> sdsmStats{};
 };
 
 // Peer component in `ar_render` managing per-frame-slot indirect count readback buffers,
@@ -65,6 +78,12 @@ public:
     // RenderGraph registration fails.
     [[nodiscard]] std::expected<bool, core::Error> addIndirectCountsReadback(
         rhi::Device& device, RenderGraph& graph, std::uint32_t slotIndex, RgBuffer countsBuffer);
+
+    [[nodiscard]] std::expected<bool, core::Error> addHzbCullStatsReadback(
+        rhi::Device& device, RenderGraph& graph, std::uint32_t slotIndex, RgBuffer statsBuffer);
+
+    [[nodiscard]] std::expected<bool, core::Error> addSdsmStatsReadback(
+        rhi::Device& device, RenderGraph& graph, std::uint32_t slotIndex, RgBuffer statsBuffer);
 
     // Records CPU timings and frame metadata after a frame has been presented.
     void recordPresentedFrame(
@@ -120,13 +139,24 @@ private:
         std::optional<std::uint32_t> visibleCount{};
         std::optional<std::uint32_t> drawCount{};
         bool overflowed = false;
+        std::uint32_t totalInstanceCount = 0u;
+        std::uint64_t totalTriangleCount = 0u;
+        std::uint64_t additionalHzbMemoryBytes = 0u;
+        std::uint64_t additionalSdsmMemoryBytes = 0u;
+        std::array<float, 4> fixedCascadeSplitFar{};
+        std::array<float, 4> fixedCascadeWorldTexelSize{};
+        std::optional<std::uint8_t> occlusionMode{};
     };
 
     struct SlotState {
         rhi::BufferHandle indirectCountsReadback{};
+        rhi::BufferHandle hzbStatsReadback{};
+        rhi::BufferHandle sdsmStatsReadback{};
         std::uint64_t pendingSubmittedFrame = 0u;
         std::uint32_t pendingIndirectCapacity = 0u;
         bool hasPendingReadback = false;
+        bool hasPendingHzbStats = false;
+        bool hasPendingSdsmStats = false;
     };
 
     void harvestSlot(rhi::Device& device, SlotState& slot) noexcept;

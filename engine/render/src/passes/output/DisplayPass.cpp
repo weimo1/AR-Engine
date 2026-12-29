@@ -1,5 +1,7 @@
 #include "passes/output/DisplayPass.h"
 
+#include "render/frame/DebugViewResolver.h"
+
 #include <utility>
 
 namespace ar::render {
@@ -10,60 +12,32 @@ Texture DisplayPass::render(
     const DisplayPassInputs& inputs,
     TextureTarget& outputTarget) const {
     using DispPush = gpu::RenderDisplayPushParams;
+    DebugViewCapabilities caps{};
+    caps.shadowsEnabled = true;
+    caps.lightCastsShadows = true;
+    caps.hzbSupported = true;
+    caps.gtaoTemporalSupported = true;
+    caps.sharpenSupported = true;
+    caps.motionValid = inputs.motion.valid();
+    caps.taaDebugVisValid = inputs.taaDebugVis.valid();
+    caps.sharpenDebugVisValid = inputs.sharpenDebugVis.valid();
+    caps.gtaoEncodedDebugVisValid = inputs.gtaoDebugVis.valid();
+    caps.hzbDebugVisValid = inputs.hzbDebugVis.valid();
+    caps.sdsmDebugVisValid = inputs.sdsmDebugVis.valid();
+    caps.shadowDepthValid =
+        true; // Preserve ShadowDepth shader path even if optional shadowDepth is empty.
+
+    const ResolvedDebugView resolved = resolveDebugView(view.config, caps);
     const DebugViewMode mode = view.config.debugView;
-    const TemporalDebugView temporalDebug = (mode == DebugViewMode::Final)
-                                                ? view.config.postProcess.temporal.debugView
-                                                : TemporalDebugView::None;
-    const bool motionDebugVis = (temporalDebug != TemporalDebugView::None);
-    const TaaDebugView taaDebug = (mode == DebugViewMode::Final && !motionDebugVis &&
-                                   view.config.postProcess.usesTaa() && inputs.taaDebugVis.valid())
-                                      ? view.config.postProcess.taa.debugView
-                                      : TaaDebugView::None;
-    const bool taaDebugVis = (taaDebug != TaaDebugView::None);
-    const bool taaDebugIsHdr =
-        taaDebugVis &&
-        (taaDebug == TaaDebugView::CurrentReconstructed ||
-         taaDebug == TaaDebugView::ReprojectedHistory || taaDebug == TaaDebugView::ResolvedColor ||
-         taaDebug == TaaDebugView::HistoryDifference || taaDebug == TaaDebugView::PreClipHistory ||
-         taaDebug == TaaDebugView::PostClipHistory);
-    const bool sharpenDebugVis =
-        !motionDebugVis && !taaDebugVis && mode == DebugViewMode::Final &&
-        view.config.postProcess.sharpen.active() &&
-        view.config.postProcess.sharpen.debugView != SharpenDebugView::None &&
-        inputs.sharpenDebugVis.valid();
-    const GtaoDebugView gtaoDebug =
-        (!motionDebugVis && !taaDebugVis && !sharpenDebugVis && mode == DebugViewMode::Final &&
-         view.config.postProcess.gtao.active())
-            ? view.config.postProcess.gtao.resolvedDebugView()
-            : GtaoDebugView::None;
-    const bool gtaoEncodedDebugVis =
-        (gtaoDebug == GtaoDebugView::TemporalAo || gtaoDebug == GtaoDebugView::HistoryWeight ||
-         gtaoDebug == GtaoDebugView::RejectReason) &&
-        inputs.gtaoDebugVis.valid();
-    const bool gtaoGrayscaleDebugVis =
-        !gtaoEncodedDebugVis &&
-        (gtaoDebug == GtaoDebugView::RawAo || gtaoDebug == GtaoDebugView::SpatialAo ||
-         gtaoDebug == GtaoDebugView::TemporalAo);
-    const std::uint32_t shaderViewMode =
-        motionDebugVis
-            ? (7u + static_cast<std::uint32_t>(temporalDebug))
-            : (taaDebugVis ? (taaDebugIsHdr ? 0u : 11u)
-                           : ((sharpenDebugVis || gtaoEncodedDebugVis)
-                                  ? 11u
-                                  : static_cast<std::uint32_t>(
-                                        gtaoGrayscaleDebugVis ? DebugViewMode::BaseColor : mode)));
-    const float bloomIntensity =
-        (!motionDebugVis && !taaDebugVis && !sharpenDebugVis && !gtaoEncodedDebugVis &&
-         !gtaoGrayscaleDebugVis && mode == DebugViewMode::Final &&
-         view.config.postProcess.bloom.enabled && inputs.bloom.valid())
-            ? view.config.postProcess.bloom.intensity
-            : 0.0F;
+    const float bloomIntensity = (resolved.allowsBloom && inputs.bloom.valid())
+                                     ? view.config.postProcess.bloom.intensity
+                                     : 0.0F;
 
     auto draw = ctx.fullscreen(m_display);
     DispPush params{};
     params.sourceImageSlot = rhi::kBindlessDefaultSlot;
     params.depthImageSlot = rhi::kBindlessDefaultSlot;
-    params.viewMode = shaderViewMode;
+    params.viewMode = resolved.displayShaderViewMode;
     params.encodeSrgb = !view.output.isSrgbFormat ? 1u : 0u;
     params.exposureEV = view.config.exposureEV;
     params.cameraNear = view.camera.nearPlane;
@@ -95,25 +69,23 @@ Texture DisplayPass::render(
 
     // Declare ONLY the inputs needed by the active debug view so dead-pass culling prunes unused
     // passes.
-    if (motionDebugVis) {
+    if (resolved.usesMotionVectors) {
         bindOptionalColor("motion", inputs.motion, &DispPush::sourceImageSlot);
-    } else if (taaDebugVis) {
+    } else if (resolved.usesTaaDebugVis) {
         bindOptionalColor("taaDebugVis", inputs.taaDebugVis, &DispPush::sourceImageSlot);
-    } else if (sharpenDebugVis) {
+    } else if (resolved.usesSharpenDebugVis) {
         bindOptionalColor("sharpenDebugVis", inputs.sharpenDebugVis, &DispPush::sourceImageSlot);
-    } else if (gtaoEncodedDebugVis) {
+    } else if (resolved.usesGtaoEncodedDebugVis) {
         bindOptionalColor("gtaoDebugVis", inputs.gtaoDebugVis, &DispPush::sourceImageSlot);
-    } else {
+    } else if (resolved.usesHzbDebugVis) {
+        bindOptionalColor("hzbDebugVis", inputs.hzbDebugVis, &DispPush::sourceImageSlot);
+    } else if (resolved.usesSdsmDebugVis) {
+        bindOptionalColor("sdsmDebugVis", inputs.sdsmDebugVis, &DispPush::sourceImageSlot);
+    } else if (resolved.usesGtaoGrayscaleDebugVis) {
+        bindOptionalColor("hdr", inputs.hdr, &DispPush::sourceImageSlot);
+        bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
+    } else if (resolved.usesGBufferOrShadowView) {
         switch (mode) {
-        case DebugViewMode::Final:
-            bindOptionalColor("hdr", inputs.hdr, &DispPush::sourceImageSlot);
-            if (gtaoGrayscaleDebugVis) {
-                bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
-            }
-            if (bloomIntensity > 0.0F) {
-                bindOptionalColor("bloom", inputs.bloom, &DispPush::bloomImageSlot, true);
-            }
-            break;
         case DebugViewMode::BaseColor:
             bindOptionalColor("baseColor", inputs.baseColor, &DispPush::sourceImageSlot);
             bindOptionalDepth("depth", inputs.depth, &DispPush::depthImageSlot);
@@ -146,6 +118,11 @@ Texture DisplayPass::render(
             break;
         default:
             break;
+        }
+    } else {
+        bindOptionalColor("hdr", inputs.hdr, &DispPush::sourceImageSlot);
+        if (bloomIntensity > 0.0F) {
+            bindOptionalColor("bloom", inputs.bloom, &DispPush::bloomImageSlot, true);
         }
     }
 
@@ -227,7 +204,9 @@ std::expected<RgTexture, core::Error> DisplayPass::addToGraph(
         bb.gbuffer.motion,
         bb.post.taaDebugVis,
         bb.post.sharpenDebugVis,
-        bb.post.gtaoDebugVis};
+        bb.post.gtaoDebugVis,
+        bb.visibility.hzbDebugVis,
+        bb.shadow.sdsmDebugVis};
     auto outTex = addToGraph(graph, view, inputs, outputTarget);
     if (!outTex) {
         return std::unexpected(std::move(outTex.error()));

@@ -6,17 +6,29 @@
 
 AR_SHARED_NAMESPACE_BEGIN
 
-// Directional shadow depth pass push parameters (80 bytes).
+// Directional shadow depth pass push parameters (96 bytes).
 // Consumed by shaders/lighting/shadow.glsl (ShadowPass: opaque depth-only + alpha-mask cutout).
+// When flags bit 0 (kShadowPushUseGpuCascade) is set, the vertex shader reads
+// ShadowCascadeGpu.lightViewProj[cascadeIndex] from cascadeBufferSlot instead of lightViewProj.
+#if defined(__cplusplus)
+inline constexpr ar_uint kShadowPushUseGpuCascade = 1u << 0u;
+#else
+const uint kShadowPushUseGpuCascade = 1u << 0u;
+#endif
+
 AR_GPU_PUSH_STRUCT(RenderShadowPushParams) {
-    ar_mat4 lightViewProj; // [author] Standard-Z directional light clip matrix
-    ar_uint instancesSlot; // [system] InstanceGpu[] SSBO slot
-    ar_uint materialsSlot; // [system] MaterialGpu[] SSBO slot (0 for opaque depth-only)
-    ar_uint samplerSlot;   // [system] Material sampler slot (0 for opaque depth-only)
-    ar_uint pad0;          // [system] Padding
+    ar_mat4 lightViewProj;     // [author] Standard-Z directional light clip matrix (Fixed/Single)
+    ar_uint instancesSlot;     // [system] InstanceGpu[] SSBO slot
+    ar_uint materialsSlot;     // [system] MaterialGpu[] SSBO slot (0 for opaque depth-only)
+    ar_uint samplerSlot;       // [system] Material sampler slot (0 for opaque depth-only)
+    ar_uint flags;             // [author] bit0 = kShadowPushUseGpuCascade
+    ar_uint cascadeBufferSlot; // [system] ShadowCascadeGpu SSBO slot when flags bit 0 is set
+    ar_uint cascadeIndex;      // [author] Active cascade layer [0..3] when flags bit 0 is set
+    ar_uint pad1;              // [system] Padding to 96 bytes
+    ar_uint pad2;              // [system] Padding to 96 bytes
 };
 #if defined(__cplusplus)
-AR_GPU_STATIC_ASSERT(sizeof(RenderShadowPushParams) == 80u, "RenderShadowPushParams size");
+AR_GPU_STATIC_ASSERT(sizeof(RenderShadowPushParams) == 96u, "RenderShadowPushParams size");
 AR_GPU_STATIC_ASSERT(
     offsetof(RenderShadowPushParams, instancesSlot) == 64u,
     "RenderShadowPushParams instances offset");
@@ -26,7 +38,80 @@ AR_GPU_STATIC_ASSERT(
 AR_GPU_STATIC_ASSERT(
     offsetof(RenderShadowPushParams, samplerSlot) == 72u, "RenderShadowPushParams sampler offset");
 AR_GPU_STATIC_ASSERT(
+    offsetof(RenderShadowPushParams, flags) == 76u, "RenderShadowPushParams flags offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderShadowPushParams, cascadeBufferSlot) == 80u,
+    "RenderShadowPushParams cascadeBufferSlot offset");
+AR_GPU_STATIC_ASSERT(
+    offsetof(RenderShadowPushParams, cascadeIndex) == 84u,
+    "RenderShadowPushParams cascadeIndex offset");
+AR_GPU_STATIC_ASSERT(
     sizeof(RenderShadowPushParams) <= kMaxPushConstantsBytes, "RenderShadowPushParams budget");
+#endif
+
+// T145.1 SceneDepthRangePass push parameters (32 bytes).
+AR_GPU_PUSH_STRUCT(RenderSceneDepthRangePushParams) {
+    ar_uint depthSlot;       // [system] Final main-view Reverse-Z D32Sfloat depth (sampled)
+    ar_uint rangeBufferSlot; // [system] SceneDepthRangeGpu SSBO (RW)
+    ar_uint width;           // [author] Depth extent width
+    ar_uint height;          // [author] Depth extent height
+    ar_uint pad0;            // [system]
+    ar_uint pad1;            // [system]
+    ar_uint pad2;            // [system]
+    ar_uint pad3;            // [system]
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderSceneDepthRangePushParams) == 32u, "RenderSceneDepthRangePushParams size");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderSceneDepthRangePushParams) <= kMaxPushConstantsBytes,
+    "RenderSceneDepthRangePushParams budget");
+#endif
+
+// T145.2 CascadePreparePass push parameters (48 bytes).
+AR_GPU_PUSH_STRUCT(RenderCascadePreparePushParams) {
+    ar_uint paramsSlot;      // [system] CascadePrepareParamsGpu (RO)
+    ar_uint depthRangeSlot;  // [system] SceneDepthRangeGpu (RO)
+    ar_uint prevHistorySlot; // [system] ShadowRangeHistoryGpu (RO)
+    ar_uint nextHistorySlot; // [system] ShadowRangeHistoryGpu (WO)
+    ar_uint outCascadeSlot;  // [system] ShadowCascadeGpu (WO)
+    ar_uint outFrameSlot0;   // [system] Cascade 0 FrameGpu (WO)
+    ar_uint outFrameSlot1;   // [system] Cascade 1 FrameGpu (WO)
+    ar_uint outFrameSlot2;   // [system] Cascade 2 FrameGpu (WO)
+    ar_uint outFrameSlot3;   // [system] Cascade 3 FrameGpu (WO)
+    ar_uint outStatsSlot;    // [system] SdsmReadbackStatsGpu (WO)
+    ar_uint pad0;            // [system]
+    ar_uint pad1;            // [system]
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderCascadePreparePushParams) == 48u, "RenderCascadePreparePushParams size");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderCascadePreparePushParams) <= kMaxPushConstantsBytes,
+    "RenderCascadePreparePushParams budget");
+#endif
+
+// T145.5 SDSM diagnostic visualization push parameters (48 bytes).
+AR_GPU_PUSH_STRUCT(RenderSdsmDebugVisPushParams) {
+    ar_uint depthSlot;         // [system] Final main-view D32Sfloat depth (RO)
+    ar_uint frameSlot;         // [system] Main camera FrameGpu (RO)
+    ar_uint activeCascadeSlot; // [system] Active ShadowCascadeGpu (RO)
+    ar_uint fixedCascadeSlot;  // [system] Fixed reference ShadowCascadeGpu (RO)
+    ar_uint statsSlot;         // [system] SdsmReadbackStatsGpu (RO)
+    ar_uint outputSlot;        // [system] Output RGBA16F storage image (WO)
+    ar_uint width;             // [author] Output width
+    ar_uint height;            // [author] Output height
+    ar_uint debugMode;         // [author] ShadowDebugView enum (1..5)
+    ar_uint pad0;              // [system]
+    ar_uint pad1;              // [system]
+    ar_uint pad2;              // [system]
+};
+#if defined(__cplusplus)
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderSdsmDebugVisPushParams) == 48u, "RenderSdsmDebugVisPushParams size");
+AR_GPU_STATIC_ASSERT(
+    sizeof(RenderSdsmDebugVisPushParams) <= kMaxPushConstantsBytes,
+    "RenderSdsmDebugVisPushParams budget");
 #endif
 
 // Deferred PBR + Shadow + IBL + Local Lights + GTAO lighting push parameters (96 bytes).

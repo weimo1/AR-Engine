@@ -19,10 +19,12 @@
 
 #include "BindlessSlots.h"
 #include "FrameGpu.h"
+#include "HzbOcclusionGpu.h"
 #include "InstanceGpu.h"
 #include "LightGpu.h"
 #include "MaterialGpu.h"
 #include "PushConstants.h"
+#include "SdsmGpu.h"
 #include "ShadowCascadeGpu.h"
 #include "core/Hash.h"
 
@@ -139,6 +141,83 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
             AR_FIELD(ShadowCascadeGpu, splitAndBias),
             AR_FIELD(ShadowCascadeGpu, texelAndBlend),
         }};
+    reg["HzbOcclusionResultGpu"] = ExpectedDto{
+        "HzbOcclusionResultGpu",
+        static_cast<std::uint32_t>(sizeof(HzbOcclusionResultGpu)),
+        {
+            AR_FIELD(HzbOcclusionResultGpu, projectedRectPx),
+            AR_FIELD(HzbOcclusionResultGpu, nearestDepth),
+            AR_FIELD(HzbOcclusionResultGpu, furthestDepth),
+            AR_FIELD(HzbOcclusionResultGpu, selectedMip),
+            AR_FIELD(HzbOcclusionResultGpu, visibility),
+            AR_FIELD(HzbOcclusionResultGpu, rejectReason),
+            AR_FIELD(HzbOcclusionResultGpu, coveredTexelCount),
+            AR_FIELD(HzbOcclusionResultGpu, pad0),
+            AR_FIELD(HzbOcclusionResultGpu, pad1),
+            AR_FIELD(HzbOcclusionResultGpu, texelBounds),
+        }};
+    reg["HzbOcclusionSummaryGpu"] = ExpectedDto{
+        "HzbOcclusionSummaryGpu",
+        static_cast<std::uint32_t>(sizeof(HzbOcclusionSummaryGpu)),
+        {
+            AR_FIELD(HzbOcclusionSummaryGpu, testedCount),
+            AR_FIELD(HzbOcclusionSummaryGpu, occludedCount),
+            AR_FIELD(HzbOcclusionSummaryGpu, visibleDepthCount),
+            AR_FIELD(HzbOcclusionSummaryGpu, conservativeKeepCount),
+        }};
+    reg["HzbCullStatsGpu"] = ExpectedDto{
+        "HzbCullStatsGpu",
+        static_cast<std::uint32_t>(sizeof(HzbCullStatsGpu)),
+        {
+            AR_FIELD(HzbCullStatsGpu, totalInstances),
+            AR_FIELD(HzbCullStatsGpu, frustumVisible),
+            AR_FIELD(HzbCullStatsGpu, occlusionCulled),
+            AR_FIELD(HzbCullStatsGpu, conservativeVisible),
+            AR_FIELD(HzbCullStatsGpu, mainVisible),
+            AR_FIELD(HzbCullStatsGpu, retested),
+            AR_FIELD(HzbCullStatsGpu, recovered),
+            AR_FIELD(HzbCullStatsGpu, finalVisible),
+        }};
+    reg["SceneDepthRangeGpu"] = ExpectedDto{
+        "SceneDepthRangeGpu",
+        static_cast<std::uint32_t>(sizeof(SceneDepthRangeGpu)),
+        {
+            AR_FIELD(SceneDepthRangeGpu, minDeviceZBits),
+            AR_FIELD(SceneDepthRangeGpu, maxDeviceZBits),
+            AR_FIELD(SceneDepthRangeGpu, validPixelCount),
+            AR_FIELD(SceneDepthRangeGpu, flags),
+        }};
+    reg["ShadowRangeHistoryGpu"] = ExpectedDto{
+        "ShadowRangeHistoryGpu",
+        static_cast<std::uint32_t>(sizeof(ShadowRangeHistoryGpu)),
+        {
+            AR_FIELD(ShadowRangeHistoryGpu, effectiveRange),
+            AR_FIELD(ShadowRangeHistoryGpu, meta),
+        }};
+    reg["SdsmReadbackStatsGpu"] = ExpectedDto{
+        "SdsmReadbackStatsGpu",
+        static_cast<std::uint32_t>(sizeof(SdsmReadbackStatsGpu)),
+        {
+            AR_FIELD(SdsmReadbackStatsGpu, rawAndEffectiveRange),
+            AR_FIELD(SdsmReadbackStatsGpu, splitFar),
+            AR_FIELD(SdsmReadbackStatsGpu, worldTexelSize),
+            AR_FIELD(SdsmReadbackStatsGpu, meta),
+        }};
+    reg["CascadePrepareParamsGpu"] = ExpectedDto{
+        "CascadePrepareParamsGpu",
+        static_cast<std::uint32_t>(sizeof(CascadePrepareParamsGpu)),
+        {
+            AR_MAT4_FIELD(CascadePrepareParamsGpu, invView),
+            AR_MAT4_FIELD(CascadePrepareParamsGpu, invUnjitteredProj),
+            AR_MAT4_FIELD(CascadePrepareParamsGpu, lightBasisView),
+            AR_MAT4_FIELD(CascadePrepareParamsGpu, invLightBasisView),
+            AR_FIELD(CascadePrepareParamsGpu, lightDirAndSceneMaxZ),
+            AR_FIELD(CascadePrepareParamsGpu, cameraClipAndShadow),
+            AR_FIELD(CascadePrepareParamsGpu, biasAndFilter),
+            AR_FIELD(CascadePrepareParamsGpu, adaptiveAndFade),
+            AR_FIELD(CascadePrepareParamsGpu, transparentBounds),
+            AR_FIELD(CascadePrepareParamsGpu, configMeta),
+        }};
 
     reg["DisplayPushParams"] = ExpectedDto{
         "DisplayPushParams",
@@ -176,7 +255,52 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderShadowPushParams, instancesSlot),
          AR_FIELD(RenderShadowPushParams, materialsSlot),
          AR_FIELD(RenderShadowPushParams, samplerSlot),
-         AR_FIELD(RenderShadowPushParams, pad0)}};
+         AR_FIELD(RenderShadowPushParams, flags),
+         AR_FIELD(RenderShadowPushParams, cascadeBufferSlot),
+         AR_FIELD(RenderShadowPushParams, cascadeIndex),
+         AR_FIELD(RenderShadowPushParams, pad1),
+         AR_FIELD(RenderShadowPushParams, pad2)}};
+    reg["RenderSceneDepthRangePushParams"] = ExpectedDto{
+        "RenderSceneDepthRangePushParams",
+        static_cast<std::uint32_t>(sizeof(RenderSceneDepthRangePushParams)),
+        {AR_FIELD(RenderSceneDepthRangePushParams, depthSlot),
+         AR_FIELD(RenderSceneDepthRangePushParams, rangeBufferSlot),
+         AR_FIELD(RenderSceneDepthRangePushParams, width),
+         AR_FIELD(RenderSceneDepthRangePushParams, height),
+         AR_FIELD(RenderSceneDepthRangePushParams, pad0),
+         AR_FIELD(RenderSceneDepthRangePushParams, pad1),
+         AR_FIELD(RenderSceneDepthRangePushParams, pad2),
+         AR_FIELD(RenderSceneDepthRangePushParams, pad3)}};
+    reg["RenderCascadePreparePushParams"] = ExpectedDto{
+        "RenderCascadePreparePushParams",
+        static_cast<std::uint32_t>(sizeof(RenderCascadePreparePushParams)),
+        {AR_FIELD(RenderCascadePreparePushParams, paramsSlot),
+         AR_FIELD(RenderCascadePreparePushParams, depthRangeSlot),
+         AR_FIELD(RenderCascadePreparePushParams, prevHistorySlot),
+         AR_FIELD(RenderCascadePreparePushParams, nextHistorySlot),
+         AR_FIELD(RenderCascadePreparePushParams, outCascadeSlot),
+         AR_FIELD(RenderCascadePreparePushParams, outFrameSlot0),
+         AR_FIELD(RenderCascadePreparePushParams, outFrameSlot1),
+         AR_FIELD(RenderCascadePreparePushParams, outFrameSlot2),
+         AR_FIELD(RenderCascadePreparePushParams, outFrameSlot3),
+         AR_FIELD(RenderCascadePreparePushParams, outStatsSlot),
+         AR_FIELD(RenderCascadePreparePushParams, pad0),
+         AR_FIELD(RenderCascadePreparePushParams, pad1)}};
+    reg["RenderSdsmDebugVisPushParams"] = ExpectedDto{
+        "RenderSdsmDebugVisPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderSdsmDebugVisPushParams)),
+        {AR_FIELD(RenderSdsmDebugVisPushParams, depthSlot),
+         AR_FIELD(RenderSdsmDebugVisPushParams, frameSlot),
+         AR_FIELD(RenderSdsmDebugVisPushParams, activeCascadeSlot),
+         AR_FIELD(RenderSdsmDebugVisPushParams, fixedCascadeSlot),
+         AR_FIELD(RenderSdsmDebugVisPushParams, statsSlot),
+         AR_FIELD(RenderSdsmDebugVisPushParams, outputSlot),
+         AR_FIELD(RenderSdsmDebugVisPushParams, width),
+         AR_FIELD(RenderSdsmDebugVisPushParams, height),
+         AR_FIELD(RenderSdsmDebugVisPushParams, debugMode),
+         AR_FIELD(RenderSdsmDebugVisPushParams, pad0),
+         AR_FIELD(RenderSdsmDebugVisPushParams, pad1),
+         AR_FIELD(RenderSdsmDebugVisPushParams, pad2)}};
     reg["RenderLightingPushParams"] = ExpectedDto{
         "RenderLightingPushParams",
         static_cast<std::uint32_t>(sizeof(RenderLightingPushParams)),
@@ -425,6 +549,115 @@ std::unordered_map<std::string, ExpectedDto> buildSharedDtoRegistry() {
          AR_FIELD(RenderCullPushParams, capacity),
          AR_FIELD(RenderCullPushParams, pad0),
          AR_FIELD(RenderCullPushParams, pad1)}};
+    reg["RenderHzbCopyPushParams"] = ExpectedDto{
+        "RenderHzbCopyPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderHzbCopyPushParams)),
+        {AR_FIELD(RenderHzbCopyPushParams, depthSlot),
+         AR_FIELD(RenderHzbCopyPushParams, dstSlot),
+         AR_FIELD(RenderHzbCopyPushParams, width),
+         AR_FIELD(RenderHzbCopyPushParams, height),
+         AR_FIELD(RenderHzbCopyPushParams, modeFlags),
+         AR_FIELD(RenderHzbCopyPushParams, pad0),
+         AR_FIELD(RenderHzbCopyPushParams, pad1),
+         AR_FIELD(RenderHzbCopyPushParams, pad2)}};
+    reg["RenderHzbReducePushParams"] = ExpectedDto{
+        "RenderHzbReducePushParams",
+        static_cast<std::uint32_t>(sizeof(RenderHzbReducePushParams)),
+        {AR_FIELD(RenderHzbReducePushParams, srcSlot),
+         AR_FIELD(RenderHzbReducePushParams, dstSlot),
+         AR_FIELD(RenderHzbReducePushParams, srcWidth),
+         AR_FIELD(RenderHzbReducePushParams, srcHeight),
+         AR_FIELD(RenderHzbReducePushParams, dstWidth),
+         AR_FIELD(RenderHzbReducePushParams, dstHeight),
+         AR_FIELD(RenderHzbReducePushParams, modeFlags),
+         AR_FIELD(RenderHzbReducePushParams, pad0)}};
+    reg["RenderHzbQueryPushParams"] = ExpectedDto{
+        "RenderHzbQueryPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderHzbQueryPushParams)),
+        {AR_FIELD(RenderHzbQueryPushParams, instancesSlot),
+         AR_FIELD(RenderHzbQueryPushParams, frameSlot),
+         AR_FIELD(RenderHzbQueryPushParams, hzbSlot),
+         AR_FIELD(RenderHzbQueryPushParams, resultsSlot),
+         AR_FIELD(RenderHzbQueryPushParams, summarySlot),
+         AR_FIELD(RenderHzbQueryPushParams, instanceCount),
+         AR_FIELD(RenderHzbQueryPushParams, fullWidth),
+         AR_FIELD(RenderHzbQueryPushParams, fullHeight),
+         AR_FIELD(RenderHzbQueryPushParams, mipCount),
+         AR_FIELD(RenderHzbQueryPushParams, rectGuardPixels),
+         AR_FIELD(RenderHzbQueryPushParams, depthBias),
+         AR_FIELD(RenderHzbQueryPushParams, flags)}};
+    reg["RenderHzbCullPushParams"] = ExpectedDto{
+        "RenderHzbCullPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderHzbCullPushParams)),
+        {AR_FIELD(RenderHzbCullPushParams, instancesSlot),
+         AR_FIELD(RenderHzbCullPushParams, cullFrameSlot),
+         AR_FIELD(RenderHzbCullPushParams, rasterFrameSlot),
+         AR_FIELD(RenderHzbCullPushParams, hzbSlot),
+         AR_FIELD(RenderHzbCullPushParams, commandsSlot),
+         AR_FIELD(RenderHzbCullPushParams, countsSlot),
+         AR_FIELD(RenderHzbCullPushParams, statsSlot),
+         AR_FIELD(RenderHzbCullPushParams, diagResultsSlot),
+         AR_FIELD(RenderHzbCullPushParams, instanceCount),
+         AR_FIELD(RenderHzbCullPushParams, capacity),
+         AR_FIELD(RenderHzbCullPushParams, fullWidth),
+         AR_FIELD(RenderHzbCullPushParams, fullHeight),
+         AR_FIELD(RenderHzbCullPushParams, mipCount),
+         AR_FIELD(RenderHzbCullPushParams, rectGuardPixels),
+         AR_FIELD(RenderHzbCullPushParams, depthBias),
+         AR_FIELD(RenderHzbCullPushParams, flags)}};
+    reg["RenderHzbTwoPassClassifyPushParams"] = ExpectedDto{
+        "RenderHzbTwoPassClassifyPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderHzbTwoPassClassifyPushParams)),
+        {AR_FIELD(RenderHzbTwoPassClassifyPushParams, instancesSlot),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, cullFrameSlot),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, prevSlotMapSlot),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, prevVisibilitySlot),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, mainCommandsSlot),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, mainCountsSlot),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, curVisibilitySlot),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, statsSlot),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, diagResultsSlot),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, instanceCount),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, capacity),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, prevVisibilityCount),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, flags),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, pad0),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, pad1),
+         AR_FIELD(RenderHzbTwoPassClassifyPushParams, pad2)}};
+    reg["RenderHzbTwoPassRetestPushParams"] = ExpectedDto{
+        "RenderHzbTwoPassRetestPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderHzbTwoPassRetestPushParams)),
+        {AR_FIELD(RenderHzbTwoPassRetestPushParams, instancesSlot),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, rasterFrameSlot),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, hzbSlot),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, finalCommandsSlot),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, finalCountsSlot),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, curVisibilitySlot),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, statsSlot),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, diagResultsSlot),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, instanceCount),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, capacity),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, fullWidth),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, fullHeight),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, mipCount),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, rectGuardPixels),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, depthBias),
+         AR_FIELD(RenderHzbTwoPassRetestPushParams, flags)}};
+    reg["RenderHzbDebugVisPushParams"] = ExpectedDto{
+        "RenderHzbDebugVisPushParams",
+        static_cast<std::uint32_t>(sizeof(RenderHzbDebugVisPushParams)),
+        {AR_FIELD(RenderHzbDebugVisPushParams, hzbSlot),
+         AR_FIELD(RenderHzbDebugVisPushParams, diagResultsSlot),
+         AR_FIELD(RenderHzbDebugVisPushParams, outDebugSlot),
+         AR_FIELD(RenderHzbDebugVisPushParams, outputWidth),
+         AR_FIELD(RenderHzbDebugVisPushParams, outputHeight),
+         AR_FIELD(RenderHzbDebugVisPushParams, mipLevel),
+         AR_FIELD(RenderHzbDebugVisPushParams, mipCount),
+         AR_FIELD(RenderHzbDebugVisPushParams, debugMode),
+         AR_FIELD(RenderHzbDebugVisPushParams, instanceCount),
+         AR_FIELD(RenderHzbDebugVisPushParams, inspectedInstance),
+         AR_FIELD(RenderHzbDebugVisPushParams, pad0),
+         AR_FIELD(RenderHzbDebugVisPushParams, pad1)}};
     reg["RenderGeometryPushParams"] = ExpectedDto{
         "RenderGeometryPushParams",
         static_cast<std::uint32_t>(sizeof(RenderGeometryPushParams)),

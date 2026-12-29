@@ -77,6 +77,7 @@ EXPECTED_STEMS = (
     "header_runtime_static_scene_session",
     "header_render_environment_settings",
     "header_render_frame_profile",
+    "header_render_debug_view_resolver",
     "header_render_frame_output",
     "header_render_frame_timings",
     "header_render_overlay_types",

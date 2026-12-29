@@ -15,10 +15,23 @@ struct FrameBlackboard {
     struct Shadow {
         RgTexture directionalDepth{}; // Directional light shadow depth map (2D or 4-layer 2DArray).
         RgBuffer cascadeBuffer{};     // Optional ShadowCascadeGpu SSBO when isCsm is true.
+        RgBuffer sdsmDepthRange{};    // Optional T145 SceneDepthRangeGpu SSBO.
+        RgBuffer sdsmStats{};         // Optional T145 SdsmReadbackStatsGpu SSBO.
+        RgTexture sdsmDebugVis{};     // Optional T145 SDSM diagnostic RGBA16F texture.
         bool isCsm = false;
+        bool isAdaptiveRange = false;
         std::uint32_t cascadeCount = 1u;
         bool visualizeCascades = false;
     } shadow;
+
+    struct Visibility {
+        RgTexture hzbFurthest{};
+        RgTexture hzbClosest{};
+        RgTexture hzbDebugVis{};
+        RgBuffer occlusionDiag{};
+        RgBuffer occlusionSummary{};
+        RgBuffer occlusionStats{};
+    } visibility;
 
     struct History {
         RgTexture prevSceneDepth{};  // Previous-frame main camera depth.

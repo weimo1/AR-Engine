@@ -36,7 +36,11 @@ fs::path testOutputRoot() {
         std::free(buffer);
         return root;
     }
-    return fs::current_path() / "test-output";
+#if defined(AR_DEFAULT_TEST_OUTPUT_ROOT)
+    return fs::path(AR_DEFAULT_TEST_OUTPUT_ROOT);
+#else
+    return fs::current_path() / "build" / "test-output";
+#endif
 }
 
 fs::path freshRunDir(const std::string& runId) {

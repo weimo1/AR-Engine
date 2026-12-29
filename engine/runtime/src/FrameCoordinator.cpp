@@ -124,6 +124,7 @@ std::expected<FrameStatus, core::Error> FrameCoordinator::presentFrame(
         params.camera = scenes.published().camera;
         params.lighting = scenes.published().lighting;
         params.shadow = m_settings.shadow;
+        params.hzb = m_settings.hzb;
         params.sceneBounds = scenes.published().bounds;
         if (m_settings.shadow.freezeFrustum) {
             if (!m_settings.frozenShadowCamera.has_value() &&

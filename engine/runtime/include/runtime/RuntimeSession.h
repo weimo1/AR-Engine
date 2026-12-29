@@ -142,6 +142,10 @@ public:
     [[nodiscard]] std::expected<void, core::Error>
     setShadowSettings(const render::DirectionalShadowSettings& settings);
     [[nodiscard]] render::DirectionalShadowSettings activeShadowSettings() const noexcept;
+    [[nodiscard]] std::expected<void, core::Error>
+    setHzbSettings(const render::HzbSettings& settings);
+    [[nodiscard]] render::HzbSettings activeHzbSettings() const noexcept;
+    [[nodiscard]] render::HzbSupport hzbSupport() const noexcept;
     [[nodiscard]] std::expected<void, core::Error> setExposureEV(float exposureEV);
     [[nodiscard]] float activeExposureEV() const noexcept;
     [[nodiscard]] std::expected<void, core::Error>

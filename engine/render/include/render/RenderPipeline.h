@@ -44,6 +44,7 @@ public:
     [[nodiscard]] const MotionVectorSupport& motionVectorSupport() const noexcept;
     [[nodiscard]] const TaaSupport& taaSupport() const noexcept;
     [[nodiscard]] const SharpenSupport& sharpenSupport() const noexcept;
+    [[nodiscard]] const HzbSupport& hzbSupport() const noexcept;
 
     [[nodiscard]] std::expected<RenderPipelineOutputs, core::Error> addToGraph(
         RenderGraph& graph,

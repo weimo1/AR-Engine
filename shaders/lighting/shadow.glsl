@@ -12,6 +12,7 @@
 #ifdef SHADOW_VERTEX
 #extension GL_EXT_nonuniform_qualifier : require
 #include "shared/InstanceGpu.h"
+#include "shared/ShadowCascadeGpu.h"
 #include "shared/params/LightingParams.h"
 
 layout(push_constant) uniform Push {
@@ -29,10 +30,20 @@ layout(set = 0, binding = 2, std430) readonly buffer Instances {
     InstanceGpu values[];
 } instanceBuffers[];
 
+layout(set = 0, binding = 2, std430) readonly buffer ShadowCascades {
+    ShadowCascadeGpu value;
+} shadowCascadeBuffers[];
+
 void main() {
     InstanceGpu instance =
         instanceBuffers[nonuniformEXT(pc.params.instancesSlot)].values[gl_InstanceIndex];
-    gl_Position = pc.params.lightViewProj * instance.modelMatrix * vec4(position, 1.0);
+    mat4 lightVP = pc.params.lightViewProj;
+    if ((pc.params.flags & kShadowPushUseGpuCascade) != 0u) {
+        uint ci = min(pc.params.cascadeIndex, kMaxShadowCascadesGpu - 1u);
+        lightVP = shadowCascadeBuffers[nonuniformEXT(pc.params.cascadeBufferSlot)]
+                      .value.lightViewProj[ci];
+    }
+    gl_Position = lightVP * (instance.modelMatrix * vec4(position, 1.0));
 #ifdef SHADOW_ALPHA_MASK
     outUv = uv;
     materialIndex = instance.materialIndex;

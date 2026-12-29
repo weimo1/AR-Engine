@@ -424,9 +424,112 @@
       "defines": {},
       "extra_flags": [],
       "product": true
+    },
+    {
+      "id": "render_hzb_occlusion_query.comp",
+      "source": "geometry/render_hzb_occlusion_query.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
+    },
+    {
+      "id": "render_hzb_cull.comp",
+      "source": "geometry/render_hzb_cull.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
+    },
+    {
+      "id": "render_hzb_twopass_classify.comp",
+      "source": "geometry/render_hzb_twopass_classify.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
+    },
+    {
+      "id": "render_hzb_twopass_retest.comp",
+      "source": "geometry/render_hzb_twopass_retest.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
+    },
+    {
+      "id": "render_hzb_debug_vis.comp",
+      "source": "geometry/render_hzb_debug_vis.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
+    },
+    {
+      "id": "render_cascade_prepare.comp",
+      "source": "lighting/render_cascade_prepare.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
+    },
+    {
+      "id": "render_sdsm_debug_vis.comp",
+      "source": "lighting/render_sdsm_debug_vis.comp",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "defines": {},
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true
     }
   ],
   "variant_groups": [
+    {
+      "name": "depth_prepass",
+      "source": "geometry/depth_prepass.glsl",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "product": true,
+      "variants": [
+        {
+          "id": "render_scene_depth_prepass.vert",
+          "stage": "vertex",
+          "defines": { "DEPTH_PREPASS_VERTEX": 1 }
+        },
+        {
+          "id": "render_scene_depth_prepass.frag",
+          "stage": "fragment",
+          "defines": { "DEPTH_PREPASS_FRAGMENT": 1 }
+        }
+      ]
+    },
     {
       "name": "gbuffer",
       "source": "geometry/gbuffer.glsl",
@@ -611,6 +714,48 @@
         {
           "id": "render_gtao_blur_lds16.comp",
           "defines": { "AR_GTAO_BLUR_SHARED": 1, "AR_GTAO_BLUR_GROUP_SIZE": 16 }
+        }
+      ]
+    },
+    {
+      "name": "hzb",
+      "source": "geometry/hzb.glsl",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true,
+      "variants": [
+        {
+          "id": "render_hzb_copy.comp",
+          "defines": { "AR_HZB_FROM_DEPTH": 1 }
+        },
+        {
+          "id": "render_hzb_reduce.comp",
+          "defines": { "AR_HZB_FROM_DEPTH": 0 }
+        }
+      ]
+    },
+    {
+      "name": "sdsm_depth_range",
+      "source": "lighting/scene_depth_range.glsl",
+      "stage": "compute",
+      "entry": "main",
+      "target_env": "vulkan1.3",
+      "extra_flags": [
+        "--target-spv=spv1.5"
+      ],
+      "product": true,
+      "variants": [
+        {
+          "id": "render_scene_depth_range_init.comp",
+          "defines": { "AR_SDSM_DEPTH_RANGE_INIT": 1 }
+        },
+        {
+          "id": "render_scene_depth_range_reduce.comp",
+          "defines": { "AR_SDSM_DEPTH_RANGE_REDUCE": 1 }
         }
       ]
     },

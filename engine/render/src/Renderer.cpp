@@ -13,11 +13,15 @@
 
 #include "FrameGpu.h"
 #include "RenderTestHooks.h"
+#include "SdsmGpu.h"
 #include "ShadowCascadeGpu.h"
 #include "core/Memory.h"
 #include "core/Profile.h"
+#include "frame/OcclusionHistoryStore.h"
+#include "frame/ShadowRangeHistoryStore.h"
 #include "frame/TemporalViewPreparation.h"
 #include "frame/ViewHistoryStore.h"
+#include "passes/lighting/CascadePreparePass.h"
 #include "render/graph/PassContext.h"
 #include "render/graph/RenderGraph.h"
 #include "rhi/Device.h"
@@ -139,7 +143,8 @@ struct Renderer::Impl {
 
     struct ViewBuffers {
         rhi::Device& device;
-        rhi::BufferHandle frame{}, shadow{}, shadowCascadeData{};
+        rhi::BufferHandle frame{}, shadow{}, shadowCascadeData{}, frozenCullFrame{};
+        rhi::BufferHandle sdsmPrepareParams{}, sdsmEmptyHistory{};
         std::array<rhi::BufferHandle, kMaxShadowCascades> shadowCascadeFrames{};
         TemporalViewGpuBuffers temporal;
         CpuIndirectBuffers mainIndirect;
@@ -171,6 +176,15 @@ struct Renderer::Impl {
             if (shadowCascadeData.valid()) {
                 static_cast<void>(device.buffers().destroy(shadowCascadeData));
             }
+            if (frozenCullFrame.valid()) {
+                static_cast<void>(device.buffers().destroy(frozenCullFrame));
+            }
+            if (sdsmPrepareParams.valid()) {
+                static_cast<void>(device.buffers().destroy(sdsmPrepareParams));
+            }
+            if (sdsmEmptyHistory.valid()) {
+                static_cast<void>(device.buffers().destroy(sdsmEmptyHistory));
+            }
             for (auto& h : shadowCascadeFrames) {
                 if (h.valid()) {
                     static_cast<void>(device.buffers().destroy(h));
@@ -194,6 +208,9 @@ struct Renderer::Impl {
     TransientBindingCache bindings;
     RenderPipeline pipeline;
     ViewHistoryStore historyStore;
+    OcclusionHistoryStore occlusionHistoryStore;
+    ShadowRangeHistoryStore shadowRangeHistoryStore;
+    std::unordered_map<std::uint32_t, CameraData> frozenCullCamerasByView;
     std::vector<gpu::InstancePrevTransformGpu> scratchPrevTransforms;
     Slot* current = nullptr;
     std::uint64_t frameIndex = 0u;
@@ -202,7 +219,9 @@ struct Renderer::Impl {
     bool scoped = false;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 
-    explicit Impl(rhi::Device& owner) : device(owner), historyStore(owner) {}
+    explicit Impl(rhi::Device& owner)
+        : device(owner), historyStore(owner), occlusionHistoryStore(owner),
+          shadowRangeHistoryStore(owner) {}
 };
 
 Renderer::Renderer(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
@@ -374,7 +393,8 @@ std::expected<RenderPipelineOutputs, core::Error> Renderer::renderView(
     const ViewDesc& view,
     RenderPipelineInputs inputs,
     std::span<const gpu::InstanceGpu> cpuInstances,
-    std::span<const std::uint64_t> cpuObjectIds) {
+    std::span<const std::uint64_t> cpuObjectIds,
+    std::span<const gpu::MaterialGpu> cpuMaterials) {
     if (!m_impl->active || m_impl->closed) {
         return stateError("Renderer requires an active frame");
     }
@@ -418,6 +438,118 @@ std::expected<RenderPipelineOutputs, core::Error> Renderer::renderView(
             inputs);
         !ok) {
         return std::unexpected(std::move(ok.error()));
+    }
+
+    // 3b. Optional diagnostic culling-camera freeze (T143): latches unjittered culling camera so
+    //     the user can orbit freely and inspect frustum/HZB culling results in real time.
+    if (effectiveView.config.hzb.freezeCullingCamera) {
+        auto [fit, finserted] =
+            m_impl->frozenCullCamerasByView.try_emplace(effectiveView.viewId, effectiveView.camera);
+        const CameraData& frozenCam = fit->second;
+        if (!buffers.frozenCullFrame.valid()) {
+            auto created = m_impl->device.buffers().create(
+                {sizeof(gpu::FrameGpu),
+                 rhi::BufferUsage::StorageBuffer,
+                 rhi::MemoryDomain::CpuToGpu});
+            if (!created) {
+                return std::unexpected(created.error());
+            }
+            buffers.frozenCullFrame = *created;
+        }
+        gpu::FrameGpu frozenGpu{};
+        frozenGpu.view = frozenCam.view;
+        frozenGpu.proj = frozenCam.effectiveUnjitteredProj();
+        frozenGpu.viewProj = frozenCam.effectiveUnjitteredViewProj();
+        frozenGpu.invViewProj = glm::inverse(frozenGpu.viewProj);
+        frozenGpu.cameraPosAndTime = glm::vec4(frozenCam.position, 0.0F);
+        frozenGpu.viewportAndInvExtent = {
+            float(effectiveView.renderExtent.width),
+            float(effectiveView.renderExtent.height),
+            effectiveView.renderExtent.width ? 1.F / float(effectiveView.renderExtent.width) : 0.F,
+            effectiveView.renderExtent.height ? 1.F / float(effectiveView.renderExtent.height)
+                                              : 0.F};
+        frozenGpu.nearFarAndFlags = {
+            frozenCam.nearPlane, frozenCam.farPlane, frozenCam.reverseZ ? 1.F : 0.F, 0.0F};
+        if (auto written = m_impl->device.buffers().write(
+                buffers.frozenCullFrame, 0u, std::as_bytes(std::span{&frozenGpu, 1u}));
+            !written) {
+            return std::unexpected(written.error());
+        }
+        inputs.cullFrame = m_impl->graph.importBuffer(
+            "FrozenCullView", m_impl->device.buffers(), buffers.frozenCullFrame, host);
+    } else {
+        m_impl->frozenCullCamerasByView.erase(effectiveView.viewId);
+    }
+
+    // 3c. T142 independent Two-Pass occlusion history preparation (strictly decoupled from
+    // TAA/GTAO).
+    bool armedOcclusionHistory = false;
+    struct OcclusionHistoryGuard {
+        OcclusionHistoryStore* store = nullptr;
+        ViewHistoryKey key{};
+        bool armed = false;
+        ~OcclusionHistoryGuard() {
+            if (armed && store != nullptr) {
+                store->abortView(key);
+            }
+        }
+    } occlusionGuard{&m_impl->occlusionHistoryStore, effectiveView.historyKey, false};
+
+    if (effectiveView.config.hzb.usesTwoPass()) {
+        auto occLease = m_impl->occlusionHistoryStore.beginView(
+            OcclusionHistoryBeginRequest{
+                .key = effectiveView.historyKey,
+                .frameSlot = m_impl->currentSlotIndex,
+                .gpuInstanceCount = inputs.geometry.instanceCount,
+                .sceneGeneration = effectiveView.sceneGeneration,
+                .extent = effectiveView.renderExtent,
+                .unjitteredProj = effectiveView.camera.effectiveUnjitteredProj(),
+                .cameraCut = effectiveView.cameraCut,
+                .freezeHistory = effectiveView.config.hzb.freezeHistory,
+                .currentInstances = cpuInstances,
+                .currentObjectIds = cpuObjectIds,
+                .currentMaterials = cpuMaterials,
+            });
+        if (!occLease) {
+            return std::unexpected(std::move(occLease.error()));
+        }
+        armedOcclusionHistory =
+            effectiveView.historyKey.valid() && occLease->curVisibilityBuffer.valid();
+        occlusionGuard.armed = armedOcclusionHistory;
+
+        if (occLease->prevSlotMapBuffer.valid()) {
+            inputs.occlusionPrevSlotMap = m_impl->graph.importBuffer(
+                "TwoPassPrevSlotMap", m_impl->device.buffers(), occLease->prevSlotMapBuffer, host);
+        }
+        const RgBufferSyncState computePrev{
+            rhi::PipelineStage::ComputeShader, rhi::AccessFlags::ShaderStorageWrite};
+        const RgBufferSyncState computeEnd{
+            rhi::PipelineStage::ComputeShader,
+            rhi::AccessFlags::ShaderStorageRead | rhi::AccessFlags::ShaderStorageWrite};
+        if (occLease->hasValidHistory && occLease->prevVisibilityBuffer.valid()) {
+            inputs.occlusionPrevVisibility = m_impl->graph.importBuffer(
+                "TwoPassPrevVisibility",
+                m_impl->device.buffers(),
+                occLease->prevVisibilityBuffer,
+                computePrev);
+            inputs.occlusionPrevVisibilityCount = occLease->prevVisibilityCount;
+            inputs.occlusionHasValidHistory = true;
+        }
+        if (occLease->curVisibilityBuffer.valid()) {
+            inputs.occlusionCurVisibility = m_impl->graph.importBuffer(
+                "TwoPassCurVisibility",
+                m_impl->device.buffers(),
+                occLease->curVisibilityBuffer,
+                {},
+                computeEnd);
+        }
+        inputs.occlusionHistoryVramBytes = occLease->estimatedVramBytes;
+    } else if (effectiveView.historyKey.valid()) {
+        auto disabled = m_impl->occlusionHistoryStore.stageViewDisabled(effectiveView.historyKey);
+        if (!disabled) {
+            return std::unexpected(std::move(disabled.error()));
+        }
+        occlusionGuard.armed = *disabled;
     }
 
     // 4. Prepare CPU-cull indirect draw commands and directional shadow inputs.
@@ -501,21 +633,27 @@ std::expected<RenderPipelineOutputs, core::Error> Renderer::renderView(
                 cascade.blendWidth,
                 std::max(cascade.zFar - cascade.zNear, 1e-3F)};
 
-            gpu::FrameGpu lightFrame{};
-            std::memcpy(&lightFrame.view, cascade.lightView.data(), sizeof(lightFrame.view));
-            std::memcpy(&lightFrame.proj, cascade.lightProj.data(), sizeof(lightFrame.proj));
-            std::memcpy(
-                &lightFrame.viewProj, cascade.lightViewProj.data(), sizeof(lightFrame.viewProj));
-            if (auto written = m_impl->device.buffers().write(
-                    buffers.shadowCascadeFrames[c], 0u, std::as_bytes(std::span{&lightFrame, 1u}));
-                !written) {
-                return std::unexpected(written.error());
+            if (!effectiveView.config.shadow.usesAdaptiveRange()) {
+                gpu::FrameGpu lightFrame{};
+                std::memcpy(&lightFrame.view, cascade.lightView.data(), sizeof(lightFrame.view));
+                std::memcpy(&lightFrame.proj, cascade.lightProj.data(), sizeof(lightFrame.proj));
+                std::memcpy(
+                    &lightFrame.viewProj,
+                    cascade.lightViewProj.data(),
+                    sizeof(lightFrame.viewProj));
+                if (auto written = m_impl->device.buffers().write(
+                        buffers.shadowCascadeFrames[c],
+                        0u,
+                        std::as_bytes(std::span{&lightFrame, 1u}));
+                    !written) {
+                    return std::unexpected(written.error());
+                }
+                inputs.shadowCascadeFrames[c] = m_impl->graph.importBuffer(
+                    kCascadeViewNames[c],
+                    m_impl->device.buffers(),
+                    buffers.shadowCascadeFrames[c],
+                    host);
             }
-            inputs.shadowCascadeFrames[c] = m_impl->graph.importBuffer(
-                kCascadeViewNames[c],
-                m_impl->device.buffers(),
-                buffers.shadowCascadeFrames[c],
-                host);
 
             if (!inputs.shadowCascadeCasters[c].has_value() && inputs.shadowCasters.has_value()) {
                 inputs.shadowCascadeCasters[c] = *inputs.shadowCasters;
@@ -589,6 +727,140 @@ std::expected<RenderPipelineOutputs, core::Error> Renderer::renderView(
         }
     }
 
+    // 4b. T145 AdaptiveRange shadow history & GPU prepare parameter upload (zero cost when Fixed).
+    struct ShadowRangeHistoryGuard {
+        ShadowRangeHistoryStore* store = nullptr;
+        ViewHistoryKey key{};
+        bool armed = false;
+        ~ShadowRangeHistoryGuard() {
+            if (armed && store != nullptr && key.valid()) {
+                store->abortView(key);
+            }
+        }
+    } sdsmHistoryGuard{&m_impl->shadowRangeHistoryStore, effectiveView.historyKey, false};
+
+    if (effectiveShadow == DirectionalShadowMode::Csm &&
+        effectiveView.config.shadow.usesAdaptiveRange()) {
+        if (!buffers.sdsmPrepareParams.valid()) {
+            auto created = m_impl->device.buffers().create(
+                {sizeof(gpu::CascadePrepareParamsGpu),
+                 rhi::BufferUsage::StorageBuffer,
+                 rhi::MemoryDomain::CpuToGpu,
+                 "SdsmPrepareParams"});
+            if (!created) {
+                return std::unexpected(created.error());
+            }
+            buffers.sdsmPrepareParams = *created;
+        }
+
+        const bool effectiveFreezeFrustum =
+            effectiveView.config.shadow.freezeFrustum || inputs.frozenShadowCamera.has_value();
+        const CameraData& shadowCam = inputs.frozenShadowCamera.has_value()
+                                          ? *inputs.frozenShadowCamera
+                                          : effectiveView.camera;
+
+        bool hasValidPrevHist = false;
+        bool resetHist = true;
+        if (effectiveView.historyKey.valid()) {
+            auto lease = m_impl->shadowRangeHistoryStore.beginView(
+                ShadowRangeHistoryBeginRequest{
+                    .key = effectiveView.historyKey,
+                    .sceneGeneration = effectiveView.sceneGeneration,
+                    .extent = effectiveView.renderExtent,
+                    .unjitteredProj = shadowCam.effectiveUnjitteredProj(),
+                    .nearPlane = shadowCam.nearPlane,
+                    .farPlane = shadowCam.farPlane,
+                    .cameraCut = effectiveView.cameraCut,
+                    .freezeAdaptiveRange = effectiveView.config.shadow.freezeAdaptiveRange,
+                    .freezeFrustum = effectiveFreezeFrustum,
+                });
+            if (!lease) {
+                return std::unexpected(std::move(lease.error()));
+            }
+            sdsmHistoryGuard.armed = true;
+            hasValidPrevHist = lease->hasValidPrevHistory;
+            resetHist = lease->resetHistory;
+            inputs.sdsmHistoryVramBytes = lease->estimatedVramBytes;
+            const RgBufferSyncState computeEnd{
+                rhi::PipelineStage::ComputeShader,
+                rhi::AccessFlags::ShaderWrite | rhi::AccessFlags::ShaderRead};
+            inputs.sdsmPrevHistory = m_impl->graph.importBuffer(
+                "SdsmPrevHistory",
+                m_impl->device.buffers(),
+                lease->prevHistoryBuffer,
+                hasValidPrevHist ? computeEnd : host);
+            if (lease->nextHistoryBuffer.valid()) {
+                inputs.sdsmNextHistory = m_impl->graph.importBuffer(
+                    "SdsmNextHistory",
+                    m_impl->device.buffers(),
+                    lease->nextHistoryBuffer,
+                    {},
+                    computeEnd);
+            } else {
+                inputs.sdsmNextHistory = {};
+            }
+        } else {
+            if (!buffers.sdsmEmptyHistory.valid()) {
+                auto created = m_impl->device.buffers().create(
+                    {sizeof(gpu::ShadowRangeHistoryGpu),
+                     rhi::BufferUsage::StorageBuffer,
+                     rhi::MemoryDomain::CpuToGpu,
+                     "SdsmStatelessEmptyHistory"});
+                if (!created) {
+                    return std::unexpected(created.error());
+                }
+                const gpu::ShadowRangeHistoryGpu zero{};
+                if (auto written = m_impl->device.buffers().write(
+                        *created, 0u, std::as_bytes(std::span{&zero, 1u}));
+                    !written) {
+                    static_cast<void>(m_impl->device.buffers().destroy(*created));
+                    return std::unexpected(written.error());
+                }
+                buffers.sdsmEmptyHistory = *created;
+            }
+            inputs.sdsmPrevHistory = m_impl->graph.importBuffer(
+                "SdsmPrevHistory", m_impl->device.buffers(), buffers.sdsmEmptyHistory, host);
+            inputs.sdsmNextHistory = {};
+            inputs.sdsmHistoryVramBytes = 0u;
+        }
+
+        DirectionalLight dirLight = inputs.shadowDirectionalLight;
+        const float dirLenSq = dirLight.direction[0] * dirLight.direction[0] +
+                               dirLight.direction[1] * dirLight.direction[1] +
+                               dirLight.direction[2] * dirLight.direction[2];
+        if (!std::isfinite(dirLenSq) || dirLenSq <= 1e-12F) {
+            dirLight = defaultDirectionalLight();
+        }
+        DirectionalShadowSettings prepareShadowSettings = effectiveView.config.shadow;
+        prepareShadowSettings.freezeFrustum = effectiveFreezeFrustum;
+        auto packedParams = buildCascadePrepareParamsGpu(
+            CascadePrepareCpuInput{
+                .camera = shadowCam,
+                .light = dirLight,
+                .settings = prepareShadowSettings,
+                .sceneBounds = inputs.shadowSceneBounds,
+                .transparentLinearDepthBounds = inputs.transparentLinearDepthBounds,
+                .hasValidPrevHistory = hasValidPrevHist,
+                .resetHistory = resetHist,
+            });
+        if (!packedParams) {
+            return std::unexpected(std::move(packedParams.error()));
+        }
+        if (auto written = m_impl->device.buffers().write(
+                buffers.sdsmPrepareParams, 0u, std::as_bytes(std::span{&(*packedParams), 1u}));
+            !written) {
+            return std::unexpected(written.error());
+        }
+        inputs.sdsmPrepareParams = m_impl->graph.importBuffer(
+            "SdsmPrepareParams", m_impl->device.buffers(), buffers.sdsmPrepareParams, host);
+    } else if (effectiveView.historyKey.valid()) {
+        auto disabled = m_impl->shadowRangeHistoryStore.stageViewDisabled(effectiveView.historyKey);
+        if (!disabled) {
+            return std::unexpected(std::move(disabled.error()));
+        }
+        sdsmHistoryGuard.armed = *disabled;
+    }
+
     // 5. Import output target and build the RenderPipeline graph.
     auto output = m_impl->graph.importTexture(
         "ViewOutput",
@@ -598,6 +870,8 @@ std::expected<RenderPipelineOutputs, core::Error> Renderer::renderView(
     auto added = m_impl->pipeline.addToGraph(m_impl->graph, effectiveView, inputs, output);
     if (added) {
         temporal.disarm();
+        occlusionGuard.armed = false;
+        sdsmHistoryGuard.armed = false;
     }
     return added;
 }
@@ -651,6 +925,8 @@ Renderer::finishFrame(rhi::Swapchain* swapchain, std::span<const rhi::QueueWait>
     }
     m_impl->current->submitted = *submitted;
     m_impl->historyStore.commitPendingFrame(*submitted);
+    m_impl->occlusionHistoryStore.commitPendingFrame(*submitted);
+    m_impl->shadowRangeHistoryStore.commitPendingFrame(*submitted);
     m_impl->device.endFrame(*submitted);
     m_impl->active = false;
     m_impl->scoped = false;
@@ -666,6 +942,8 @@ void Renderer::cancelFrame() noexcept {
 void Renderer::discardFrame() noexcept {
     if (m_impl->active) {
         m_impl->historyStore.abortPendingFrame();
+        m_impl->occlusionHistoryStore.abortPendingFrame();
+        m_impl->shadowRangeHistoryStore.abortPendingFrame();
         m_impl->graph.clear();
         m_impl->device.endFrame({});
         m_impl->active = false;
@@ -709,9 +987,16 @@ const SharpenSupport& Renderer::sharpenSupport() const noexcept {
     return m_impl->pipeline.sharpenSupport();
 }
 
+const HzbSupport& Renderer::hzbSupport() const noexcept {
+    return m_impl->pipeline.hzbSupport();
+}
+
 void Renderer::destroyViewHistory(ViewHistoryKey key) noexcept {
     if (m_impl != nullptr && !m_impl->closed) {
         m_impl->historyStore.destroyView(key);
+        m_impl->occlusionHistoryStore.destroyView(key);
+        m_impl->shadowRangeHistoryStore.destroyView(key);
+        m_impl->frozenCullCamerasByView.erase(key.viewId);
     }
 }
 
@@ -734,6 +1019,20 @@ std::uint64_t Renderer::totalViewHistoryVramBytes() const noexcept {
         return 0u;
     }
     return m_impl->historyStore.totalEstimatedVramBytes();
+}
+
+std::uint64_t Renderer::totalOcclusionHistoryVramBytes() const noexcept {
+    if (m_impl == nullptr || m_impl->closed) {
+        return 0u;
+    }
+    return m_impl->occlusionHistoryStore.totalEstimatedVramBytes();
+}
+
+std::uint64_t Renderer::totalShadowRangeHistoryVramBytes() const noexcept {
+    if (m_impl == nullptr || m_impl->closed) {
+        return 0u;
+    }
+    return m_impl->shadowRangeHistoryStore.totalEstimatedVramBytes();
 }
 
 std::uint64_t Renderer::totalTemporalObjectHistoryCopies() const noexcept {
@@ -774,6 +1073,9 @@ std::expected<void, core::Error> Renderer::close() {
         }
     }
     m_impl->historyStore.releaseAll();
+    m_impl->occlusionHistoryStore.releaseAll();
+    m_impl->shadowRangeHistoryStore.releaseAll();
+    m_impl->frozenCullCamerasByView.clear();
     m_impl->graph.clear();
     m_impl->bindings.clear(m_impl->device.binding());
     m_impl->pipeline.release(m_impl->device.binding());

@@ -23,7 +23,7 @@ inline constexpr std::size_t kMaxContractSlots = 16u;
 inline constexpr std::size_t kMaxSampledBindings = 12u;
 inline constexpr std::size_t kMaxWriteStorageBindings = 8u;
 inline constexpr std::size_t kMaxReadBufferBindings = 6u;
-inline constexpr std::size_t kMaxWriteBufferBindings = 4u;
+inline constexpr std::size_t kMaxWriteBufferBindings = 8u;
 inline constexpr std::size_t kMaxSamplerBindings = 4u;
 
 enum class ShaderSlotKind : std::uint8_t {

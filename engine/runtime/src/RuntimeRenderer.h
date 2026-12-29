@@ -37,6 +37,7 @@ struct FrameParams {
     std::optional<render::StaticCamera> camera{};
     render::DirectionalLightingState lighting{};
     render::DirectionalShadowSettings shadow{};
+    render::HzbSettings hzb{};
     std::optional<render::SceneWorldBounds> sceneBounds{};
     std::optional<render::StaticCamera> frozenShadowCamera{};
     float exposureEV = 0.F;
@@ -101,6 +102,7 @@ public:
     [[nodiscard]] render::MotionVectorSupport motionVectorSupport() const noexcept;
     [[nodiscard]] render::TaaSupport taaSupport() const noexcept;
     [[nodiscard]] render::SharpenSupport sharpenSupport() const noexcept;
+    [[nodiscard]] render::HzbSupport hzbSupport() const noexcept;
     [[nodiscard]] std::uint64_t staticSceneUploadCount() const noexcept;
 
     [[nodiscard]] std::expected<void, core::Error>

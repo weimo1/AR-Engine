@@ -946,6 +946,62 @@ render::DirectionalShadowSettings RuntimeSession::activeShadowSettings() const n
     return m_impl->frames.settings().shadow;
 }
 
+std::expected<void, core::Error>
+RuntimeSession::setHzbSettings(const render::HzbSettings& settings) {
+    if (m_impl->closed || !m_impl->hasBackend()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "no active render session"));
+    }
+    if (!m_impl->modern || !m_impl->config.query.enableGBuffer) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidState,
+            core::ErrorStage::Capability,
+            "HZB occlusion culling requires deferred lighting"));
+    }
+    if (!settings.valid()) {
+        return std::unexpected(makeError(
+            core::ErrorCategory::InvalidArguments,
+            core::ErrorStage::Validation,
+            "invalid HZB occlusion settings"));
+    }
+    if (settings.usesHzbCulling()) {
+        const bool gpuIndirectActive =
+            m_impl->config.query.staticIndirect.has_value() &&
+            m_impl->config.query.staticIndirect->cullMode == render::StaticCullMode::GpuCompute;
+        if (!gpuIndirectActive) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                "HZB GPU occlusion culling requires GPU indirect culling mode"));
+        }
+    }
+    if (settings.needsHzbPyramid()) {
+        const render::HzbSupport support = m_impl->modern->hzbSupport();
+        if (!support.supported) {
+            return std::unexpected(makeError(
+                core::ErrorCategory::RequestedApiUnsupported,
+                core::ErrorStage::Capability,
+                support.reason.empty() ? std::string("HZB depth pyramid is unsupported on device")
+                                       : support.reason));
+        }
+    }
+    m_impl->frames.acceptHzbSettings(settings);
+    return {};
+}
+
+render::HzbSettings RuntimeSession::activeHzbSettings() const noexcept {
+    return m_impl->frames.settings().hzb;
+}
+
+render::HzbSupport RuntimeSession::hzbSupport() const noexcept {
+    if (m_impl->closed || !m_impl->modern) {
+        return render::HzbSupport{false, "no active render session"};
+    }
+    return m_impl->modern->hzbSupport();
+}
+
 std::expected<void, core::Error> RuntimeSession::setExposureEV(float exposureEV) {
     if (m_impl->closed || !m_impl->hasBackend()) {
         return std::unexpected(makeError(

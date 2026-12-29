@@ -30,9 +30,18 @@ EXPECTED_PRODUCT_SHADERS = sorted(
         "render_gtao_blur_direct.comp",
         "render_gtao_blur_lds8.comp",
         "render_gtao_blur_lds16.comp",
+        "render_hzb_copy.comp",
+        "render_hzb_cull.comp",
+        "render_hzb_debug_vis.comp",
+        "render_hzb_occlusion_query.comp",
+        "render_hzb_reduce.comp",
+        "render_hzb_twopass_classify.comp",
+        "render_hzb_twopass_retest.comp",
         "render_overlay.frag",
         "render_overlay.vert",
         "render_scene_cull.comp",
+        "render_scene_depth_prepass.frag",
+        "render_scene_depth_prepass.vert",
         "render_scene_gbuffer.frag",
         "render_scene_gbuffer.vert",
         "render_scene_gbuffer_motion.frag",
@@ -40,6 +49,10 @@ EXPECTED_PRODUCT_SHADERS = sorted(
         "render_scene_shadow.vert",
         "render_scene_shadow_mask.frag",
         "render_scene_shadow_mask.vert",
+        "render_scene_depth_range_init.comp",
+        "render_scene_depth_range_reduce.comp",
+        "render_cascade_prepare.comp",
+        "render_sdsm_debug_vis.comp",
         "render_scene_transparent.frag",
         "render_scene_transparent_reactive.frag",
         "render_scene_transparent.vert",
@@ -179,8 +192,8 @@ def check_built_repo_manifest(manifest_path: Path, expected_config: str, spirv_v
             raise RuntimeError(f"missing or misconfigured Bloom variant: {stage}")
     if len({s["spirv_sha256"] for s in bloom.values()}) != 3:
         raise RuntimeError("Bloom variants must compile to three distinct programs")
-    if len(entries) != 71:
-        raise RuntimeError(f"expected 71 compiled shader entries, got {len(entries)}")
+    if len(entries) != 84:
+        raise RuntimeError(f"expected 84 compiled shader entries, got {len(entries)}")
 
     shader_dir = manifest_path.parent
     product_ids: list[str] = []

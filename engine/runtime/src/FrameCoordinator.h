@@ -15,6 +15,7 @@ struct FrameBackend {
 struct FrameSettings {
     float exposureEV = 0;
     render::DirectionalShadowSettings shadow{};
+    render::HzbSettings hzb{};
     std::optional<render::StaticCamera> frozenShadowCamera{};
     render::PostProcessSettings postProcess{};
     render::TransparencyMode transparencyMode = render::TransparencyMode::SortedAlpha;
@@ -83,10 +84,14 @@ public:
     }
     void clearFrozenShadowFrustum() noexcept {
         m_settings.shadow.freezeFrustum = false;
+        m_settings.shadow.freezeAdaptiveRange = false;
         m_settings.frozenShadowCamera.reset();
     }
     void acceptPostProcess(const render::PostProcessSettings& settings) noexcept {
         m_settings.postProcess = settings;
+    }
+    void acceptHzbSettings(const render::HzbSettings& settings) noexcept {
+        m_settings.hzb = settings;
     }
     void acceptTransparencyMode(render::TransparencyMode mode) noexcept {
         m_settings.transparencyMode = mode;

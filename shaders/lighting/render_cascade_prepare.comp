@@ -1,0 +1,444 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+// CascadePreparePass.cpp / T145.2 & T145.4 GPU adaptive-range cascade preparation.
+// Runs a single 4-thread workgroup:
+//   - Invocation 0 resolves valid linear depth range, merges conservative transparent bounds,
+//     applies padding + temporal hysteresis / shrink-rate limiting (or safe fallback to Fixed CSM),
+//     writes next ShadowRangeHistoryGpu, and broadcasts effective [effNear, effFar] via shared mem.
+//   - Invocations 0..3 build ShadowCascadeGpu (416 B) and per-cascade FrameGpu[0..3] (320 B each)
+//     using the exact same rotation-invariant bounding sphere + fixed-light-basis texel snapping
+//     + upstream off-screen caster Z extension math as DirectionalShadow.cpp (CascadeBuilder).
+
+#include "shared/FrameGpu.h"
+#include "shared/SdsmGpu.h"
+#include "shared/ShadowCascadeGpu.h"
+#include "shared/params/LightingParams.h"
+
+layout(local_size_x = 4, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform Push {
+    RenderCascadePreparePushParams params;
+} pc;
+
+layout(set = 0, binding = 2, std430) readonly buffer PrepareParamsBuffers {
+    CascadePrepareParamsGpu value;
+} prepareParamsBuffers[];
+
+layout(set = 0, binding = 2, std430) readonly buffer DepthRangeBuffers {
+    SceneDepthRangeGpu value;
+} depthRangeBuffers[];
+
+layout(set = 0, binding = 2, std430) readonly buffer PrevHistoryBuffers {
+    ShadowRangeHistoryGpu value;
+} prevHistoryBuffers[];
+
+layout(set = 0, binding = 2, std430) writeonly buffer NextHistoryBuffers {
+    ShadowRangeHistoryGpu value;
+} nextHistoryBuffers[];
+
+layout(set = 0, binding = 2, std430) buffer OutCascadeBuffers {
+    ShadowCascadeGpu value;
+} outCascadeBuffers[];
+
+layout(set = 0, binding = 2, std430) writeonly buffer OutFrameBuffers {
+    FrameGpu value;
+} outFrameBuffers[];
+
+layout(set = 0, binding = 2, std430) writeonly buffer OutStatsBuffers {
+    SdsmReadbackStatsGpu value;
+} outStatsBuffers[];
+
+shared float sEffNear;
+shared float sEffFar;
+shared float sRawNear;
+shared float sRawFar;
+shared uint sStatusFlags;
+shared uint sHoldFrames;
+shared uint sValidPixels;
+shared float sSplits[4];
+shared float sWorldTexel[4];
+
+float unprojectLinearViewDepth(mat4 invProj, float deviceZ) {
+    vec4 h = invProj * vec4(0.0, 0.0, deviceZ, 1.0);
+    if (isnan(h.w) || isinf(h.w) || abs(h.w) <= 1e-7) {
+        return -1.0;
+    }
+    float viewZ = -(h.z / h.w);
+    if (isnan(viewZ) || isinf(viewZ) || !(viewZ > 0.0)) {
+        return -1.0;
+    }
+    return viewZ;
+}
+
+void writeCascadeFrame(uint frameSlot, mat4 lightView, mat4 lightProj, mat4 lightViewProj) {
+    uint slot = nonuniformEXT(frameSlot);
+    outFrameBuffers[slot].value.view = lightView;
+    outFrameBuffers[slot].value.proj = lightProj;
+    outFrameBuffers[slot].value.viewProj = lightViewProj;
+    outFrameBuffers[slot].value.invViewProj = mat4(1.0);
+    outFrameBuffers[slot].value.cameraPosAndTime = vec4(0.0);
+    outFrameBuffers[slot].value.viewportAndInvExtent = vec4(0.0);
+    outFrameBuffers[slot].value.nearFarAndFlags = vec4(0.0);
+    outFrameBuffers[slot].value.frameMeta = uvec4(0u);
+}
+
+void main() {
+    uint c = gl_LocalInvocationIndex;
+    CascadePrepareParamsGpu cfg = prepareParamsBuffers[nonuniformEXT(pc.params.paramsSlot)].value;
+
+    uint cascadeCount = clamp(cfg.configMeta.x, 1u, kMaxShadowCascadesGpu);
+    uint resolution = max(cfg.configMeta.y, 64u);
+    uint hysteresisFrames = cfg.configMeta.z;
+    uint ctrlFlags = cfg.configMeta.w;
+
+    float camNear = max(cfg.cameraClipAndShadow.x, 1e-4);
+    float camFar = max(cfg.cameraClipAndShadow.y, camNear + 1e-3);
+    float minFixedFar = min(camFar, camNear + max(1e-4, 0.01 * (camFar - camNear)));
+    float fixedFar = clamp(cfg.cameraClipAndShadow.z, minFixedFar, camFar);
+    float splitLambda = clamp(cfg.cameraClipAndShadow.w, 0.0, 1.0);
+
+    float farFadeFraction = clamp(cfg.adaptiveAndFade.x, 0.0, 0.5);
+    float rangePadding = clamp(cfg.adaptiveAndFade.y, 0.0, 0.5);
+    float shrinkRate = clamp(cfg.adaptiveAndFade.z, 0.001, 1.0);
+    float minRangeSpan = max(cfg.adaptiveAndFade.w, 0.25);
+    minRangeSpan = min(minRangeSpan, max(fixedFar - camNear, 1e-3));
+
+    bool resetHistory = (ctrlFlags & kSdsmCtrlResetHistory) != 0u;
+    bool freezeRange = (ctrlFlags & kSdsmCtrlFreezeRange) != 0u;
+    bool reverseZ = (ctrlFlags & kSdsmCtrlReverseZ) != 0u;
+    bool hasPrevHistoryBuffer = (ctrlFlags & kSdsmCtrlHasValidPrevHistory) != 0u;
+
+    if (c == 0u) {
+        SceneDepthRangeGpu dr = depthRangeBuffers[nonuniformEXT(pc.params.depthRangeSlot)].value;
+        ShadowRangeHistoryGpu prevHist;
+        prevHist.effectiveRange = vec4(camNear, fixedFar, camNear, fixedFar);
+        prevHist.meta = uvec4(0u);
+        if (hasPrevHistoryBuffer) {
+            prevHist = prevHistoryBuffers[nonuniformEXT(pc.params.prevHistorySlot)].value;
+        }
+        bool prevValid = hasPrevHistoryBuffer && !resetHistory && (prevHist.meta.x != 0u) &&
+                         !isnan(prevHist.effectiveRange.x) && !isnan(prevHist.effectiveRange.y) &&
+                         (prevHist.effectiveRange.y > prevHist.effectiveRange.x + 1e-4);
+
+        uint statusFlags = 0u;
+        uint validPixels = dr.validPixelCount;
+        float rawNear = camNear;
+        float rawFar = fixedFar;
+        bool hasValidDepthRange = false;
+
+        if (validPixels > 0u && dr.minDeviceZBits != kSdsmInvalidMinDeviceZBits &&
+            dr.maxDeviceZBits != kSdsmInvalidMaxDeviceZBits &&
+            dr.minDeviceZBits <= dr.maxDeviceZBits) {
+            float minDevZ = uintBitsToFloat(dr.minDeviceZBits);
+            float maxDevZ = uintBitsToFloat(dr.maxDeviceZBits);
+            float linFromMin = unprojectLinearViewDepth(cfg.invUnjitteredProj, minDevZ);
+            float linFromMax = unprojectLinearViewDepth(cfg.invUnjitteredProj, maxDevZ);
+            if (linFromMin > 0.0 && linFromMax > 0.0) {
+                rawNear = reverseZ ? linFromMax : linFromMin;
+                rawFar = reverseZ ? linFromMin : linFromMax;
+                if (rawNear > rawFar) {
+                    float tmp = rawNear;
+                    rawNear = rawFar;
+                    rawFar = tmp;
+                }
+                hasValidDepthRange = true;
+            }
+        }
+
+        // Conservatively merge CPU-computed transparent receiver linear depth bounds (transparent
+        // surfaces do not write main GBuffer depth).
+        bool hasTransparent = cfg.transparentBounds.w > 0.5;
+        if (hasTransparent) {
+            float tMin = cfg.transparentBounds.x;
+            float tMax = cfg.transparentBounds.y;
+            if (!isnan(tMin) && !isnan(tMax) && tMax > 0.0 && tMax >= tMin) {
+                if (hasValidDepthRange) {
+                    rawNear = min(rawNear, tMin);
+                    rawFar = max(rawFar, tMax);
+                } else {
+                    rawNear = tMin;
+                    rawFar = tMax;
+                    hasValidDepthRange = true;
+                }
+                statusFlags |= kSdsmFlagUsedTransparentBounds;
+            }
+        }
+
+        // Clamp measured receiver range against shadow distance; if all receivers are beyond
+        // maxShadowDistance or scene is empty/all-sky, safely fall back to Fixed CSM range.
+        bool fallbackToFixed = false;
+        if (!hasValidDepthRange || !(rawFar > camNear) || rawNear >= fixedFar) {
+            fallbackToFixed = true;
+            rawNear = camNear;
+            rawFar = fixedFar;
+            statusFlags |= kSdsmFlagFallbackToFixed;
+        } else {
+            rawNear = clamp(rawNear, camNear, fixedFar);
+            rawFar = clamp(rawFar, rawNear, fixedFar);
+        }
+
+        float effNear = camNear;
+        float effFar = fixedFar;
+        uint nextHold = 0u;
+
+        if (freezeRange && prevValid) {
+            effNear = clamp(prevHist.effectiveRange.x, camNear, fixedFar);
+            effFar = clamp(prevHist.effectiveRange.y, min(fixedFar, effNear + 1e-3), fixedFar);
+            nextHold = prevHist.meta.y;
+            statusFlags |= kSdsmFlagFrozen;
+        } else if (fallbackToFixed) {
+            effNear = camNear;
+            effFar = fixedFar;
+            nextHold = hysteresisFrames;
+            if (freezeRange) {
+                statusFlags |= kSdsmFlagFrozen;
+            }
+        } else {
+            // Apply symmetric Range Padding while respecting [camNear, fixedFar] and minRangeSpan.
+            float span = max(rawFar - rawNear, minRangeSpan);
+            float pad = span * rangePadding;
+            float targetNear = clamp(rawNear - pad, camNear, fixedFar);
+            float targetFar = clamp(rawFar + pad, targetNear, fixedFar);
+            if (targetFar - targetNear < minRangeSpan) {
+                float missing = minRangeSpan - (targetFar - targetNear);
+                float growFar = min(missing, fixedFar - targetFar);
+                targetFar += growFar;
+                float remaining = missing - growFar;
+                targetNear = max(camNear, targetNear - remaining);
+            }
+            if (targetFar <= targetNear + 1e-3) {
+                targetNear = camNear;
+                targetFar = fixedFar;
+                statusFlags |= kSdsmFlagFallbackToFixed;
+            }
+
+            if (prevValid) {
+                float prevNear = clamp(prevHist.effectiveRange.x, camNear, fixedFar);
+                float prevFar = clamp(prevHist.effectiveRange.y, prevNear, fixedFar);
+                uint prevHold = prevHist.meta.y;
+
+                bool expanded = false;
+                if (targetNear < prevNear) {
+                    effNear = targetNear;
+                    expanded = true;
+                } else {
+                    effNear = prevNear;
+                }
+                if (targetFar > prevFar) {
+                    effFar = targetFar;
+                    expanded = true;
+                } else {
+                    effFar = prevFar;
+                }
+
+                if (expanded) {
+                    nextHold = hysteresisFrames;
+                    statusFlags |= kSdsmFlagExpanded;
+                } else if (targetNear > prevNear || targetFar < prevFar) {
+                    if (prevHold > 0u) {
+                        effNear = prevNear;
+                        effFar = prevFar;
+                        nextHold = prevHold - 1u;
+                        statusFlags |= kSdsmFlagHeldByHysteresis;
+                    } else {
+                        effNear = min(targetNear, prevNear + (targetNear - prevNear) * shrinkRate);
+                        effFar = max(targetFar, prevFar - (prevFar - targetFar) * shrinkRate);
+                        nextHold = 0u;
+                        statusFlags |= kSdsmFlagShrunk;
+                    }
+                } else {
+                    nextHold = prevHold;
+                }
+
+                // Guarantee minimum valid span after shrinking.
+                if (effFar - effNear < minRangeSpan) {
+                    float missing = minRangeSpan - (effFar - effNear);
+                    float growFar = min(missing, fixedFar - effFar);
+                    effFar += growFar;
+                    effNear = max(camNear, effNear - (missing - growFar));
+                }
+            } else {
+                effNear = targetNear;
+                effFar = targetFar;
+                nextHold = hysteresisFrames;
+            }
+
+            if (freezeRange) {
+                statusFlags |= kSdsmFlagFrozen;
+            }
+        }
+
+        // Compute monotonic practical splits over [effNear, effFar].
+        float safeNear = max(effNear, 1e-4);
+        float safeFar = max(effFar, safeNear + 1e-3);
+        float ratio = safeFar / safeNear;
+        float range = safeFar - safeNear;
+        float prevS = safeNear;
+        for (uint i = 0u; i < cascadeCount; ++i) {
+            float p = float(i + 1u) / float(cascadeCount);
+            float uSplit = safeNear + range * p;
+            float lSplit = safeNear * pow(ratio, p);
+            float s = uSplit + splitLambda * (lSplit - uSplit);
+            if (i + 1u == cascadeCount) {
+                s = safeFar;
+            }
+            s = max(s, prevS + 1e-4);
+            sSplits[i] = s;
+            prevS = s;
+        }
+        for (uint i = cascadeCount; i < 4u; ++i) {
+            sSplits[i] = sSplits[cascadeCount - 1u];
+        }
+
+        sEffNear = safeNear;
+        sEffFar = sSplits[cascadeCount - 1u];
+        sRawNear = rawNear;
+        sRawFar = rawFar;
+        sStatusFlags = statusFlags;
+        sHoldFrames = nextHold;
+        sValidPixels = validPixels;
+
+        ShadowRangeHistoryGpu nextHist;
+        nextHist.effectiveRange = vec4(sEffNear, sEffFar, rawNear, rawFar);
+        nextHist.meta = uvec4(1u, nextHold, statusFlags, validPixels);
+        nextHistoryBuffers[nonuniformEXT(pc.params.nextHistorySlot)].value = nextHist;
+    }
+
+    barrier();
+
+    uint frameSlots[4] = uint[4](
+        pc.params.outFrameSlot0,
+        pc.params.outFrameSlot1,
+        pc.params.outFrameSlot2,
+        pc.params.outFrameSlot3
+    );
+    uint outCascadeSlot = nonuniformEXT(pc.params.outCascadeSlot);
+
+    if (c < cascadeCount) {
+        // Reconstruct unjittered view-space corner rays (identical to DirectionalShadow.cpp).
+        float zNearNdc = reverseZ ? 1.0 : 0.0;
+        float zFarNdc = reverseZ ? 0.0 : 1.0;
+        vec2 ndcXy[4] = vec2[4](
+            vec2(-1.0, -1.0),
+            vec2( 1.0, -1.0),
+            vec2(-1.0,  1.0),
+            vec2( 1.0,  1.0)
+        );
+        vec3 nearCornersView[4];
+        vec3 farCornersView[4];
+        for (uint k = 0u; k < 4u; ++k) {
+            vec4 nh = cfg.invUnjitteredProj * vec4(ndcXy[k], zNearNdc, 1.0);
+            vec4 fh = cfg.invUnjitteredProj * vec4(ndcXy[k], zFarNdc, 1.0);
+            nearCornersView[k] = nh.xyz / nh.w;
+            farCornersView[k] = fh.xyz / fh.w;
+        }
+
+        float splitNear = (c == 0u) ? sEffNear : sSplits[c - 1u];
+        float splitFar = sSplits[c];
+        float invCamRange = 1.0 / max(camFar - camNear, 1e-4);
+        float tNear = clamp((splitNear - camNear) * invCamRange, 0.0, 1.0);
+        float tFar = clamp((splitFar - camNear) * invCamRange, 0.0, 1.0);
+
+        vec3 cornersView[8];
+        vec3 centerView = vec3(0.0);
+        for (uint k = 0u; k < 4u; ++k) {
+            cornersView[k] = mix(nearCornersView[k], farCornersView[k], tNear);
+            cornersView[4u + k] = mix(nearCornersView[k], farCornersView[k], tFar);
+            centerView += cornersView[k] + cornersView[4u + k];
+        }
+        centerView *= 0.125;
+
+        // Rotation-invariant bounding sphere quantized to 1/16 m.
+        float sphereRadius = 0.0;
+        for (uint k = 0u; k < 8u; ++k) {
+            sphereRadius = max(sphereRadius, length(cornersView[k] - centerView));
+        }
+        sphereRadius = max(ceil(sphereRadius * 16.0) / 16.0, 0.25);
+
+        vec3 centerWorld = (cfg.invView * vec4(centerView, 1.0)).xyz;
+        vec3 centerLS = (cfg.lightBasisView * vec4(centerWorld, 1.0)).xyz;
+
+        float resF = float(resolution);
+        float worldTexelSize = (2.0 * sphereRadius) / resF;
+        float snappedX = round(centerLS.x / worldTexelSize) * worldTexelSize;
+        float snappedY = round(centerLS.y / worldTexelSize) * worldTexelSize;
+
+        // Extend upstream Z toward the sun to preserve all off-screen casters.
+        float zMargin = max(0.5, 0.05 * sphereRadius);
+        float casterMaxZ_LS = centerLS.z + sphereRadius + zMargin;
+        if (cfg.transparentBounds.z > 0.5) {
+            casterMaxZ_LS = max(casterMaxZ_LS, cfg.lightDirAndSceneMaxZ.w + zMargin);
+        } else {
+            casterMaxZ_LS += max(sphereRadius * 2.0, 20.0);
+        }
+        float receiverMinZ_LS = centerLS.z - sphereRadius - zMargin;
+
+        const float kLightZNear = 0.1;
+        vec3 lightEyeLS = vec3(snappedX, snappedY, casterMaxZ_LS + kLightZNear);
+        float zFar = max(kLightZNear + 0.1, (casterMaxZ_LS + kLightZNear) - receiverMinZ_LS);
+
+        // Build Standard-Z ortho view/proj in fixed orthonormal light basis.
+        mat4 lightView = cfg.lightBasisView;
+        lightView[3] = vec4(-lightEyeLS, 1.0);
+
+        mat4 lightProj = mat4(0.0);
+        lightProj[0][0] = 1.0 / sphereRadius;
+        lightProj[1][1] = 1.0 / sphereRadius;
+        lightProj[2][2] = -1.0 / (zFar - kLightZNear);
+        lightProj[3][2] = -kLightZNear / (zFar - kLightZNear);
+        lightProj[3][3] = 1.0;
+
+        mat4 lightViewProj = lightProj * lightView;
+
+        float normalBiasTexels = cfg.biasAndFilter.x;
+        float baseDepthBias = cfg.biasAndFilter.y;
+        float cascadeBlendFraction = cfg.biasAndFilter.w;
+        float depthRange = max(zFar - kLightZNear, 1e-3);
+        float normalBiasWorld = normalBiasTexels * worldTexelSize;
+        float depthBias =
+            (baseDepthBias > 0.0) ? (baseDepthBias + 0.5 * (worldTexelSize / depthRange)) : 0.0;
+        float blendWidth =
+            (c + 1u < cascadeCount) ? ((splitFar - splitNear) * cascadeBlendFraction) : 0.0;
+
+        outCascadeBuffers[outCascadeSlot].value.lightViewProj[c] = lightViewProj;
+        outCascadeBuffers[outCascadeSlot].value.splitAndBias[c] =
+            vec4(splitNear, splitFar, normalBiasWorld, depthBias);
+        outCascadeBuffers[outCascadeSlot].value.texelAndBlend[c] =
+            vec4(worldTexelSize, 1.0 / resF, blendWidth, depthRange);
+
+        writeCascadeFrame(frameSlots[c], lightView, lightProj, lightViewProj);
+        sWorldTexel[c] = worldTexelSize;
+    } else {
+        outCascadeBuffers[outCascadeSlot].value.lightViewProj[c] = mat4(1.0);
+        outCascadeBuffers[outCascadeSlot].value.splitAndBias[c] =
+            vec4(sSplits[cascadeCount - 1u], sSplits[cascadeCount - 1u], 0.0, 0.0);
+        outCascadeBuffers[outCascadeSlot].value.texelAndBlend[c] = vec4(0.0);
+        writeCascadeFrame(frameSlots[c], mat4(1.0), mat4(1.0), mat4(1.0));
+        sWorldTexel[c] = 0.0;
+    }
+
+    barrier();
+
+    if (c == 0u) {
+        uint shadowFlags = kShadowFlagEnabled | kShadowFlagCsm;
+        if ((ctrlFlags & kSdsmCtrlVisualizeCascades) != 0u) {
+            shadowFlags |= kShadowFlagVisualizeCascades;
+        }
+        float lastNear = (cascadeCount > 1u) ? sSplits[cascadeCount - 2u] : sEffNear;
+        float lastFar = sSplits[cascadeCount - 1u];
+        float lastSpan = max(lastFar - lastNear, 0.0);
+        float farFadeStart = max(lastNear, lastFar - lastSpan * farFadeFraction);
+
+        outCascadeBuffers[outCascadeSlot].value.meta =
+            uvec4(cascadeCount, shadowFlags, resolution, sStatusFlags);
+        outCascadeBuffers[outCascadeSlot].value.params =
+            vec4(lastFar, farFadeStart, cfg.biasAndFilter.z, cfg.biasAndFilter.w);
+
+        SdsmReadbackStatsGpu stats;
+        stats.rawAndEffectiveRange = vec4(sRawNear, sRawFar, sEffNear, sEffFar);
+        stats.splitFar = vec4(sSplits[0], sSplits[1], sSplits[2], sSplits[3]);
+        stats.worldTexelSize = vec4(sWorldTexel[0], sWorldTexel[1], sWorldTexel[2], sWorldTexel[3]);
+        stats.meta = uvec4(sValidPixels, sStatusFlags, cascadeCount, sHoldFrames);
+        outStatsBuffers[nonuniformEXT(pc.params.outStatsSlot)].value = stats;
+    }
+}

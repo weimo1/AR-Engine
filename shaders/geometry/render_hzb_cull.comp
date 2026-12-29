@@ -1,0 +1,114 @@
+#version 450
+// HzbPass.cpp / T141 Current-Frame GPU Frustum + Conservative HZB Occlusion Cull (local_size_x = 64)
+// Reads:
+//   - instancesSlot   : InstanceGpu[instanceCount]
+//   - cullFrameSlot   : FrameGpu (conservative unjittered frustum viewProj)
+//   - rasterFrameSlot : FrameGpu (exact jittered raster viewProj matching DepthPrepass -> HZB)
+//   - hzbSlot         : Full Furthest HZB R32Float mip chain
+// Writes:
+//   - commandsSlot    : VkDrawIndexedIndirectCommand[capacity] (20 B each, firstInstance = id)
+//   - countsSlot      : CullCounts { [0] = visibleCount, [1] = emittedCommandCount @ +4B }
+//   - statsSlot       : HzbCullStatsGpu (32 B async profiler counters)
+//   - diagResultsSlot : Optional HzbOcclusionResultGpu[instanceCount] (written only when valid)
+#include "common/hzb_query_core.glsl"
+#include "shared/params/GeometryParams.h"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 2, std430) readonly buffer Instances {
+    InstanceGpu values[];
+} instanceBuffers[];
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(set = 0, binding = 2, std430) buffer Words {
+    uint values[];
+} words[];
+
+layout(set = 0, binding = 2, std430) buffer CullStats {
+    HzbCullStatsGpu value;
+} statsBuffers[];
+
+layout(set = 0, binding = 2, std430) writeonly buffer HzbDiagResults {
+    HzbOcclusionResultGpu values[];
+} diagBuffers[];
+
+layout(push_constant) uniform RenderHzbCullPush {
+    RenderHzbCullPushParams params;
+} pc;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.params.instanceCount) {
+        return;
+    }
+
+    bool writeDiag = (pc.params.flags & kHzbQueryFlagWriteDiag) != 0u &&
+                     pc.params.diagResultsSlot != 0u && pc.params.diagResultsSlot != 0xFFFFFFFFu;
+    InstanceGpu item = instanceBuffers[nonuniformEXT(pc.params.instancesSlot)].values[id];
+    FrameGpu cullFrame = frameBuffers[nonuniformEXT(pc.params.cullFrameSlot)].value;
+
+    atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.totalInstances, 1u);
+
+    if (!arHzbFrustumVisible(cullFrame.viewProj, item)) {
+        if (writeDiag) {
+            HzbOcclusionResultGpu diag;
+            diag.projectedRectPx = vec4(0.0);
+            diag.nearestDepth = 0.0;
+            diag.furthestDepth = 0.0;
+            diag.selectedMip = 0u;
+            diag.visibility = 0u;
+            diag.rejectReason = kHzbReasonFrustumCulled;
+            diag.coveredTexelCount = 0u;
+            diag.pad0 = 0u;
+            diag.pad1 = 0u;
+            diag.texelBounds = uvec4(0u);
+            diagBuffers[nonuniformEXT(pc.params.diagResultsSlot)].values[id] = diag;
+        }
+        return;
+    }
+
+    atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.frustumVisible, 1u);
+    atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.mainVisible, 1u);
+
+    FrameGpu rasterFrame = frameBuffers[nonuniformEXT(pc.params.rasterFrameSlot)].value;
+    bool flippedY = (pc.params.flags & kHzbQueryFlagFlippedYViewport) != 0u;
+    HzbOcclusionResultGpu res = arEvaluateHzbOcclusion(
+        item,
+        rasterFrame,
+        pc.params.hzbSlot,
+        pc.params.fullWidth,
+        pc.params.fullHeight,
+        pc.params.mipCount,
+        pc.params.rectGuardPixels,
+        pc.params.depthBias,
+        flippedY);
+
+    if (writeDiag) {
+        diagBuffers[nonuniformEXT(pc.params.diagResultsSlot)].values[id] = res;
+    }
+
+    if (res.visibility == 0u) {
+        atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.occlusionCulled, 1u);
+        return;
+    }
+
+    if (res.rejectReason != kHzbReasonVisibleDepth) {
+        atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.conservativeVisible, 1u);
+    }
+    atomicAdd(statsBuffers[nonuniformEXT(pc.params.statsSlot)].value.finalVisible, 1u);
+
+    uint slot = atomicAdd(words[nonuniformEXT(pc.params.countsSlot)].values[0], 1u);
+    if (slot >= pc.params.capacity) {
+        return;
+    }
+    uint base = slot * 5u;
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base + 0u] = item.indexCount;
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base + 1u] = 1u;
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base + 2u] = item.firstIndex;
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base + 3u] = uint(item.vertexOffset);
+    words[nonuniformEXT(pc.params.commandsSlot)].values[base + 4u] = id;
+    atomicAdd(words[nonuniformEXT(pc.params.countsSlot)].values[1], 1u);
+}

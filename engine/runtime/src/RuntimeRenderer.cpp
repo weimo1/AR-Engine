@@ -287,6 +287,8 @@ struct RuntimeRenderer::Impl {
         std::optional<render::RenderPipelineOutputs> sceneOut;
         render::CaptureTicket captureTicket{};
         bool scheduledGpuCounts = false;
+        bool scheduledHzbStats = false;
+        bool scheduledSdsmStats = false;
     };
 
     // Private post-submit handoff correlating the GPU SyncPoint, frame slot, submitted frame
@@ -298,6 +300,12 @@ struct RuntimeRenderer::Impl {
         std::uint64_t submittedFrame = 0u;
         render::CaptureTicket captureTicket{};
         bool scheduledGpuCounts = false;
+        bool scheduledHzbStats = false;
+        bool scheduledSdsmStats = false;
+        std::uint64_t additionalHzbMemoryBytes = 0u;
+        std::uint64_t additionalSdsmMemoryBytes = 0u;
+        std::array<float, 4> fixedCascadeSplitFar{};
+        std::array<float, 4> fixedCascadeWorldTexelSize{};
         std::chrono::steady_clock::time_point cpuStart{};
         std::chrono::steady_clock::time_point recordSubmitStart{};
 
@@ -326,6 +334,18 @@ struct RuntimeRenderer::Impl {
         handoff.captureTicket = std::move(work.captureTicket);
         work.captureTicket = {};
         handoff.scheduledGpuCounts = work.scheduledGpuCounts;
+        handoff.scheduledHzbStats = work.scheduledHzbStats;
+        handoff.scheduledSdsmStats = work.scheduledSdsmStats;
+        handoff.additionalHzbMemoryBytes =
+            work.sceneOut ? work.sceneOut->additionalHzbMemoryBytes : 0u;
+        handoff.additionalSdsmMemoryBytes =
+            work.sceneOut ? work.sceneOut->additionalSdsmMemoryBytes : 0u;
+        if (const auto& csm = work.preparedView.input().shadowCascades; csm.has_value()) {
+            for (std::uint32_t c = 0u; c < csm->cascadeCount && c < 4u; ++c) {
+                handoff.fixedCascadeSplitFar[c] = csm->cascades[c].splitFar;
+                handoff.fixedCascadeWorldTexelSize[c] = csm->cascades[c].worldTexelSize;
+            }
+        }
         handoff.cpuStart = cpuStart;
         handoff.recordSubmitStart = recordSubmitStart;
 
@@ -401,6 +421,7 @@ struct RuntimeRenderer::Impl {
             work.viewInput.renderExtent = work.preSceneExtent;
             work.viewInput.exposureEV = params.exposureEV;
             work.viewInput.postProcess = params.postProcess;
+            work.viewInput.hzb = params.hzb;
             work.viewInput.debugView = *debugView;
         }
         return std::optional<render::PresentStatus>{std::nullopt};
@@ -595,6 +616,22 @@ struct RuntimeRenderer::Impl {
             }
             work.scheduledGpuCounts = *scheduled;
         }
+        if (work.sceneOut && work.sceneOut->hzbCullStats.valid()) {
+            auto scheduledStats = frameTelemetry.addHzbCullStatsReadback(
+                *device, graph, slotIdx, work.sceneOut->hzbCullStats);
+            if (!scheduledStats) {
+                return std::unexpected(scheduledStats.error());
+            }
+            work.scheduledHzbStats = *scheduledStats;
+        }
+        if (work.sceneOut && work.sceneOut->sdsmStats.valid()) {
+            auto scheduledSdsm = frameTelemetry.addSdsmStatsReadback(
+                *device, graph, slotIdx, work.sceneOut->sdsmStats);
+            if (!scheduledSdsm) {
+                return std::unexpected(scheduledSdsm.error());
+            }
+            work.scheduledSdsmStats = *scheduledSdsm;
+        }
         return {};
     }
 
@@ -635,7 +672,24 @@ struct RuntimeRenderer::Impl {
         cpuTiming.transparentDrawCount = stats.transparentVisibleCount;
         cpuTiming.overflowed = stats.overflowed;
         cpuTiming.scheduledGpuCountsReadback = handoff.scheduledGpuCounts;
+        cpuTiming.scheduledHzbStatsReadback = handoff.scheduledHzbStats;
+        cpuTiming.scheduledSdsmStatsReadback = handoff.scheduledSdsmStats;
         cpuTiming.indirectCapacity = indirectCapacity;
+        cpuTiming.additionalHzbMemoryBytes = handoff.additionalHzbMemoryBytes;
+        cpuTiming.additionalSdsmMemoryBytes = handoff.additionalSdsmMemoryBytes;
+        cpuTiming.fixedCascadeSplitFar = handoff.fixedCascadeSplitFar;
+        cpuTiming.fixedCascadeWorldTexelSize = handoff.fixedCascadeWorldTexelSize;
+        cpuTiming.occlusionMode =
+            static_cast<std::uint8_t>(work.preparedView.input().hzb.cullingMode);
+        if (world != nullptr && world->hasScene()) {
+            const auto insts = world->instances(false);
+            cpuTiming.totalInstanceCount = static_cast<std::uint32_t>(insts.size());
+            std::uint64_t tris = 0u;
+            for (const auto& inst : insts) {
+                tris += inst.indexCount / 3u;
+            }
+            cpuTiming.totalTriangleCount = tris;
+        }
         frameTelemetry.recordPresentedFrame(handoff.submittedFrame, handoff.slotIndex, cpuTiming);
 
         if (handoff.captureTicket.valid() && params.screenshot != nullptr) {
@@ -1388,6 +1442,16 @@ render::SharpenSupport RuntimeRenderer::sharpenSupport() const noexcept {
         return render::SharpenSupport{false, "Adaptive Sharpen requires deferred lighting"};
     }
     return m_impl->renderer->sharpenSupport();
+}
+
+render::HzbSupport RuntimeRenderer::hzbSupport() const noexcept {
+    if (m_impl->closed || !m_impl->renderer) {
+        return render::HzbSupport{false, "no active render session"};
+    }
+    if (!m_impl->query.enableGBuffer) {
+        return render::HzbSupport{false, "HZB occlusion culling requires deferred lighting"};
+    }
+    return m_impl->renderer->hzbSupport();
 }
 
 std::uint64_t RuntimeRenderer::staticSceneUploadCount() const noexcept {

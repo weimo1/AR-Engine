@@ -622,7 +622,7 @@ private:
             recordBindError(makeContractError(
                 diagName(),
                 alias.empty() ? field : alias,
-                "<= 4 write buffer bindings",
+                "<= 8 write buffer bindings",
                 "binding capacity overflow"));
             return *this;
         }

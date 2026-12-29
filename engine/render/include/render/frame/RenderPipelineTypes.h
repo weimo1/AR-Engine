@@ -113,6 +113,15 @@ struct RenderPipelineInputs {
     RgBuffer shadowCascadeBuffer{};
     std::array<std::optional<SceneGeometryInputs>, kMaxShadowCascades> shadowCascadeCasters{};
     std::array<std::optional<SceneGeometryInputs>, kMaxShadowCascades> shadowCascadeMaskCasters{};
+    // Optional T145 AdaptiveRange SDSM inputs (zero cost when ShadowSplitMode::Fixed).
+    DirectionalLight shadowDirectionalLight{};
+    std::optional<SceneWorldBounds> shadowSceneBounds{};
+    std::optional<CameraData> frozenShadowCamera{};
+    std::optional<std::pair<float, float>> transparentLinearDepthBounds{};
+    RgBuffer sdsmPrepareParams{};
+    RgBuffer sdsmPrevHistory{};
+    RgBuffer sdsmNextHistory{};
+    std::uint64_t sdsmHistoryVramBytes = 0u;
     std::optional<LightingEnvironmentInputs> environment{};
     std::optional<RgTexture> skybox{};
     float environmentIntensity = 1.F;
@@ -120,6 +129,13 @@ struct RenderPipelineInputs {
     std::optional<OverlayPassInputs> overlay{};
     // Optional conservative unjittered FrameGpu buffer for main-view GPU frustum culling (TA-02).
     RgBuffer cullFrame{};
+    // Optional T142 Two-Pass cross-frame visibility history buffers imported by Renderer.
+    RgBuffer occlusionPrevSlotMap{};
+    RgBuffer occlusionPrevVisibility{};
+    RgBuffer occlusionCurVisibility{};
+    std::uint32_t occlusionPrevVisibilityCount = 0u;
+    bool occlusionHasValidHistory = false;
+    std::uint64_t occlusionHistoryVramBytes = 0u;
     // Optional TA-03 / TA-10 cross-frame physical history read/write targets imported by Renderer.
     std::optional<RgTexture> historyReadHdr{};
     std::optional<RgTexture> historyReadDepth{};
@@ -136,6 +152,11 @@ struct RenderPipelineOutputs {
     GBufferOutputs gbuffer{};
     RgTexture shadow{}, hdr{}, color{};
     RgTexture historyHdr{}, historyDepth{}, historyAo{};
+    RgTexture hzbFurthest{}, hzbClosest{}, hzbDebugVis{};
+    RgTexture sdsmDebugVis{};
+    RgBuffer hzbOcclusionDiag{}, hzbOcclusionSummary{}, hzbCullStats{};
+    RgBuffer sdsmDepthRange{}, sdsmStats{}, sdsmCascadeBuffer{};
+    RgBuffer occlusionVisibilityOut{};
     std::optional<GpuCullOutputs> visible{};
     std::optional<GpuCullOutputs> shadowVisible{};
     std::optional<GpuCullOutputs> shadowMaskVisible{};
@@ -150,7 +171,16 @@ struct RenderPipelineOutputs {
     bool ranSharpenPass = false;
     bool ranGtaoTemporalPass = false;
     bool ranCsm = false;
+    bool ranSdsm = false;
     std::uint32_t shadowCascadeCount = 0u;
+    std::uint64_t additionalSdsmMemoryBytes = 0u;
+    bool ranHzbPass = false;
+    bool ranHzbQueryPass = false;
+    bool ranDepthPrepass = false;
+    bool ranHzbCullPass = false;
+    bool ranTwoPassRetest = false;
+    OcclusionCullingMode usedOcclusionMode = OcclusionCullingMode::FrustumOnly;
+    std::uint64_t additionalHzbMemoryBytes = 0u;
     bool gpuCulled = false;
     bool wroteMotionVectors = false;
     bool wroteHistoryImages = false;

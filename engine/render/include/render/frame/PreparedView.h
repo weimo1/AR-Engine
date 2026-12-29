@@ -31,6 +31,7 @@ struct ViewDrawLists {
     std::array<std::vector<SceneDrawCommand>, kMaxShadowCascades> shadowCascadeCpuDraws{};
     std::array<std::vector<SceneDrawCommand>, kMaxShadowCascades> shadowMaskCascadeCpuDraws{};
     std::vector<TransparentDraw> transparentDraws;
+    std::optional<std::pair<float, float>> transparentLinearDepthBounds{};
 
     void clear() noexcept {
         mainCpuDraws.clear();
@@ -43,6 +44,7 @@ struct ViewDrawLists {
             list.clear();
         }
         transparentDraws.clear();
+        transparentLinearDepthBounds.reset();
     }
 };
 
@@ -83,6 +85,7 @@ struct ViewWorkInput {
     bool shadowsPipelineEnabled = false;
     std::uint32_t shadowResolution = 2048u;
     DirectionalShadowSettings shadowSettings{};
+    HzbSettings hzb{};
     std::optional<SceneWorldBounds> sceneBounds{};
     std::optional<CameraData> frozenShadowCamera{};
     std::optional<CascadeShadowSet> shadowCascades{};

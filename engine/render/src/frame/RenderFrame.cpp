@@ -278,6 +278,7 @@ std::expected<RenderPipelineOutputs, core::Error> RenderFrame::appendSceneView(
     if (m_worldFrame->transparentCount > 0u) {
         pipeInputs.transparentGeometry = importedGeom.transparent;
         pipeInputs.transparentDraws = draws.transparentDraws;
+        pipeInputs.transparentLinearDepthBounds = draws.transparentLinearDepthBounds;
     }
     if (view.config.effectiveShadowMode() == DirectionalShadowMode::Csm &&
         input.shadowCascades.has_value()) {
@@ -286,6 +287,12 @@ std::expected<RenderPipelineOutputs, core::Error> RenderFrame::appendSceneView(
             pipeInputs.shadowMaskCasters = importedGeom.maskCasters;
         }
         pipeInputs.shadowCascades = input.shadowCascades;
+        pipeInputs.shadowDirectionalLight.direction = input.lighting.directionWorld;
+        pipeInputs.shadowDirectionalLight.color = input.lighting.color;
+        pipeInputs.shadowDirectionalLight.intensity = input.lighting.intensity;
+        pipeInputs.shadowDirectionalLight.castShadows = true;
+        pipeInputs.shadowSceneBounds = input.sceneBounds;
+        pipeInputs.frozenShadowCamera = input.frozenShadowCamera;
         const std::uint32_t count =
             (std::min)(input.shadowCascades->cascadeCount, kMaxShadowCascades);
         for (std::uint32_t c = 0u; c < count; ++c) {
@@ -329,7 +336,11 @@ std::expected<RenderPipelineOutputs, core::Error> RenderFrame::appendSceneView(
     }
 
     return renderer.renderView(
-        view, std::move(pipeInputs), m_world->instances(false), m_world->objectIds());
+        view,
+        std::move(pipeInputs),
+        m_world->instances(false),
+        m_world->objectIds(),
+        m_world->materials());
 }
 
 } // namespace ar::render

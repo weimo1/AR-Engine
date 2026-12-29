@@ -1,0 +1,60 @@
+#version 450
+// HzbPass.cpp / T140 Conservative Diagnostic HZB AABB Occlusion Query (local_size_x = 64)
+// Strictly read-only diagnostic pass: evaluates common/hzb_query_core.glsl without mutating draws.
+#include "common/hzb_query_core.glsl"
+#include "shared/params/GeometryParams.h"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 2, std430) readonly buffer Instances {
+    InstanceGpu values[];
+} instanceBuffers[];
+
+layout(set = 0, binding = 2, std430) readonly buffer Frames {
+    FrameGpu value;
+} frameBuffers[];
+
+layout(set = 0, binding = 2, std430) writeonly buffer HzbResults {
+    HzbOcclusionResultGpu values[];
+} resultBuffers[];
+
+layout(set = 0, binding = 2, std430) buffer HzbSummary {
+    HzbOcclusionSummaryGpu value;
+} summaryBuffers[];
+
+layout(push_constant) uniform RenderHzbQueryPush {
+    RenderHzbQueryPushParams params;
+} pc;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.params.instanceCount) {
+        return;
+    }
+
+    InstanceGpu item = instanceBuffers[nonuniformEXT(pc.params.instancesSlot)].values[id];
+    FrameGpu frame = frameBuffers[nonuniformEXT(pc.params.frameSlot)].value;
+    bool flippedY = (pc.params.flags & kHzbQueryFlagFlippedYViewport) != 0u;
+
+    HzbOcclusionResultGpu res = arEvaluateHzbOcclusion(
+        item,
+        frame,
+        pc.params.hzbSlot,
+        pc.params.fullWidth,
+        pc.params.fullHeight,
+        pc.params.mipCount,
+        pc.params.rectGuardPixels,
+        pc.params.depthBias,
+        flippedY);
+
+    resultBuffers[nonuniformEXT(pc.params.resultsSlot)].values[id] = res;
+    atomicAdd(summaryBuffers[nonuniformEXT(pc.params.summarySlot)].value.testedCount, 1u);
+    if (res.visibility == 0u) {
+        atomicAdd(summaryBuffers[nonuniformEXT(pc.params.summarySlot)].value.occludedCount, 1u);
+    } else if (res.rejectReason == kHzbReasonVisibleDepth) {
+        atomicAdd(summaryBuffers[nonuniformEXT(pc.params.summarySlot)].value.visibleDepthCount, 1u);
+    } else {
+        atomicAdd(
+            summaryBuffers[nonuniformEXT(pc.params.summarySlot)].value.conservativeKeepCount, 1u);
+    }
+}

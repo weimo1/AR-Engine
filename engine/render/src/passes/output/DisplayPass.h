@@ -52,6 +52,8 @@ struct DisplayPassInputs {
     RgTexture taaDebugVis{};
     RgTexture sharpenDebugVis{};
     RgTexture gtaoDebugVis{};
+    RgTexture hzbDebugVis{};
+    RgTexture sdsmDebugVis{};
 };
 
 // Autonomous HDR->FilmACES->sRGB & 8-channel DebugView pass.

@@ -39,7 +39,40 @@ void buildViewDrawLists(
         }
 
         const DirectionalShadowMode shadowMode = input.effectiveShadowMode();
-        if (shadowMode == DirectionalShadowMode::Csm && input.shadowCascades.has_value()) {
+        if (shadowMode == DirectionalShadowMode::Csm && input.shadowSettings.usesAdaptiveRange()) {
+            // AdaptiveRange computes cascade frusta on GPU after GBuffer depth; in CPU/direct mode
+            // never pre-cull against fixed cascades so adaptive cascades cannot lose casters.
+            const std::uint32_t count =
+                (std::min)(input.shadowSettings.cascadeCount, kMaxShadowCascades);
+            const auto buildAllDraws = [](std::span<const gpu::InstanceGpu> insts,
+                                          std::uint32_t cap) {
+                std::vector<SceneDrawCommand> cmds;
+                const std::uint32_t n = (std::min)(cap, static_cast<std::uint32_t>(insts.size()));
+                cmds.reserve(n);
+                for (std::uint32_t i = 0u; i < n; ++i) {
+                    cmds.push_back(
+                        SceneDrawCommand{
+                            .indexCount = insts[i].indexCount,
+                            .instanceCount = 1u,
+                            .firstIndex = insts[i].firstIndex,
+                            .vertexOffset = insts[i].vertexOffset,
+                            .firstInstance = i,
+                        });
+                }
+                return cmds;
+            };
+            const auto allCasters = buildAllDraws(sources.shadowCasters, input.indirectCapacity);
+            const auto allMaskCasters =
+                buildAllDraws(sources.shadowMaskCasters, input.indirectCapacity);
+            for (std::uint32_t c = 0u; c < count; ++c) {
+                outStats.shadowCascadeVisibleCounts[c] = static_cast<std::uint32_t>(
+                    sources.shadowCasters.size() + sources.shadowMaskCasters.size());
+                outStats.shadowCascadeDrawCounts[c] =
+                    static_cast<std::uint32_t>(allCasters.size() + allMaskCasters.size());
+                outDraws.shadowCascadeCpuDraws[c] = allCasters;
+                outDraws.shadowMaskCascadeCpuDraws[c] = allMaskCasters;
+            }
+        } else if (shadowMode == DirectionalShadowMode::Csm && input.shadowCascades.has_value()) {
             const auto& csm = *input.shadowCascades;
             const std::uint32_t count = (std::min)(csm.cascadeCount, kMaxShadowCascades);
             for (std::uint32_t c = 0u; c < count; ++c) {
@@ -99,6 +132,39 @@ void buildViewDrawLists(
         outStats.transparentTotalCount = sorted.totalCount;
         outStats.transparentVisibleCount = sorted.visibleCount;
         outDraws.transparentDraws = std::move(sorted.draws);
+
+        // Compute conservative linear view-depth bounds across all visible transparent receivers
+        // (8 transformed AABB corners) so T145 AdaptiveRange merges transparent depth without
+        // GPU readback.
+        if (!outDraws.transparentDraws.empty()) {
+            float minZ = std::numeric_limits<float>::infinity();
+            float maxZ = 0.0F;
+            for (const auto& draw : outDraws.transparentDraws) {
+                if (draw.command.firstInstance >= sources.transparentInstances.size()) {
+                    continue;
+                }
+                const auto& inst = sources.transparentInstances[draw.command.firstInstance];
+                const glm::mat4 mv = input.camera.view * inst.modelMatrix;
+                for (int mask = 0; mask < 8; ++mask) {
+                    const glm::vec4 corner(
+                        (mask & 1) ? inst.boundsMax.x : inst.boundsMin.x,
+                        (mask & 2) ? inst.boundsMax.y : inst.boundsMin.y,
+                        (mask & 4) ? inst.boundsMax.z : inst.boundsMin.z,
+                        1.0F);
+                    const float viewDepth = -(mv * corner).z;
+                    if (std::isfinite(viewDepth)) {
+                        minZ = std::min(minZ, viewDepth);
+                        maxZ = std::max(maxZ, viewDepth);
+                    }
+                }
+            }
+            if (std::isfinite(minZ) && maxZ > input.camera.nearPlane) {
+                const float clampedMin = std::max(minZ, input.camera.nearPlane);
+                const float clampedMax = std::max(maxZ, clampedMin);
+                outDraws.transparentLinearDepthBounds =
+                    std::pair<float, float>{clampedMin, clampedMax};
+            }
+        }
     }
 }
 
@@ -139,6 +205,7 @@ ViewDesc PreparedView::describe(RenderOutputTarget target) const noexcept {
     view.config.postProcess = m_input.postProcess;
     view.config.transparencyMode = m_input.transparencyMode;
     view.config.shadow = m_input.shadowSettings;
+    view.config.hzb = m_input.hzb;
     view.config.enableShadows = m_input.shadowsEnabled();
     view.config.enableGpuCull = m_input.useGpuCull;
     return view;

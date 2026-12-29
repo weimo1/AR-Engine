@@ -530,6 +530,18 @@ TextureTarget RenderContext::borrowTarget(RgTexture handle) {
     return TextureTarget{handle, *desc};
 }
 
+BufferTarget RenderContext::borrowBufferTarget(RgBuffer handle) {
+    if (failed()) {
+        return {};
+    }
+    const auto size = m_graph.bufferSize(handle);
+    if (!size) {
+        fail(makeContractError(m_effectName, "bufferTarget", "valid graph buffer", "invalid"));
+        return {};
+    }
+    return BufferTarget{handle, *size};
+}
+
 TextureTarget RenderContext::createTexture(const TextureCreateDesc& desc) {
     if (failed()) {
         return {};
